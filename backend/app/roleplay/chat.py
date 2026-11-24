@@ -21,8 +21,9 @@
 
 1. **没人能指定扮演谁** —— `_roleplay_character_name` 只查 plot_bible，
    而界面上的角色来自**图谱抽取** ⇒ 取不到人 ⇒ 检索压根没跑（`rag_items` 0 条）。
-2. **写法样例恒空** —— `ctx_profile` 按 `character_filtered` 过滤，
-   而那个标记**上游从没设过**。
+2. **写法样例恒空** —— 旧的 `ctx_profile` 按 `character_filtered` 过滤，
+   而那个标记**上游从没设过**（该模块已删除；样例策略现在由
+   `engine.build_context` 与 `profiles.style_exemplars` 表达）。
 3. **叙事档案没裁剪** —— `PROFILE_RULES["roleplay"]["narrative_dims"] = ()`
    是一条**死规则**（全仓没人读它）⇒ 13 维手法全量注入。
 4. **声音词典没按角色筛** —— 几个角色的腔调一起给 ⇒ 演串味。

@@ -63,3 +63,18 @@ def test_original_exemplars_have_no_source_title(monkeypatch):
     )
     assert out and out[0]["redacted"] is True
     assert "novel_title" not in out[0]
+
+
+def test_exemplars_fail_closed_and_warn(monkeypatch, caplog):
+    """取不到表时宁可不给样例，并且要留日志（不能静默丢）。"""
+    def _boom(_nid):
+        raise RuntimeError("表读取失败")
+
+    monkeypatch.setattr(entity_store, "load_table", _boom)
+    with caplog.at_level("WARNING"):
+        out = _style_exemplars_for_profile(
+            SimpleNamespace(story_authority="generated_branch"),
+            [{"novel_id": 7, "text": "宋书航笑了笑。"}], [7],
+        )
+    assert out == []
+    assert any("风格样例脱敏失败" in r.message for r in caplog.records)

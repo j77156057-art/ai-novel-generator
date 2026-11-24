@@ -234,6 +234,8 @@ def for_project(db, project, context: str, *,
     if not rules:
         return {}, "档案里没有结构维 → 不给剧情结构参考"
     novel_ids = list(getattr(project, "reference_novel_ids", None) or [])
+    if not novel_ids:
+        return {}, "未选择参考语料 → 不给剧情结构参考"
     from app.style.entities import Redactor
     from app.style.entity_store import entity_entries, fragment_names, load_table
 
@@ -253,7 +255,7 @@ def for_project(db, project, context: str, *,
         if frags:
             fragment_patterns[nid] = re.compile("|".join(re.escape(w) for w in frags))
     if not redactors:
-        return {}, "无可用专名表 → 结构规则可能含参考书专名，不给（fail closed）"
+        return {}, "参考语料还没有可用的专名表 → 结构规则可能含参考书专名，不给（fail closed）"
     rules = structure_rules(
         profile, redactors=redactors, fragment_patterns=fragment_patterns
     )

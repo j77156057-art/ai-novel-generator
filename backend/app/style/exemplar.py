@@ -40,6 +40,27 @@ MIN_SAMPLE_CHARS = 200
 #: 单个样例最多字符数（太长会挤占生成空间，与 unit_chars 对齐的量级）
 MAX_SAMPLE_CHARS = 600
 
+#: 作者感言/求票段的高置信标记——**几乎只出现在「作者的话」里**的词。
+#: 逐章抓取的语料常把章末感言当正文入库（实测样例里出现过「家的月票和打赏。
+#: 感谢老道、哈利波特yy…共 286 位盟主」），脱敏盖不住读者昵称，只能整段剔除。
+_AUTHOR_NOTE_STRONG = ("月票", "推荐票", "求票", "求订阅", "加更", "盟主")
+#: 弱标记：正文里也可能出现（直播/打赏剧情、角色道谢），需要两个以上且无对白。
+_AUTHOR_NOTE_WEAK = ("打赏", "书友", "读者群", "作者的话", "请假条", "订阅")
+
+
+def is_author_note(text: str) -> bool:
+    """这段文字像不像作者感言/求票（不该当风格样例）。
+
+    强标记一个就够；弱标记要两个以上、且整段没有对白引号——作者感言通常不是
+    对话体，这个条件能把「打赏 + 订阅」这类剧情误伤挡在外面。
+    """
+    raw = text or ""
+    if any(m in raw for m in _AUTHOR_NOTE_STRONG):
+        return True
+    if "“" in raw or "「" in raw:
+        return False
+    return sum(m in raw for m in _AUTHOR_NOTE_WEAK) >= 2
+
 
 def _paragraphs(text: str) -> list[str]:
     """按换行切自然段，丢弃空白段。"""
@@ -151,6 +172,8 @@ def sample_style_exemplars(
                 continue
             for s in _split_into_samples(text):
                 if s in exclude_texts:
+                    continue
+                if is_author_note(s):
                     continue
                 pool.append((row.idx, s))
 

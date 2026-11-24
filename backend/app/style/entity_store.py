@@ -23,11 +23,17 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 from pathlib import Path
 from typing import Any
 
+logger = logging.getLogger(__name__)
+
 _CACHE_DIR_ENV = "ENTITY_CACHE_DIR"
+
+#: 已经告警过的「判定缓存缺失」书籍，避免每次装配提示词都刷同一条日志。
+_WARNED_DEGRADED: set[int] = set()
 
 
 def _cache_dir() -> Path:
@@ -36,8 +42,9 @@ def _cache_dir() -> Path:
     if d:
         p = Path(d)
     else:
-        # 落盘位置：项目内的 .cache/entities（跟仓库走，换机器不用重算；
-        # 之前落在用户主目录下的本机缓存目录，别人 clone 下来对不上）。
+        # 落盘位置：项目内的 .cache/entities。**注意该目录在 .gitignore 里**——
+        # 它只在本机复用，不走仓库：换机器/重新 clone 后需要重新建表（LLM 判定），
+        # 手工补的词与降级也要重做。
         p = Path(os.environ.get("ENTITY_CACHE_DIR") or (Path(__file__).resolve().parents[3] / ".cache" / "entities"))
     p.mkdir(parents=True, exist_ok=True)
     return p
@@ -127,6 +134,14 @@ def fragment_names(novel_id: int, table: dict[str, Any] | None = None) -> set[st
     verdicts = load_verdicts(novel_id)
     from app.style.entities import PLACEHOLDER_PREFIX, is_particle_edge
 
+    if not verdicts and table.get("dropped_fragments") and novel_id not in _WARNED_DEGRADED:
+        # 静默降级是这里最危险的失败：残片集变空 → 只剩「占位符」一道闸门，
+        # 参考书的残片名（九幽/霸宋…）会原样进提示词。至少留一条日志。
+        _WARNED_DEGRADED.add(novel_id)
+        logger.warning(
+            "专名判定缓存缺失（novel_id=%s）：残片闸门降级为「只挡占位符」，"
+            "参考书残片名可能进提示词；重建专名表可恢复", novel_id)
+
     # **只看四个实体层**：表里还有 candidates（近万个 PMI 候选）等元数据，
     # 拿它当「实名集合」会让任何候选都成了「别人的子串」，筛子直接失效。
     names: set[str] = set()
@@ -168,6 +183,48 @@ def reference_entity_names(novel_ids) -> set[str]:
                 if isinstance(name, str) and len(name) >= 2:
                     out.add(name)
     return out
+
+
+def merge_pinned(table: dict[str, Any], pinned: dict | None) -> dict[str, Any]:
+    """把**手工置顶**的词并回四个实体层（就地修改并返回 table）。
+
+    置顶解决的是召回下限问题：低于 PMI 频次线（100 次）的专名——比如只出现
+    20 次的建筑名——重建时 LLM 根本看不到它们，只能由人补，并在 rebuild 之后
+    原样合并回来。
+    """
+    if not isinstance(pinned, dict):
+        return table
+    from app.style.entities import PLACEHOLDER_PREFIX
+
+    for layer, names in pinned.items():
+        if layer not in PLACEHOLDER_PREFIX:
+            continue
+        bucket = table.setdefault(layer, [])
+        for name in names or []:
+            if isinstance(name, str) and name and name not in bucket:
+                bucket.append(name)
+    return table
+
+
+def pin_entities(novel_id: int, layer: str, names) -> dict[str, Any]:
+    """把若干词置顶到某一层：立即生效，且**下次重建表后自动合并回来**。"""
+    from app.style.entities import PLACEHOLDER_PREFIX
+
+    if layer not in PLACEHOLDER_PREFIX:
+        raise ValueError(f"未知的实体层：{layer}")
+    table = load_table(novel_id)
+    pinned = table.get("pinned")
+    if not isinstance(pinned, dict):
+        pinned = {}
+    current = list(pinned.get(layer) or [])
+    for name in names or []:
+        if isinstance(name, str) and name and name not in current:
+            current.append(name)
+    pinned[layer] = current
+    table["pinned"] = pinned
+    merge_pinned(table, {layer: current})
+    save_table(novel_id, table)
+    return table
 
 
 def is_stale(table: dict[str, Any], *, chunks: int, chars: int) -> bool:
@@ -267,6 +324,11 @@ def ensure_table(
     table["source_chunks"] = chunks
     table["source_chars"] = chars
     table["novel_id"] = novel_id
+    # 手工置顶的词要跨重建存活：它们低于召回线，重建时 LLM 看不到。
+    pinned = cached.get("pinned") if isinstance(cached, dict) else None
+    if isinstance(pinned, dict) and pinned:
+        merge_pinned(table, pinned)
+    table["pinned"] = pinned if isinstance(pinned, dict) else {}
     if not entity_entries(table):
         # 判定失败（LLM 不可用 / 候选全被判为泛称）——标记为**不可用**，
         # 落盘是为了不重复烧钱，但调用方必须据此关闭「原文进提示词」这条路。

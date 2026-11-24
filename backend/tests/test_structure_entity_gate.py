@@ -98,6 +98,28 @@ def test_for_project_fails_closed_without_table(monkeypatch):
     assert "专名表" in note
 
 
+def test_for_project_reports_missing_reference_corpus():
+    """没选参考语料与「没有专名表」要分开说，否则用户查错方向。"""
+    project = SimpleNamespace(
+        style_narrative=_profile([{"rule": "先铺垫再反转", "novel_id": 7}]),
+        reference_novel_ids=[],
+    )
+    picked, note = for_project(None, project, "主线")
+    assert picked == {}
+    assert "未选择参考语料" in note
+
+
+def test_fragment_names_warns_when_verdict_cache_missing(monkeypatch, caplog):
+    """判定缓存缺失时残片闸门会降级，必须留一条日志而不是静默。"""
+    table = {"characters": [], "places": [], "factions": [], "items": [],
+             "dropped_fragments": {"characters": ["九幽主"]}}
+    monkeypatch.setattr(entity_store, "load_verdicts", lambda _nid: {})
+    entity_store._WARNED_DEGRADED.discard(9999)
+    with caplog.at_level("WARNING"):
+        entity_store.fragment_names(9999, table)
+    assert any("判定缓存缺失" in r.message for r in caplog.records)
+
+
 def test_fragment_names_keeps_only_partial_names(monkeypatch):
     """只收「表内更长实名的子串」：超串、无关词、边界虚词都不进。"""
     table = {

@@ -1297,6 +1297,11 @@ def _strip_thinking(text: str) -> str:
     #   主体： 本节/本章/全文/全篇 + 完/结束/终；也允许只写【完】
     #   无括号：本节完 / 本章完（只在末尾出现时才剥）
     #   尾部： 可带句号/叹号（【本节完】。）
+    #
+    # 2026-11-24：有的模型会在正文前多写一行「【正文】」（实测 GLM-4.6）。
+    # 只剥开头这一处、且只认这一种写法——章标题（## 第 N 章）必须保留，
+    # 章模式要靠它落章节归属。
+    text = re.sub(r"^\s*【\s*(?:本章)?正文\s*】\s*\n*", "", text, count=1)
     return text
 
 
@@ -2915,9 +2920,9 @@ def _style_exemplars_for_profile(project, exemplars, novel_ids):
       **这本书没有可用专名表就不给它的样例**——给原文等于把参考书的人物地名
       灌进用户自己的故事，比不给更糟。
 
-    这与 `ctx_profile.apply_profile` 里 `style_exemplars` 那条规则同义。整块
-    `apply_profile` 目前没有调用方，所以只落「样例」这一条，不动 RAG 与维度
-    可见性（那两件事会改变原创模式 87% 的提示词，属于另一个决定）。
+    这与 `profiles.py` 里 original 的 `style_exemplars="redacted"` 同义。
+    `ctx_profile.apply_profile` 已删除（从未接线），样例规则在采样处落地；
+    RAG 开关在同文件的 `_rag_enabled_for_project`；维度/声音裁剪在渲染预设里。
     """
     if not exemplars:
         return []
@@ -2950,6 +2955,8 @@ def _style_exemplars_for_profile(project, exemplars, novel_ids):
             out.append(item)
         return out
     except Exception:  # noqa: BLE001 - 样例是增强，取不到表就不给（fail closed）
+        logging.getLogger(__name__).warning(
+            "风格样例脱敏失败：本次不给样例（避免原文进提示词）", exc_info=True)
         return []
 
 
