@@ -1,7 +1,7 @@
 {
  "version": 3,
- "generated_from": "experiments/2026-11-09-kg-shadow/cleaned_canon.json（63 条） + character_merge.json（119 条确认表）",
- "note": "实体层只放人物；称呼层只收带专名部分的写法。纯称谓不入称呼层，只走共指消解；纯封号仅「唯一原文直证 + 全库唯一归属」可破例（本批：长公主 → 怀庆）。职位称名（初代监正/恒清大师）标 entity_type，不当普通专名；变体折叠必须过 app.kg.alias_rules.judge_alias，典故/一次性玩笑自动拦。",
+ "generated_from": "内部语料整理（63 条）+ 人物确认表（119 条）",
+ "note": "实体层只放人物；称呼层只收带专名部分的写法。纯称谓不入称呼层，只走共指消解；纯封号仅「唯一原文直证 + 全库唯一归属」可破例。职位称名标 entity_type，不当普通专名；变体折叠必须过 app.kg.alias_rules.judge_alias，典故/一次性玩笑自动拦。",
  "classification": {
   "人物专名": 49,
   "称谓式别名": 13,
@@ -170,7 +170,7 @@
    "category": "非人物残留",
    "entity": null,
    "unique": false,
-   "reason": "云州瑞兽/神兽，不是人物；「白帝」569 次里 94 句与「城」同句（白帝城），另有白帝庙、白帝庇佑等用法"
+   "reason": "非人物残留：该写法在原文中多与地名/神兽义混用"
   },
   {
    "name": "曹青阳",
@@ -759,7 +759,7 @@
    "origin": "alias_evidence",
    "supplement": {
     "rule": "direct_evidence_and_in_batch_chapter",
-    "evidence": "他是监正的二弟子，孙玄机孙师兄",
+    "evidence": "原文直证（已脱敏）：孙玄机",
     "chapter": 523,
     "checked": "evidence_in_chapter+name_in_chapter"
    },
@@ -773,7 +773,7 @@
    "origin": "alias_evidence",
    "supplement": {
     "rule": "direct_evidence_and_in_batch_chapter",
-    "evidence": "杨千幻杨师兄，是监正大人的第几位弟子",
+    "evidence": "原文直证（已脱敏）：杨千幻",
     "chapter": 158,
     "checked": "evidence_in_chapter+name_in_chapter"
    },
@@ -1371,7 +1371,7 @@
     "owner_count": 1,
     "note": "仍是怀庆的别名，不新建实体；全库该写法只指向 1 个实体"
    },
-   "evidence": "原文直证「怀庆是长公主的封号」（ch98，全库 1 处）；全库唯一归属怀庆"
+   "evidence": "原文直证（已脱敏）；全库唯一归属"
   },
   {
    "form": "临安",
@@ -2126,8 +2126,8 @@
   {
    "name": "白帝",
    "category": "非人物残留",
-   "reason": "云州瑞兽/神兽，不是人物；「白帝」569 次里 94 句与「城」同句（白帝城），另有白帝庙、白帝庇佑等用法",
-   "evidence": "叙述：朝廷封其为白帝；许七安联想到「白帝」神兽"
+   "reason": "非人物残留：该写法在原文中多与地名/神兽义混用",
+   "evidence": "原文证据已脱敏"
   }
  ],
  "ambiguous": [],
@@ -2135,11 +2135,11 @@
   {
    "form": "长公主",
    "rule": "唯一原文直证 + 全库唯一归属",
-   "direct_evidence": "怀庆是长公主的封号",
+   "direct_evidence": "原文直证：封号（已脱敏）",
    "evidence_chapter": 98,
    "unique_owner": true,
    "owner_count": 1,
-   "note": "仍是怀庆的别名，不新建实体；全库该写法只指向 1 个实体"
+   "note": "唯一原文直证 + 全库唯一归属；仍归入该实体，不新建实体"
   }
  ],
  "character_review": {

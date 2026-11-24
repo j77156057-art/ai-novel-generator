@@ -312,7 +312,7 @@ class Settings(BaseSettings):
     # LM Studio 默认 1234 端口，把 base_url 改成 http://127.0.0.1:1234/v1 即可。
     #
     # 字段名刻意用 local_llm_*：Ollama 服务端本身会用 OLLAMA_MODELS 等环境变量，
-    # 若这里也叫 ollama_models，会把「模型目录 D:\ollama\models」误读成候选链。
+    # 若这里也叫 ollama_models，会把「本地模型目录」误读成候选链。
     # ------------------------------------------------------------------
     local_llm_api_key: str = ""
     local_llm_base_url: str = "http://127.0.0.1:11434/v1"
