@@ -177,6 +177,8 @@ def _migrate_sqlite_columns(target_engine=None) -> None:  # noqa: ANN001
         # NULL = 老数据 / KG 导入卡（从未走过新合并逻辑）；补 NULL 不改变现有展示。
         ("story_cards", "sync_snapshot", "JSON"),
         ("projects", "generation_length", "INTEGER NOT NULL DEFAULT 3000"),
+        # 作品形态（serial / short）。老行补 'serial' = 与加列之前完全一致。
+        ("projects", "work_type", "VARCHAR(16) NOT NULL DEFAULT 'serial'"),
         ("projects", "summary_tree", "JSON"),
         ("projects", "style_profile", "JSON"),
         # —— 第 10 步 P2 叙事档案：独立于 style_profile 的 JSON 列——

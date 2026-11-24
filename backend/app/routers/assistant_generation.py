@@ -800,7 +800,13 @@ def _generate_next_with_chapter(db: Session, project: Project,
 
     只做「下一章 = 库内最大章号 + 1」的分配，**不做任何段号推断**：
     `resolve` 失败就把异常抛出去，绝不回落到 `段N`。
+
+    短篇没有章节概念（跳过大纲/章节/时间线），直接按段模式生成整篇。
     """
+    from app.generation.engine import is_short_project
+
+    if is_short_project(project):
+        return generate_next_segment(db, project, max_chars=max_chars)
     plan = chapter_labels.resolve(db, project, None)
     return generate_next_segment(
         db, project, max_chars=max_chars, chapter_range=plan["label"],

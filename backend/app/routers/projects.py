@@ -92,6 +92,11 @@ def extend_project_plan(
 
 @router.post("", response_model=ProjectOut)
 def create_project(body: ProjectCreate, db: Session = Depends(get_db)) -> Project:
+    if body.work_type not in ("serial", "short"):
+        raise HTTPException(
+            status_code=400,
+            detail=f"work_type 只能是 serial 或 short，收到 {body.work_type!r}",
+        )
     proj = Project(
         title=body.title,
         target_length=body.target_length,
@@ -104,6 +109,7 @@ def create_project(body: ProjectCreate, db: Session = Depends(get_db)) -> Projec
         premise=body.premise,
         reference_novel_ids=body.reference_novel_ids,
         generation_length=body.generation_length,
+        work_type=body.work_type,
     )
     db.add(proj)
     db.commit()
@@ -719,6 +725,14 @@ def patch_project(
     if proj is None:
         raise HTTPException(status_code=404, detail="project 不存在")
     updates = body.model_dump(exclude_unset=True)
+    if "work_type" in updates:
+        value = str(updates["work_type"] or "").strip()
+        if value not in ("serial", "short"):
+            raise HTTPException(
+                status_code=400,
+                detail=f"work_type 只能是 serial 或 short，收到 {value!r}",
+            )
+        updates["work_type"] = value
     if "narrative_tier" in updates:
         from app.style.narrative import resolve_tier
 

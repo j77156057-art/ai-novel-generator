@@ -472,7 +472,7 @@ def _para_sentence_count(para: str) -> int:
 
 def merge_ultra_short_dialogue(
     text: str, names: list[str] | None = None, max_hanzi: int | None = None,
-    spc_cap: float | None = None,
+    spc_cap: float | None = None, allow_dialogue_merge: bool = True,
 ) -> tuple[str, dict]:
     """把「整段只有引号、且 ≤ 极短上限汉字」的对白段**确定性并入相邻段**。
 
@@ -510,6 +510,9 @@ def merge_ultra_short_dialogue(
         names: 允许使用的角色名（通常传 `appeared_names`）；用于补归属。
         max_hanzi: 极短纯对白段的汉字上限（档案 P10，夹 [2,12]）。
         spc_cap: 段均句数上限（参考章级 p90）；None 表示不设上限。
+        allow_dialogue_merge: 是否允许「纯对白段 + 纯对白段」直接拼接。
+            短篇传 False：两个不同说话人的短对白并成一段会丢失归属、读者分不清
+            谁在说话；宁可留几个极短对白段（只告警），也不破坏对话可读性。
 
     Returns:
         `(新正文, 统计)`。统计只含计数与样本，不把整段正文塞进 quality_json。
@@ -585,9 +588,9 @@ def merge_ultra_short_dialogue(
             target = "prev"
         elif next_open:
             target = "next"
-        elif prev_dlg:
+        elif prev_dlg and allow_dialogue_merge:
             target = "prev_dlg"
-        elif next_dlg:
+        elif next_dlg and allow_dialogue_merge:
             target = "next_dlg"
 
         if target == "prev":

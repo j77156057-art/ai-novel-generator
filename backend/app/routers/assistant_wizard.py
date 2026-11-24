@@ -381,6 +381,8 @@ def _context(
         # 只读投影，不参与任何写入。
         "bible_characters": _bible_characters(project),
         "generation_length": project.generation_length or 3000,
+        "target_length": project.target_length or 0,
+        "work_type": project.work_type or "serial",
         "project_genre": project.genre,
     }
     # 语料真实章数/字数、已有档案、各档预计耗时、维度清单、模型可用事实清单。
@@ -1291,6 +1293,8 @@ def _project_hint(project: Project) -> dict:
         "title": project.title,
         "genre": project.genre,
         "style": project.style,
+        "work_type": project.work_type or "serial",
+        "target_length": project.target_length or 0,
         "generation_length": project.generation_length or 3000,
         "has_corpus": bool(project.reference_novel_ids),
         "has_style_archive": bool(project.style_narrative),
@@ -1333,12 +1337,25 @@ def _commit(
     distill: dict | None = None
 
     if kind == flow.KIND_ORIGINAL:
+        is_short = answers.get("work_type") == flow.WORK_TYPE_SHORT
+        if "work_type" in answers:
+            project.work_type = (
+                flow.WORK_TYPE_SHORT if is_short else flow.WORK_TYPE_SERIAL
+            )
         # 只在真的答过 corpus 时覆盖：旧会话没有这一项，不能把项目已有语料清空。
         if "corpus" in answers:
             project.reference_novel_ids = list(answers.get("corpus") or [])
         project.genre = answers.get("genre") or project.genre
         project.style = answers.get("style") or project.style
-        project.generation_length = int(answers.get("length") or project.generation_length or 3000)
+        if is_short:
+            # 短篇的 length 是**整篇总字数**；单次生成上限（generation_length）
+            # 沿用项目默认值，由引擎按它自动分段。
+            if answers.get("length"):
+                project.target_length = int(answers["length"])
+        else:
+            project.generation_length = int(
+                answers.get("length") or project.generation_length or 3000
+            )
         # 故事问答落到既有字段：premise 追加结构化简报（生成链路会读），
         # target_length 记全书规模。不新建表字段。
         brief = _story_brief(answers)
@@ -1363,24 +1380,33 @@ def _commit(
         tier = answers.get("distill")
         if tier and tier != flow.DISTILL_REUSE:
             project.narrative_tier = tier
-        if book_length:
+        if book_length and not is_short:
             project.target_length = int(book_length)
         db.commit()
 
         if tier and tier != flow.DISTILL_REUSE:
             distill = _start_distill(db, project, tier, background_tasks)
-        result["applied"] = ["reference_novel_ids", "genre", "style", "generation_length"]
+        result["applied"] = ["reference_novel_ids", "genre", "style"]
+        result["applied"].append("work_type")
+        if is_short:
+            if answers.get("length"):
+                result["applied"].append("target_length")
+        else:
+            result["applied"].append("generation_length")
         if block:
             result["applied"].append("premise")
-        if book_length:
+        if book_length and not is_short:
             result["applied"].append("target_length")
         if "book_scope" in answers:
             result["applied"] += ["active_novel_id", "continuation_novel_id"]
         if tier and tier != flow.DISTILL_REUSE:
             result["applied"].append("narrative_tier")
 
-        if answers.get("outline", True):
-            result["stage"] = "outline"
+        if is_short or answers.get("outline", True):
+            # 短篇也生成剧情圣经（角色/关系/冲突仍要用），但不进「先确认大纲」
+            # 那一步，也不排章纲——stage 保持 ready，点一下就直接写整篇。
+            if not is_short:
+                result["stage"] = "outline"
             existing = project.plot_bible if isinstance(project.plot_bible, dict) else {}
             if existing.get("characters"):
                 # 角色卡步骤已经生成过（可能含手工修改）：只补世界观背景，
@@ -2252,17 +2278,28 @@ def run(project_id: int, db: Session = Depends(get_db)) -> dict:
         raise HTTPException(status_code=400, detail="角色对话不产生正文")
 
     answers = session.answers or {}
-    segments = int(answers.get("chapters") or 1)
-    max_chars = int(answers.get("length") or project.generation_length or 3000)
+    from app.generation.engine import generate_loop, is_short_project
+
+    short = is_short_project(project)
+    if short:
+        # 短篇：一次生成就是完整一篇（引擎按 target_length 自动分段），
+        # 不存在「本次几章」，max_chars 只作为单次调用上限。
+        segments = 1
+        max_chars = int(project.generation_length or 4000)
+    else:
+        segments = int(answers.get("chapters") or 1)
+        max_chars = int(answers.get("length") or project.generation_length or 3000)
 
     from app.generation import chapter_labels
-    from app.generation.engine import generate_loop
 
     try:
         # 章身份：引导页选的是「几章」不是「几段」。推导统一走 chapter_labels
         # （库内最大章号 +1）——否则从引导直接开写会落成 `段1..段N`，之后平台
         # 续写再推 `第1章`，同一个项目里就同时存在两套编号了。
-        plans = chapter_labels.resolve_many(db, project, None, segments)
+        plans = (
+            [] if short
+            else chapter_labels.resolve_many(db, project, None, segments)
+        )
         rows = generate_loop(
             db,
             project,

@@ -85,6 +85,8 @@ class ProjectCreate(StrictRequest):
     premise: Optional[str] = None
     reference_novel_ids: Optional[list[int]] = None
     generation_length: int = 3000
+    # serial=连载长篇（默认）/ short=短篇。校验在 router 层（400 + 中文文案）。
+    work_type: str = "serial"
 
 
 class ProjectPatch(StrictRequest):
@@ -98,6 +100,7 @@ class ProjectPatch(StrictRequest):
     premise: Optional[str] = None
     reference_novel_ids: Optional[list[int]] = None
     generation_length: Optional[int] = None
+    work_type: Optional[str] = None
     plot_bible: Optional[dict] = None
     status: Optional[str] = None
     # 叙事蒸馏档位（full/balanced/fast）。校验在 router 层做（要回 400 而不是 422），
@@ -127,6 +130,7 @@ class ProjectOut(BaseModel):
     reference_novel_ids: Optional[list[int]] = None
     plot_bible: Optional[dict] = None
     generation_length: int = 3000
+    work_type: str = "serial"
     segment_count: int = 0
     # 叙事蒸馏档位（项目级偏好，空=默认完整档）
     narrative_tier: Optional[str] = None

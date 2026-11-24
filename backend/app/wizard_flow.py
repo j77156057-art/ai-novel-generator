@@ -40,6 +40,15 @@ KIND_LABELS = {
     KIND_ROLE: "角色对话",
 }
 
+#: 作品形态：serial=连载长篇 / short=短篇。
+#: 短篇跳过大纲、章节、时间线，按总字数直接写成完整一篇。
+WORK_TYPE_SERIAL = "serial"
+WORK_TYPE_SHORT = "short"
+WORK_TYPE_LABELS = {
+    WORK_TYPE_SERIAL: "连载长篇",
+    WORK_TYPE_SHORT: "短篇",
+}
+
 #: 原创题材与一句调性说明。与 `routers/wizard.py::_GENRE_HINT` 同口径，
 #: 但那边是提示词用的长句，这里只取给用户看的一句——不 import 它，
 #: 避免纯逻辑模块反向依赖 FastAPI 路由。
@@ -74,6 +83,8 @@ DISTILL_REUSE = "reuse"
 
 LENGTH_MIN = 500
 LENGTH_MAX = 8000
+#: 短篇的总字数上限：整篇一次规划，允许到几万字（引擎会自动分段生成）。
+SHORT_LENGTH_MAX = 30000
 CHAPTERS_MIN = 1
 CHAPTERS_MAX = 10
 
@@ -83,7 +94,7 @@ CUSTOM_PREFIX = "custom:"
 
 #: 受保护的步骤：不允许跳过、不允许被排序挪走。
 #: 方向是分支入口，语料决定后面问什么，确认是提交前的最后一道闸。
-PROTECTED_STEPS = {"branch", "corpus", "cards", "confirm"}
+PROTECTED_STEPS = {"branch", "work_type", "corpus", "cards", "confirm"}
 
 #: 自定义问题只允许落到这些真实字段（当前只有「这本书大概讲什么」）。
 #: 想加新字段必须先改这里 + 提交流程，模型不能自己填。
@@ -112,9 +123,8 @@ def step_order(kind: str | None, answers: dict[str, Any], ctx: dict[str, Any]) -
 
 def _base_step_order(kind: str | None, answers: dict[str, Any], ctx: dict[str, Any]) -> list[str]:
     if kind == KIND_ORIGINAL:
-        # 先选参考语料：用户要求「语料放在前面」——后面生成的剧情圣经、角色卡、
-        # 章纲都要参考蒸馏档案，语料越早确定，蒸馏越有时间在提交前完成。
-        steps = [FIRST_STEP, "corpus"]
+        # 先定形态：短篇与连载的后续步骤完全不同（短篇不排大纲/章节）。
+        steps = [FIRST_STEP, "work_type", "corpus"]
         corpus_ids = _corpus_ids(answers, ctx)
         if len(corpus_ids) > 1:
             # 多本参考语料才问：书级事实（物品/实体）按哪本读。
@@ -124,7 +134,16 @@ def _base_step_order(kind: str | None, answers: dict[str, Any], ctx: dict[str, A
             steps.append("distill")
         # 再问题材与故事：此时语料已定，问答可围绕「像不像那本书」展开。
         steps.append("genre")
-        steps += story.plan_steps(answers, tuple(GENRE_HINTS))
+        story_steps = story.plan_steps(answers, tuple(GENRE_HINTS))
+        if answers.get("work_type") == WORK_TYPE_SHORT:
+            # 短篇：不排大纲/章节，篇幅问的是「整篇多少字」；
+            # 「篇幅与更新」那一步（scale）与连载有关，短篇跳过。
+            steps += [s for s in story_steps if s != "scale"]
+            if (answers.get("genre") or "") in POWER_GENRES:
+                steps.append("system")
+            steps += ["style", "length", "confirm"]
+            return steps
+        steps += story_steps
         # 力量体系只对「有修行/能力阶梯」的题材有意义：仙侠/奇幻/游戏。
         if (answers.get("genre") or "") in POWER_GENRES:
             steps.append("system")
@@ -271,6 +290,7 @@ def build_question(step: str, answers: dict[str, Any], ctx: dict[str, Any]) -> d
 
     builders = {
         "branch": _q_branch,
+        "work_type": _q_work_type,
         "corpus": _q_corpus,
         "book_scope": _q_book_scope,
         "distill": _q_distill,
@@ -572,7 +592,23 @@ def _msg_style(kind: str | None, answers: dict[str, Any], ctx: dict[str, Any]) -
     )
 
 
+def _msg_work_type(kind: str | None, answers: dict[str, Any], ctx: dict[str, Any]) -> str:
+    return (
+        "短篇和连载的写法不一样：短篇要在几千到几万字内把故事讲完，"
+        "不需要大纲、章纲和时间线，写完就该收束、给结局；"
+        "连载是另一套——逐章排大纲、每节留钩子，留给下一章继续。\n\n"
+        "如果你只是想写一篇几千字的温情小故事，选短篇：最快、最少确认步骤。"
+    )
+
+
 def _msg_length(kind: str | None, answers: dict[str, Any], ctx: dict[str, Any]) -> str:
+    if answers.get("work_type") == WORK_TYPE_SHORT:
+        return (
+            "短篇先定整篇总字数，再按单次生成上限切成连续几段写完——"
+            "你看到的仍是完整的一篇，不会多出「章节」或「本节完」。\n\n"
+            "建议 3000–10000 字：低于 2000 更像一个片段，"
+            "超过 2 万字会分成较多段、耗时也相应变长。"
+        )
     default = ctx.get("generation_length") or 3000
     return (
         f"单段字数决定一次生成能铺开多少情节。默认 {default} 字：低于 1500 基本只剩一个场景，"
@@ -711,6 +747,7 @@ def _msg_custom(step: str, ctx: dict[str, Any]) -> str:
 
 _MESSAGE_BUILDERS = {
     "branch": _msg_branch,
+    "work_type": _msg_work_type,
     "corpus": _msg_corpus,
     "book_scope": _msg_book_scope,
     "distill": _msg_distill,
@@ -799,6 +836,8 @@ def ack_for(step: str, value: Any, answers: dict[str, Any], ctx: dict[str, Any])
     if step == "style":
         return f"好，{value}调性。"
     if step == "length":
+        if answers.get("work_type") == WORK_TYPE_SHORT:
+            return f"好，整篇 {value} 字。"
         return f"好，每段 {value} 字。"
     if step == "chapters":
         return f"好，这次连着写 {value} 段。" + ("（串行，时间也按倍数走）" if int(value) > 1 else "")
@@ -1048,20 +1087,58 @@ def _q_system(kind: str | None, answers: dict[str, Any], ctx: dict[str, Any]) ->
     }
 
 
+def _q_work_type(kind: str | None, answers: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "title": "写连载还是短篇？",
+        "why": "短篇跳过大纲、章节与时间线，按总字数直接写成完整一篇（几千到几万字），"
+        "写完就收束；连载则逐章排大纲、每节留钩子往下写。",
+        "card": {
+            "type": "single",
+            "field": "work_type",
+            "default": answers.get("work_type", WORK_TYPE_SERIAL),
+            "options": [
+                {
+                    "value": WORK_TYPE_SHORT,
+                    "label": "短篇",
+                    "desc": "完整一篇：不排大纲/章节，按总字数直接生成，写完收束",
+                },
+                {
+                    "value": WORK_TYPE_SERIAL,
+                    "label": "连载长篇",
+                    "desc": "逐章推进：先出大纲与章纲，每节留钩子",
+                },
+            ],
+        },
+    }
+
+
 def _q_length(kind: str | None, answers: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
-    title = "这一段写多少字？" if kind == KIND_CONTINUATION else "每段写多少字？"
+    short = answers.get("work_type") == WORK_TYPE_SHORT
+    title = (
+        "整篇写多少字？" if short
+        else ("这一段写多少字？" if kind == KIND_CONTINUATION else "每段写多少字？")
+    )
+    why = (
+        "短篇按这个总字数一次规划、分段写完；超过单次生成上限时会自动切成连续几段，"
+        "最后拼成完整一篇。"
+        if short
+        else "单段字数决定一次生成的篇幅。3000 是默认值：太长容易注水，太短情节展不开。"
+    )
+    default = answers.get(
+        "length", short and (ctx.get("target_length") or 5000) or ctx.get("generation_length") or 3000
+    )
     return {
         "title": title,
-        "why": "单段字数决定一次生成的篇幅。3000 是默认值：太长容易注水，太短情节展不开。",
+        "why": why,
         "card": {
             "type": "number",
             "field": "length",
-            "default": answers.get("length", ctx.get("generation_length") or 3000),
+            "default": default,
             "min": LENGTH_MIN,
-            "max": LENGTH_MAX,
+            "max": SHORT_LENGTH_MAX if short else LENGTH_MAX,
             "step": 500,
             "unit": "字",
-            "quick": [1500, 3000, 4000],
+            "quick": [3000, 5000, 10000] if short else [1500, 3000, 4000],
         },
     }
 
@@ -1289,6 +1366,12 @@ def validate(
             raise AnswerError(f"方向只能是 {' / '.join(KINDS)}")
         return value
 
+    if step == "work_type":
+        value = str(raw or "").strip()
+        if value not in WORK_TYPE_LABELS:
+            raise AnswerError("形态只能是 serial（连载）或 short（短篇）")
+        return value
+
     if step == "corpus":
         if not isinstance(raw, list):
             raise AnswerError("语料必须是一个列表")
@@ -1363,8 +1446,9 @@ def validate(
             value = int(raw)
         except (TypeError, ValueError) as exc:
             raise AnswerError("字数必须是整数") from exc
-        if not (LENGTH_MIN <= value <= LENGTH_MAX):
-            raise AnswerError(f"字数需在 {LENGTH_MIN}–{LENGTH_MAX} 之间")
+        upper = SHORT_LENGTH_MAX if answers.get("work_type") == WORK_TYPE_SHORT else LENGTH_MAX
+        if not (LENGTH_MIN <= value <= upper):
+            raise AnswerError(f"字数需在 {LENGTH_MIN}–{upper} 之间")
         return value
 
     if step == "chapters":
@@ -1431,6 +1515,8 @@ def echo_label(step: str, value: Any, kind: str | None, ctx: dict[str, Any]) -> 
         return str(value) if value else "未填"
     if step == "branch":
         return KIND_LABELS.get(value, str(value))
+    if step == "work_type":
+        return WORK_TYPE_LABELS.get(str(value or ""), str(value))
     if step == "corpus":
         if not value:
             return "不投喂语料（自由生成）"
@@ -1478,6 +1564,8 @@ def summary_rows(kind: str | None, answers: dict[str, Any], ctx: dict[str, Any])
 
     add("branch", "方向", kind or KIND_LABELS.get(kind or "", "未选"))
     if kind == KIND_ORIGINAL:
+        add("work_type", "形态", answers.get("work_type", WORK_TYPE_SERIAL))
+        short = answers.get("work_type") == WORK_TYPE_SHORT
         add("corpus", "参考语料", answers.get("corpus") or [])
         if len(_corpus_ids(answers, ctx)) > 1:
             add("book_scope", "事实来源书", answers.get("book_scope", BOOK_SCOPE_NONE))
@@ -1486,6 +1574,8 @@ def summary_rows(kind: str | None, answers: dict[str, Any], ctx: dict[str, Any])
         add("genre", "题材", answers.get("genre") or "未选")
         # 故事塑造项：只展示真正答过/预填过的，顺序跟本轮题材计划一致。
         for step in story.plan_steps(answers, tuple(GENRE_HINTS)):
+            if short and step == "scale":
+                continue
             value = answers.get(step)
             if value in (None, ""):
                 continue
@@ -1493,11 +1583,15 @@ def summary_rows(kind: str | None, answers: dict[str, Any], ctx: dict[str, Any])
         if (answers.get("genre") or "") in POWER_GENRES and "system" in step_order(kind, answers, ctx):
             add("system", "力量体系", answers.get("system", True))
         add("style", "风格", answers.get("style") or "未选")
-        add("length", "单段字数", answers.get("length", ctx.get("generation_length") or 3000))
-        add("chapters", "本次段数", answers.get("chapters", 1))
-        add("outline", "先出大纲", answers.get("outline", True))
+        if short:
+            add("length", "整篇字数", answers.get("length", ctx.get("target_length") or 5000))
+        else:
+            add("length", "单段字数", answers.get("length", ctx.get("generation_length") or 3000))
+            add("chapters", "本次段数", answers.get("chapters", 1))
+            add("outline", "先出大纲", answers.get("outline", True))
         if (
-            answers.get("outline", True)
+            not short
+            and answers.get("outline", True)
             and "cards" in step_order(kind, answers, ctx)
             and "cards" in (ctx.get("history") or [])
         ):

@@ -545,6 +545,17 @@ def _match(step: str, text: str, answers: dict[str, Any], ctx: dict[str, Any],
             return flow.KIND_ORIGINAL, flow.KIND_LABELS[flow.KIND_ORIGINAL]
         return None
 
+    if step == "work_type":
+        if any(k in t for k in (
+            "短篇", "短故事", "单篇", "一次性写完", "一篇写完", "几千字",
+        )):
+            return flow.WORK_TYPE_SHORT, flow.WORK_TYPE_LABELS[flow.WORK_TYPE_SHORT]
+        if any(k in t for k in (
+            "连载", "长篇", "章节", "一章", "逐章", "往下写",
+        )):
+            return flow.WORK_TYPE_SERIAL, flow.WORK_TYPE_LABELS[flow.WORK_TYPE_SERIAL]
+        return None
+
     if step == "corpus":
         novels = ctx.get("novels") or []
         if any(k in t for k in ("不投喂", "不参考", "不要语料", "不用语料", "自由写", "自由生成", "没有语料")):

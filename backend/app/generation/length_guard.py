@@ -12,6 +12,10 @@ from __future__ import annotations
 
 from app.style.consistency import char_count, hanzi_count, length_limits
 
+#: 短篇允许的超限倍数（相对 1.2× 硬上限，即约 3× 目标字数）。
+#: 超过这个量视为跑飞，仍走 `LengthBlocked`；1.2×–3× 之间只告警不拦截。
+SHORT_LENGTH_ACCEPT_MULTIPLIER = 2.5
+
 
 class LengthBlocked(RuntimeError):
     """终稿超过篇幅上限、压缩后仍未压回：拒绝落库。
@@ -40,12 +44,23 @@ class LengthBlocked(RuntimeError):
         }
 
 
+def _is_short(project) -> bool:
+    return (
+        str(getattr(project, "work_type", None) or "serial").strip().lower()
+        == "short"
+    )
+
+
 def length_block_evidence(project, text: str,
                           quality: dict | None) -> dict | None:
     """终稿超上限的证据；未超返回 None。
 
     上限优先取生成链已算好的 `quality.length_path.limit`（与压缩轮同一把尺）；
     缺省（直连 engine 的旧调用）才按项目既有 `generation_length` 现算。
+
+    短篇（`work_type=short`）**放宽**：模型写短篇时经常超字数，但整篇被拒
+    比篇幅略长更糟。超过 1.2× 目标仍接受（由 engine 记 warning），只有超过
+    上限的 `SHORT_LENGTH_ACCEPT_MULTIPLIER` 倍才按异常拦截，防跑飞。
     """
     path = (quality or {}).get("length_path") or {}
     limit = path.get("limit")
@@ -57,6 +72,8 @@ def length_block_evidence(project, text: str,
     # 与下限同一个数：`char_count` = len(text)，含标点与换行。
     chars = char_count(text)
     if chars <= int(limit):
+        return None
+    if _is_short(project) and chars <= int(limit) * SHORT_LENGTH_ACCEPT_MULTIPLIER:
         return None
     return {
         "chars": chars,

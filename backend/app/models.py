@@ -73,6 +73,10 @@ class Project(Base):
     # `style.consistency.DEFAULT_TARGET_LENGTH` 同步：3,000 压不下 id=23 的
     # 5,224 字而不伤情节（详见该常量注释），故两者一起放宽到 4,000/4,800。
     generation_length = Column(Integer, nullable=False, default=4000)
+    # 作品形态：serial=连载长篇（默认，等于加这一列之前的全部行为）；
+    # short=短篇。短篇跳过大纲/章节/时间线，按 target_length 直接生成整篇，
+    # 超过单次上限时由引擎自动切成连续多段（用户看到的是一篇）。
+    work_type = Column(String(16), nullable=False, default="serial")
     # 层级摘要树（L1 段 / L2 卷 / L3 主线骨架）。
     # summary 仍是**无损的 L1 归档**，但注入提示词的已是本字段拼出的有界前情
     # （summary_tree.compose_prior）——summary 从「注入源」退为「存档」。

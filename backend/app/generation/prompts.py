@@ -70,7 +70,10 @@ from typing import Any
 #:      整章消失（真机：第 1 章大纲有苏见月，正文 0 次提及）。
 #: v22（2026-11-22）：注入【不得复述已写场景】块——最近两章的标签/摘要/大纲列成
 #:      「禁止重写」清单（真机：第 3 章开头把第 2 章的子时搬货整场戏又演了一遍）。
-PROMPT_REVISION = "prompt-v22"
+#: v23（2026-11-24）：新增短篇模式（`work_type=short`）——
+#:      system/user 允许完整收束、禁止钩子与【本节完】；伏笔只保留小节级暗示；
+#:      多部分时只有最后一部分允许给结局。连载项目的提示逐字不变。
+PROMPT_REVISION = "prompt-v23"
 
 #: 物品持有块的标题 / 优先级说明。生成与重写共用同一份渲染，避免两条路径各拼一份、
 #: 重写时漏块或块文本漂移。
@@ -530,7 +533,27 @@ def _length_block(max_chars: int | None = None) -> str:
     )
 
 
-def _chapter_quota_block(max_chars: int | None, min_chars: int | None = None) -> str:
+def _short_length_block(max_chars: int | None = None) -> str:
+    """短篇篇幅块（**软目标**，不是连载的硬上限）。
+
+    用户明确「篇幅超标没关系」后，短篇的提示不再写「超过 X 直接不合格」——
+    模型为了躲硬上限会删情节，或用硬上限当扩写许可。这里只给整篇预算，
+    并明确优先保证完整性、不要为凑字数加支线。
+    """
+    from app.style.consistency import length_limits
+
+    lim = length_limits(max_chars)
+    return (
+        "【篇幅（短篇口径）】\n"
+        f"- 整篇目标约 {lim['target']} 字；这是预算，不是必须逐字命中的硬指标。\n"
+        "- 优先把故事写完整：该发生的事、关系变化、结尾都要落地；\n"
+        "- 不要为了凑字数加支线、加人物或重复场景；写到目标附近且故事完整，就直接收束。\n\n"
+    )
+
+
+def _chapter_quota_block(
+    max_chars: int | None, min_chars: int | None = None, *, short: bool = False
+) -> str:
     """user 侧可执行配额块：目标字数、极短纯对白段、消息段中位。
 
     为什么放在 user 而不是只放 system：system 的硬指标块离「请续写……」最近的一句
@@ -567,6 +590,8 @@ def _chapter_quota_block(max_chars: int | None, min_chars: int | None = None) ->
         ARCHIVE_CHAPTER_PERCENTILES["消息段字数中位"]["p10"]
     )
     lines = [
+        "【本篇配额（可执行；写完按段自查，超了就是不合格）】"
+        if short else
         "【本章配额（可执行；写完按段自查，超了就是不合格）】",
         (
             f"- 目标 {target} 个汉字；初稿合格带 {int(min_chars)}–{lim['max']} 个汉字"
@@ -580,8 +605,13 @@ def _chapter_quota_block(max_chars: int | None, min_chars: int | None = None) ->
         "文风硬指标里的短句区间，不必靠单独成段的短对白凑数。",
         f"- 消息/对白段字数中位 ≥{msg_med:g} 字：每条消息都要写出"
         "「谁说的、什么神态、旁人怎么反应」，不得一条一句排成竖列。",
-        f"- 若正文汉字数已超过 {lim['max']} 硬上限，则以压缩为第一目标，"
-        "允许删短句、删对白、删可割舍情节（篇幅要求，与段均无关）。",
+        (
+            "- 篇幅以「故事完整」为先：超过目标较多只会记录告警，"
+            "不要为了压字数删掉关键情节或结尾。"
+            if short else
+            f"- 若正文汉字数已超过 {lim['max']} 硬上限，则以压缩为第一目标，"
+            "允许删短句、删对白、删可割舍情节（篇幅要求，与段均无关）。"
+        ),
     ]
     # v15：**删掉「≤5 字短句至少 N 句 / ≥40 字长句至少 M 句」**（照删「段数上限
     # 189」的同一原则）。第 31 章实测短句约 17 句、长句约 8 句，离 v14 折算的
@@ -591,7 +621,7 @@ def _chapter_quota_block(max_chars: int | None, min_chars: int | None = None) ->
     return "\n".join(lines)
 
 
-def _dialogue_reference_block() -> str:
+def _dialogue_reference_block(short: bool = False) -> str:
     """对白配比参考 + **硬约束**（v23）。
 
     数字来源：`active_dialogue_reference()`——engine 从参考档案的章级分位现推
@@ -623,7 +653,8 @@ def _dialogue_reference_block() -> str:
         "【对白配比硬约束（低于下限即判不合格）】",
         f"- 参考书{scale}「对白字占比」：p25 {p25:.1%} / p50 {p50:.1%} / "
         f"p75 {p75:.1%}（{origin}）。",
-        f"- 本章**硬下限 {floor:.1%}**（参考书章级 p25）：低于它会被判不合格并重写。"
+        f"- {'本篇' if short else '本章'}**硬下限 {floor:.1%}**"
+        "（参考书章级 p25）：低于它会被判不合格并重写。"
         "场景里该说话的地方必须让人物开口，用一来一回的对话推进；"
         "不要用「他想了想」「事情并不简单」这类叙述代替人物台词。",
     ]
@@ -636,7 +667,8 @@ def _dialogue_reference_block() -> str:
         if recent < floor:
             lines.append(
                 f"- 本书最近 {n} 章实测 {recent:.1%}，**低于硬下限 {floor:.1%}**"
-                f"（差 {(floor - recent) * 100:.1f} 个百分点）。本章必须把对白拉起来："
+                f"（差 {(floor - recent) * 100:.1f} 个百分点）。"
+                f"{'本篇' if short else '本章'}必须把对白拉起来："
                 "优先写人物之间的成段对话（每个场景至少一轮完整的你来我往），"
                 "把纯叙述的信息改成由角色说出来。"
             )
@@ -933,6 +965,12 @@ def _char_line(card: dict, *, opening: bool = False) -> str:
     return f"  · {card.get('name')}（{'；'.join(bits)}）"
 
 
+#: 作品形态。serial=连载（默认，逐节续写、留钩子、不收束）；
+#: short=短篇（跳过大纲/章节/时间线，按总字数直接写完一篇）。
+WORK_TYPE_SERIAL = "serial"
+WORK_TYPE_SHORT = "short"
+
+
 def build_system_prompt(
     project_title: str,
     reminders: dict,
@@ -956,6 +994,9 @@ def build_system_prompt(
     appeared_names: set[str] | None = None,
     character_template_block: str = "",
     narrative_entity_names: set[str] | None = None,
+    work_type: str = WORK_TYPE_SERIAL,
+    short_part: tuple[int, int] | None = None,
+    is_final: bool = False,
 ) -> str:
     """静态系统提示——整轮生成保持不变，置于最前，保证提示词缓存命中率。
 
@@ -989,9 +1030,11 @@ def build_system_prompt(
     # 用户构思完圣经后，后续段落里新出现的角色 / 新埋的伏笔永远进不了约束，等于构思完就失忆。
     # 现改为：bible（用户构思，权威在前）+ reminders（生成后抽取，补充新增）合并去重。
     chars, fores = merged_constraint_items(reminders, plot_bible)
+    is_short = work_type == WORK_TYPE_SHORT
+    verb = "写作" if is_short else "续写"
 
     roster_header = (
-        "【角色人设约束】续写时必须保持以下角色一致，不得凭空新增主要人物，"
+        f"【角色人设约束】{verb}时必须保持以下角色一致，不得凭空新增主要人物，"
         "不得扭曲已确立的关系：\n"
     )
     withheld_note = ""
@@ -1031,13 +1074,35 @@ def build_system_prompt(
     if withheld_note:
         char_lines = char_lines + withheld_note
 
-    if is_opening:
-        # 首段不列伏笔清单：三条伏笔就是全书后手，首段给全等于把底牌摊开。
-        hole_lines = "  · （首段不列伏笔清单；伏笔从第 2 节起注入，本节不要自行揭底）"
+    if is_short:
+        # 短篇：不设主线暗线，只保留能在本篇内自然带出 / 回收的小节级暗示。
+        short_fores = [f for f in fores if "全书主线暗线" not in str(f)][:2]
+        hole_lines = "\n".join(f"  · {f}" for f in short_fores) or "  · 暂无伏笔"
+        foreshadow_section = (
+            "【伏笔（短篇只保留小节级暗示）】\n"
+            "  · 短篇不设贯穿全书的主线暗线，也不要为续作留悬念；\n"
+            "  · 如需埋设，只允许小节级暗示，并且要在本篇内自然带出或回收；\n"
+            "  · 不要为了让故事「有钩子」而给普通对话、反问或情绪停顿套上悬念；"
+            "没有合适的落点就不埋：\n"
+            f"{hole_lines}\n\n"
+        )
     else:
-        hole_lines = (
-            "\n".join(f"  · {f}" for f in fores if f)
-            or "  · 暂无伏笔"
+        if is_opening:
+            # 首段不列伏笔清单：三条伏笔就是全书后手，首段给全等于把底牌摊开。
+            hole_lines = "  · （首段不列伏笔清单；伏笔从第 2 节起注入，本节不要自行揭底）"
+        else:
+            hole_lines = (
+                "\n".join(f"  · {f}" for f in fores if f)
+                or "  · 暂无伏笔"
+            )
+        foreshadow_section = (
+            "【未填伏笔（按级别执行）】以下是作者登记的伏笔，不是每一轮都要用：\n"
+            "  · 全书主线暗线只许侧面暗示，禁止解释、推进或提前揭晓；\n"
+            "  · 卷级伏笔近期只呼应，不得回收；\n"
+            "  · 小节级伏笔本轮最多推进或回收一条；\n"
+            "  · 不要为了让章节「有钩子」而给普通对话、反问或情绪停顿套上悬念；"
+            "本轮没有合适的落点就不埋新钩子：\n"
+            f"{hole_lines}\n\n"
         )
 
     gate_block = (
@@ -1046,18 +1111,59 @@ def build_system_prompt(
         else ""
     )
 
+    if is_short:
+        short_language_rule = (
+            "全文用**简体中文**，不得出现繁体字（如「請/說/這/時」一律写成「请/说/这/时」）；"
+            "不得出现英文单词、拼音或外语台词（人物名/专有名词除外）；"
+            "同一句台词不要原样重复——**同一段录音或关键台词最多完整呈现两次**，"
+            "之后用转述、省略或人物反应代替；人物口头禅/习惯用语全文不超过 2 次；"
+            "整段只有一句短引号的对白，要并入相邻段或补上动作/神态，不要连续成列；"
+            "对白要像真人口语，不要书面腔。"
+        )
+        if is_final:
+            discipline = (
+                "【写作纪律】只输出正文；这一篇要写完：起承转合完整，"
+                "写到哪里就在哪里自然收束，**允许并鼓励给出结局**；"
+                "不要留钩子，不要写「未完待续」「欲知后事」之类的续作暗示；"
+                "也不要写【本节完】或任何节末标记。"
+                f"{short_language_rule}"
+            )
+        else:
+            part_label = ""
+            if short_part:
+                idx, total = short_part
+                part_label = f"（第 {idx}/{total} 部分）"
+            discipline = (
+                f"【写作纪律】只输出正文；这是一篇完整短篇的其中一部分{part_label}，"
+                "按顺序承接前文推进，不要重复已写过的内容，"
+                "也不要提前收束整篇或给出结局；不要写【本节完】或任何节末标记。"
+                f"{short_language_rule}"
+            )
+        opening = "你是一位短篇小说写作助手"
+        skeleton_block = ""
+    else:
+        discipline = (
+            "【续写纪律】只输出正文；保持与上一段的连贯；不要重复已写过的内容；"
+            "每一轮都是「连载的一节」，不是一篇独立完整的短篇小说——"
+            "**钩子要克制**：不是每节都要留钩子，只有写到本章收尾、或距上一次钩子已隔"
+            "三四节时，才留一个**具体**的钩子（新出现且未解释的物件 / 人 / 信息 / 威胁）；"
+            "普通对话、反问、情绪停顿都不算钩子，不要为了悬念硬造；"
+            "不得在本次续写里收束主线、给出结局，也不要写「从此……／自此……」式的收尾；"
+            "每轮**不少于**本节要求的字数：未写够不要写【本节完】，"
+            "也不要用总结句、抒情句或「从此……」式收尾提前结束。"
+        )
+        opening = "你是一位长篇小说续写助手"
+        skeleton_block = (
+            _catalog_skeleton_block(catalog_skeleton)
+            if narrative_mode == "original" else ""
+        )
+
     return (
-        f"你是一位长篇小说续写助手。当前创作项目：《{project_title}》。\n\n"
+        f"{opening}。当前创作项目：《{project_title}》。\n\n"
         f"{roster_header}"
         f"{char_lines}\n\n"
         f"{character_template_block}"
-        "【未填伏笔（按级别执行）】以下是作者登记的伏笔，不是每一轮都要用：\n"
-        "  · 全书主线暗线只许侧面暗示，禁止解释、推进或提前揭晓；\n"
-        "  · 卷级伏笔近期只呼应，不得回收；\n"
-        "  · 小节级伏笔本轮最多推进或回收一条；\n"
-        "  · 不要为了让章节「有钩子」而给普通对话、反问或情绪停顿套上悬念；"
-        "本轮没有合适的落点就不埋新钩子：\n"
-        f"{hole_lines}\n\n"
+        f"{foreshadow_section}"
         f"{_inline_block(era_constraint)}"
         f"{_inline_block(power_constraint)}"
         f"【风格】{_style_block(style_dims)}\n"
@@ -1080,17 +1186,10 @@ def build_system_prompt(
         "- 避免堆叠四字格：连续使用四字成语/对仗句会显得机械、像 AI 生成的「金句段」；\n"
         "人物对话和叙事以自然口语/长短句为主，四字格用一处即止。\n"
         "- 贴近真实节奏：长短句交错，不要每段都同样长度、不要句句工整。\n\n"
-        f"{_length_block(max_chars)}"
+        f"{_short_length_block(max_chars) if is_short else _length_block(max_chars)}"
         f"{gate_block}"
-        f"{_catalog_skeleton_block(catalog_skeleton) if narrative_mode == 'original' else ''}"
-        "【续写纪律】只输出正文；保持与上一段的连贯；不要重复已写过的内容；"
-        "每一轮都是「连载的一节」，不是一篇独立完整的短篇小说——"
-        "**钩子要克制**：不是每节都要留钩子，只有写到本章收尾、或距上一次钩子已隔"
-        "三四节时，才留一个**具体**的钩子（新出现且未解释的物件 / 人 / 信息 / 威胁）；"
-        "普通对话、反问、情绪停顿都不算钩子，不要为了悬念硬造；"
-        "不得在本次续写里收束主线、给出结局，也不要写「从此……／自此……」式的收尾；"
-        "每轮**不少于**本节要求的字数：未写够不要写【本节完】，"
-        "也不要用总结句、抒情句或「从此……」式收尾提前结束。"
+        f"{skeleton_block}"
+        f"{discipline}"
         f"{_override_section(_OVERRIDE_CONSTRAINT_HEADER, constraint_note)}"
     )
 
@@ -1144,6 +1243,9 @@ def build_user_prompt(
     foreshadow_block: str | None = None,
     replay_guard_block: str | None = None,
     chapter_opening_block: str | None = None,
+    work_type: str = WORK_TYPE_SERIAL,
+    short_part: tuple[int, int] | None = None,
+    is_final: bool = False,
 ) -> str:
     """动态用户提示——置于系统提示之后，随前情/走向/冲突变化；频繁变更不影响系统层缓存。
 
@@ -1231,9 +1333,10 @@ def build_user_prompt(
     # 必须正向要求「只铺陈设悬、不许收尾」，而不是只说「不要完结」。
     # 续写段：明确要求结尾停在未解决处，为下节留钩子，避免每段都自洽收束。
     is_opening = not prior_blocks and not prior_summaries
+    is_short = work_type == WORK_TYPE_SHORT
     bible_lines: list[str] = []
     if plot_bible and not node_prompt:
-        if is_opening:
+        if is_opening and not is_short:
             # 首段裁剪（2026-11-12）：synopsis / direction / relationships 全表 /
             # foreshadowing 三条都在描述「整条弧光」，一次给全，模型会在第一节
             # 把故事演完再收口（p5 实测段 1 只有 750 字）。首段只给本节能切入的
@@ -1279,12 +1382,14 @@ def build_user_prompt(
                 )
     # 作者侧台账（只含未回收项）：与旧 plot_bible.foreshadowing 二选一。
     # 首段与时间线节点模式同样不给，避免模型把整条线一次演完。
-    if foreshadow_block and not is_opening and not node_prompt:
+    if foreshadow_block and (is_short or (not is_opening and not node_prompt)):
         bible_lines.append(foreshadow_block)
     if bible_lines:
         bible_block = "\n".join(bible_lines)
-    elif is_opening and plot_bible and not node_prompt:
+    elif is_opening and plot_bible and not node_prompt and not is_short:
         bible_block = "（首段：只写本节目标，整篇走向留待后续）"
+    elif is_short:
+        bible_block = "（暂无剧情圣经：按用户给定的内容与风格，写成一个完整短篇）"
     else:
         bible_block = "（暂无剧情圣经，凭前情与风格续写）"
 
@@ -1305,6 +1410,14 @@ def build_user_prompt(
         #
         # 用单向祈使句、**不写区间**：区间版实测被模型取下界外侧（34.4%/26.8%），
         # 「A–B 字」这种可选空间反而成了压缩的许可。上限只留一句话，不给数字。
+        ending_hint = (
+            "**短线收口**：这是短篇，重写后直接停在这一段的自然收束处，"
+            "不要在文末写【本节完】或任何节末标记。"
+            if is_short
+            else
+            "**节末信号**：写完本节主要内容后，请在文末单独一行写【本节完】三个字，"
+            "表示本节已完整收口。"
+        )
         directive = (
             f"这是**重写已有段落**，不是续写新段落：原文共 {rewrite_before_chars} 字。"
             f"重写后的正文**不得短于原文 {rewrite_before_chars} 字**；如需增删，"
@@ -1313,10 +1426,37 @@ def build_user_prompt(
             "除非【本次重写要求】明确要求精简 / 压缩 / 扩写，否则不得大幅增删内容。"
             "只重写这一段并保持与前后文衔接；不要输出解释、标题或分点。"
             "风格与节奏以系统提示中的【风格】与【文风要求】为准。"
-            # v2.6：节点粒度根治——同上
-            "**节末信号**：写完本节主要内容后，请在文末单独一行写【本节完】三个字，"
-            "表示本节已完整收口。"
+            f"{ending_hint}"
         )
+    elif is_short:
+        # 短篇口径：不为「下一节」留悬念，也不写节末标记。
+        # 多部分时只有最后一部分允许收束给结局。
+        if is_final:
+            directive = (
+                f"这是整篇的**最后部分**：请把这一篇写完，"
+                f"写完不少于 {floor_chars} 字（目标 {max_chars} 字）；"
+                f"正文汉字数超过 {hard_max} 字会按不合格处理。"
+                "起承转合要完整，可以并且应该写出结局或有余味的收束；"
+                "**不要留钩子**，不要写「未完待续」「欲知后事」之类的话，"
+                "也不要在文末写【本节完】或任何节末标记。"
+                "风格与节奏以系统提示中的【风格】与【文风要求】为准。"
+            )
+        else:
+            part_note = ""
+            if short_part:
+                idx, total = short_part
+                part_note = f"（第 {idx}/{total} 部分）"
+            lead = (
+                "这是整篇的**开头**：请从建立人物与情境写起，抛出一个推动故事的冲突或事件。"
+                if is_opening else "这是本篇的后续部分：承接前文继续写。"
+            )
+            directive = (
+                f"{lead}{part_note}请写不少于 {floor_chars} 字（目标 {max_chars} 字）；"
+                f"正文汉字数超过 {hard_max} 字会按不合格处理。"
+                "这一段只推进，不要提前收束整篇、不要给出结局、不要留新钩子；"
+                "也不要在文末写【本节完】或任何节末标记。"
+                "风格与节奏以系统提示中的【风格】与【文风要求】为准。"
+            )
     elif is_opening:
         directive = (
             f"这是整篇的**开头**。请从建立人物与情境写起，抛出一个推动故事的冲突或事件，"
@@ -1392,12 +1532,13 @@ def build_user_prompt(
     # 对白工艺（v23 声纹实验）：角色卡给了「说话方式」，但实测模型只把它当属性表抄，
     # 五章 16.5k 汉字里「道：」110 次、29.5% 的对白 ≤6 字，所有人一种短句直陈。
     # 这里把「怎么写对白」写成可核对的要求，并配合角色行里的「台词参考」样本。
+    dialogue_scope = "本篇" if is_short else "本章"
     blocks += [
         "【对白工艺（硬要求，写完按条自查）】",
         "- 引导方式：不要只用「某某道：」引出对白；每 3 条引号对白至少 1 条把台词"
-        "嵌进动作/神态/心理/环境（他把烟摁灭，“……”）。本章「道：」不超过 10 次，"
+        f"嵌进动作/神态/心理/环境（他把烟摁灭，“……”）。{dialogue_scope}「道：」不超过 10 次，"
         "不得连续两条都是「某某道：」。",
-        "- 声纹落地：每个有台词的角色，本章至少 2 条台词对得上他的自称/句长/句末/"
+        f"- 声纹落地：每个有台词的角色，{dialogue_scope}至少 2 条台词对得上他的自称/句长/句末/"
         "口头禅/说话目的；配角不能只报信息，要带自己的算计或口头习惯。",
         "- 对话错位：同一场对话至少一次抢话、答非所问、反问、沉默或复述；"
         "不要所有角色都是一种短句直陈。",
@@ -1413,7 +1554,10 @@ def build_user_prompt(
     # 携带整条故事走向，与 node_prompt 职责重复）。非时间线模式保留作
     # "基调锚点"；首段只留高概念，讲到「真相 / 阴谋 / 结局」的句子截掉。
     if premise and not node_prompt:
-        premise_text = _opening_premise(premise) if is_opening else premise
+        premise_text = (
+            _opening_premise(premise)
+            if is_opening and not is_short else premise
+        )
         blocks += ["", "【小说大概内容（用户给定，作为基调锚点）】", premise_text]
     rag_header = "【检索上下文（参考风格素材，可化用不可照抄）】"
     if rag_has_forbidden:
@@ -1504,18 +1648,18 @@ def build_user_prompt(
     # 之前：先约束「这一章要推进什么」，再给字数与停笔位置。空串时逐字节不变。
     if advance_block:
         blocks += ["", advance_block]
-    blocks += ["", "【续写指令】", directive]
+    blocks += ["", "【写作指令】" if is_short else "【续写指令】", directive]
     # 可执行配额：目标字数 / 极短纯对白段上限 / 消息段中位 / 句子分布。
     # 放在 user 尾部（模型最后读到的位置），数字全部从档案分位与闸门阈值取，
     # 与 system 的硬指标块同源——system 那份是「区间」，这份是「可数的绝对量」。
     quota_block = _chapter_quota_block(
-        max_chars, None if rewrite_before_chars else min_chars
+        max_chars, None if rewrite_before_chars else min_chars, short=is_short
     )
     if quota_block:
         blocks += ["", quota_block]
     # 对白配比参考线（v12，非判罚）：参考书章级 p25/p50/p75 + 本书最近一卷实测。
     # 单独成块，与上面的可执行配额分开——配额是判罚项，这里只给收敛方向。
-    dialogue_ref = _dialogue_reference_block()
+    dialogue_ref = _dialogue_reference_block(short=is_short)
     if dialogue_ref:
         blocks += ["", dialogue_ref]
     # 句长参考线（v13，非判罚）：段长缺口拆成 `段均句数 × 句长均值` 后的主因指标，

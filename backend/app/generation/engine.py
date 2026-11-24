@@ -20,12 +20,17 @@ from app.agents.prompt_overrides import PromptKey, resolve_prompt_block
 from app.config import settings
 from app.generation.chapter_labels import commit_meta as _chapter_commit_meta
 from app.generation.chapter_labels import require_label as _require_chapter_label
+from app.generation.char_set import strip_embedded_latin as _strip_embedded_latin
+from app.generation.char_set import to_simplified as _to_simplified
 from app.generation.compression import (
     _compression_round,
     _enforce_length_cap,
 )
 from app.generation.length_guard import LengthBlocked
-from app.generation.length_guard import length_block_evidence as _length_block_evidence
+from app.generation.length_guard import (
+    SHORT_LENGTH_ACCEPT_MULTIPLIER,
+    length_block_evidence as _length_block_evidence,
+)
 from app.generation.prompts import (
     PROMPT_REVISION,
     build_system_prompt,
@@ -2755,6 +2760,22 @@ def _commit_segment(db, project: Project, text: str, summary: str,
     # 生成路径已重试过；这里再拦一次，任何调用方都写不进空段。
     if not str(text or "").strip():
         raise ValueError("正文为空，拒绝落库（空段会污染摘要链与段号）")
+    # 短篇繁简兜底（所有落库路径的最后一道）：正常生成已在 `_refine_draft` 转过，
+    # 这里覆盖重生成等旁路；转换幂等，无繁体时零成本。
+    if is_short_project(project):
+        text, simplified = _to_simplified(text)
+        text, latin_cleanup = _strip_embedded_latin(text)
+        if simplified.get("applied") or latin_cleanup.get("applied"):
+            summary, _ = _to_simplified(summary)
+            summary, _ = _strip_embedded_latin(summary)
+            quality = {
+                **(quality or {}),
+                "char_set": {
+                    **simplified,
+                    "applied": True,
+                    "latin_cleanup": latin_cleanup,
+                },
+            }
     segment_no = _next_segment_no(db, project.id)
     if chapter_range is None:
         label = f"段{segment_no}"
@@ -4870,7 +4891,9 @@ def _rewrite_rounds(
     # 重写轮结束仍超限：追加一次压缩轮（目标只有一个——压进硬上限）。
     # 压缩轮不受 grew_too_much / 段均规则约束；仍超限则如实返回，由落库侧判 failed。
     path = "direct" if not rounds else "rewrite"
-    if char_count(text) > limit["max"]:
+    if char_count(text) > limit["max"] and not _short_oversize_accepted(
+        project, text, max_chars
+    ):
         path = "compression"
         compressed, comp_record = _compression_round(
             provider, text, max_chars,
@@ -5360,6 +5383,16 @@ def get_section_stop_sequences() -> list[str]:
     ]
 
 
+def _stop_sequences_for(project: Project) -> list[str]:
+    """短篇没有「节」：去掉【本节完】等节末 stop，避免正文被提前截断。
+
+    只保留标题类 stop，防止模型自作主张写章标题。
+    """
+    if is_short_project(project):
+        return ["\n# ", "\n## "]
+    return get_section_stop_sequences()
+
+
 def _persist_timeline_state(db, project: Project, st: TimelineState) -> None:
     """把 state 序列化写回 project.plot_timeline。失败也不抛（generate 主流程不挂）。"""
     try:
@@ -5731,6 +5764,88 @@ def current_node_prompt(
 _NO_DRAFT_STREAM = object()
 
 
+#: 短篇自动分段：单段至少这么多字（避免切出 200 字的尾巴），最多切这么多段。
+SHORT_MIN_PART_CHARS = 1500
+SHORT_MAX_PARTS = 12
+#: 短篇单次调用的目标字数上限。短篇不是「一章 3000 字」的连载节奏，
+#: 几千字的整篇应尽量一次写完；只有总字数超过这个量才分段。
+#: 可由 `settings.short_story_single_cap` 覆盖。
+SHORT_SINGLE_CAP = 8000
+
+
+def _short_single_cap() -> int:
+    value = getattr(settings, "short_story_single_cap", None)
+    try:
+        cap = int(value) if value is not None else SHORT_SINGLE_CAP
+    except (TypeError, ValueError):
+        cap = SHORT_SINGLE_CAP
+    return max(SHORT_MIN_PART_CHARS, cap)
+
+
+def is_short_project(project: Project) -> bool:
+    """项目是否是短篇形态（`projects.work_type == 'short'`）。"""
+    return (
+        str(getattr(project, "work_type", None) or "serial").strip().lower()
+        == "short"
+    )
+
+
+def _short_oversize_accepted(project: Project, text: str, max_chars: int) -> bool:
+    """短篇超字数但在放宽倍数内：接受，不再跑压缩轮/最终字数守卫。
+
+    用户明确短篇「篇幅超标没关系」后，8.7k 的终稿跑两轮压缩仍压不回 6k，
+    只会白花 2–3 分钟并把正文退回首稿。这里提前判定「可接受超限」，
+    压缩与最终守卫都跳过；真正跑飞（超过放宽倍数）仍走原链路。
+    """
+    if not is_short_project(project):
+        return False
+    limit = int(length_limits(max_chars)["max"])
+    return char_count(text) <= int(limit * SHORT_LENGTH_ACCEPT_MULTIPLIER)
+
+
+def _short_foreign_words(text: str, limit: int = 12) -> list[str]:
+    """短篇正文里的英文/拼音残留（只告警，不改正文）。
+
+    真机实测出现过「小孩 skin 比大人娇」——中文短篇里夹英文单词很出戏。
+    这里在终稿质量里留一条可见告警，方便人工修；不做自动替换，避免误删
+    品牌名/专有名词。
+    """
+    words = {
+        w for w in re.findall(r"[A-Za-z]{2,}", text or "")
+        if w.lower() not in {"ai", "ok"}
+    }
+    return sorted(words)[:limit]
+
+
+def short_part_sizes(project: Project, per_call: int | None = None) -> list[int]:
+    """短篇按「总字数 ÷ 单次上限」切成连续多段的每段字数。
+
+    - 总字数取 `target_length`（<=0 时返回空列表，调用方按单段走）；
+    - 单次上限缺省取「项目 generation_length 与短篇单次上限（默认 8000）的
+      较大者、且不超过总字数」——几千字的短篇应当一次写完，不要拆成
+      2500+2500 这种每段都卡上限的碎段；
+    - 段数向上取整，再合并过短的尾巴（最后一段 < 1500 字就并回前一段），
+      保证每段都够展开，用户拿到的仍是拼接后的一篇。
+    """
+    total = int(getattr(project, "target_length", 0) or 0)
+    if total <= 0:
+        return []
+    if per_call:
+        per = int(per_call)
+    else:
+        per = max(
+            int(getattr(project, "generation_length", 0) or 0),
+            min(total, _short_single_cap()),
+        )
+    per = max(SHORT_MIN_PART_CHARS, per)
+    count = max(1, math.ceil(total / per))
+    count = min(count, SHORT_MAX_PARTS)
+    while count > 1 and total - (count - 1) * per < SHORT_MIN_PART_CHARS:
+        count -= 1
+    base, extra = divmod(total, count)
+    return [base + 1] * extra + [base] * (count - extra)
+
+
 @dataclass
 class _GenerationPrep:
     """续写（同步 / 流式）共用的「装配上下文 + 拼提示词」结果。
@@ -5779,6 +5894,7 @@ class _RefinedDraft:
     paragraph_info: dict
     quote_final: dict
     final_length_info: dict | None
+    char_set_info: dict
 
 
 def _character_scope(
@@ -5832,6 +5948,8 @@ def _prepare_generation(
     fast_mode: bool = False,
     chapter_opening: str | None = None,
     foreshadow_mode: str = "manual",
+    short_part: tuple[int, int] | None = None,
+    is_final: bool = False,
 ) -> _GenerationPrep:
     """装配续写所需的全部上下文，并把 system / user 提示词一次拼好。
 
@@ -5854,6 +5972,8 @@ def _prepare_generation(
     # 字数：前端/项目配置优先；未配则回退长文默认 3000，彻底告别 800/1200 的碎段
     if max_chars is None:
         max_chars = project.generation_length or 4000
+    # 短篇：跳过大纲 / 章节 / 时间线，直接按本段字数写完（分段由外层编排）。
+    is_short = is_short_project(project)
 
     # 先把摘要树补齐再组装前情：老项目（步骤 2 之前建的）只有 L1、没有 L2/L3，
     # 直接 compose 会因粗层缺失而退化成全量（虽不留洞，但白吃预算）。
@@ -5880,15 +6000,22 @@ def _prepare_generation(
     # 修复项 2：有章节标签时时间线按「已写章数」推进，重写/换版本不再占大纲段位。
     written = 0 if fresh_start else _next_segment_no(db, project.id) - 1
     timeline_written, chapter_based = (
-        (0, False) if fresh_start else _timeline_progress(db, project)
+        (0, False) if (fresh_start or is_short)
+        else _timeline_progress(db, project)
     )
-    chapter = _chapter_ordinal(chapter_range)
-    if chapter is None and chapter_based:
-        chapter = timeline_written + 1
-    node_prompt = None if fresh_start else current_node_prompt(
-        project, timeline_written, provider, db=db,
-        chapter=chapter, chapter_based=chapter_based,
-    )
+    if is_short:
+        # 短篇不分配章号、不推进时间线：正文按完整一篇来写。
+        chapter = None
+        chapter_based = False
+        node_prompt = None
+    else:
+        chapter = _chapter_ordinal(chapter_range)
+        if chapter is None and chapter_based:
+            chapter = timeline_written + 1
+        node_prompt = None if fresh_start else current_node_prompt(
+            project, timeline_written, provider, db=db,
+            chapter=chapter, chapter_based=chapter_based,
+        )
     # 修复项 3/4：从已定稿正文回写性别/首次出场章节；再算「前序已出现的人名」。
     # 章号驱动项目只取当前章之前的稿（避免重写时用上一稿给自己作证）；
     # 无章节标签的老项目取全部历史，保持旧行为。
@@ -5926,18 +6053,21 @@ def _prepare_generation(
         style_source_ids=_style_source_ids(project),
         is_opening=is_opening,
         narrative_mode="original",
-        catalog_skeleton=_catalog_skeleton(db, project),
+        catalog_skeleton=None if is_short else _catalog_skeleton(db, project),
         max_chars=max_chars,
         chapter=chapter,
         chapter_context=chapter_context or None,
         appeared_names=appeared_names,
         character_template_block=_character_template_block(db, project),
         narrative_entity_names=_narrative_entity_names(db, project),
+        work_type=getattr(project, "work_type", "serial"),
+        short_part=short_part,
+        is_final=is_final,
     )
     user = build_user_prompt(
         ctx["prior_summaries"],
         ctx["rag_context"],
-        project.outline,
+        None if is_short else project.outline,
         max_chars,
         project.plot_bible,
         project.premise,
@@ -5948,13 +6078,16 @@ def _prepare_generation(
         node_prompt=node_prompt,
         kg_slice=ctx.get("kg_slice") or None,
         item_holding_block=ctx.get("item_holding_block") or None,
-        chapter_outline=chapter_outline,
+        chapter_outline=None if is_short else chapter_outline,
         min_chars=prompt_min_chars,
-        advance_block=_advance_block(db, project, chapter),
+        advance_block=None if is_short else _advance_block(db, project, chapter),
         story_cards_block=_render_story_cards(db, project.id),
         replay_guard_block=replay_block,
         foreshadow_block=ctx.get("foreshadow_block"),
-        chapter_opening_block=chapter_opening,
+        chapter_opening_block=None if is_short else chapter_opening,
+        work_type=getattr(project, "work_type", "serial"),
+        short_part=short_part,
+        is_final=is_final,
     )
     return _GenerationPrep(
         provider=provider,
@@ -5986,6 +6119,7 @@ def _complete_draft(
     rhythm: dict,
     appeared_names: list[str] | None,
     merge_cap: float | None,
+    allow_dialogue_merge: bool = True,
 ) -> tuple[str, str, dict, dict]:
     """初稿的确定性前置处理：补篇幅缺口 → 合并极短纯对白段 → 出摘要。
 
@@ -6006,6 +6140,7 @@ def _complete_draft(
         text, names=list(appeared_names or []),
         max_hanzi=rhythm.get("ultra_dialogue_max"),
         spc_cap=merge_cap,
+        allow_dialogue_merge=allow_dialogue_merge,
     )
     return text, provider.summarize(text), completion_info, merge_info
 
@@ -6030,6 +6165,7 @@ def _refine_draft(
     written: int,
     novel_ids: list[int] | None = None,
     fast_mode: bool = False,
+    allow_dialogue_merge: bool = True,
 ) -> _RefinedDraft:
     """初稿进闸门后的「重写轮 + 文风校正链」，同步 / 流式共用。
 
@@ -6050,7 +6186,8 @@ def _refine_draft(
     # 终稿 0.092，而首轮本来是 0）。确定性并段必须在重写之后再跑一次，否则它
     # 在重写轮被绕过——那是唯一能保证该指标恒为 0 的位置。
     text, merge_after = merge_ultra_short_dialogue(
-        text, names=list(appeared_names or []), spc_cap=merge_cap
+        text, names=list(appeared_names or []), spc_cap=merge_cap,
+        allow_dialogue_merge=allow_dialogue_merge,
     )
 
     # 批 6：文风形态校正链（改写 → 形态 → 归属 → 省略号 → beat → 照搬）。
@@ -6115,7 +6252,9 @@ def _refine_draft(
 
     # 声纹/复述等改写可能新造「整段只有引号」的极短对白段，落库前再并一次。
     text, merge_final = merge_ultra_short_dialogue(
-        text, names=list(appeared_names or []), spc_cap=merge_cap)
+        text, names=list(appeared_names or []), spc_cap=merge_cap,
+        allow_dialogue_merge=allow_dialogue_merge,
+    )
 
     # 段数下限兜底：只差一两段时按句末切分，不为一个排版指标再调模型。
     min_paras = (
@@ -6132,7 +6271,10 @@ def _refine_draft(
 
     # 最终字数守卫：并段/切分等后处理可能把正文顶过上限，落库前再压一次。
     final_length_info = None
-    if char_count(text) > int(length_limits(max_chars)["max"]):
+    if (
+        char_count(text) > int(length_limits(max_chars)["max"])
+        and not _short_oversize_accepted(project, text, max_chars)
+    ):
         text, final_length_info = _enforce_length_cap(
             provider, text, max_chars,
             dialogue_floor=(
@@ -6146,6 +6288,20 @@ def _refine_draft(
         )
         if final_length_info.get("applied"):
             summary = provider.summarize(text)
+
+    # 短篇繁简兜底：模型偶尔写繁体（請/說/這），提示词无法百分百约束；
+    # 落库前确定性转简体，正文与摘要一起转，避免读者看到繁简混排。
+    char_set_info = {"applied": False}
+    if is_short_project(project):
+        text, simplified = _to_simplified(text)
+        text, latin_info = _strip_embedded_latin(text)
+        applied = bool(simplified.get("applied") or latin_info.get("applied"))
+        char_set_info = {**simplified, "applied": applied}
+        if latin_info.get("applied"):
+            char_set_info["latin_cleanup"] = latin_info
+        if applied:
+            summary, _ = _to_simplified(summary)
+            summary, _ = _strip_embedded_latin(summary)
 
     return _RefinedDraft(
         text=text,
@@ -6165,6 +6321,7 @@ def _refine_draft(
         paragraph_info=paragraph_info,
         quote_final=quote_final,
         final_length_info=final_length_info,
+        char_set_info=char_set_info,
     )
 
 
@@ -6207,6 +6364,36 @@ def _assemble_quality(
         text, max_chars, gate_limits=gate_limits_meta.get("chapter_limits")
     )
     quality["style_gate"] = gate_final
+    # 短篇篇幅放宽：超出 1.2× 硬上限不再拦截落库（见 length_guard），但必须留一条
+    # 可见告警，避免「用户以为 5000 字、实际拿到 11000 字」而无人知晓。
+    if is_short_project(project):
+        short_limit = int(length_limits(max_chars)["max"])
+        final_chars = char_count(text)
+        if final_chars > short_limit:
+            warnings.append(
+                f"短篇篇幅超出目标较多：终稿 {final_chars} 字符，目标上限 {short_limit}；"
+                "已按短篇口径接受，建议人工压缩到目标字数。"
+            )
+        foreign = _short_foreign_words(text)
+        if foreign:
+            quality["foreign_words"] = foreign
+            warnings.append(
+                "短篇正文含英文单词：" + "、".join(foreign)
+                + "；建议改成中文表达（专有名词除外）。"
+            )
+    quality["char_set"] = refined.char_set_info
+    if (refined.char_set_info or {}).get("applied"):
+        warnings.append(
+            f"正文检出繁体字或英文碎片，已自动清理"
+            f"（转换 {(refined.char_set_info or {}).get('converted', 0)} 处）。"
+        )
+    latin_cleanup = (refined.char_set_info or {}).get("latin_cleanup") or {}
+    if latin_cleanup.get("applied"):
+        warnings.append(
+            "正文含夹在汉字间的英文碎片，已自动清理"
+            f"（{latin_cleanup.get('count', 0)} 处："
+            + "、".join(latin_cleanup.get("removed") or []) + "）。"
+        )
     # 批 6：校正链的逐道留痕（跑没跑、为什么没跑、改了哪些指标）。
     quality["style_corrections"] = refined.style_fix
     quality["dialogue_voice_check"] = refined.voice_check
@@ -6454,17 +6641,64 @@ def generate_next_segment(
     chapter_opening: str | None = None,
     foreshadow_mode: str = "manual",
 ) -> dict:
+    """写下一段正文。短篇会自动按总字数切成连续多段，拼成一篇后返回。
+
+    - 连载项目：行为与拆分前完全一致（一次调用一段）；
+    - 短篇项目（`work_type == 'short'`）：忽略章号/大纲/时间线，
+      按 `target_length` 与单次上限算出 1–N 段，顺序生成并各自落库；
+      返回最后一段的结果，`text` 换成整篇拼接文本（便于调用方直接展示）。
+    """
+    if not is_short_project(project):
+        return _generate_next_segment_once(
+            db, project, novel_ids, provider, max_chars, chapter_range,
+            fresh_start, fast_mode, chapter_opening, foreshadow_mode,
+        )
+    sizes = short_part_sizes(project) or [
+        int(max_chars or project.generation_length or 4000)
+    ]
+    results: list[dict] = []
+    total = len(sizes)
+    for idx, size in enumerate(sizes):
+        results.append(_generate_next_segment_once(
+            db, project, novel_ids, provider, size, None,
+            fresh_start and idx == 0, fast_mode, None, foreshadow_mode,
+            short_part=(idx + 1, total), is_final=(idx == total - 1),
+        ))
+    last = dict(results[-1])
+    last["text"] = "\n\n".join(str(r.get("text") or "") for r in results).strip()
+    last["short_parts"] = total
+    last["short_part_segments"] = [r.get("segment_no") for r in results]
+    return last
+
+
+def _generate_next_segment_once(
+    db,
+    project: Project,
+    novel_ids: list[int] | None = None,
+    provider=None,
+    max_chars: int | None = None,
+    chapter_range: str | None = None,
+    fresh_start: bool = False,
+    fast_mode: bool = False,
+    chapter_opening: str | None = None,
+    foreshadow_mode: str = "manual",
+    short_part: tuple[int, int] | None = None,
+    is_final: bool = False,
+) -> dict:
     """续写下一段（长文单段）：组装上下文 → 调用 LLM → 段级总结 → 落库 → 更新主线摘要链。
 
     长文策略：默认一次生成 project.generation_length 字（前端可改），而非多段短循环。
     多段短循环会把前情/大纲反复塞进上下文，既压低缓存命中率又易触发会话压缩；
     改为「用户每点一次生成 = 一次长段」，续写环靠段级总结链（短摘要）衔接，不重复搬运正文。
+
+    短篇由 `generate_next_segment` 编排成多次调用，本函数只负责其中一段。
     """
     # 装配上下文 + 拼提示词：与流式版共用同一份实现（见 _prepare_generation）。
     prep = _prepare_generation(
         db, project, novel_ids=novel_ids, provider=provider, max_chars=max_chars,
         chapter_range=chapter_range, fresh_start=fresh_start, fast_mode=fast_mode,
         chapter_opening=chapter_opening, foreshadow_mode=foreshadow_mode,
+        short_part=short_part, is_final=is_final,
     )
     provider = prep.provider
     max_chars = prep.max_chars
@@ -6517,7 +6751,7 @@ def generate_next_segment(
     text = _chat_with_retry(
         provider, system, draft_user,
         constraints=ctx["constraints"],
-        stop_sequences=get_section_stop_sequences(),
+        stop_sequences=_stop_sequences_for(project),
     )
     # v15：初稿撞 `max_tokens`（finish_reason=length）时**优先重生成**，
     # 不在断头稿上直接压缩——压缩只会按比例缩短，断在半路的剧情不会自己接上。
@@ -6526,7 +6760,7 @@ def generate_next_segment(
         provider, text, draft_finish_reason,
         lambda: _chat_with_retry(
             provider, system, draft_user, constraints=ctx["constraints"],
-            stop_sequences=get_section_stop_sequences(),
+            stop_sequences=_stop_sequences_for(project),
         ),
     )
     # 空稿（reasoning 吃光预算、正文 0 字）不重试就会落一条空段：
@@ -6547,6 +6781,7 @@ def generate_next_segment(
     text, summary, completion_info, merge_info = _complete_draft(
         provider, text, max_chars,
         ctx=ctx, rhythm=rhythm, appeared_names=appeared_names, merge_cap=merge_cap,
+        allow_dialogue_merge=not is_short_project(project),
     )
 
     # AI 味检测 + 针对性重写
@@ -6587,6 +6822,7 @@ def generate_next_segment(
         written=written,
         novel_ids=novel_ids,
         fast_mode=fast_mode,
+        allow_dialogue_merge=not is_short_project(project),
     )
     text = refined.text
     summary = refined.summary
@@ -6686,6 +6922,54 @@ def generate_next_segment_stream(
     chapter_opening: str | None = None,
     foreshadow_mode: str = "manual",
 ):
+    """流式写正文。短篇按总字数自动切成多段，事件流看起来仍是连续的一篇。
+
+    与同步版同一口径：连载项目直接转发单段事件流；短篇顺序跑完 1–N 段，
+    只把**最后一段**的 `done` 下发给调用方（其余段只透传 chunk / stage），
+    并把 `chars` 改成整篇累计字数，避免前端把「最后一部分」当成整篇。
+    """
+    if not is_short_project(project):
+        yield from _generate_next_segment_stream_once(
+            db, project, novel_ids, provider, max_chars, chapter_range,
+            fast_mode, chapter_opening, foreshadow_mode,
+        )
+        return
+    sizes = short_part_sizes(project) or [
+        int(max_chars or project.generation_length or 4000)
+    ]
+    total = len(sizes)
+    total_chars = 0
+    done_payload: dict | None = None
+    for idx, size in enumerate(sizes):
+        for ev in _generate_next_segment_stream_once(
+            db, project, novel_ids, provider, size, None,
+            fast_mode, None, foreshadow_mode,
+            short_part=(idx + 1, total), is_final=(idx == total - 1),
+        ):
+            if ev.get("type") == "done":
+                total_chars += int(ev.get("chars") or 0)
+                done_payload = dict(ev)
+                continue
+            yield ev
+    if done_payload is not None:
+        done_payload["chars"] = total_chars
+        done_payload["short_parts"] = total
+        yield done_payload
+
+
+def _generate_next_segment_stream_once(
+    db,
+    project: Project,
+    novel_ids: list[int] | None = None,
+    provider=None,
+    max_chars: int | None = None,
+    chapter_range: str | None = None,
+    fast_mode: bool = False,
+    chapter_opening: str | None = None,
+    foreshadow_mode: str = "manual",
+    short_part: tuple[int, int] | None = None,
+    is_final: bool = False,
+):
     """流式续写生成器：逐 delta 产出 {type:chunk} 事件，完成后落库并返回 {type:done}。
 
     与 generate_next_segment 语义一致（组装→续写→总结→落库→更新主线摘要链），
@@ -6702,6 +6986,7 @@ def generate_next_segment_stream(
         db, project, novel_ids=novel_ids, provider=provider, max_chars=max_chars,
         chapter_range=chapter_range, fast_mode=fast_mode,
         chapter_opening=chapter_opening, foreshadow_mode=foreshadow_mode,
+        short_part=short_part, is_final=is_final,
     )
     provider = prep.provider
     max_chars = prep.max_chars
@@ -6752,7 +7037,7 @@ def generate_next_segment_stream(
     yield from _stream_draft_events(
         _stream_events_with_retry(
             provider, system, draft_user, constraints=ctx["constraints"],
-            stop_sequences=get_section_stop_sequences(),
+            stop_sequences=_stop_sequences_for(project),
         ),
         pieces,
     )
@@ -6768,7 +7053,7 @@ def generate_next_segment_stream(
         provider, text, draft_finish_reason,
         lambda: _chat_with_retry(
             provider, system, draft_user, constraints=ctx["constraints"],
-            stop_sequences=get_section_stop_sequences(),
+            stop_sequences=_stop_sequences_for(project),
         ),
     )
     # 空稿重试（与同步版同口径）：流式已经下发过 chunk 时正文不会是空的；
@@ -6788,6 +7073,7 @@ def generate_next_segment_stream(
     text, summary, completion_info, merge_info = _complete_draft(
         provider, text, max_chars,
         ctx=ctx, rhythm=rhythm, appeared_names=appeared_names, merge_cap=merge_cap,
+        allow_dialogue_merge=not is_short_project(project),
     )
 
     # AI 味检测 + 针对性重写（补救措施，与 system prompt 的预防互补）
@@ -6825,6 +7111,7 @@ def generate_next_segment_stream(
         written=written,
         novel_ids=novel_ids,
         fast_mode=fast_mode,
+        allow_dialogue_merge=not is_short_project(project),
     )
     text = refined.text
     summary = refined.summary
@@ -6969,6 +7256,12 @@ def _build_generation_prompts(
     )
     # 重生成同样按「有没有前情」判定首段；段 1 重写/重生成走开篇口径。
     is_opening = not blocks and not l1_chain(tree)
+    # 短篇重生成：不注入大纲/章号，最后一段才允许收束；其余口径与正常写一致。
+    short = is_short_project(project)
+    short_is_final = False
+    if short:
+        last_no = _next_segment_no(db, project.id) - 1
+        short_is_final = before_segment is None or before_segment >= last_no
     era_block, _, power_block, _ = _guard_blocks(project)
     system = build_system_prompt(
         project.title, reminders,
@@ -6989,11 +7282,13 @@ def _build_generation_prompts(
         appeared_names=appeared_names,
         character_template_block=_character_template_block(db, project),
         narrative_entity_names=_narrative_entity_names(db, project),
+        work_type=getattr(project, "work_type", "serial"),
+        is_final=short_is_final,
     )
     user = build_user_prompt(
         l1_chain(tree),
         [],  # 重生成不带 RAG 素材：避免把「参考语料」的语感混进重写，保持与原段同源
-        project.outline,
+        None if short else project.outline,
         max_chars,
         project.plot_bible,
         project.premise,
@@ -7009,10 +7304,12 @@ def _build_generation_prompts(
         # 重写：用原文长度替换续写预算（80%–120%），避免「续写 ≥max_chars*0.8」
         # 与「重写要贴近原文篇幅」两条预算互相打架。
         rewrite_before_chars=rewrite_before_chars,
-        chapter_outline=chapter_outline,
+        chapter_outline=None if short else chapter_outline,
         min_chars=prompt_min_chars,
         story_cards_block=_render_story_cards(db, project.id),
         foreshadow_block=foreshadow_block,
+        work_type=getattr(project, "work_type", "serial"),
+        is_final=short_is_final,
         # 重生成同样禁止复述更早章节；写后检测在 regenerate_segment_stream
         # 里另跑（局部补丁跳过）。
         replay_guard_block=(
@@ -7574,6 +7871,10 @@ def generate_loop(
     生产建议「用户逐次点生成」而非一次性 loop 多段。
     """
     labels = list(chapter_labels or [])
+    if is_short_project(project):
+        # 短篇的一次「生成」本身就是完整一篇（内部已自动分段），
+        # 调用方传 segments/章标签都不该让它连写 N 篇。
+        segments, labels = 1, []
     if labels and len(labels) != segments:
         raise ValueError(
             f"chapter_labels 长度 {len(labels)} 与 segments {segments} 不一致")

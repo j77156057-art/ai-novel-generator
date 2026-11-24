@@ -28,7 +28,7 @@ from app.generation import (
     generate_loop,
     generate_next_segment,
 )
-from app.generation.engine import _apply_gate_limits, _catalog_skeleton, _character_template_block, _narrative_entity_names, _style_info, _style_narrative, _style_profile, _style_source_ids, _next_segment_no, current_node_prompt, preflight_timeline_gate, _timeline_progress, _chapter_ordinal
+from app.generation.engine import _apply_gate_limits, _catalog_skeleton, _character_template_block, _narrative_entity_names, _style_info, _style_narrative, _style_profile, _style_source_ids, _next_segment_no, current_node_prompt, is_short_project, short_part_sizes, preflight_timeline_gate, _timeline_progress, _chapter_ordinal
 from app.generation.length_guard import LengthBlocked
 from app.generation.outline_notice import build_notice
 from app.generation.prompts import build_system_prompt, build_user_prompt, chapter_outline_entry
@@ -222,8 +222,13 @@ def generate(body: GenerateBody, db: Session = Depends(get_db)) -> dict:
     proj = _require_project(db, body.project_id)
     _require_workflow_ready(db, proj)
     novel_ids = _resolve_novel_ids(proj, body.novel_ids)
-    # 章号：入参优先，缺省推导；冲突/越界在调模型前就 400（不烧额度）
-    plan = _chapter_plan(db, proj, body.chapter_range)
+    # 章号：入参优先，缺省推导；冲突/越界在调模型前就 400（不烧额度）。
+    # 短篇不分配章号（跳过大纲/章节/时间线），整篇按段模式落库。
+    short = is_short_project(proj)
+    plan = (
+        {"label": None, "chapter": None, "chapter_end": None}
+        if short else _chapter_plan(db, proj, body.chapter_range)
+    )
     _begin_generation(proj.id)
     try:
         result = generate_next_segment(
@@ -250,7 +255,9 @@ def generate(body: GenerateBody, db: Session = Depends(get_db)) -> dict:
         "summary_style": result.get("summary_style"),
         "warnings": result.get("warnings") or [],
         # 本章实际收到的章纲：缺纲/校验跳过显式回执，blocking 恒为 False。
-        "outline": build_notice(db, proj, plan["chapter"], plan["chapter_end"]),
+        # 短篇没有章纲，回执整个省略。
+        "outline": None if short else build_notice(
+            db, proj, plan["chapter"], plan["chapter_end"]),
         "debug": {
             "system_prompt": result["system_prompt"],
             "user_prompt": result["user_prompt"],
@@ -270,24 +277,33 @@ def generate_stream(body: GenerateBody, db: Session = Depends(get_db)):
     proj = _require_project(db, body.project_id)
     _require_workflow_ready(db, proj)
     novel_ids = _resolve_novel_ids(proj, body.novel_ids)
-    plan = _chapter_plan(db, proj, body.chapter_range)
+    short = is_short_project(proj)
+    plan = (
+        {"label": None, "chapter": None, "chapter_end": None}
+        if short else _chapter_plan(db, proj, body.chapter_range)
+    )
     # 开流前校验：非法值要在 200 之前回 422，不能等 SSE 起来才报错。
     foreshadow_mode = _foreshadow_mode(body.foreshadow_mode)
     # 开流前预检时间线写前闸门：一旦返回 StreamingResponse，生成器里抛的 409
     # 只能被吞成 SSE error 事件，前端拿不到状态码与结构化 detail，三种一键
     # 修复按钮就不会出现（浏览器实测：HTTP 200 + data:{"type":"error",...}）。
-    timeline_written, chapter_based = _timeline_progress(db, proj)
-    chapter = _chapter_ordinal(plan["label"])
-    if chapter is None and chapter_based:
-        chapter = timeline_written + 1
+    # 短篇不走时间线，跳过这层预检。
     from app.llm.provider import get_llm_provider
 
-    preflight_timeline_gate(
-        proj, timeline_written, get_llm_provider(), db,
-        chapter=chapter, chapter_based=chapter_based,
-    )
+    if not short:
+        timeline_written, chapter_based = _timeline_progress(db, proj)
+        chapter = _chapter_ordinal(plan["label"])
+        if chapter is None and chapter_based:
+            chapter = timeline_written + 1
+        preflight_timeline_gate(
+            proj, timeline_written, get_llm_provider(), db,
+            chapter=chapter, chapter_based=chapter_based,
+        )
     # 在请求线程里先算好：SSE 生成器跑在线程池，不跨线程复用这个 session。
-    outline_notice = build_notice(db, proj, plan["chapter"], plan["chapter_end"])
+    outline_notice = (
+        None if short
+        else build_notice(db, proj, plan["chapter"], plan["chapter_end"])
+    )
     # 生成器在依赖会话关闭后才迭代；commit 会 expire 全部字段，连 proj.id
     # 都会触发 DetachedInstanceError，所以这里先取出纯值。
     project_id = proj.id
@@ -422,19 +438,26 @@ def generate_loop_endpoint(body: GenerateLoopBody, db: Session = Depends(get_db)
     proj = _require_project(db, body.project_id)
     _require_workflow_ready(db, proj)
     novel_ids = _resolve_novel_ids(proj, body.novel_ids)
-    # 逐段章标签：一次解析完整段（区间入参按段展开），引擎只收标签不推导章号
-    try:
-        plans = chapter_labels.resolve_many(db, proj, body.chapter_range, body.segments)
-    except chapter_labels.ChapterRangeError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    # 在写库前算：回执描述的是「每段生成时实际拿到的章纲」，不是生成后的状态。
-    outline_notices = [
-        build_notice(db, proj, plan["chapter"], plan["chapter_end"]) for plan in plans
-    ]
+    short = is_short_project(proj)
+    # 逐段章标签：一次解析完整段（区间入参按段展开），引擎只收标签不推导章号。
+    # 短篇没有章节：一次生成就是完整一篇，不解析章号、不产生章纲回执。
+    if short:
+        plans = []
+        outline_notices = []
+    else:
+        try:
+            plans = chapter_labels.resolve_many(db, proj, body.chapter_range, body.segments)
+        except chapter_labels.ChapterRangeError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        # 在写库前算：回执描述的是「每段生成时实际拿到的章纲」，不是生成后的状态。
+        outline_notices = [
+            build_notice(db, proj, plan["chapter"], plan["chapter_end"]) for plan in plans
+        ]
     _begin_generation(proj.id)
     try:
         results = generate_loop(
-            db, proj, novel_ids=novel_ids, segments=body.segments, max_chars=body.max_chars,
+            db, proj, novel_ids=novel_ids,
+            segments=1 if short else body.segments, max_chars=body.max_chars,
             chapter_labels=[p["label"] for p in plans],
         )
     except (LengthBlocked, chapter_labels.ChapterIdentityError) as exc:
@@ -453,7 +476,7 @@ def generate_loop_endpoint(body: GenerateLoopBody, db: Session = Depends(get_db)
              "length": r.get("length"),
              "summary_style": r.get("summary_style"),
              "warnings": r.get("warnings") or [],
-             "outline": outline_notices[index]}
+             "outline": outline_notices[index] if index < len(outline_notices) else None}
             for index, r in enumerate(results)
         ],
         "last_system_prompt": results[-1]["system_prompt"],
@@ -466,28 +489,44 @@ def generate_plan(body: GeneratePlanBody, db: Session = Depends(get_db)) -> dict
     """只组装上下文与提示词，不调用 LLM——生成前漂移预检与人工审阅。"""
     proj = _require_project(db, body.project_id)
     novel_ids = _resolve_novel_ids(proj, body.novel_ids)
+    short = is_short_project(proj)
     # 预检页展示「下一次生成会拿到哪一章的章纲」；推导规则与真实生成同源。
-    plan = _chapter_plan(db, proj, None)
+    # 短篇没有章纲，预检也按段模式展示。
+    plan = (
+        {"label": None, "chapter": None, "chapter_end": None}
+        if short else _chapter_plan(db, proj, None)
+    )
     ctx = build_context(db, proj, novel_ids=novel_ids)
     profile = _style_profile(db, proj)
     # 闸门带必须在拼提示**之前**写入：对白字占比的硬下限（v23）与极短纯对白段
     # 上限都写在 system 里。不写这一句，预检页会把常量表的 6% 当成真实下限，
     # 与实际下发的那份提示不一致。
     _apply_gate_limits(db, proj, seg_no=_next_segment_no(db, proj.id))
+    # 短篇：预检的下一段字数与「是不是最后一部分」按真实分段计划算。
+    short_idx, short_total, short_max, short_final = 0, 1, (proj.generation_length or 4000), True
+    if short:
+        sizes = short_part_sizes(proj) or [short_max]
+        short_total = len(sizes)
+        short_idx = min(_next_segment_no(db, proj.id) - 1, short_total - 1)
+        short_max = sizes[short_idx]
+        short_final = short_idx >= short_total - 1
     system = build_system_prompt(
         proj.title, ctx["reminders"], _style_info(proj), proj.plot_bible,
         profile, _style_narrative(db, proj),
         style_source_ids=_style_source_ids(proj),
         # 预检必须与真实生成同口径：首段裁剪/角色卡遮蔽/压缩趋势降权都在这里生效。
         is_opening=not ctx["prior_blocks"] and not ctx["prior_summaries"],
-        catalog_skeleton=_catalog_skeleton(db, proj),
-        max_chars=proj.generation_length or 4000,
+        catalog_skeleton=None if short else _catalog_skeleton(db, proj),
+        max_chars=short_max,
         character_template_block=_character_template_block(db, proj),
         narrative_entity_names=_narrative_entity_names(db, proj),
+        work_type=getattr(proj, "work_type", "serial"),
+        short_part=(short_idx + 1, short_total) if short else None,
+        is_final=short_final,
     )
     user = build_user_prompt(
-        ctx["prior_summaries"], ctx["rag_context"], proj.outline,
-        proj.generation_length or 4000, proj.plot_bible, proj.premise,
+        ctx["prior_summaries"], ctx["rag_context"], None if short else proj.outline,
+        short_max, proj.plot_bible, proj.premise,
         prior_blocks=ctx["prior_blocks"],
         style_exemplars=ctx.get("style_exemplars"),
         rag_has_forbidden=ctx.get("rag_has_forbidden", False),
@@ -497,14 +536,21 @@ def generate_plan(body: GeneratePlanBody, db: Session = Depends(get_db)) -> dict
         # 预检是**只读**路径：不传 db/provider，既不落库也不因缺计划调模型。
         # 缺计划/预算耗尽时把状态写进提示块（由 build_node_prompt 渲染），
         # 真正的生成入口才用 409 暂停。
-        node_prompt=current_node_prompt(
-            proj, _next_segment_no(db, body.project_id) - 1
+        node_prompt=(
+            None if short
+            else current_node_prompt(proj, _next_segment_no(db, body.project_id) - 1)
         ),
         # 预检必须与真实生成同源：设定卡的增删改要能在这里直接看到效果。
         story_cards_block=_render_story_cards(db, proj.id),
         foreshadow_block=ctx.get("foreshadow_block"),
         # v21：本章大纲点名的角色约束也要出现在预检里。
-        chapter_outline=chapter_outline_entry(proj.outline, plan["chapter"]),
+        chapter_outline=(
+            None if short
+            else chapter_outline_entry(proj.outline, plan["chapter"])
+        ),
+        work_type=getattr(proj, "work_type", "serial"),
+        short_part=(short_idx + 1, short_total) if short else None,
+        is_final=short_final,
     )
     return {
         "reminders": ctx["reminders"],
@@ -530,7 +576,8 @@ def generate_plan(body: GeneratePlanBody, db: Session = Depends(get_db)) -> dict
         # 用户会以为「没报错=没问题」，而实际是那条规则根本没参与。
         "sentinel": _sentinel_digest(proj),
         # 先看章纲：缺纲、空条目与被跳过的检查都会在这里，不藏在 prompt 里。
-        "outline": build_notice(db, proj, plan["chapter"], plan["chapter_end"]),
+        "outline": None if short else build_notice(
+            db, proj, plan["chapter"], plan["chapter_end"]),
         # 预检页同时暴露规划缺口（占位节点/上次规划失败），
         # 即使 `planning_guard_mode=report` 也能提前看到「这一章没有真实剧情点」。
         "planning": _planning_notice(proj),

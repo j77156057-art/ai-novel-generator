@@ -46,9 +46,9 @@ def _ctx(**overrides) -> dict:
 # ── 步骤顺序 ─────────────────────────────────────────────────────────
 
 
-def test_original_order_starts_with_corpus_before_genre():
+def test_original_order_starts_with_work_type_then_corpus_before_genre():
     order = flow.step_order(flow.KIND_ORIGINAL, {}, _ctx())
-    assert order[:2] == [flow.FIRST_STEP, "corpus"]
+    assert order[:3] == [flow.FIRST_STEP, "work_type", "corpus"]
     assert "distill" not in order
     assert order.index("corpus") < order.index("genre")
 
@@ -141,11 +141,12 @@ def test_continuation_summary_shows_system_only_when_applicable():
 def test_overrides_cannot_move_corpus_or_distill():
     order = flow.step_order(
         flow.KIND_ORIGINAL,
-        {"branch": flow.KIND_ORIGINAL, "corpus": [7]},
+        {"branch": flow.KIND_ORIGINAL, "work_type": "serial", "corpus": [7]},
         _ctx(overrides={"order": ["outline", "genre", "distill"]}),
     )
     assert order[0] == flow.FIRST_STEP
-    assert order[1] == "corpus"
+    assert order[1] == "work_type"
+    assert order[2] == "corpus"
     assert order.index("corpus") < order.index("distill")
 
 

@@ -433,6 +433,14 @@ def _segment_contracts(project: Any) -> dict[str, Any]:
     return contracts if isinstance(contracts, dict) else {}
 
 
+def _is_short(project: Any) -> bool:
+    """短篇项目：没有大纲/章纲/时间线是**设计如此**，不能判成「流程没走完」。"""
+    return (
+        str(getattr(project, 'work_type', None) or 'serial').strip().lower()
+        == 'short'
+    )
+
+
 def _has_outline(project: Any) -> bool:
     """项目有没有剧情大纲（段契约的来源）。
 
@@ -467,13 +475,16 @@ def _write_body(db: Any, project: Any, ctx: dict[str, Any] | None = None) -> tup
     contracts = _segment_contracts(project)
     missing = [r.segment_no for r in rows if not contracts.get(str(r.segment_no))]
     if not rows:
+        if _is_short(project):
+            # 短篇跳过大纲/章纲/时间线：没有段契约是设计如此，直接可写。
+            return 'pending', '还没有正文 —— 短篇按整篇字数写完即可。'
         if not _has_outline(project):
             return ('blocked',
                     '还没有剧情大纲 —— 写出来的正文过不了正文审查'
                     '（正文审查要拿每段的段契约当判据基准）。',
                     '先规划大纲')
         return 'pending', '还没有正文 —— 按你定的章数与字数写。'
-    if missing:
+    if missing and not _is_short(project):
         return ('blocked',
                 f'已写出 {len(rows)} 段，但第 '
                 f'{"、".join(str(n) for n in missing)} 段没有对应的段契约'
@@ -483,6 +494,9 @@ def _write_body(db: Any, project: Any, ctx: dict[str, Any] | None = None) -> tup
 
 
 def _review_body(db: Any, project: Any, ctx: dict[str, Any] | None = None) -> tuple[str, ...]:
+    if _is_short(project):
+        # 短篇没有段契约 / 时间线，这套按契约验收的审查不适用。
+        return 'skipped', '短篇跳过大纲/时间线，不做段契约审查。'
     from app.models import Generation
     rows = list(db.scalars(
         select(Generation).where(Generation.project_id == project.id)
@@ -803,7 +817,11 @@ def generation_block(db: Any, project: Any) -> dict[str, Any] | None:
     人点确认后写入项目，再回来生成 —— 不是死路。
     """
     from app.models import EditProposal
-    if not _has_outline(project) and _has_story_seed(project):
+    if (
+        not _is_short(project)
+        and not _has_outline(project)
+        and _has_story_seed(project)
+    ):
         return {
             'status': 'workflow_needs_outline',
             'message': ('还没有剧情大纲 —— 写出来的正文过不了正文审查'

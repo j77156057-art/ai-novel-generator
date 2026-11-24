@@ -249,32 +249,7 @@ def build_bible(
         bible = _offline_bible(proj, answers)
     else:
         try:
-            sys_p = (
-                "你是网文主编。综合用户给的类型、风格平台调性、大概内容（与可选的追问答案）、"
-                "以及参考语料的风格样本，为这部小说构思一份「剧情圣经」。\n"
-                "若提供了蒸馏文风档案，优先遵循其中的叙事节奏与对白规则。\n"
-                "严格输出 JSON：\n"
-                "{\"synopsis\": 完整剧情梗概(300字内), "
-                "\"characters\": [{\"name\":角色名,\"role\":身份设定,\"motivation\":核心动机}], "
-                "\"relationships\": [{\"a\":角色,\"b\":角色,\"relation\":关系描述}], "
-                "\"direction\": 后续走向概述, "
-                "\"conflicts\": [冲突1, 冲突2], "
-                "\"foreshadowing\": [{\"name\": 伏笔短名, \"tier\": \"main|arc|chapter\", "
-                "\"truth\": 真相（仅 main 必填，其余留空）, \"hints\": [暗示点1, 暗示点2], "
-                "\"reveal_ratio\": 揭晓起点占全书比例（仅 main，0–1，建议 0.85）, "
-                "\"reveal_span_ratio\": 揭晓跨度占全书比例（仅 main，0–1，建议 0.15）}]}\n"
-                "要求：角色名用中文；关系要具体。伏笔必须分级，不要把所有悬念都写成伏笔：\n"
-                "1. **main 恰好 1 条**：贯穿全书的终极伏笔，开头或前几章埋下、临近结局才揭晓。"
-                "truth 写真正的答案（例如轮回/系统的真面目、前世或未来自己的布局、反派或天道的收割计划），"
-                "并至少设计一层**反转或局中局**（前面看起来的坏人/真相，最后一层被推翻）；"
-                "hints 写 3–5 个能在正文里反复出现的具体细节（物、动作、口头禅、时间点），"
-                "只暗示、不揭示答案；main 的揭晓窗口用**百分比**：reveal_ratio 填 0.85、"
-                "reveal_span_ratio 填 0.15（最后 15% 的章节逐层揭晓，三层均匀分布，"
-                "不要连续三章各翻一层）；不要写死具体章号。\n"
-                "2. **arc 1–2 条**：卷/篇级伏笔，几十章内回收。\n"
-                "3. **chapter 2–3 条**：小节级伏笔，几章内埋下并回收；"
-                "必须有具体载体（物件/身份/预言/异常），**不要把普通对话或反问写成伏笔**。"
-            )
+            sys_p = _bible_system_prompt(_is_short_project(proj))
             user_p = _bible_user_prompt(proj, answers, sample, digest)
             txt = get_llm_provider().chat(sys_p, user_p)
             bible = _safe_parse(txt, _offline_bible(proj, answers))
@@ -290,6 +265,59 @@ def build_bible(
     db.commit()
     db.refresh(proj)
     return bible
+
+
+def _is_short_project(proj: Project) -> bool:
+    return str(getattr(proj, "work_type", None) or "serial").strip().lower() == "short"
+
+
+def _bible_system_prompt(short: bool) -> str:
+    """剧情圣经的 system 提示。短篇不设 main 主线伏笔，只保留小节级暗示。"""
+    if short:
+        return (
+            "你是短篇小说编辑。综合用户给的类型、风格平台调性、大概内容（与可选的追问答案）、"
+            "以及参考语料的风格样本，为这部短篇构思一份「剧情圣经」。\n"
+            "若提供了蒸馏文风档案，优先遵循其中的叙事节奏与对白规则。\n"
+            "严格输出 JSON：\n"
+            "{\"synopsis\": 完整剧情梗概(200字内，含结局落点), "
+            "\"characters\": [{\"name\":角色名,\"role\":身份设定,\"motivation\":核心动机}], "
+            "\"relationships\": [{\"a\":角色,\"b\":角色,\"relation\":关系描述}], "
+            "\"direction\": 故事如何走向结局, "
+            "\"conflicts\": [冲突1, 冲突2], "
+            "\"foreshadowing\": [{\"name\": 小节级暗示短名, \"tier\": \"chapter\", "
+            "\"hints\": [出现位置1, 出现位置2]}]}\n"
+            "要求：角色名用中文；关系要具体。**这是短篇**：\n"
+            "1. 不设 main 主线暗线，也不要设计续作悬念；\n"
+            "2. 伏笔最多 2 条、只能是 chapter 小节级，并且要在本篇内自然出现、自然回收；"
+            "没有合适落点就给空数组；\n"
+            "3. 不要把普通对话或反问写成伏笔；synopsis 与 direction 必须能落到一个完整结局。"
+        )
+    return (
+        "你是网文主编。综合用户给的类型、风格平台调性、大概内容（与可选的追问答案）、"
+        "以及参考语料的风格样本，为这部小说构思一份「剧情圣经」。\n"
+        "若提供了蒸馏文风档案，优先遵循其中的叙事节奏与对白规则。\n"
+        "严格输出 JSON：\n"
+        "{\"synopsis\": 完整剧情梗概(300字内), "
+        "\"characters\": [{\"name\":角色名,\"role\":身份设定,\"motivation\":核心动机}], "
+        "\"relationships\": [{\"a\":角色,\"b\":角色,\"relation\":关系描述}], "
+        "\"direction\": 后续走向概述, "
+        "\"conflicts\": [冲突1, 冲突2], "
+        "\"foreshadowing\": [{\"name\": 伏笔短名, \"tier\": \"main|arc|chapter\", "
+        "\"truth\": 真相（仅 main 必填，其余留空）, \"hints\": [暗示点1, 暗示点2], "
+        "\"reveal_ratio\": 揭晓起点占全书比例（仅 main，0–1，建议 0.85）, "
+        "\"reveal_span_ratio\": 揭晓跨度占全书比例（仅 main，0–1，建议 0.15）}]}\n"
+        "要求：角色名用中文；关系要具体。伏笔必须分级，不要把所有悬念都写成伏笔：\n"
+        "1. **main 恰好 1 条**：贯穿全书的终极伏笔，开头或前几章埋下、临近结局才揭晓。"
+        "truth 写真正的答案（例如轮回/系统的真面目、前世或未来自己的布局、反派或天道的收割计划），"
+        "并至少设计一层**反转或局中局**（前面看起来的坏人/真相，最后一层被推翻）；"
+        "hints 写 3–5 个能在正文里反复出现的具体细节（物、动作、口头禅、时间点），"
+        "只暗示、不揭示答案；main 的揭晓窗口用**百分比**：reveal_ratio 填 0.85、"
+        "reveal_span_ratio 填 0.15（最后 15% 的章节逐层揭晓，三层均匀分布，"
+        "不要连续三章各翻一层）；不要写死具体章号。\n"
+        "2. **arc 1–2 条**：卷/篇级伏笔，几十章内回收。\n"
+        "3. **chapter 2–3 条**：小节级伏笔，几章内埋下并回收；"
+        "必须有具体载体（物件/身份/预言/异常），**不要把普通对话或反问写成伏笔**。"
+    )
 
 
 def _offline_proposals(proj: Project, degraded: bool = False) -> dict:
@@ -333,6 +361,27 @@ def _offline_bible(proj: Project, answers: dict[str, str]) -> dict:
     premise = (proj.premise or "").strip() or "（未填写，凭类型与风格自由构思）"
     g = proj.genre or "都市"
     s = proj.style or "番茄"
+    if _is_short_project(proj):
+        # 短篇：没有主线暗线，只留一条能在本篇内自然回收的小节级暗示。
+        return {
+            "synopsis": f"【{g}·{s}·短篇】{premise}",
+            "characters": [
+                {"name": "主角", "role": f"{g}短篇的核心人物", "motivation": "在处境里做出一个无法回避的选择"},
+                {"name": "关键配角", "role": "与主角构成情绪张力", "motivation": "推动主角面对真实处境"},
+            ],
+            "relationships": [{"a": "主角", "b": "关键配角", "relation": "彼此依靠又彼此试探"}],
+            "direction": "从日常切入，经过一次转折推进到情感落点，写到一个完整、有余味的结局。",
+            "conflicts": [f"{g}处境下的核心矛盾", "主角内心与选择之间的撕扯"],
+            "foreshadowing": [
+                {
+                    "name": "一个反复出现的小物件",
+                    "tier": "chapter",
+                    "truth": "",
+                    "hints": ["开头自然出现一次", "中段换个场景再出现", "结尾由它完成回收"],
+                    "reveal_chapter": None,
+                },
+            ],
+        }
     return {
         "synopsis": f"【{g}·{s}】{premise}",
         "characters": [
