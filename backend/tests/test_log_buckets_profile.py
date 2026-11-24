@@ -9,7 +9,7 @@ C. fingerprint 升级（schema 字段）（3 断言）
 D. style_distance 用 bucket 选 profile（4 断言）
 E. 退化路径：短语料切不出长 bucket（4 断言）
 
-设计文档：docs/style_log_buckets_design.md
+设计文档：内部文档 style_log_buckets_design.md
 """
 import pathlib
 import os

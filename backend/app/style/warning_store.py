@@ -1,6 +1,6 @@
 """文风告警落库：把 _style_warning 返回的字典追加到 projects.style_narrative.style_warnings[]。
 
-设计：docs/style-distillation-v2.1-design.md 第 2 节。
+设计：内部文档 style-distillation-v2.1-design.md 第 2 节。
 - 不新建表（projects.style_narrative 已有 JSON 列）
 - append 而非 replace（段级历史）
 - >500 条截断 + 提示（防 SQLite 字段膨胀）

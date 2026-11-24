@@ -1,6 +1,6 @@
 """v2.1：style_warning 落库 + 端点测试。
 
-设计：docs/style-distillation-v2.1-design.md 第 6 节。
+设计：内部文档 style-distillation-v2.1-design.md 第 6 节。
 覆盖：append → 读 → 倒序 → 截断 → endpoint 返回。
 跑法：python tests/test_style_warning_persistence.py
 """

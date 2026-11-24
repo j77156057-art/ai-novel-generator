@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """物品同物组 v1 回填：把持有段/旁注段按写法登记挂到组上。
 
-范围（``reports/item-canonical-design.md`` 第 5 节第 2 步）：
+范围（内部报告 item-canonical-design.md 第 5 节第 2 步）：
 
 1. 给 ``kg_item_holding`` 与 ``kg_holding_story_segment`` 补可空 ``group_id``
    （旧库用 ALTER，已存在则跳过）；

@@ -509,7 +509,7 @@ def rebuild_generated_kg(
     **累加值**、坑 status 与哨兵 state 是**覆盖式**、别无「段 M 贡献了多少」的
     分段明细），无法做减法。唯一正确的做法是：清空 generated 侧全部派生数据，
     再按段号顺序把每段重新 merge 一遍——段 M 旧版本的贡献在新一轮 replay 中被
-    源文本天然取代。详见 docs/architecture/2026-10-17-kg-regenerate-replay.md §3。
+    源文本天然取代。详见内部文档 architecture/2026-10-17-kg-regenerate-replay.md §3。
 
     ## 清空范围
 
@@ -540,7 +540,7 @@ def rebuild_generated_kg(
 
     ## 为什么不整体回滚（all-or-nothing）
 
-    见 docs/architecture/2026-10-17-kg-regenerate-replay.md §8.1：真做整体回滚的
+    见内部文档 architecture/2026-10-17-kg-regenerate-replay.md §8.1：真做整体回滚的
     两条路（穿透六个写入函数的事务纪律 / 影子 source 后 swap）代价都远超收益，
     故本函数只保证「失败不静默、不泄漏半成品」，不做事务级原子性。
 

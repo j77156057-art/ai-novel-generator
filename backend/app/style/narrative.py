@@ -246,7 +246,7 @@ FORBIDDEN_DIMENSIONS = [
 # 冒烟用快速档。
 #
 # 档位差异只落在**四个可实现的轴**上（采样策略 / 维度子集 / 角色名归一化 /
-# 伪角色清洗强度），每一条都对应 docs/style-distillation-tiers.md 里实测到的
+# 伪角色清洗强度），每一条都对应内部文档 style-distillation-tiers.md 里实测到的
 # 能力跃迁，不是随手编的标签。
 #
 # ## 档位只影响蒸馏，不影响其它
@@ -271,7 +271,7 @@ DEFAULT_TIER = TIER_FULL
 #:
 #: ## 为什么三档都不给「约 N 分钟」
 #:
-#: docs/style-distillation-tiers.md 全文只有**一处**计时（第 81 行）：
+#: 内部文档 style-distillation-tiers.md 全文只有**一处**计时（第 81 行）：
 #!
 #:     语料 2《大奉打更人》833 章 → 采样 764 章 → 耗时 42 分钟
 #:

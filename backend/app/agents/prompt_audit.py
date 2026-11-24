@@ -194,7 +194,7 @@ def run_prompt_audit(db: Any, project: Any, *, profile: str = 'original'
     # - 名词性用法（词后面紧跟「的/地/得」）⇒ 降为 `warn`：
     #   不挡生成，但**不隐藏** —— 报出来，并给出「修档案」的入口。
     #
-    # 详见 `docs/style-prompt-audit-repair.md` 与 `app/style/forbidden_usage.py`。
+    # 详见内部文档 style-prompt-audit-repair.md 与 `app/style/forbidden_usage.py`。
     if isinstance(narrative, dict) and narrative:
         from app.style.forbidden_usage import analyze as _analyze_forbidden
         from app.style.narrative import FORBIDDEN_SECTION_MARKER

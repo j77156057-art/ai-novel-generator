@@ -9,7 +9,7 @@
 
 设计稿 §6 写的是 `POST /api/books/{novel_id}/digest`；实现改成项目级提交 +
 书级查询，**效果完全一样**（提交时仍要指定是哪本书），但能复用既有的任务表与轮询。
-文档已同步（`docs/final-distillation-design.md` §6）。
+文档已同步（内部文档 final-distillation-design.md §6）。
 
 ## 三个端点的分工
 

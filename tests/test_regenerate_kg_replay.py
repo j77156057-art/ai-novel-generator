@@ -1,6 +1,6 @@
 """重生成路径的 KG 簿记：清空 + 全量 replay（先红后绿）。
 
-## 缺陷（docs/architecture/2026-10-17-kg-regenerate-replay.md §2）
+## 缺陷（内部文档 architecture/2026-10-17-kg-regenerate-replay.md §2）
 
 1. **重生成零簿记**：`regenerate_segment_stream`（engine）替换目标段后只调
    `rebuild_summary_tree`，从不触碰 KG。旧正文抽出的角色/坑/关系/别名/哨兵状态

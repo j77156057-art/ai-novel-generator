@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """地书 / 玉石小镜 合并 + 黑金长刀折叠：一次性数据修正（真实库）。
 
-核证结论（详见 reports/kg-item-holding.md）：许七安在 ch51 摊位「二选一」拿到
+核证结论（详见内部报告 kg-item-holding.md）：许七安在 ch51 摊位「二选一」拿到
 玉石小镜，ch73 才滴血认主；金莲师兄持有到 ch51 为止，不是 ch73。四项改动：
 
 1. hold_type：玉石小镜三段 own → custody；own 只留「地书 → 天地会」一条。
@@ -14,7 +14,7 @@
     python backend/migrations/2026-11-10-item-holding-v3/apply_item_merge.py
 
 一次性脚本：重复跑会在前置校验（EXPECT）处失败，那是「已改过」的信号，
-不是可以忽略的报错。回滚见 reports/kg-item-holding.md 第 10.4 节。
+不是可以忽略的报错。回滚见内部报告 kg-item-holding.md 第 10.4 节。
 """
 from __future__ import annotations
 

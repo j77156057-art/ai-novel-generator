@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """物品「同物组」v1：建表 + 把现有实体/surface 登记进表（不重写持有段）。
 
-范围（本轮只做前两步，见 ``reports/item-canonical-design.md`` 第 4/5 节）：
+范围（本轮只做前两步，见内部报告 item-canonical-design.md 第 4/5 节）：
 
 1. 建 ``kg_item_group``（组）与 ``kg_item_surface``（写法→组，带审核状态与证据）；
 2. 给 ``kg_item_holding`` 加**可空** ``group_id`` 列，**不回填**（回填留给后续步骤）；

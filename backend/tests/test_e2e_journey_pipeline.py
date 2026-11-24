@@ -6,7 +6,7 @@
 
 跑法：python tests/test_e2e_journey_pipeline.py
 
-对应设计：docs/kg-e2e-journey-design.md
+对应设计：内部文档 kg-e2e-journey-design.md
 - 真 LLM 冒烟脚本在 scratch/run_journey_e2e.py，本测试是回归保护
 - 断言区分「空即合法」（judge findings 无 foreshadow 输入）vs
   「空即异常」（N 段真实文本 kg_events 不该为 0）

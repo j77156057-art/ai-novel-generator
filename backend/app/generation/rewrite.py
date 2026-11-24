@@ -481,7 +481,7 @@ def rewrite_style(
     #
     # 「额外拦下数 = 0」⇒ 不加。额外拦下的每一段都要人工看一眼，
     # 确认它确实「改坏了」而不是「模型换了个写法」。
-    # 详见 `docs/rewrite-criteria-and-writer-budget-design.md` §3。
+    # 详见内部文档 rewrite-criteria-and-writer-budget-design.md §3。
     if target_sentence_range:
         lo, hi = target_sentence_range
         d_before = _distance_to_band(before[0], lo, hi)

@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """读通道按「同物组 + 写法」解析。
 
-口径（与 reports/item-canonical-design.md 第 5 节一致）：
+口径（与内部报告 item-canonical-design.md 第 5 节一致）：
 
 - 输入名字先经 ``kg_item_surface`` 找组，再按组的全部 approved 写法取持有段；
 - 找不到组退回原来的规范名/别名解析，不能因为没建组就查不到；

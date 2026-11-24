@@ -369,7 +369,7 @@ def check_impossible_sequences(db, project_id: int, text: str, segment_no: int,
       2) 年号纪年：'贞观三年秋'（era_convert 换算公元年，贞观三年=629）
 
     量纲统一由 era_convert.parse_story_time 完成；本函数只做**相邻同 era 比较**
-    （口径 C，见 docs/kg-judge-era-dimension-design.md）：
+    （口径 C，见内部文档 kg-judge-era-dimension-design.md）：
       - 相邻事件的 era 相同才比 year——换年号（贞观→永徽）是正常历史推进，不比
       - 任一事件解析失败即断链，从下一个成功事件重新起比（宁漏勿错）
       - 年号事件的 era 键是年号名；公元年事件 era=None，与年号事件互不相邻成链

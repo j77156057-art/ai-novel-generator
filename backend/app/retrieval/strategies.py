@@ -3,7 +3,7 @@
 ## 为什么需要分开
 
 一条 `hybrid_search` 打天下不成立，因为三类需求的性质完全不同
-（实测见 `docs/retrieval-strategies-design.md`）：
+（实测见内部文档 retrieval-strategies-design.md）：
 
     A. 次要人物档案  → 按人名精确匹配。BM25 强项；
                       向量会把全书最长章节排第一（长文档偏置），反而稀释。

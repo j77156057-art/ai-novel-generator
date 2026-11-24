@@ -9,7 +9,7 @@
 事实来源：
 - 档位 / 维度：`app.style.narrative` 的 TIER_REGISTRY / NARRATIVE_DIMENSIONS /
   FORBIDDEN_DIMENSIONS（代码即事实）。
-- 耗时：`docs/style-distillation-tiers.md` 里唯一一次计时
+- 耗时：内部文档 style-distillation-tiers.md 里唯一一次计时
   （《大奉打更人》833 章语料、n_ch=764、42 分钟、glm-4-flash）。
   其它档位/章数一律标注为「按这一实测点外推」，不许说成实测。
 - 语料章数 / 字数 / 已有档案：查当前项目与数据库。

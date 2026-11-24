@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """一次性迁移：v3 判定结果 → kg_item_holding。
 
-数据源：``holdings_v3.json``（由 ``reports/kg-holding-migration.md`` §7 生成，
+数据源：``holdings_v3.json``（由内部报告 kg-holding-migration.md §7 生成，
 每条含原始写法 + 归一名 + 判定 + 来源边 id）。
 
 规则：

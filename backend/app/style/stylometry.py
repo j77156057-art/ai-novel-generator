@@ -825,7 +825,7 @@ def style_distance(text: str, profile: dict) -> dict:
 
     PROFILE_VERSION=2 时（方案 B「对数粒度 profile」）—— 按 text 长度
     选最匹配的 bucket 算 distance，解决「粒度不对齐时距离系统性偏大」的
-    老 bug。详见 docs/style_log_buckets_design.md。
+    老 bug。详见内部文档 style_log_buckets_design.md。
     """
     base_unit = int(
         (profile.get("_meta") or {}).get("base_unit_chars")
@@ -1004,7 +1004,7 @@ def feature_table(profile: dict) -> list[dict]:
 #
 # 修法：fit 3 套 bucket（base/2 + base + base*2），style_distance 按 text
 # 长度选最匹配 bucket。
-# 设计：docs/style_log_buckets_design.md
+# 设计：内部文档 style_log_buckets_design.md
 # --------------------------------------------------------------------------- #
 
 #: bucket 选档阈值（基于 text_chars / base_unit_chars 比值）。

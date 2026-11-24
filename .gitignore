@@ -66,18 +66,6 @@ tests/qa9_shots/
 tests/qa*_probe*
 qa9_audit_*
 
-# 含第三方作品文本的分析产物与内部派单文档（只留本地，不入库）
-docs/v2*.json
-docs/handoff/
-# 第三方作品衍生的世界观/时间线分析（2026-11-15 工作区整理，只留本地）
-reports/kg-修真聊天群/
-# 待出版书稿草稿：商业原因不外发，只留本地（2026-11-15 用户裁决）
-reports/2026-11-13-p6-*
-reports/2026-11-12-p6-trial-ch1-3.md
-docs/2026-11-12-p6-modern-xianxia-setting-draft.md
-# 第三方原文大段摘录对照：版权原因不外发，只留本地
-reports/2026-11-12-p6-style-pairwise-vs-novel7.md
-
 # ---- 运行数据与大文件（2026-11-15 工作区整理）----
 # 五级目录检索大 JSON（单文件 13–52MB）与检索简报缓存
 backend/data/catalog/
@@ -103,9 +91,8 @@ backend/migrations/*/snapshot_*.json
 .tmp_verify/
 .screenshots/
 
-# 工具产物与 AI 工作区元数据（成果文档已迁到 docs/）
+# 工具产物与 AI 工作区元数据（成果文档已移出仓库）
 artifacts/
-reports/assets/
 .trae/
 .trae-html-share-packages/
 
