@@ -212,8 +212,9 @@ docker compose up -d     # 在仓库根执行：起 ankane/pgvector:pg16，映�
 
 **种子语料目录。** `/api/novels/seed` 读 `SEED_DIR`（默认 `data/seed`）。相对路径一律按
 **仓库根**解析，与在哪个目录启动 uvicorn 无关；目录不存在或不是目录时接口返回 **400**
-并回显解析后的绝对路径，不再返回看起来成功的 `200 []`。仓库自带 `data/seed/*.txt`
-可直接导入，重复调用按 `source_url` 幂等。
+并回显解析后的绝对路径，不再返回看起来成功的 `200 []`。仓库**不自带语料文本**，
+需要自己把拥有使用权的 `.txt` 放进 `data/seed/`（该目录下的 txt 已被 git 忽略），
+重复调用按 `source_url` 幂等。
 
 Endpoints（完整列表见服务起来后的 Swagger：`http://localhost:8000/docs`）。
 下面所有命令都是**单行、双引号**写法，Windows cmd.exe / PowerShell / macOS / Linux 均可直接复制；

@@ -1,8 +1,9 @@
 # -*- coding: utf-8 -*-
 """一次性迁移：v3 判定结果 → kg_item_holding。
 
-数据源：``holdings_v3.json``（由内部报告 kg-holding-migration.md §7 生成，
-每条含原始写法 + 归一名 + 判定 + 来源边 id）。
+数据源：``holdings_v3.json``。该文件含第三方原作原文短引，已移出仓库，由维护者
+另行提供（放到本目录即可）。内容由内部报告 kg-holding-migration.md §7 生成，
+每条含原始写法 + 归一名 + 判定 + 来源边 id。
 
 规则：
 - 只灌 ``verdict == "转持有"`` 的 112 条；判错、存疑一条不写；
