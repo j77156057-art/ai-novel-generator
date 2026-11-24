@@ -70,7 +70,7 @@ backend\venv\Scripts\python.exe -m pytest -p no:cacheprovider --junitxml="$env:T
 
 按顺序：
 
-1. `reports/2026-11-15-platform-gap.md`：平台自跑缺口的取证与基线数字。
+1. 维护者另给的外部文档（仓库外）：平台自跑缺口的取证与基线数字。
 2. 代码本身：结论冲突时以代码和测试为准。
 
 **内部交接文档在仓库外，由维护者另给**（包括交接文档、模块级覆盖台账、批次对照表、
