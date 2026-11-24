@@ -1,0 +1,65 @@
+"""正文层提示词的泄漏防线：证据剥离、原创不渲染角色声音、样例不标书名。"""
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+from app.generation.engine import _style_exemplars_for_profile
+from app.style import entity_store
+from app.style.narrative import (
+    RENDER_MODE_ORIGINAL,
+    RENDER_PRESETS,
+    describe_narrative,
+    strip_rule_evidence,
+)
+
+
+def test_strip_rule_evidence_removes_tail_quote():
+    assert strip_rule_evidence(
+        "用动作暗示情绪（证据：宋书航伸手揉脸，被彻底打败了）"
+    ) == "用动作暗示情绪"
+    assert strip_rule_evidence("没有证据的规则") == "没有证据的规则"
+    assert strip_rule_evidence("(证据: he said)") == ""
+
+
+def test_original_render_has_no_evidence_quote():
+    profile = {"rules": {"语序编排": [
+        "把动作放在台词前（证据：宋书航伸手用力揉脸，被彻底打败了）",
+    ]}}
+    out = describe_narrative(profile, mode=RENDER_MODE_ORIGINAL)
+    assert "证据" not in out
+    assert "宋书航" not in out
+    assert "把动作放在台词前" in out
+
+
+def test_original_preset_does_not_render_voice():
+    assert RENDER_PRESETS[RENDER_MODE_ORIGINAL].voice_count == 0
+    profile = {"rules": {"角色声音词典": [
+        {"rule": "宋书航：自称本座（证据：本座今日便要闭关）", "chapter_no": 1},
+    ]}}
+    out = describe_narrative(profile, mode=RENDER_MODE_ORIGINAL)
+    assert "角色声音词典" not in out
+    assert "宋书航" not in out
+
+
+def test_original_render_drops_rules_naming_reference_cast():
+    """规则正文（证据已剥）里还点着参考书角色名 → 整条丢。"""
+    profile = {"rules": {"语序编排": [
+        "用『谁演高升师兄』的烫手问题层层加码（证据：这问题真烫手）",
+        "把动作放在台词前（证据：他指尖不自觉收紧，连呼吸都放轻了）",
+    ]}}
+    out = describe_narrative(
+        profile, mode=RENDER_MODE_ORIGINAL, entity_names={"高升师兄"}
+    )
+    assert "高升师兄" not in out
+    assert "把动作放在台词前" in out
+
+
+def test_original_exemplars_have_no_source_title(monkeypatch):
+    monkeypatch.setattr(entity_store, "load_table", lambda _nid: {
+        "characters": ["宋书航"], "places": [], "factions": [], "items": []})
+    exemplars = [{"novel_id": 7, "novel_title": "参考书", "text": "宋书航笑了笑。"}]
+    out = _style_exemplars_for_profile(
+        SimpleNamespace(story_authority="generated_branch"), exemplars, [7]
+    )
+    assert out and out[0]["redacted"] is True
+    assert "novel_title" not in out[0]

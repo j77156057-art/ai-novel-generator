@@ -28,7 +28,7 @@ from app.generation import (
     generate_loop,
     generate_next_segment,
 )
-from app.generation.engine import _apply_gate_limits, _catalog_skeleton, _character_template_block, _style_info, _style_narrative, _style_profile, _style_source_ids, _next_segment_no, current_node_prompt, preflight_timeline_gate, _timeline_progress, _chapter_ordinal
+from app.generation.engine import _apply_gate_limits, _catalog_skeleton, _character_template_block, _narrative_entity_names, _style_info, _style_narrative, _style_profile, _style_source_ids, _next_segment_no, current_node_prompt, preflight_timeline_gate, _timeline_progress, _chapter_ordinal
 from app.generation.length_guard import LengthBlocked
 from app.generation.outline_notice import build_notice
 from app.generation.prompts import build_system_prompt, build_user_prompt, chapter_outline_entry
@@ -483,6 +483,7 @@ def generate_plan(body: GeneratePlanBody, db: Session = Depends(get_db)) -> dict
         catalog_skeleton=_catalog_skeleton(db, proj),
         max_chars=proj.generation_length or 4000,
         character_template_block=_character_template_block(db, proj),
+        narrative_entity_names=_narrative_entity_names(db, proj),
     )
     user = build_user_prompt(
         ctx["prior_summaries"], ctx["rag_context"], proj.outline,

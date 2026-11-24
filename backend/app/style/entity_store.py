@@ -149,6 +149,27 @@ def fragment_names(novel_id: int, table: dict[str, Any] | None = None) -> set[st
     return out
 
 
+def reference_entity_names(novel_ids) -> set[str]:
+    """多本参考书的实名集合（只读缓存表，**不建表**）。
+
+    用途：渲染正文层规则时过滤「写着参考书具体卡司」的条目。取不到表就少几本，
+    调用方据此决定要不要过滤（空集 = 不知道名字，别硬删规则）。
+    """
+    from app.style.entities import PLACEHOLDER_PREFIX
+
+    out: set[str] = set()
+    for raw_id in novel_ids or []:
+        try:
+            table = load_table(int(raw_id))
+        except (TypeError, ValueError):
+            continue
+        for layer in PLACEHOLDER_PREFIX:
+            for name in table.get(layer) or []:
+                if isinstance(name, str) and len(name) >= 2:
+                    out.add(name)
+    return out
+
+
 def is_stale(table: dict[str, Any], *, chunks: int, chars: int) -> bool:
     """表是否该重建。
 

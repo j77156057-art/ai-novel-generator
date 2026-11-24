@@ -7268,8 +7268,10 @@ RENDER_PRESETS: dict[str, RenderPreset] = {
             "高频场景模板": 1,
             "潜台词模式": 1,
         },
-        # 声音只要够定称呼/自称/口头禅的一致性，不占大份
-        voice_count=6,
+        # 原创模式**不渲染角色声音**：它讲的是参考书角色（profiles 里
+        # original 的 include_voice=False）。给 0 是在渲染层兜底——即便调用方
+        # 忘了按 profile 过滤，也不会把参考书人名带进 system 提示词。
+        voice_count=0,
         forbidden_per_group=8,
         char_limit=9000,
         voice_order="address",
@@ -7902,11 +7904,27 @@ def _render_audit_block(rules: dict, limit: int = AUDIT_BLOCK_ITEMS,
     return "\n".join(lines)
 
 
+#: 规则末尾的原文证据段：「（证据：…）」或半角括号/冒号。
+#:
+#: 证据只用于审计与回查——**渲染进提示词就是泄漏**：它是参考书原句，带具体
+#: 人物的动作与台词（实测项目 11 的 system 提示词因此出现 51 个专名 / 96 次）。
+#: 档案本身保留证据，只在渲染时剥掉。
+_EVIDENCE_TAIL_RE = re.compile(r"\s*[（(]\s*证据\s*[:：][\s\S]*$")
+
+
+def strip_rule_evidence(text: str) -> str:
+    """去掉规则末尾的「（证据：原文）」引用；不是字符串/没有证据时原样返回。"""
+    if not text:
+        return text
+    return _EVIDENCE_TAIL_RE.sub("", str(text)).strip()
+
+
 def describe_narrative(profile: dict | None, max_rules_per_dim: int | None = None,
                        *, allowed_novel_ids: set[int] | list[int] | None = None,
                        opening: bool = False,
                        mode: str = RENDER_MODE_ORIGINAL,
-                       timeline: dict | None = None) -> str:
+                       timeline: dict | None = None,
+                       entity_names: set[str] | None = None) -> str:
     """把叙事档案翻成一段确定性文字，用于 system prompt 的静态【叙事档案】块。
 
     `mode` 决定配额（原创/续写/角色对话，见 `RENDER_PRESETS`），调用方必须显式传；
@@ -7918,6 +7936,10 @@ def describe_narrative(profile: dict | None, max_rules_per_dim: int | None = Non
 
     `timeline`：KG 侧的剧情时间线（见 `_render_kg_timeline` 的契约）。续写必填，
     缺了直接 ValueError；角色对话只用人物近况与关系；原创忽略（避免串味）。
+
+    `entity_names`：参考书实名集合。给了就把「规则正文里点了名」的条目整条丢掉
+    ——证据已先剥掉，这里查的是规则本身（如「用『谁演高升师兄』加码」），
+    这种规则绑的是那本书的卡司，不是可迁移的手法。
     """
     preset = resolve_render_preset(mode)
     timeline_block = _render_kg_timeline(timeline, preset)
@@ -7951,6 +7973,11 @@ def describe_narrative(profile: dict | None, max_rules_per_dim: int | None = Non
             # 清污：职务词/地名/截断名、无说话证据的非人条目不进提示词。
             items = clean_voice_items(items)
         if not items:
+            continue
+        if dim == CHARACTER_VOICE_DIMENSION and preset.voice_count <= 0:
+            # 原创模式不渲染角色声音：这一维讲的是**参考书角色**的称谓与口头禅
+            # （`profiles` 里 original 的 include_voice=False）。实测它把 37 次
+            # 参考书人名带进了 system 提示词。
             continue
         if dim == CHARACTER_VOICE_DIMENSION:
             limit = preset.voice_count
@@ -8000,12 +8027,21 @@ def describe_narrative(profile: dict | None, max_rules_per_dim: int | None = Non
         lines.append(f"【{dim}】")
         for item in selected:
             if isinstance(item, dict):
-                rule_text = item.get("rule", "")
+                # 剥掉「（证据：原文）」：证据是参考书原句，不能进提示词。
+                rule_text = strip_rule_evidence(item.get("rule", ""))
+                if not rule_text:
+                    continue
+                # 规则正文还点着参考书的具体人名/地名/物件 → 它绑的是那本书的卡司，
+                # 不是可迁移的手法（证据已剥，这里查的是规则本身）。
+                if entity_names and any(n in rule_text for n in entity_names):
+                    continue
                 if tag_book and item.get("novel_id") is not None:
                     rule_text = f"[语料 {item['novel_id']}] {rule_text}"
                 lines.append(f"  · {rule_text}")
             else:
-                lines.append(f"  · {item}")
+                text = strip_rule_evidence(item)
+                if text and not (entity_names and any(n in text for n in entity_names)):
+                    lines.append(f"  · {text}")
 
     # 反向禁忌：具体的「不要用 X」比通用的「忌 AI 腔」更有效
     forbidden_lines: list[str] = []
@@ -8057,6 +8093,7 @@ def narrative_digest(
     allowed_novel_ids: set[int] | list[int] | None = None,
     mode: str = RENDER_MODE_ORIGINAL,
     per_dim: int = 1,
+    entity_names: set[str] | None = None,
 ) -> str:
     """把叙事档案压成一段短摘要，供剧情圣经 / 章纲等「非正文」生成参考。
 
@@ -8072,6 +8109,7 @@ def narrative_digest(
             max_rules_per_dim=per_dim,
             allowed_novel_ids=allowed_novel_ids,
             mode=mode,
+            entity_names=entity_names,
         )
     except Exception:  # noqa: BLE001 —— 档案脏数据不该阻断构思
         return ""

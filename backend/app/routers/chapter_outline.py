@@ -402,12 +402,14 @@ def draft_chapter_outline(
     # 蒸馏档案：只借叙事节奏与对白手法，不让模型照搬参考书的情节/人名。
     digest = ""
     try:
+        from app.generation.engine import _narrative_entity_names
         from app.style.narrative import narrative_digest
 
         digest = narrative_digest(
             getattr(project, "style_narrative", None),
             max_chars=2000,
             allowed_novel_ids=project.reference_novel_ids,
+            entity_names=_narrative_entity_names(db, project),
         )
     except Exception:  # noqa: BLE001 —— 档案不可用不阻断起草
         digest = ""

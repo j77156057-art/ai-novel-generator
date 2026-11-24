@@ -233,12 +233,14 @@ def build_bible(
     sample = _style_sample(db, proj.reference_novel_ids)
     # 蒸馏档案优先：它把参考语料的叙事节奏/对白规则压成了可执行条目。
     try:
+        from app.generation.engine import _narrative_entity_names
         from app.style.narrative import narrative_digest
 
         digest = narrative_digest(
             getattr(proj, "style_narrative", None),
             max_chars=2400,
             allowed_novel_ids=proj.reference_novel_ids,
+            entity_names=_narrative_entity_names(db, proj),
         )
     except Exception:  # noqa: BLE001 —— 档案不可用不阻断构思
         digest = ""

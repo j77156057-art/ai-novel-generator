@@ -2870,6 +2870,27 @@ def rebuild_summary_tree(db, project: Project, provider) -> dict:
     return stats
 
 
+def _narrative_entity_names(db, project) -> set[str] | None:
+    """原创路径要过滤正文层规则里的参考书实名；续写锚定路径不过滤。
+
+    续写写的就是那本书，规则里出现该书的人名地名是**有效信息**；原创则相反，
+    那些名字属于「不可见实体」（见 `profiles.py`）。取不到专名表返回 None，
+    调用方据此不做过滤（不拿空集去删规则）。
+    """
+    from app.generation.profiles import ANCHORED_PATH, resolve_profile
+
+    try:
+        if resolve_profile(project, None) == ANCHORED_PATH:
+            return None
+        from app.style.entity_store import reference_entity_names
+
+        return reference_entity_names(
+            getattr(project, "reference_novel_ids", None)
+        ) or None
+    except Exception:  # noqa: BLE001 —— 过滤是增强，取不到就退回不过滤
+        return None
+
+
 def _rag_enabled_for_project(project) -> bool:
     """生成路径下是否该给参考语料检索。
 
@@ -2923,6 +2944,9 @@ def _style_exemplars_for_profile(project, exemplars, novel_ids):
             item = dict(ex)
             item["text"] = redactor.redact(text)
             item["redacted"] = True
+            # 原创路径不给样例标书名：写着写着会照着「《参考书名》」的口吻编，
+            # 而且书名本身就是参考书的身份信息。
+            item.pop("novel_title", None)
             out.append(item)
         return out
     except Exception:  # noqa: BLE001 - 样例是增强，取不到表就不给（fail closed）
@@ -5901,6 +5925,7 @@ def _prepare_generation(
         chapter_context=chapter_context or None,
         appeared_names=appeared_names,
         character_template_block=_character_template_block(db, project),
+        narrative_entity_names=_narrative_entity_names(db, project),
     )
     user = build_user_prompt(
         ctx["prior_summaries"],
@@ -6956,6 +6981,7 @@ def _build_generation_prompts(
         chapter_context=chapter_context,
         appeared_names=appeared_names,
         character_template_block=_character_template_block(db, project),
+        narrative_entity_names=_narrative_entity_names(db, project),
     )
     user = build_user_prompt(
         l1_chain(tree),

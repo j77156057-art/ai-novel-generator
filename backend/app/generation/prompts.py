@@ -260,7 +260,8 @@ def _narrative_block(style_narrative: dict | None,
                      allowed_novel_ids: set[int] | list[int] | None = None,
                      *, opening: bool = False,
                      mode: str = "original",
-                     timeline: dict | None = None) -> str:
+                     timeline: dict | None = None,
+                     entity_names: set[str] | None = None) -> str:
     """把叙事档案渲染成静态提示块，进 system prompt。
 
     与【文风档案】的分工：【文风档案】是统计数字（L1 表层），【叙事档案】是
@@ -283,7 +284,7 @@ def _narrative_block(style_narrative: dict | None,
     from app.style.narrative import describe_narrative
     body = describe_narrative(
         style_narrative, allowed_novel_ids=allowed_novel_ids, opening=opening,
-        mode=mode, timeline=timeline,
+        mode=mode, timeline=timeline, entity_names=entity_names,
     )
     if not body:
         return ""
@@ -954,6 +955,7 @@ def build_system_prompt(
     chapter_context: str | None = None,
     appeared_names: set[str] | None = None,
     character_template_block: str = "",
+    narrative_entity_names: set[str] | None = None,
 ) -> str:
     """静态系统提示——整轮生成保持不变，置于最前，保证提示词缓存命中率。
 
@@ -1061,7 +1063,7 @@ def build_system_prompt(
         f"【风格】{_style_block(style_dims)}\n"
         "（以上维度是倾向参考，不要直接翻译成类型套路或标签化文风。）\n"
         f"{_profile_block(style_profile)}\n"
-        f"{_narrative_block(style_narrative, style_source_ids, opening=is_opening, mode=narrative_mode, timeline=narrative_timeline)}"
+        f"{_narrative_block(style_narrative, style_source_ids, opening=is_opening, mode=narrative_mode, timeline=narrative_timeline, entity_names=narrative_entity_names)}"
         f"{_character_profile_block(style_narrative, profile=narrative_mode, character_names=sorted(appeared_names) if appeared_names else None)}"
         f"{_override_section(_OVERRIDE_STYLE_HEADER, style_suffix)}"
         "【文风要求：真人小说感，忌 AI 腔】\n"
@@ -1424,10 +1426,15 @@ def build_user_prompt(
     if style_exemplars:
         # 风格样例：few-shot 原文，教模型「怎么写」而非「写什么」。
         # 明确标注「不要复用其内容」——样例是风格参照，不是剧情素材。
+        #
+        # 标题只在**续写**路径给（那时写的就是这本书）；原创路径由
+        # `engine._style_exemplars_for_profile` 先把 `novel_title` 摘掉，
+        # 这里就不能再兜底成「语料N」——那样等于把参考书名告诉模型。
         exemplar_lines = []
         for i, ex in enumerate(style_exemplars, 1):
-            title = ex.get("novel_title") or f"语料{ex.get('novel_id')}"
-            exemplar_lines.append(f"—— 样例 {i}（来自《{title}》）——\n{ex.get('text', '')}")
+            title = str(ex.get("novel_title") or "").strip()
+            label = f"（来自《{title}》）" if title else ""
+            exemplar_lines.append(f"—— 样例 {i}{label}——\n{ex.get('text', '')}")
         blocks += [
             "",
             "【风格样例（参考语料原文，学习其语气/节奏/段落编排/人物口吻，不要复用其内容）】",
@@ -1527,6 +1534,15 @@ def build_user_prompt(
     directive_extra = _override_section(_OVERRIDE_DIRECTIVE_HEADER, directive_suffix)
     if directive_extra:
         blocks += ["", directive_extra.rstrip("\n")]
+    # 终止指令必须是**最后一行**：模型最后读到的应是「开始写」，而不是继续分析
+    # 上面的配额/参考线。实测（GLM-4.6，项目 11 同一份上下文）提示词以分析块
+    # 收尾时，模型会复述要求、或直接回一句「【本节完】」；补这一行后同一份上下文
+    # 能正常产出正文（1,658 字，参考书专名 0 命中）。
+    blocks += [
+        "",
+        "—— 现在直接输出正文：不要复述以上要求，不要输出清单、标题或分析，"
+        "从第一个场景的第一句写起 ——",
+    ]
     return "\n".join(blocks)
 
 
