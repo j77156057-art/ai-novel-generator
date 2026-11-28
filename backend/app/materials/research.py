@@ -1003,7 +1003,7 @@ class SearchRunner:
             except Exception as exc:  # noqa: BLE001
                 return [], repr(exc)
         if self._free is None:
-            return [], "未配置检索后端"
+            return [], "没有配置联网检索渠道"
         with _COOLDOWN_LOCK:
             until = _COOLDOWN_UNTIL.get(self._free_key, 0.0)
         if time.monotonic() < until:

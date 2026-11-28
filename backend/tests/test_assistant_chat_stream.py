@@ -274,3 +274,18 @@ def test_chat_stream_endpoint_skips_tool_round_for_short_casual(monkeypatch):
     assert done["tool_steps"] == 0
     assert done["tool_trace"] == []
 
+
+def test_chat_prompts_ask_for_markdown_tables():
+    """表格不能只靠前端渲染器支持：两个聊天 system 都要写清「什么时候排成表」。
+
+    真机问题：聊天里角色对比、章纲进度、伏笔清单全是长列表，渲染器支持表格但
+    模型从不输出；补了这条提示后，才有「部分地方用表划分」的稳定行为。
+    """
+    from app.routers.assistant import _CHAT_STREAM_SYSTEM, _QA_TOOL_SYSTEM
+
+    for prompt in (_CHAT_STREAM_SYSTEM, _QA_TOOL_SYSTEM):
+        assert "表格" in prompt
+        assert "Markdown" in prompt
+        assert "| --- |" in prompt
+        assert "6 列" in prompt
+

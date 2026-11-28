@@ -171,7 +171,7 @@ def test_characters_shape_warns():
     assert warnings == [{
         "path": "characters",
         "disposition": "shape",
-        "message": "characters 必须是数组；非数组时渲染器读不到任何角色。",
+        "message": "characters 必须是数组；不是数组时一个角色都读不到。",
     }]
 
 

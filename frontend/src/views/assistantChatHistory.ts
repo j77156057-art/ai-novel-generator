@@ -91,6 +91,17 @@ export function sessionTitleFromTurns(list: StoredTurn[]): string {
   const first = list.find((t) => t.role === "user" && t.text.trim());
   if (!first) return "新对话";
   const text = first.text.trim().replace(/\s+/g, " ");
+  // 纯英文单词（如随手输入的 "original"）当标题没有信息量，中文界面里也突兀；
+  // 退回第一条助手回答的开头，仍没有就用「新对话」。
+  if (/^[A-Za-z][A-Za-z0-9_.-]*$/.test(text)) {
+    const answer = list.find((t) => t.role === "assistant" && (t.answer || "").trim());
+    const head = (answer?.answer ?? "")
+      .replace(/[#>*`|_-]/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (!head) return "新对话";
+    return head.length > 18 ? head.slice(0, 18) + "…" : head;
+  }
   return text.length > 18 ? text.slice(0, 18) + "…" : text;
 }
 
@@ -131,13 +142,21 @@ export function readStoredSessions(projectId: number | string): ChatSession[] {
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
-    return parsed.filter(
-      (s): s is ChatSession =>
-        !!s &&
-        typeof s === "object" &&
-        typeof (s as ChatSession).id === "string" &&
-        Array.isArray((s as ChatSession).turns),
-    );
+    return parsed
+      .filter(
+        (s): s is ChatSession =>
+          !!s &&
+          typeof s === "object" &&
+          typeof (s as ChatSession).id === "string" &&
+          Array.isArray((s as ChatSession).turns),
+      )
+      // 旧存档里可能存着纯英文标题（如 "original"）：读出来时按同一套规则重算，
+      // 否则改完规则老会话还是旧标题。
+      .map((s) => {
+        const title = typeof s.title === "string" ? s.title : "";
+        if (!/^[A-Za-z][A-Za-z0-9_.-]*$/.test(title.trim())) return s;
+        return { ...s, title: sessionTitleFromTurns(s.turns) };
+      });
   } catch {
     return [];
   }

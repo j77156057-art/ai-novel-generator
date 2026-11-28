@@ -30,11 +30,11 @@ function checkedBeat(item) {
   if (item.basis === "fallback_term_coverage" && fallback) {
     // 后端字段是 `coverage`（不是 ratio），见 `_beat_fallback` 的返回。
     const ratio = Number(fallback.coverage);
-    const pct = Number.isFinite(ratio) ? `${Math.round(ratio * 100)}%` : "—";
+    const pct = Number.isFinite(ratio) ? `${Math.round(ratio * 100)}%` : "比例未知";
     const passed = Boolean(fallback.passed);
     return {
       tone: passed ? "ok" : "warn",
-      text: `已检查 · 章纲条目不足 3 条，改用兜底词项覆盖 ${pct}（${passed ? "通过" : "未通过"}）`,
+      text: `已检查 · 章纲条目不足 3 条，改用词项覆盖 ${pct}（${passed ? "通过" : "未通过"}）`,
     };
   }
   const total = Number(item.total);
@@ -71,7 +71,7 @@ function checkedGender(item) {
   const ok = Number.isFinite(count) && Number.isFinite(max) ? count <= max : true;
   return {
     tone: ok ? "ok" : "warn",
-    text: `已检查 · ${Number.isFinite(count) ? count : "—"} 处性别不一致（上限 ${Number.isFinite(max) ? max : "—"}）`,
+    text: `已检查 · ${Number.isFinite(count) ? count : "数量未知"} 处性别不一致（上限 ${Number.isFinite(max) ? max : "上限未知"}）`,
   };
 }
 
@@ -102,7 +102,7 @@ export function buildStructureNotices(structureCheck) {
         statusLabel: "无结果",
         tone: "warn",
         code: "missing_result",
-        text: "后端没有返回这一项的检查结果。",
+        text: "这一项没有拿到检查结果，请刷新后重试。",
       };
     }
     const item = raw;
@@ -129,17 +129,17 @@ export function buildStructureNotices(structureCheck) {
         statusLabel: REASON_LABELS[code] || "跳过",
         tone: "idle",
         code,
-        text: message || "后端标记为跳过，但没有给出原因。",
+        text: message || "这一项被跳过了，但没有给出原因。",
       };
     }
     return {
       key,
       label,
-      status: String(item.status || "unknown"),
+      status: "unknown",
       statusLabel: "未识别",
       tone: "warn",
       code: "unknown_status",
-      text: `后端返回了未识别的检查状态：${String(item.status || "（空）")}`,
+      text: "这一项的检查状态未识别，请刷新后重试。",
     };
   });
 }

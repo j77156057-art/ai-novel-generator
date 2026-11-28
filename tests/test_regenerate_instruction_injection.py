@@ -53,6 +53,12 @@ ITEM_FACT = "铜钥匙（现在在林夜手上）"
 
 PROMPT_BLOCK_HEADER = "【本次重写要求（用户指定；与已发生事实、物品归属冲突时以事实为准）】"
 
+#: 提示词最后一行（c7e8001 起固定追加，防止模型复述要求）。
+TERMINATION_LINE = (
+    "—— 现在直接输出正文：不要复述以上要求，不要输出清单、标题或分析，"
+    "从第一个场景的第一句写起 ——"
+)
+
 SEG1 = "林夜推开沉重的木门。\n林夜说道：“我回来了。”"
 SEG2 = "白光抬起头，望向窗外。\n白光说道：“天快亮了。”"
 
@@ -215,9 +221,13 @@ def test_instruction_reaches_user_prompt_without_touching_anything_else(db_sessi
     # 位置：在【续写指令】之后（指令区），不是追加在待改正文/物品块/constraints 里
     assert instr_user.index(PROMPT_BLOCK_HEADER) > instr_user.index("【续写指令】")
 
-    # 除指令块外逐字节相同（含物品持有块与 constraints 的位置）
-    assert instr_user == control_user + "\n\n" + PROMPT_BLOCK_HEADER + "\n" + INSTRUCTION, (
-        "带指令的 user prompt 并非「在不带指令版本末尾追加指令块」，"
+    # 除指令块外逐字节相同（含物品持有块与 constraints 的位置）。
+    # 终止指令（「现在直接输出正文…」）固定在最后一行，指令块插在它之前。
+    assert instr_user == control_user.replace(
+        TERMINATION_LINE,
+        PROMPT_BLOCK_HEADER + "\n" + INSTRUCTION + "\n\n" + TERMINATION_LINE,
+    ), (
+        "带指令的 user prompt 并非「在不带指令版本里插入指令块」，"
         "说明参数化改变了原文生成口径"
     )
 

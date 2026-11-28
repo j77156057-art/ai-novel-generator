@@ -368,7 +368,7 @@ def test_put_legacy_mode_rejects_role_only_fields(db_session):
         with pytest.raises(HTTPException) as exc:
             _put(db_session, provider="zhipu", api_key="k", **bad)
         assert exc.value.status_code == 400
-        assert "role" in str(exc.value.detail)
+        assert "角色" in str(exc.value.detail)
 
 
 def test_put_legacy_mode_empty_api_key_keeps_previous(db_session):

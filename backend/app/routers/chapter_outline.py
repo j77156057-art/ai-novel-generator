@@ -48,8 +48,23 @@ MAX_DRAFT_CHAPTERS = 20
 DRAFT_NO_CHANNEL = (
     "未配置可用的模型渠道：当前没有可用的 API Key，或所选渠道不可用。"
     "请到「模型设置」页选择渠道并填写 API Key 后重试；"
-    "本地模板兜底只用于离线开发，不会用来起草章纲。"
+    "本地模板只用于离线开发，不会用来起草章纲。"
 )
+
+#: 短篇是「整篇一段」，没有章的概念。读接口返回空区间，写接口直接拒绝：
+#: 否则会凭空多出一条「第 1 章」，前端显示成「已写 0 / 1」这种不存在的进度。
+SHORT_WORK_NO_CHAPTERS = "短篇按整篇一段写，不分章，也没有章纲。"
+
+
+def _is_short_work(project: Project) -> bool:
+    """延迟导入 engine：它依赖重，模块加载期不拉（与 assistant_generation 同一写法）。"""
+    from app.generation.engine import is_short_project
+    return is_short_project(project)
+
+
+def _reject_short_work(project: Project) -> None:
+    if _is_short_work(project):
+        raise HTTPException(status_code=409, detail=SHORT_WORK_NO_CHAPTERS)
 
 
 class ChapterOutlineEntryIn(StrictRequest):
@@ -93,7 +108,7 @@ class ChapterOutlineDraft(StrictRequest):
 def _project_or_404(db: Session, project_id: int) -> Project:
     proj = db.get(Project, project_id)
     if proj is None:
-        raise HTTPException(status_code=404, detail="项目不存在")
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
     return proj
 
 
@@ -114,7 +129,7 @@ def _check_confirm(confirm: bool) -> None:
         raise HTTPException(
             status_code=409,
             detail={"error": "confirm_required",
-                    "message": "写入章纲必须显式 confirm=true"},
+                    "message": "写入章纲前需要先勾选确认"},
         )
 
 
@@ -166,13 +181,28 @@ def list_chapter_outline(
 ) -> dict:
     """按区间批量查看；缺失章显式返回 ``status="missing"`` 与 ``entry=null``。"""
     project = _project_or_404(db, project_id)
+    if _is_short_work(project):
+        # 短篇没有章：返回空区间，不凭空造一条「第 1 章」。
+        return {
+            "project_id": project.id,
+            "outline_len": 0,
+            "written_chapters": 0,
+            "missing_chapters": [],
+            "first_missing_chapter": None,
+            "source_fingerprint": source_fingerprint(project),
+            "entries": [],
+            "checks": [{"rule": "outline_coverage", "status": "skipped",
+                        "reason": "short_work"}],
+            "skipped_checks": ["outline_coverage:short_work", "node_mapping:short_work"],
+            "warnings": [],
+        }
     if from_chapter < 1:
-        raise HTTPException(status_code=422, detail="from_chapter 必须 >= 1")
+        raise HTTPException(status_code=422, detail="起始章号必须从第 1 章起")
     outline = normalize_outline(project.outline)
     written = _written_chapters(db, project_id)
     end = to_chapter if to_chapter is not None else max(len(outline), written, from_chapter)
     if end < from_chapter:
-        raise HTTPException(status_code=422, detail="to_chapter 不能小于 from_chapter")
+        raise HTTPException(status_code=422, detail="结束章号不能小于起始章号")
     windows = _node_windows(project)
 
     entries: list[dict] = []
@@ -234,8 +264,9 @@ def put_chapter_outline(
 ) -> dict:
     """编辑单章；写第 44 章时 41–43 的补空由 ``auto_filled_missing`` 显式回执。"""
     project = _project_or_404(db, project_id)
+    _reject_short_work(project)
     if chapter < 1:
-        raise HTTPException(status_code=422, detail="chapter 必须 >= 1")
+        raise HTTPException(status_code=422, detail="章号必须从第 1 章起")
     _check_confirm(body.confirm)
     _check_fingerprint(project, body.expected_fingerprint)
 
@@ -274,8 +305,9 @@ def delete_chapter_outline(
 ) -> dict:
     """显式把某章标记为缺失（写空串）；这是「允许缺省」的唯一入口。"""
     project = _project_or_404(db, project_id)
+    _reject_short_work(project)
     if chapter < 1:
-        raise HTTPException(status_code=422, detail="chapter 必须 >= 1")
+        raise HTTPException(status_code=422, detail="章号必须从第 1 章起")
     _check_fingerprint(project, expected_fingerprint)
 
     before = normalize_outline(project.outline)
@@ -309,6 +341,7 @@ def apply_chapter_outline(
 ) -> dict:
     """区间保存 / 应用草稿；必须 confirm 且指纹一致，校验失败整批不落库。"""
     project = _project_or_404(db, project_id)
+    _reject_short_work(project)
     _check_confirm(body.confirm)
     _check_fingerprint(project, body.expected_fingerprint)
 
@@ -375,8 +408,9 @@ def draft_chapter_outline(
 ) -> dict:
     """AI 起草一版章纲；**不写库**，返回草稿、指纹与预校验结果。"""
     project = _project_or_404(db, project_id)
+    _reject_short_work(project)
     if body.from_chapter < 1 or body.to_chapter < body.from_chapter:
-        raise HTTPException(status_code=422, detail="from/to 章号不合法")
+        raise HTTPException(status_code=422, detail="章号范围不合法")
     count = body.to_chapter - body.from_chapter + 1
     if count > MAX_DRAFT_CHAPTERS:
         raise HTTPException(

@@ -25,7 +25,7 @@ router = APIRouter(prefix="/api/projects", tags=["rhythm"])
 RHYTHM_NO_CHANNEL = (
     "未配置可用的模型渠道：当前没有可用的 API Key，或所选渠道不可用。"
     "请到「模型设置」页选择渠道并填写 API Key 后重试；"
-    "本地模板兜底只会把每章标成「日常」，得到的节奏参数没有意义。"
+    "本地模板只会把每章标成「日常」，得到的节奏参数没有意义。"
 )
 
 #: 单本书的采样上限护栏（端点上界；None 表示全量）。
@@ -45,18 +45,18 @@ def distill_rhythm(
 ) -> dict:
     proj = db.get(Project, project_id)
     if proj is None:
-        raise HTTPException(status_code=404, detail="project 不存在")
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
 
     novel_ids = list(body.novel_ids or proj.reference_novel_ids or [])
     if not novel_ids:
         raise HTTPException(
             status_code=400,
-            detail="项目没有参考语料：先导入语料并绑定到项目，或显式传 novel_ids",
+            detail="项目还没有参考语料：先导入语料并绑定到项目",
         )
     if body.max_chapters is not None and not (1 <= body.max_chapters <= MAX_SAMPLED_CHAPTERS):
         raise HTTPException(
             status_code=400,
-            detail=f"max_chapters 必须在 1–{MAX_SAMPLED_CHAPTERS} 之间（None = 全量）",
+            detail=f"采样章数必须在 1–{MAX_SAMPLED_CHAPTERS} 之间（留空 = 全量）",
         )
 
     provider = _provider_or_none()

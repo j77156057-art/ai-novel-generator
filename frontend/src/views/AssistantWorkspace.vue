@@ -41,6 +41,7 @@ import AssistantComposer from "@/components/AssistantComposer.vue";
 import AssistantContextPanel from "@/components/AssistantContextPanel.vue";
 import AssistantMemoryDrawer from "@/components/AssistantMemoryDrawer.vue";
 import AssistantIssueList from "@/components/AssistantIssueList.vue";
+import ProjectNav from "@/components/ProjectNav.vue";
 import AssistantWizardResult from "@/components/AssistantWizardResult.vue";
 import ChapterOpeningPicker from "@/components/ChapterOpeningPicker.vue";
 import InlineChapterCard from "@/components/InlineChapterCard.vue";
@@ -52,10 +53,10 @@ import { useLlmConfig } from "@/composables/useLlmConfig";
 import { useDistillPolling } from "@/composables/useDistillPolling";
 import { useProposalApproval } from "@/composables/useProposalApproval";
 import { createAttachmentDraft } from "@/utils/assistantAttachments";
+import { wizardActionLabel, wizardTargetLabel } from "@/utils/assistantDisplay";
 import { errorText as textOf } from "@/utils/errors";
 import { renderMarkdown } from "@/utils/markdown";
-import { stepStateLabel } from "@/utils/workflowDisplay";
-import { useAppTheme } from "@/theme";
+// import removed: 阶段卡不再用线性进度条
 import { useModalResize } from "@/utils/useModalResize";
 import {
   HISTORY_MAX_TURNS,
@@ -91,6 +92,7 @@ import type {
   ProjectOut,
   WritingProgress,
   WizardActionEcho,
+  WizardCard,
   WizardCommitResult,
   WizardMessage,
   WizardNotice,
@@ -296,6 +298,14 @@ const streamEl = ref<HTMLElement | null>(null);
  * 从不直接调投放端点，也不替用户决定「剔除混书」。
  */
 const composerRef = ref<InstanceType<typeof AssistantComposer> | null>(null);
+
+/** 阶段卡「和助理深化」：只把预填提示词写进输入框并聚焦，不自动发送。 */
+function onStageDeepen(hint: string): void {
+  const text = (hint || "").trim();
+  if (!text) return;
+  query.value = text;
+  void nextTick(() => composerRef.value?.focus());
+}
 const draft = reactive(createAttachmentDraft(api.uploadAssistantAttachment, textOf));
 const canSend = computed(
   () => !sending.value && !badId && draft.request(query.value) !== null,
@@ -479,8 +489,6 @@ const sessionsOpen = ref(false);
 const ctxOpen = ref(false);
 /** 右栏面板：卡片确认后要让它重算工序链。 */
 const ctxPanelRef = ref<InstanceType<typeof AssistantContextPanel> | null>(null);
-/** 对话页外观直接跟随全站主题 token，不再自建 surface 状态。 */
-const { theme, toggleInkTheme } = useAppTheme();
 
 function historyKey(): string {
   return historyKeyFor(projectId);
@@ -963,10 +971,10 @@ async function consumeNotice(n: WizardNotice): Promise<void> {
 }
 
 /**
- * 中断回执上的「继续蒸馏」：从已落库的块接着跑，不用从头再来。
+ * 中断回执上的「继续蒸馏」：从已落库的片接着跑，不用从头再来。
  *
  * 为什么必须点一下而不是重启自动接上：自动续跑等于无人值守烧模型费用；
- * 若是「某块必炸」的确定性中断，还会变成重启→续跑→再崩的死循环。
+ * 若是「某片必炸」的确定性中断，还会变成重启→续跑→再崩的死循环。
  */
 const resumeBusy = ref(false);
 async function resumeDistill(turn: Turn): Promise<void> {
@@ -980,7 +988,7 @@ async function resumeDistill(turn: Turn): Promise<void> {
   } catch (err) {
     const t = makeAssistantTurn();
     t.loading = false;
-    t.error = `继续提炼没提交成功（HTTP ${statusOf(err) ?? "?"}）：${textOf(err)}`;
+    t.error = `继续提炼没提交成功：${textOf(err)}`;
     turns.value.push(t);
   } finally {
     resumeBusy.value = false;
@@ -1107,11 +1115,72 @@ async function startWizardFlow(intro = "", restart = false): Promise<void> {
   } catch (err) {
     const t = makeAssistantTurn();
     t.loading = false;
-    t.error = `无法开始引导（HTTP ${statusOf(err) ?? "?"}）：${textOf(err)}`;
+    t.error = `无法开始引导：${textOf(err)}`;
     turns.value.push(t);
   } finally {
     wizardBusy.value = false;
   }
+}
+
+/**
+ * 旧存档里的用户气泡可能存的是内部枚举（original / serial / outline / cards）。
+ *
+ * 那时后端直接把 `value` 写进了对话记录，回放就会把英文键摊给作者看。
+ * 这里按当前卡片的选项表反查中文文案；查不到再走一张固定的旧枚举表
+ * （这些键的文案是稳定的，不会随卡片改版漂移）；仍查不到就原样返回。
+ */
+const LEGACY_ANSWER_LABELS: Record<string, string> = {
+  original: "原创小说",
+  continuation: "续写",
+  role_chat: "角色对话",
+  serial: "连载长篇",
+  short: "短篇",
+  outline: "章纲",
+  cards: "角色卡",
+  confirm: "确认",
+  reuse: "复用已有档案",
+};
+
+function legacyAnswerLabel(card: WizardCard | undefined, raw: string): string {
+  const text = (raw ?? "").trim();
+  if (!text) return text;
+  const hit = (card?.options || []).find((o) => String(o.value) === text);
+  if (hit?.label) return hit.label;
+  return LEGACY_ANSWER_LABELS[text] ?? text;
+}
+
+/** 旧存档里「按默认补齐」那句回执曾把步骤键直接拼进去（outline、cards）。 */
+const LEGACY_STEP_LABELS: Record<string, string> = {
+  outline: "章纲",
+  cards: "角色卡",
+  distill: "提炼",
+  book_scope: "事实来源书",
+  system: "力量体系",
+  corpus: "参考语料",
+  refs: "参考语料",
+  branch: "创作方向",
+  work_type: "篇幅类型",
+  confirm: "确认",
+};
+
+/**
+ * 只修那一句已知的旧回执，不动其它正文。
+ *
+ * 判据是「以固定开头起、含固定结尾」——普通回答里出现 cards / outline
+ * 这类词不会被误改。
+ */
+function legacyAckText(text: string): string {
+  const head = "好，不逐题问了：";
+  const tail = "按默认补齐";
+  if (!text.startsWith(head)) return text;
+  const end = text.indexOf(tail);
+  if (end <= head.length) return text;
+  const fixed = text
+    .slice(head.length, end)
+    .split("、")
+    .map((part) => LEGACY_STEP_LABELS[part.trim()] ?? part)
+    .join("、");
+  return head + fixed + text.slice(end);
 }
 
 /**
@@ -1127,11 +1196,18 @@ function restoreTurns(items: WizardMessage[]): boolean {
   let restoredResult = false;
   for (const m of items) {
     if (m.role === "user") {
-      turns.value.push(makeUserTurn(m.text));
+      // 旧记录里角色卡 / 确认这类题存的是占位符「（已选择）」：回放时换成
+      // 那张卡片的按钮文案，别让作者在历史里读到占位符。
+      const card = pendingQuestion?.wizard?.question.card;
+      const text =
+        m.text === "（已选择）"
+          ? String(card?.action_label || "").trim() || "已确认"
+          : legacyAnswerLabel(card, m.text);
+      turns.value.push(makeUserTurn(text));
       // 用户这句话就是对上一张卡片的作答：把它收成一行已答状态，
       // 而不是让卡片停在「待选择」——历史卡片不该看起来还能点。
       if (pendingQuestion?.wizard) {
-        pendingQuestion.wizard.answeredLabel = m.text;
+        pendingQuestion.wizard.answeredLabel = text;
         pendingQuestion.wizard.disabled = true;
       }
       pendingQuestion = null;
@@ -1143,9 +1219,9 @@ function restoreTurns(items: WizardMessage[]): boolean {
       // 普通问答的正文渲染的是 `answer`（引导类气泡才用 `text`）。
       // 历史回放必须落到同一个字段，否则刷新后每条回答都会显示成
       // 「（助手未返回文字回答，请直接看下方证据）」。
-      t.answer = m.text;
+      t.answer = legacyAckText(m.text);
     } else {
-      t.text = m.text;
+      t.text = legacyAckText(m.text);
     }
     if (m.kind === "wizard_question" && m.payload?.question) {
       t.wizard = {
@@ -1265,7 +1341,7 @@ async function answerStep(turn: Turn, value: unknown, label: string): Promise<vo
     else if (res.question) pushWizardTurn(res.question, "", res.cards_preview);
   } catch (err) {
     ws.busy = false;
-    turn.error = `这一步没提交成功（HTTP ${statusOf(err) ?? "?"}）：${textOf(err)}`;
+    turn.error = `这一步没提交成功：${textOf(err)}`;
   }
 }
 
@@ -1287,7 +1363,7 @@ async function skipStep(turn: Turn): Promise<void> {
     else if (res.question) pushWizardTurn(res.question, "", res.cards_preview);
   } catch (err) {
     ws.busy = false;
-    turn.error = `跳过失败（HTTP ${statusOf(err) ?? "?"}）：${textOf(err)}`;
+    turn.error = `跳过失败：${textOf(err)}`;
   }
 }
 
@@ -1312,7 +1388,7 @@ async function revisitStep(
     if (st.question) pushWizardTurn(st.question, intro, st.cards_preview);
   } catch (err) {
     ws.busy = false;
-    turn.error = `无法回到上一步（HTTP ${statusOf(err) ?? "?"}）：${textOf(err)}`;
+    turn.error = `无法回到上一步：${textOf(err)}`;
   }
 }
 
@@ -1372,7 +1448,7 @@ async function sayInWizard(text: string): Promise<void> {
     if (ws) ws.busy = false;
     const t = makeAssistantTurn();
     t.loading = false;
-    t.error = `发送失败（HTTP ${statusOf(err) ?? "?"}）：${textOf(err)}`;
+    t.error = `发送失败：${textOf(err)}`;
     turns.value.push(t);
   } finally {
     wizardBusy.value = false;
@@ -1427,7 +1503,7 @@ async function undoAction(turn: Turn): Promise<void> {
     turn.undoBusy = false;
     const t = makeAssistantTurn();
     t.loading = false;
-    t.error = `撤销失败（HTTP ${statusOf(err) ?? "?"}）：${textOf(err)}`;
+    t.error = `撤销失败：${textOf(err)}`;
     turns.value.push(t);
   } finally {
     await scrollToBottom();
@@ -1456,10 +1532,15 @@ async function runGeneration(turn: Turn): Promise<void> {
     if (turn.wizardResult) turn.wizardResult = res.result;
     pushResultTurn(res.result, "写好了，下面是本次落笔的段落。");
     askRevisionForWizardResult(res.result);
+    // 正文已落库，侧栏「已写正文 / 剧情圣经」与工序链必须跟着刷新，
+    // 否则会停在开写前的 0 段 · 0 字。
+    void loadDesk();
+    void loadWorkflow();
+    refreshProject();
   } catch (err) {
     const t = makeAssistantTurn();
     t.loading = false;
-    t.error = `开写失败（HTTP ${statusOf(err) ?? "?"}）：${textOf(err)}`;
+    t.error = `开写失败：${textOf(err)}`;
     turns.value.push(t);
   } finally {
     runBusy.value = false;
@@ -1482,7 +1563,7 @@ async function rebuildCardsWithArchive(): Promise<void> {
   } catch (err) {
     const t = makeAssistantTurn();
     t.loading = false;
-    t.error = `重建角色卡失败（HTTP ${statusOf(err) ?? "?"}）：${textOf(err)}`;
+    t.error = `重建角色卡失败：${textOf(err)}`;
     turns.value.push(t);
   } finally {
     rebuildCardsBusy.value = false;
@@ -1536,7 +1617,7 @@ async function regenerateCards(
   } catch (err) {
     const t = makeAssistantTurn();
     t.loading = false;
-    t.error = `角色卡生成失败（HTTP ${statusOf(err) ?? "?"}）：${textOf(err)}`;
+    t.error = `角色卡生成失败：${textOf(err)}`;
     turns.value.push(t);
   } finally {
     cardsBusyName.value = null;
@@ -1869,7 +1950,7 @@ async function send(): Promise<void> {
     // 真正的写库仍要用户在上方卡片上点确认。
     resetAttachments();
   } catch (err) {
-    turn.error = `问答失败（HTTP ${statusOf(err) ?? "?"}）：${textOf(err)}`;
+    turn.error = `问答失败：${textOf(err)}`;
     turn.loading = false;
   } finally {
     turn.streaming = false;
@@ -1966,18 +2047,18 @@ async function pollCardTrace(card: ActionCard): Promise<void> {
       // 第一次读到的是**本次生成之前**的基线（确认后立刻读，不等 2 秒）。
       card.baseCount = st.count;
       if (st.last_segment_no !== null) {
-        pushTrace(card, `基线：已落库 ${st.count} 段（最新第 ${st.last_segment_no} 段）`);
+        pushTrace(card, `基线：已有 ${st.count} 段（最新第 ${st.last_segment_no} 段）`);
       }
     } else if (st.count > card.baseCount && !card.sawLanding) {
       card.sawLanding = true;
       const chapter = st.last_chapter ? ` · ${st.last_chapter}` : "";
-      pushTrace(card, `正文已落库：第 ${st.last_segment_no} 段${chapter}`, "ok");
+      pushTrace(card, `正文已写入：第 ${st.last_segment_no} 段${chapter}`, "ok");
     }
   } catch (err) {
     if (statusOf(err) === 404) {
       // 旧后端还没有这个端点：停轮询，但不把「查不到进度」当成执行失败。
       card.traceSupported = false;
-      pushTrace(card, "当前后端未提供进度接口，只显示等待时长");
+      pushTrace(card, "暂时查不到进度，只显示等待时长");
       return;
     }
     // 网络闪断：下一轮继续，不往轨迹里灌噪音。
@@ -2005,8 +2086,8 @@ async function confirmCard(card: ActionCard): Promise<void> {
   card.traceSupported = true;
   traceNow.value = card.startedAt;
   ensureTraceClock();
-  pushTrace(card, `已确认：${card.action.method} ${card.action.endpoint}`);
-  pushTrace(card, "请求已发出，等待生成器返回（同步接口，正文落库后才回话）");
+  pushTrace(card, "已确认，开始执行");
+  pushTrace(card, "请求已发出，等待生成器返回（正文写入后才回话）");
   // 立刻取一次基线，再把「落库」判断留给 2 秒一次的轮询。
   void pollCardTrace(card);
   try {
@@ -2017,7 +2098,7 @@ async function confirmCard(card: ActionCard): Promise<void> {
     );
     card.state = "confirmed";
     card.result = res;
-    card.notice = describeResult(card.action, res);
+    card.notice = describeResult(res);
     pushTrace(card, `完成，总耗时 ${elapsedText(card)}`, "ok");
     // 正文可能刚落库：目录和字数跟着刷新（失败也不影响卡片结论）。
     void loadDesk();
@@ -2035,13 +2116,15 @@ async function confirmCard(card: ActionCard): Promise<void> {
     if (status === 409 && detail?.error === "stale") {
       card.notice =
         "执行被拒：目标内容已被改动，请基于最新内容重新发起。" +
-        `（后端提示：${detail.hint ?? detail.message ?? "stale"}）`;
+        `（提示：${detail.hint ?? detail.message ?? "内容已过期"}）`;
     } else if (status === 409) {
-      card.notice = `执行被状态机拒绝：${textOf(err)}`;
+      card.notice = `执行被拒绝：${textOf(err)}`;
     } else if (status === 400) {
-      card.notice = `请求被后端拒绝：${textOf(err)}`;
+      card.notice = `请求被拒绝：${textOf(err)}`;
     } else {
-      card.notice = `执行失败（HTTP ${status ?? "?"}）：${textOf(err)}`;
+      card.notice = status == null
+        ? `执行失败：${textOf(err)}`
+        : `执行失败（${status}）：${textOf(err)}`;
     }
     pushTrace(card, `失败，持续 ${elapsedText(card)}`, "err");
   } finally {
@@ -2214,12 +2297,17 @@ function askWhatToRevise(summary: string): void {
 function askRevisionForWizardResult(result: WizardCommitResult): void {
   const segments = Array.isArray(result.segments) ? result.segments : [];
   if (!segments.length) return;
+  const warnings = Array.isArray(result.warnings) ? result.warnings : [];
+  const warningBlock = warnings.length
+    ? `\n\n提醒：${warnings.slice(0, 3).join("；")}` +
+      (warnings.length > 3 ? `（另有 ${warnings.length - 3} 条）` : "")
+    : "";
   if (segments.length === 1) {
     const seg = segments[0];
     askWhatToRevise(
-      seg.segment_no
+      (seg.segment_no
         ? `第 ${seg.segment_no} 段已生成并写入正文（${seg.chars} 字）。`
-        : `本次已生成并写入正文（${seg.chars} 字）。`,
+        : `本次已生成并写入正文（${seg.chars} 字）。`) + warningBlock,
     );
     return;
   }
@@ -2228,7 +2316,8 @@ function askRevisionForWizardResult(result: WizardCommitResult): void {
     [...segments].reverse().find((s) => s.segment_no)?.segment_no ?? null;
   askWhatToRevise(
     `本次共生成 ${segments.length} 段（合计 ${total} 字）` +
-      (lastNo ? `，最后落在第 ${lastNo} 段。` : "。"),
+      (lastNo ? `，最后落在第 ${lastNo} 段。` : "。") +
+      warningBlock,
   );
 }
 
@@ -2238,7 +2327,7 @@ function onWritingGenerated(payload: { segment_no: number; chars: number }): voi
     card.state = "confirmed";
     card.segmentNo = payload.segment_no;
     card.notice = `已在写作面板生成第 ${payload.segment_no} 段（${payload.chars} 字）。`;
-    pushTrace(card, `正文已落库：第 ${payload.segment_no} 段`, "ok");
+    pushTrace(card, `正文已写入：第 ${payload.segment_no} 段`, "ok");
     stopTrace(card);
     void loadCardPreview(card, payload.segment_no);
   }
@@ -2609,38 +2698,41 @@ const { promoteBusy, proposalIdOf, approveAndApplyCard } =
 /**
  * 把执行结果压成一句话。
  *
- * 只取后端明确回的字段（proposal.id / segment.id / note），**不编造**
+ * 只取后端明确回的字段（proposal.status / segment.segment_no / note），**不编造**
  * 「已生效」「已完成」这类界面自造的状态 —— 到底写没写库，数据库说了算。
  */
-function describeResult(
-  action: AssistantPendingAction,
-  res: Record<string, unknown>,
-): string {
+function describeResult(res: Record<string, unknown>): string {
   const parts: string[] = [];
   const proposal = res.proposal;
   if (proposal && typeof proposal === "object") {
     const p = proposal as Record<string, unknown>;
-    const id = p.id;
-    parts.push(`提案 #${typeof id === "number" ? id : "?"} 已创建`);
-    if (typeof p.status === "string") parts.push(`状态 ${p.status}`);
+    parts.push("已创建一条待批提案");
+    if (typeof p.status === "string") parts.push(`状态：${proposalStatusLabel(p.status)}`);
   }
   const versionId = res.version_id;
-  if (typeof versionId === "number") parts.push(`生成版本 Version #${versionId}`);
+  if (typeof versionId === "number") parts.push("已生成新版本");
   const segment = res.segment;
   if (segment && typeof segment === "object") {
     const s = segment as Record<string, unknown>;
-    const no = typeof s.segment_no === "number" ? `第 ${s.segment_no} 段` : "";
-    const id = typeof s.id === "number" ? ` #${s.id}` : "";
+    const no = typeof s.segment_no === "number" ? `第 ${s.segment_no} 段` : "正文";
     const chars = typeof res.chars === "number" ? ` ${res.chars} 字` : "";
-    parts.push(`已写入${no}${id}${chars}`);
+    parts.push(`已写入${no}${chars}`);
   }
   const note = res.note;
   if (typeof note === "string" && note) parts.push(note);
   if (!parts.length) {
-    // 服务端没给可读字段时不编造：原样说明「已受理，但未返回可读摘要」。
-    return `请求已成功送达 ${action.endpoint}，但服务端未返回可读摘要。`;
+    // 没给可读字段时不编造：原样说明「已受理，但没拿到可读摘要」。
+    return "请求已成功送达，但没拿到可读摘要。";
   }
   return `${parts.join("；")}。`;
+}
+
+/** 提案状态 → 人话（后端 status 是 pending / applied / rejected 这类枚举）。 */
+function proposalStatusLabel(status: string): string {
+  if (status === "pending") return "待批准";
+  if (status === "applied") return "已写入";
+  if (status === "rejected") return "已驳回";
+  return "已受理";
 }
 
 // ==================================================================
@@ -2659,27 +2751,60 @@ function describeResult(
  */
 const DETAIL_LABELS: Record<string, string> = {
   // 调动生成（服务端 pending_actions.propose_invoke_generation 下发）
-  action: "动作 action",
-  segment_no: "段号 segment_no",
-  instruction: "显式指令 instruction",
-  destructive: "是否覆盖已有正文 destructive",
-  risk_hint: "风险说明 risk_hint",
+  action: "动作",
+  segment_no: "段号",
+  instruction: "指令",
+  destructive: "是否覆盖已有正文",
+  risk_hint: "风险说明",
   // 提案
-  type: "提案类型 type",
-  target_kind: "目标类型 target_kind",
-  target_id: "目标 target_id",
-  risk_level: "风险等级 risk_level",
-  reason: "理由 reason",
-  from_issue: "关联 issue from_issue",
+  type: "提案类型",
+  target_kind: "目标类型",
+  risk_level: "风险等级",
+  reason: "理由",
+  from_issue: "关联问题",
   // 通用
-  project_id: "项目 project_id",
-  max_chars: "字数上限 max_chars",
+  max_chars: "字数上限",
   // 改设定卡片（对话里【写设定】标记折叠成的提案）
-  character: "角色 character",
-  field: "字段 field",
-  old_value: "原值 old_value",
-  new_value: "新值 new_value",
-  requires_confirmation: "需要确认 requires_confirmation",
+  character: "角色",
+  field: "字段",
+  old_value: "原值",
+  new_value: "新值",
+  requires_confirmation: "需要确认",
+};
+
+/** 内部主键 / 契约字段：对作者没有信息量，不摊到卡片上。 */
+const DETAIL_HIDDEN_KEYS = new Set([
+  "project_id",
+  "target_id",
+  "draft_field",
+  "draft_editable",
+]);
+
+/** 枚举值 → 人话（只对已知键翻译，指令原文等自由文本原样保留）。 */
+const DETAIL_VALUE_LABELS: Record<string, Record<string, string>> = {
+  action: {
+    regenerate_segment: "重写指定段",
+    generate_next: "续写下一段",
+  },
+  type: {
+    text_edit: "改正文",
+    prompt_edit: "改系统提示词",
+    fact_resolution: "改故事设定",
+    corpus_text_edit: "改参考语料",
+  },
+  target_kind: {
+    generation_text: "正文",
+    project_plot_bible: "故事设定",
+    prompt_override: "系统提示词",
+    novel_chunk_text: "参考语料",
+  },
+  risk_level: {
+    low: "改动小",
+    medium: "改动中等",
+    high: "改动大",
+  },
+  destructive: { true: "会覆盖", false: "不覆盖" },
+  requires_confirmation: { true: "需要", false: "不需要" },
 };
 
 interface DetailRow {
@@ -2693,12 +2818,14 @@ function detailRows(action: AssistantPendingAction): DetailRow[] {
   if (!detail || typeof detail !== "object") return [];
   const rows: DetailRow[] = [];
   for (const key of Object.keys(detail).sort()) {
+    if (DETAIL_HIDDEN_KEYS.has(key)) continue;
     const raw = (detail as Record<string, unknown>)[key];
     if (raw === null || raw === undefined) continue;
+    const mapped = DETAIL_VALUE_LABELS[key]?.[String(raw)];
     rows.push({
       key,
-      label: DETAIL_LABELS[key] ?? key,
-      value: formatDetailValue(raw),
+      label: DETAIL_LABELS[key] ?? "补充信息",
+      value: mapped ?? formatDetailValue(raw),
     });
   }
   return rows;
@@ -2706,7 +2833,7 @@ function detailRows(action: AssistantPendingAction): DetailRow[] {
 
 /** detail 里的值统一成一行字符串；对象 / 数组走 JSON（不丢信息）。 */
 function formatDetailValue(raw: unknown): string {
-  if (typeof raw === "string") return raw || "（空）";
+  if (typeof raw === "string") return raw || "（这一项是空的）";
   if (typeof raw === "number" || typeof raw === "boolean") return String(raw);
   try {
     return JSON.stringify(raw);
@@ -2715,9 +2842,9 @@ function formatDetailValue(raw: unknown): string {
   }
 }
 
-/** 写操作回执里的旧值/新值：null 明确显示「未设置」，不渲染成空行。 */
+/** 写操作回执里的旧值/新值：null 明确显示「还没设置」，不渲染成空行。 */
 function echoValue(raw: unknown): string {
-  if (raw === null || raw === undefined || raw === "") return "（未设置）";
+  if (raw === null || raw === undefined || raw === "") return "（还没设置）";
   return formatDetailValue(raw);
 }
 
@@ -2744,9 +2871,9 @@ function confidenceTag(c: number): string {
 }
 
 function confidenceLabel(c: number): string {
-  if (c >= 0.7) return "高置信 high";
-  if (c >= 0.4) return "中置信 medium";
-  return "低置信 low";
+  if (c >= 0.7) return "高把握";
+  if (c >= 0.4) return "中等把握";
+  return "低把握";
 }
 
 /**
@@ -2800,6 +2927,9 @@ interface ChapterRow {
 const chapterRail = ref<ChapterRow[]>([]);
 const bookChars = ref<number | null>(null);
 const bookSegments = ref<number | null>(null);
+
+/** 短篇是「整篇一段」，没有章的概念：章纲/章节目录/章进度都不该出现在侧栏。 */
+const isShortWork = computed(() => project.value?.work_type === "short");
 
 /** 已写章数（按章去重，不是段数：一章可能落多段）。 */
 const writtenChapterCount = computed(
@@ -2901,29 +3031,26 @@ const latestEvidence = computed<AssistantEvidence[]>(() => {
   return [];
 });
 
+/**
+ * 右栏「本次上下文」的补充 chip。
+ *
+ * 只放上面 ctx-row 没表达的信息：段数 / 字数 / 角色数 / 关系数 / 章纲数
+ * 都已经在行里了，再列一遍 chip 等于同一件事说两遍。
+ */
 const contextChips = computed<{ label: string; accent?: boolean }[]>(() => {
   const chips: { label: string; accent?: boolean }[] = [];
-  if (bookSegments.value) {
-    chips.push({ label: `已写 ${bookSegments.value} 段`, accent: true });
-  }
-  chips.push({ label: "剧情圣经" });
-  if (bibleCharacterList.value.length) {
-    chips.push({ label: `角色 ×${bibleCharacterList.value.length}` });
-  }
-  if ((bible.value?.foreshadowing ?? []).length) {
-    chips.push({ label: `伏笔 ×${(bible.value?.foreshadowing ?? []).length}` });
-  }
-  if (chapterRail.value.length) {
-    chips.push({ label: `章纲 ×${chapterRail.value.length}` });
+  const foreshadowing = bible.value?.foreshadowing ?? [];
+  if (foreshadowing.length) {
+    chips.push({ label: `未填伏笔 ${foreshadowing.length} 条`, accent: true });
   }
   return chips;
 });
 
 /** 右栏「模型」卡：三个角色各自生效的模型（兜底单独标出来）。 */
 const modelRows = computed<{ label: string; value: string }[]>(() => [
-  { label: "生成", value: writerCfg.value?.is_fallback ? "本地兜底" : writerCfg.value?.label || "—" },
-  { label: "助手", value: assistantCfg.value?.is_fallback ? "本地兜底" : assistantCfg.value?.label || "—" },
-  { label: "提炼", value: distillerCfg.value?.is_fallback ? "本地兜底" : distillerCfg.value?.label || "—" },
+  { label: "生成", value: writerCfg.value?.is_fallback ? "本地模板" : writerCfg.value?.label || "未配置" },
+  { label: "助手", value: assistantCfg.value?.is_fallback ? "本地模板" : assistantCfg.value?.label || "未配置" },
+  { label: "提炼", value: distillerCfg.value?.is_fallback ? "本地模板" : distillerCfg.value?.label || "未配置" },
 ]);
 
 interface AgentStep {
@@ -2952,7 +3079,7 @@ function agentSteps(turn: Turn): AgentStep[] {
     name: EVIDENCE_KIND_LABEL[kind] ?? "读取资料",
     meta: `${rows.length} 条`,
     detail: rows
-      .map((r) => `[${r.ref_id}] ${r.snippet}`)
+      .map((r) => r.snippet)
       .join("\n\n")
       .slice(0, 1200),
   }));
@@ -3037,8 +3164,10 @@ function turnChips(turn: Turn): DataChip[] {
       live: isRetrieving(turn),
     });
   }
-  if (turn.evidence.length) {
-    chips.push({ kind: "evidence", label: `证据 ${turn.evidence.length} 条`, live: false });
+  // 流式期间 evidence 还没落地，用后端先下发的条数兜底，避免 chip 晚一步出现。
+  const evidenceCount = turn.evidence.length || (turn.liveEvidenceCount ?? 0);
+  if (evidenceCount) {
+    chips.push({ kind: "evidence", label: `证据 ${evidenceCount} 条`, live: false });
   }
   if (turn.toolTrace.length) {
     // tool_steps 是后端工具循环的实际步数（旧后端不返回 → 0 → 只显示调用次数）。
@@ -3093,7 +3222,7 @@ function answerHtml(turn: Turn): string {
  */
 function railTitle(entry: string | null, chapter: number): string {
   const text = (entry ?? "").trim();
-  if (!text) return "（无章纲）";
+  if (!text) return "章纲还没写";
   const stripped = text.replace(/^第\s*\d+\s*章[\s:：、.．-]*/, "");
   const title = stripped.match(/^《[^》]{1,40}》/);
   if (title) return title[0];
@@ -3191,27 +3320,14 @@ async function loadWorkflow(): Promise<void> {
 /** 工序链组件（含「等着你批准的动作」）已随右栏拆到 AssistantContextPanel。 */
 
 /**
- * 只看本作品实际用到的工序：`skipped`（未启用/不适用）不算进度，
- * 否则 11 步里一半是「不适用」，计划卡会被噪声占满。
+ * 当前焦点阶段：服务端按产物算好的第一张未完成阶段卡。
+ *
+ * 这里只显示「当前阶段」一行，不再画固定顺序的百分比进度条 ——
+ * 完整阶段卡在右侧上下文面板里。
  */
-const planStepsAll = computed(
-  () => (workflow.value?.steps ?? []).filter((s) => s.state !== "skipped"),
+const focusStage = computed(
+  () => (workflow.value?.stages ?? []).find((s) => s.focus) ?? null,
 );
-const planDone = computed(
-  () => planStepsAll.value.filter((s) => s.state === "done").length,
-);
-const planTotal = computed(() => planStepsAll.value.length);
-const planPct = computed(() =>
-  planTotal.value ? Math.round((planDone.value / planTotal.value) * 100) : 0,
-);
-
-/** 只展示三步：最近完成的 + 当前 + 下一步，长链路不铺满。 */
-const planSteps = computed(() => {
-  const steps = planStepsAll.value;
-  const idx = steps.findIndex((s) => s.state !== "done");
-  const start = idx === -1 ? Math.max(0, steps.length - 3) : Math.max(0, idx - 1);
-  return steps.slice(start, start + 3);
-});
 
 const lastAssistantKey = computed(() => {
   for (let i = turns.value.length - 1; i >= 0; i -= 1) {
@@ -3232,7 +3348,7 @@ function showPlanCard(turn: Turn): boolean {
     !turn.wizard &&
     !turn.note &&
     !turn.notice &&
-    planTotal.value > 0
+    !!focusStage.value
   );
 }
 
@@ -3285,6 +3401,8 @@ onMounted(async () => {
 
 <template>
   <div class="asst-root">
+  <!-- 与其他项目页保持一致的项目导航：从助手页也能直达章纲 / 图谱 / 素材包 -->
+  <ProjectNav v-if="!badId" :project-id="projectId" />
   <div class="desk">
     <!-- 窄屏：会话列表是抽屉，点遮罩关闭 -->
     <Transition name="rail-fade">
@@ -3351,7 +3469,7 @@ onMounted(async () => {
       <div v-if="selectedChapterRow" class="rail-selected">
         <div class="rail-selected-title">
           第 {{ selectedChapterRow.chapter }} 章
-          <span class="faint">{{ selectedChapterRow.written ? "已写" : "未写" }}</span>
+          <span class="faint">{{ selectedChapterRow.written ? "已写" : "还没写" }}</span>
         </div>
         <div class="rail-selected-actions">
           <button type="button" class="link-btn" @click="askAboutChapter">
@@ -3370,52 +3488,28 @@ onMounted(async () => {
     <!-- 左：本机会话列表（引导进行中锁定，避免与服务端题卡错位） -->
     <aside class="sessions-rail" :class="{ open: sessionsOpen }" aria-label="对话会话">
       <div class="sr-head">
+        <!-- 主题开关只在顶栏保留一个：这里再放一个等于同一件事两个入口。 -->
         <div class="sr-head-row">
-          <div class="sr-kicker"><span class="sr-mark" aria-hidden="true">墨</span>写作台</div>
-          <button
-            class="icon-btn surface-toggle"
-            type="button"
-            :title="theme === 'ink' ? '切换到纸色' : '切换到暗色工作台'"
-            :aria-label="theme === 'ink' ? '切换到纸色' : '切换到暗色工作台'"
-            @click="toggleInkTheme"
-          >
-            <svg
-              v-if="theme === 'ink'"
-              width="14"
-              height="14"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="1.7"
-            >
-              <circle cx="12" cy="12" r="4" />
-              <path d="M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M19.1 4.9l-1.4 1.4M6.3 17.7l-1.4 1.4" />
-            </svg>
-            <svg
-              v-else
-              width="14"
-              height="14"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="1.7"
-            >
-              <path d="M21 12.8A8.5 8.5 0 1 1 11.2 3a6.5 6.5 0 0 0 9.8 9.8Z" />
-            </svg>
-          </button>
+          <div class="sr-kicker"><span class="sr-mark" aria-hidden="true">墨</span>助手</div>
         </div>
-        <h1 class="sr-title">{{ project ? project.title : "未命名作品" }}</h1>
-        <select
-          v-if="bookSwitcherVisible"
-          class="book-switcher"
-          :value="projectId"
-          aria-label="切换当前小说项目"
-          @change="switchBook"
-        >
-          <option v-for="b in bookOptions" :key="b.id" :value="b.id">
-            {{ b.title }}（{{ b.segment_count ?? 0 }} 段）
-          </option>
-        </select>
+        <!-- 标题只出现一次；有多本书时在标题右侧放一个「切换」小按钮，
+             不再用下拉把书名重复一遍。 -->
+        <div class="sr-title-row">
+          <h1 class="sr-title">{{ project ? project.title : "未命名作品" }}</h1>
+          <div v-if="bookSwitcherVisible" class="sr-switch" title="切换作品">
+            <select
+              class="sr-switch-select"
+              :value="projectId"
+              aria-label="切换当前小说项目"
+              @change="switchBook"
+            >
+              <option v-for="b in bookOptions" :key="b.id" :value="b.id">
+                {{ b.title }}{{ b.segment_count ? `（${b.segment_count} 段）` : "" }}
+              </option>
+            </select>
+            <span class="sr-switch-icon" aria-hidden="true">⇄</span>
+          </div>
+        </div>
       </div>
 
       <button
@@ -3451,16 +3545,16 @@ onMounted(async () => {
         <button class="link-btn" :class="{ on: memoryOpen }" @click="toggleMemory">
           记忆 <span class="memory-count">{{ memories.length }}</span>
         </button>
-        <button v-if="chapterRail.length" class="link-btn" @click="railOpen = true">
+        <button v-if="chapterRail.length && !isShortWork" class="link-btn" @click="railOpen = true">
           目录 {{ writtenChapterCount }}/{{ chapterRail.length }}
         </button>
         <button class="link-btn" @click="openModelSettings">模型</button>
-        <button class="link-btn" @click="router.push(`/projects/${projectId}`)">← 工作台</button>
-        <span v-if="!rolesReady" class="sr-warn" title="后端未返回全部分角色配置">配置未齐全</span>
+        <!-- 「回工作台」已在顶部项目导航里，这里不再重复 -->
+        <span v-if="!rolesReady" class="sr-warn" title="还有角色没读到配置">配置未齐全</span>
       </div>
     </aside>
 
-    <div class="desk-body">
+    <div class="desk-body" :class="{ 'ctx-open': ctxOpen }">
       <header class="chat-top">
         <button
           class="icon-btn sessions-toggle"
@@ -3479,21 +3573,40 @@ onMounted(async () => {
           >{{ activeSession.title }}</span>
         </div>
         <div class="chat-top-meta">
-          <span class="tag mono">
-            {{ bookSegments ?? "—" }} 段 · {{ bookChars === null ? "—" : bookChars.toLocaleString() }} 字
+          <span v-if="bookSegments" class="tag mono">
+            {{ bookSegments }} 段 · {{ bookChars === null ? "字数未知" : `${bookChars.toLocaleString()} 字` }}
           </span>
-          <span class="model-chip" :class="{ fallback: assistantCfg?.is_fallback }">
+          <span v-else-if="bookSegments === 0" class="tag mono">还没写正文</span>
+          <span
+            class="model-chip"
+            :class="{ fallback: assistantCfg?.is_fallback }"
+            :title="`助手当前使用的模型：${assistantCfg?.label || '未配置'}`"
+          >
             <i aria-hidden="true" />
-            助手 · {{ assistantCfg?.label || "未配置" }}
+            {{ assistantCfg?.label || "未配置" }}
           </span>
-          <button class="link-btn" @click="openInlineWriter">写作</button>
-          <button class="link-btn" @click="openWritingPanelPlain">高级面板</button>
-          <button class="link-btn ctx-toggle" @click="ctxOpen = true">上下文</button>
-          <button class="link-btn" @click="toggleMemory">记忆 {{ memories.length }}</button>
+          <!-- 两个入口的分工：
+               ① 写下一章：先选这一章的开头方式，然后在对话里直接流式写出来；
+               ② 写作面板：打开右侧面板，看全文 / 就地改 / 调生成参数。 -->
+          <button
+            class="link-btn"
+            :title="isShortWork
+              ? '先选这一段的开头方式，然后在对话里直接写出来'
+              : '先选这一章的开头方式，然后在对话里直接写出来'"
+            @click="openInlineWriter"
+          >{{ isShortWork ? "写下一段" : "写下一章" }}</button>
+          <button
+            class="link-btn secondary"
+            title="打开右侧写作面板：看全文、就地修改、调整生成参数"
+            @click="openWritingPanelPlain"
+          >写作面板</button>
+          <button class="link-btn secondary ctx-toggle" @click="ctxOpen = true">上下文</button>
+          <!-- 窄屏左栏是抽屉，记忆入口必须留在抬头，否则要开抽屉才能进 -->
+          <button class="link-btn secondary memory-toggle" @click="toggleMemory">记忆 {{ memories.length }}</button>
         </div>
       </header>
 
-      <div v-if="badId" class="notice err">路由缺少有效的项目 id（/projects/:id/assistant）。</div>
+      <div v-if="badId" class="notice err">页面地址里没有有效的项目编号，请从项目列表重新进入。</div>
 
   <div class="chat-row">
   <section class="card assistant chat-card">
@@ -3551,7 +3664,7 @@ onMounted(async () => {
           <p v-if="turn.text" class="wz-prose" :class="{ note: turn.note }">{{ turn.text }}</p>
 
           <!--
-            提炼进度：只一行结论 + 百分比（没有探明总块数就不显示百分比）。
+            提炼进度：只一行结论 + 百分比（没有探明总片数就不显示百分比）。
             挂在最后一张引导卡下面，刷新后由 GET /wizard 的 distill 字段恢复。
           -->
           <AssistantDistillProgress
@@ -3601,9 +3714,8 @@ onMounted(async () => {
           <!-- 写操作回执：改了什么、从什么改成什么、影响是什么，可撤销 -->
           <div v-if="turn.action" class="wz-action">
             <div class="row tight" style="align-items: center">
-              <span class="tag accent mono">{{ turn.action.action }}</span>
-              <span class="tag mono">target={{ turn.action.target }}</span>
-              <span class="tag mono">审计 #{{ turn.action.id ?? "—" }}</span>
+              <span class="tag accent">{{ wizardActionLabel(turn.action.action) }}</span>
+              <span class="tag">{{ wizardTargetLabel(turn.action.target) }}</span>
             </div>
             <div class="wz-action-diff">
               <div>
@@ -3687,21 +3799,8 @@ onMounted(async () => {
                 :class="confidenceTag(turn.confidence)"
                 :title="confidenceLabel(turn.confidence)"
               >
-                置信度 {{ turn.confidence.toFixed(2) }}
+                把握 {{ Math.round(turn.confidence * 100) }}%
               </span>
-              <span
-                v-if="turn.evidence.length || turn.liveEvidenceCount"
-                class="tag mono"
-              >
-                证据 {{ turn.evidence.length || turn.liveEvidenceCount }} 条
-              </span>
-              <span v-if="turn.issues.length" class="tag mono">
-                自查 {{ turn.issues.length }}
-              </span>
-              <details v-if="turn.agentRunId" class="meta-detail">
-                <summary>详情</summary>
-                <span class="mono">AgentRun #{{ turn.agentRunId }}</span>
-              </details>
             </div>
           </div>
 
@@ -3754,29 +3853,16 @@ onMounted(async () => {
             @open-panel="onChapterPanel(turn)"
           />
 
-          <!-- 本次推进计划：服务端评估的工序链，只在最新一条回答下展示 -->
-          <div v-if="showPlanCard(turn)" class="plan-card">
+          <!-- 本次推进计划：只显示当前阶段一行；完整阶段卡在右侧上下文面板 -->
+          <div v-if="showPlanCard(turn) && focusStage" class="plan-card">
             <div class="plan-head">
-              <span class="plan-title">本次推进计划</span>
-              <span class="plan-count">{{ planDone }} / {{ planTotal }}</span>
+              <span class="plan-title">当前阶段</span>
+              <span class="plan-count">{{ focusStage.state_label }}</span>
             </div>
-            <div class="plan-bar">
-              <span :style="{ width: planPct + '%' }" />
-            </div>
-            <ul class="plan-list">
-              <li
-                v-for="step in planSteps"
-                :key="step.id"
-                class="plan-item"
-                :class="`is-${step.state}`"
-              >
-                <span class="plan-mark" aria-hidden="true">
-                  {{ step.state === "done" ? "✓" : step.id === workflow?.current_step ? "●" : "○" }}
-                </span>
-                <span class="plan-name">{{ step.title }}</span>
-                <span class="plan-state">{{ stepStateLabel(step) }}</span>
-              </li>
-            </ul>
+            <p class="plan-note">
+              {{ focusStage.title }} · {{ focusStage.artifact.summary }}
+            </p>
+            <p class="plan-reason">{{ focusStage.reason }}</p>
           </div>
 
           <template v-if="!turn.loading">
@@ -3785,21 +3871,17 @@ onMounted(async () => {
             <AssistantIssueList
               v-if="turn.issues.length"
               :issues="turn.issues"
-              :evidence="turn.evidence"
-              :confidence="turn.confidence"
               :rules-evaluated="turn.rulesEvaluated"
-              :agent-run-id="turn.agentRunId"
             />
 
-            <!-- 确定性回落时留一行说明（工具轨迹明细在小窗口里看） -->
+            <!-- 确定性回落时留一行说明（工具轨迹明细在小窗口里看）。
+                 回落原因是异常类名 + 消息，只放进 title，不铺在正文里。 -->
             <div
               v-if="turn.toolMode === 'deterministic' && !turn.toolTrace.length"
               class="tool-mode-hint"
+              :title="turn.toolFallbackReason ? `原因：${turn.toolFallbackReason}` : undefined"
             >
               本次由确定性检索取证（模型未自主调用工具）。
-              <span v-if="turn.toolFallbackReason" class="mono">
-                原因：{{ turn.toolFallbackReason }}
-              </span>
             </div>
 
             <!-- 待确认卡片：pending_actions 为空时这块整个不渲染 -->
@@ -3852,6 +3934,7 @@ onMounted(async () => {
         v-if="inline.open"
         :chapter="inline.chapter"
         :is-first="inline.isFirst"
+        :is-short="isShortWork"
         :source="inline.source"
         :options="inline.options"
         :loading="inline.loading"
@@ -3866,7 +3949,13 @@ onMounted(async () => {
       <div v-if="inline.busy" class="turn assistant">
         <div class="bubble assistant">
           <div class="row tight">
-            <span class="tag">正在写第 {{ inline.chapter || "下" }} 章</span>
+            <span class="tag">{{
+              isShortWork
+                ? "正在写下一段"
+                : inline.chapter
+                  ? `正在写第 ${inline.chapter} 章`
+                  : "正在写下一章"
+            }}</span>
             <span class="faint">{{ inline.stage }}</span>
             <span class="faint mono">{{ inline.chars }} 字</span>
           </div>
@@ -3889,7 +3978,7 @@ onMounted(async () => {
       :role-mode="roleMode"
       :draft-items="draft.items"
       :preview-of="previewOf"
-      :quick-prompts="QUICK_PROMPTS"
+      :quick-prompts="hasHistory ? QUICK_PROMPTS : []"
       :quote-items="quoteItems"
       :command-items="commandItems"
       @send="send"
@@ -3923,6 +4012,7 @@ onMounted(async () => {
       :book-segments="bookSegments"
       :book-chars="bookChars"
       :chapter-count="chapterRail.length"
+      :is-short-work="isShortWork"
       :bible-characters="bibleCharacterList.length"
       :bible-relations="bibleRelations.length"
       :chips="contextChips"
@@ -3932,6 +4022,7 @@ onMounted(async () => {
       :written-chapters="writtenChapterCount"
       :latest-written-chapter="latestWrittenChapter"
       @close="ctxOpen = false"
+      @deepen="onStageDeepen"
       @manage-memory="toggleMemory"
       @open-model-settings="openModelSettings"
       @open-rail="railOpen = true"
@@ -3978,7 +4069,7 @@ onMounted(async () => {
     >
       <header class="card-edit-head">
         <div>
-          <div class="card-edit-kicker">Character card</div>
+          <div class="card-edit-kicker">角色卡</div>
           <h3>{{ cardEditName }}</h3>
         </div>
         <button class="link-btn" type="button" @click="cancelCardEdit">关闭</button>
@@ -4043,7 +4134,7 @@ onMounted(async () => {
   font-variant-numeric: tabular-nums;
 }
 .rail-backdrop {
-  position: fixed;
+  position: absolute;
   inset: 0;
   z-index: 40;
   background: rgba(28, 22, 16, .32);
@@ -4062,7 +4153,7 @@ onMounted(async () => {
   opacity: 0;
 }
 .desk-rail {
-  position: fixed;
+  position: absolute;
   top: 0;
   left: 0;
   bottom: 0;
@@ -4313,16 +4404,6 @@ onMounted(async () => {
 .bubble-meta {
   gap: 8px;
   margin-bottom: 6px;
-}
-.meta-detail summary {
-  color: var(--fg-muted);
-  font-size: var(--fs-2xs);
-  cursor: pointer;
-}
-.meta-detail span {
-  margin-left: 6px;
-  color: var(--fg-muted);
-  font-size: var(--fs-2xs);
 }
 
 /* 对话流：像常规 agent 会话一样——中间一列、消息间留白、滚到底。 */
@@ -4670,13 +4751,7 @@ onMounted(async () => {
  * 等规则定义在上方，同优先级下后写的才生效。
  */
 @media (min-width: 881px) {
-  .desk {
-    display: flex;
-    flex-direction: column;
-    height: calc(100vh - 146px);
-    height: calc(100dvh - 146px);
-    min-height: 520px;
-  }
+  /* 高度与列布局由末尾的 .asst-root / .desk 规则统一管理，这里只管内部伸缩 */
   .desk-body {
     flex: 1;
     min-height: 0;
@@ -4806,11 +4881,24 @@ onMounted(async () => {
    三栏：会话 / 对话 / 上下文；消息扁平化 + Markdown + 读取步骤。
    下面这组规则放在样式表末尾，覆盖上面旧的居中气泡布局。
    ================================================================ */
+/* 助手页整体：导航 + 对话工作面。高度由外层 flex 分配，不再手算顶栏与页面留白。 */
+.asst-root {
+  display: flex;
+  flex-direction: column;
+  height: calc(100dvh - 146px);
+  min-height: 420px;
+}
+.asst-root > .project-nav { flex: none; }
+
 .desk {
   display: grid;
   grid-template-columns: 232px minmax(0, 1fr) 292px;
-  height: calc(100dvh - 146px);
-  min-height: 420px;
+  flex: 1;
+  min-height: 0;
+  /* 高度交给外层 flex：上方还有导航，手算 100dvh - 146px 会溢出 */
+  height: auto;
+  /* 抽屉 / 遮罩以工作面为定位参照，天然不会盖住顶栏与项目导航 */
+  position: relative;
   /* 无框：整个对话工作面直接铺在页面上，不画外框、不铺底色 */
   overflow: hidden;
 }
@@ -4850,6 +4938,48 @@ onMounted(async () => {
   white-space: nowrap;
 }
 .sr-head .book-switcher { width: 100%; }
+/* 标题行：标题 + 切换作品小按钮（原生 select 透明覆盖在图标上） */
+.sr-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.sr-title-row .sr-title {
+  flex: 1;
+  min-width: 0;
+}
+.sr-switch {
+  position: relative;
+  flex: none;
+  width: 22px;
+  height: 22px;
+}
+.sr-switch-select {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.sr-switch-icon {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--fg-faint);
+  font-size: var(--fs-2xs);
+  pointer-events: none;
+  transition: color 0.14s ease, border-color 0.14s ease;
+}
+.sr-switch:hover .sr-switch-icon {
+  color: var(--accent-ink);
+  border-color: var(--accent-line);
+}
 .new-chat {
   margin: 0 12px 8px;
   display: flex;
@@ -5027,6 +5157,9 @@ onMounted(async () => {
 }
 .chat-top-meta > * { flex: none; }
 .chat-top-meta .link-btn { white-space: nowrap; }
+/* 抬头里的主次：写下一章是主操作（accent），其余入口降为次要色 */
+.chat-top-meta .link-btn.secondary { color: var(--fg-muted); }
+.chat-top-meta .link-btn.secondary:hover { color: var(--accent-ink); }
 /* 窄屏优先保住抬头主信息：会话标题与字数标签让位，避免「上下文」被挤成两行 */
 @media (max-width: 1200px) {
   .chat-top .chat-session { display: none; }
@@ -5230,48 +5363,17 @@ onMounted(async () => {
   font-family: var(--font-mono);
   font-size: var(--fs-3xs);
 }
-.plan-bar {
-  height: 3px;
-  margin: 7px 0 6px;
-  border-radius: 3px;
-  background: var(--bg-sunken);
-  overflow: hidden;
-}
-.plan-bar span {
-  display: block;
-  height: 100%;
-  border-radius: 3px;
-  background: var(--accent);
-  transition: width 0.3s var(--ease-out-quart, ease);
-}
-.plan-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-}
-.plan-item {
-  display: flex;
-  align-items: center;
-  gap: 7px;
+.plan-note {
+  margin: 6px 0 0;
   color: var(--fg-muted);
   font-size: var(--fs-3xs);
 }
-.plan-mark { width: 12px; text-align: center; color: var(--fg-faint); }
-.plan-item.is-done .plan-mark,
-.plan-item.is-done .plan-state { color: var(--ok); }
-.plan-item.is-blocked .plan-mark,
-.plan-item.is-blocked .plan-state { color: var(--warn); }
-.plan-name {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.plan-reason {
+  margin: 3px 0 0;
+  color: var(--fg-faint);
+  font-size: var(--fs-3xs);
+  line-height: 1.55;
 }
-.plan-state { white-space: nowrap; }
 
 /* ---------- 明细小窗口：已拆到 AssistantDataDetail 组件 ---------- */
 /* Markdown 正文 */
@@ -5283,30 +5385,32 @@ onMounted(async () => {
   letter-spacing: 0.01em;
   color: var(--fg);
 }
-.md-body > :first-child { margin-top: 0; }
-.md-body > :last-child { margin-bottom: 0; }
-.md-body h1,
-.md-body h2,
-.md-body h3,
-.md-body h4 {
+/* v-html 渲染出来的元素没有 scoped 的 data-v 属性，子元素样式必须走 :deep()，
+   否则标题 / 列表 / 表格全部退回浏览器默认样式（表格会没有边框、挤成一团）。 */
+.md-body :deep(> :first-child) { margin-top: 0; }
+.md-body :deep(> :last-child) { margin-bottom: 0; }
+.md-body :deep(h1),
+.md-body :deep(h2),
+.md-body :deep(h3),
+.md-body :deep(h4) {
   margin: 16px 0 7px;
   font-family: var(--font-display);
   font-weight: 600;
   line-height: 1.45;
   letter-spacing: 0.02em;
 }
-.md-body h1 { font-size: var(--fs-2xl); }
-.md-body h2 { font-size: var(--fs-xl); }
-.md-body h3 { font-size: var(--fs-lg); }
-.md-body h4 { font-size: var(--fs-md); color: var(--fg-muted); }
-.md-body p { margin: 8px 0; }
-.md-body strong { font-weight: 700; color: var(--fg); }
-.md-body em { color: var(--fg-muted); }
-.md-body ul,
-.md-body ol { margin: 7px 0; padding-left: 22px; }
-.md-body li { margin: 4px 0; }
-.md-body li::marker { color: var(--accent); font-family: var(--font-mono); font-size: var(--fs-xs); }
-.md-body blockquote {
+.md-body :deep(h1) { font-size: var(--fs-2xl); }
+.md-body :deep(h2) { font-size: var(--fs-xl); }
+.md-body :deep(h3) { font-size: var(--fs-lg); }
+.md-body :deep(h4) { font-size: var(--fs-md); color: var(--fg-muted); }
+.md-body :deep(p) { margin: 8px 0; }
+.md-body :deep(strong) { font-weight: 700; color: var(--fg); }
+.md-body :deep(em) { color: var(--fg-muted); }
+.md-body :deep(ul),
+.md-body :deep(ol) { margin: 7px 0; padding-left: 22px; }
+.md-body :deep(li) { margin: 4px 0; }
+.md-body :deep(li::marker) { color: var(--accent); font-family: var(--font-mono); font-size: var(--fs-xs); }
+.md-body :deep(blockquote) {
   margin: 11px 0;
   padding: 8px 13px;
   border-left: 2px solid var(--accent-line);
@@ -5315,8 +5419,8 @@ onMounted(async () => {
   color: var(--fg-muted);
   font-size: var(--fs-sm);
 }
-.md-body blockquote p { margin: 3px 0; }
-.md-body code {
+.md-body :deep(blockquote p) { margin: 3px 0; }
+.md-body :deep(code) {
   padding: 1.5px 5px;
   border: 1px solid var(--border);
   border-radius: 3px;
@@ -5325,7 +5429,7 @@ onMounted(async () => {
   font-family: var(--font-mono);
   font-size: var(--fs-xs);
 }
-.md-body pre {
+.md-body :deep(pre) {
   margin: 11px 0;
   padding: 11px 13px;
   overflow: auto;
@@ -5333,7 +5437,7 @@ onMounted(async () => {
   border-radius: var(--radius-sm);
   background: var(--bg-sunken);
 }
-.md-body pre code {
+.md-body :deep(pre code) {
   padding: 0;
   border: 0;
   background: none;
@@ -5341,37 +5445,59 @@ onMounted(async () => {
   font-size: var(--fs-2xs);
   line-height: 1.7;
 }
-.md-body table {
-  width: 100%;
+/* 表格：外层横向滚动，内层边框 + 斑马纹；宽表不会把每列挤成一列字。 */
+.md-body :deep(.md-table-wrap) {
   margin: 11px 0;
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+.md-body :deep(table) {
+  width: 100%;
+  min-width: 100%;
   border-collapse: collapse;
   font-size: var(--fs-sm);
 }
-.md-body th,
-.md-body td {
-  padding: 6px 9px;
-  border: 1px solid var(--border);
+.md-body :deep(th),
+.md-body :deep(td) {
+  padding: 7px 10px;
+  border-right: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
   text-align: left;
+  vertical-align: top;
 }
-.md-body th {
+.md-body :deep(th:last-child),
+.md-body :deep(td:last-child) { border-right: 0; }
+.md-body :deep(thead th) {
   background: var(--bg-sunken);
   color: var(--fg-muted);
   font-size: var(--fs-xs);
   font-weight: 600;
+  white-space: nowrap;
 }
-.md-body hr { margin: 16px 0; border: 0; border-top: 1px dashed var(--border); }
+.md-body :deep(tbody tr:last-child td) { border-bottom: 0; }
+.md-body :deep(tbody tr:nth-child(even) td) {
+  background: color-mix(in srgb, var(--bg-sunken) 55%, transparent);
+}
+.md-body :deep(hr) { margin: 16px 0; border: 0; border-top: 1px dashed var(--border); }
 
 /* 输入区样式已随 composer 拆到 AssistantComposer.vue */
 
 /* ---------- 右：上下文 ---------- */
 /* 面板本体已拆到 AssistantContextPanel.vue；这里只留抬头上的「上下文」开关。 */
 .ctx-toggle { display: none; }
+/* 记忆入口：宽屏在左栏底部，窄屏左栏变抽屉后挪到抬头，避免多一步开抽屉。 */
+.memory-toggle { display: none; }
 
 /* ---------- 响应式 ---------- */
+/* 1360 以下右栏收成抽屉（保留对话宽度），但抽屉从顶栏下沿开始，
+   顶栏（面包屑 / 主题开关）始终可见可点。 */
 @media (max-width: 1360px) {
   .desk { grid-template-columns: 220px minmax(0, 1fr); }
   .ctx-toggle { display: inline-flex; }
   .ctx-backdrop { z-index: 55; }
+  /* 抽屉盖住页面抬头右侧时把那排信息收起，避免露出半截文字。 */
+  .desk-body.ctx-open .chat-top-meta { visibility: hidden; }
 }
 /* 超宽屏：会话栏与上下文栏一起加宽，避免中间正文被拉成长条、两侧挤成细缝 */
 @media (min-width: 1800px) {
@@ -5388,7 +5514,7 @@ onMounted(async () => {
 @media (max-width: 900px) {
   .desk { grid-template-columns: minmax(0, 1fr); }
   .sessions-rail {
-    position: fixed;
+    position: absolute;
     top: 0;
     bottom: 0;
     left: 0;
@@ -5400,16 +5526,26 @@ onMounted(async () => {
   }
   .sessions-rail.open { transform: none; }
   .sessions-toggle { display: grid; }
+  .memory-toggle { display: inline-flex; }
   .sessions-backdrop { z-index: 55; }
 }
 @media (min-width: 901px) {
   .sessions-backdrop { display: none; }
+  /* 宽屏左栏常驻，书名已在左栏；抬头只留「助手 + 会话名」，避免书名出现两次 */
+  .chat-top .chat-book,
+  .chat-top .chat-slash { display: none; }
 }
 @media (max-width: 880px) {
-  .desk { height: calc(100dvh - 170px); min-height: 380px; border-radius: 0; }
+  /* 窄屏不锁高度：横向导航 + 导航条都在文档流里，锁死会挤掉对话区 */
+  .asst-root { height: auto; min-height: 0; }
+  .desk { flex: none; height: calc(100dvh - 230px); min-height: 380px; border-radius: 0; }
   .chat-card .stream { padding: 18px 14px; }
   .chat-top-meta .tag { display: none; }
   .stream-prompts { grid-template-columns: 1fr; }
+  /* 窄屏顶栏不吸顶，抽屉占满整高 */
+  .rail-backdrop,
+  .desk-rail,
+  .sessions-rail { top: 0; }
 }
 
 /* ================================================================
@@ -5473,8 +5609,6 @@ onMounted(async () => {
   background: linear-gradient(145deg, var(--accent), var(--accent-hover));
   box-shadow: 0 4px 12px rgba(224, 101, 74, 0.28);
 }
-.asst-root .surface-toggle { opacity: 0.7; }
-.asst-root .surface-toggle:hover { opacity: 1; }
 .asst-root .chat-top { height: 50px; }
 .asst-root .md-body { font-size: var(--fs-lg); line-height: 1.92; }
 .asst-root .md-body p { margin: 9px 0; }

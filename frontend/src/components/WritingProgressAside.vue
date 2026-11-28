@@ -15,7 +15,8 @@ const nextNode = computed(() => props.progress?.timeline.next_node || null);
 </script>
 
 <template>
-  <aside class="writing-progress">
+  <!-- 没有进度数据时整块不渲染：只留一个「写作进度」标题的空壳会白占 220px 宽。 -->
+  <aside v-if="props.progress || props.loading" class="writing-progress">
     <div class="progress-head">
       <strong>写作进度</strong>
       <span v-if="generating" class="tag">生成中</span>
@@ -31,7 +32,7 @@ const nextNode = computed(() => props.progress?.timeline.next_node || null);
         <div class="progress-row">
           <span class="faint">当前章节</span>
           <span class="mono">
-            第 {{ progress.current_chapter || "—" }} 章
+            {{ progress.current_chapter ? `第 ${progress.current_chapter} 章` : "章号未知" }}
             <template v-if="progress.outline_total"> / 共 {{ progress.outline_total }} 章</template>
           </span>
         </div>
@@ -40,7 +41,6 @@ const nextNode = computed(() => props.progress?.timeline.next_node || null);
         </div>
         <div class="progress-row faint">
           <span>大纲完成 {{ progress.outline_percent }}%</span>
-          <span>还差 {{ progress.to_outline_percent }}%</span>
         </div>
       </div>
 
@@ -48,7 +48,7 @@ const nextNode = computed(() => props.progress?.timeline.next_node || null);
         <div class="progress-row">
           <span class="faint">当前节点</span>
           <span>
-            {{ node?.title || "—" }}
+            {{ node?.title || "节点未知" }}
             <span v-if="node" class="faint mono">{{ node.index }}/{{ node.total }}</span>
           </span>
         </div>
@@ -63,7 +63,6 @@ const nextNode = computed(() => props.progress?.timeline.next_node || null);
             节点内
             {{ Math.round((progress.timeline.node_progress || 0) * 100) }}%
           </span>
-          <span>距下一节点 {{ progress.timeline.to_next_node_percent }}%</span>
         </div>
         <div v-if="nextNode" class="progress-next">
           下一节点：{{ nextNode.title }}
@@ -153,7 +152,7 @@ const nextNode = computed(() => props.progress?.timeline.next_node || null);
 .skeleton-line {
   height: 38px;
   border-radius: 8px;
-  background: var(--bg-raised);
+  background: var(--bg-sunken);
   animation: progress-pulse 1.2s ease-in-out infinite;
 }
 .skeleton-line.short {

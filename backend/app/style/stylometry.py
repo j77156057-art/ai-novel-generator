@@ -35,6 +35,7 @@
 from __future__ import annotations
 
 import bisect
+import collections
 import math
 import re
 import statistics
@@ -395,6 +396,142 @@ def dialogue_sentences(text: str) -> list[str]:
             if core:
                 out.append(core)
     return out
+
+
+#: 台词里的书面连接词/公文腔。只查引号内：叙述里出现「因此」正常，人物嘴上
+#: 说「综上所述」才是书面腔。选的是**高置信度**词，宁可漏判也不误伤。
+_BOOKISH_DIALOGUE = (
+    "然而", "因此", "从而", "此外", "综上所述", "毋庸置疑", "显而易见",
+    "如你所知", "我不得不说", "与此同时", "诚然", "不言而喻",
+)
+#: 口语标记：语气词与口头结构。用于算「像不像说出来的话」的覆盖率。
+_ORAL_MARKERS = re.compile(
+    r"[啊嘛呢吧呗呀哦啦哈诶哎唉哟噢]|的话|就是说|那个|这个|你说|你看|"
+    r"可不是|得了|算了|怎么"
+)
+#: 段落里有没有引号（有引号 = 已经在写直接引语，不走转述判定）。
+_HAS_QUOTE = re.compile(r"[“”「」『』\"]")
+#: 「转述体」对白：把人物原话写成「她说，出差。」「他说妈，……」而没有引号。
+#: 两个分支，都要求后面紧跟汉字（不是标点收尾）：
+#: - 说话动词 + 逗号/冒号：`她说，` / `他问：`（高置信度）；
+#: - `说` 直接带宾语：`说妈，`——真机 project 26 就长这样。
+#: 排除「说完/说了/说着/罢」「说明/说法/说服/说不定/说话」这类非转述搭配，
+#: 以及「据说/听说/虽说/按说/就是说」这类叙述套语，宁可漏判也不误伤。
+_INDIRECT_SPEECH = re.compile(
+    r"(?:(?<![据听虽按实来也就便再俗换难好追反责询盘质没不又只都才刚正])"
+    r"说(?![完了过着罢明法服不话的])"
+    r"|(?<![没不又只都才刚正])(?:说|道|问|喊|答|回)[，,：:])"
+    r"[\u4e00-\u9fff]"
+)
+#: 长对白句阈值（实字）：口语一句话很少完整说满 25 字，常见于书面长句。
+_LONG_DIALOGUE_CHARS = 25
+
+
+def dialogue_colloquial_report(text: str) -> dict:
+    """对白口语化体检（只报告，不判罚、不改正文、不触发重写）。
+
+    用户要求「小说里大部分是对话，应当是口语」。四类信号都由纯文本算，
+    零额外模型调用：
+
+    - `bookish_*`：引号内的书面连接词（「此外」「综上所述」），高置信度；
+    - `indirect_speech_paragraphs`：把人物原话写成「她说，出差。」这类转述、
+      整段没有引号——读起来像概述而不是对话（真机 project 26 的真实缺陷）；
+    - `oral_sentence_ratio`：带语气词/口头结构的对白句占比；
+    - `long_dialogue_ratio`：≥25 字的对白句占比（书面长句的代理指标）。
+    """
+    src = text or ""
+    sentences = dialogue_sentences(src)
+    paras = [p.strip() for p in paragraphs(src) if p.strip()]
+    indirect = [
+        p for p in paras
+        if not _HAS_QUOTE.search(p) and _INDIRECT_SPEECH.search(p)
+    ]
+    if not sentences:
+        return {
+            "applied": False,
+            "dialogue_sentences": 0,
+            "bookish_total": 0,
+            "bookish_words": [],
+            "indirect_speech_paragraphs": len(indirect),
+            "indirect_samples": indirect[:3],
+            "oral_sentence_ratio": None,
+            "long_dialogue_ratio": None,
+            "verdict": "no_dialogue",
+        }
+    hits: dict[str, int] = {}
+    samples: list[str] = []
+    for s in sentences:
+        for word in _BOOKISH_DIALOGUE:
+            if word in s:
+                hits[word] = hits.get(word, 0) + 1
+                if len(samples) < 5:
+                    samples.append(s[:60])
+    total = sum(hits.values())
+    oral = sum(1 for s in sentences if _ORAL_MARKERS.search(s))
+    long_dl = sum(1 for s in sentences if len(s) >= _LONG_DIALOGUE_CHARS)
+    return {
+        "applied": bool(total),
+        "dialogue_sentences": len(sentences),
+        "bookish_total": total,
+        "bookish_words": list(hits),
+        "indirect_speech_paragraphs": len(indirect),
+        "indirect_samples": indirect[:3],
+        "oral_sentence_ratio": round(oral / len(sentences), 3),
+        "long_dialogue_ratio": round(long_dl / len(sentences), 3),
+        "samples": samples,
+        "verdict": "bookish" if total else "ok",
+    }
+
+
+def _narrative_only(text: str) -> str:
+    """去掉引号内对白，只留叙述部分（AI 腔句式要按叙述量，不被台词稀释）。"""
+    out = text or ""
+    for inner in sorted(dialogue_spans(out), key=len, reverse=True):
+        out = out.replace(inner, "")
+    return out
+
+
+#: 旧物磨损类细节（真机 3.5k 字里出现过 8 处，每个道具都配一次磨损说明）。
+_WEAR_WORDS = ("磨得", "磨出", "发白", "起毛", "发亮", "掉漆", "起毛边")
+#: 「主语 + 把」：AI 腔最典型的流水账句式（真机「周德海把…」3.5k 字 15 次）。
+_SUBJECT_BA = re.compile(r"([\u4e00-\u9fff]{2,3})把")
+#: 道具「回溯句」标记：每样东西都配一段来历（谁给的／哪年刻的／出事前留下的）。
+#: 真机 project 30 在 3.3k 字里出现 7 处，其余篇 0–3 处——这是「事事有回响」的
+#: 可测代理，不是语言毛病。
+_BACKSTORY_MARKERS = (
+    "当年", "那年", "以前", "小时候", "谁给", "刻着", "刻了",
+    "不记得", "骂过", "从小", "出事前", "留给", "烧给",
+)
+
+
+def narrative_repetition_report(text: str) -> dict:
+    """叙述层 AI 腔体检（只报告，不判罚、不改正文）。
+
+    三项都是真机实测的高频表征：
+
+    - `subject_ba_top`：「主语＋把」的重复。project 29 里「周德海把…」出现
+      15 次，整篇像动作流水账；
+    - `wear_total`：旧物磨损细节堆叠（磨得发亮／起毛／发白），每个道具都配
+      一次「用旧了」的说明；
+    - `backstory_total`：道具来历插叙（谁给的／哪年刻的／出事前留下的）。
+      project 30 在 3.3k 字里出现 7 处，等于每样物件都带一段往事。
+
+    只统计叙述（去掉引号内对白），避免台词把比例冲淡。
+    """
+    nar = _narrative_only(text)
+    pairs = collections.Counter(_SUBJECT_BA.findall(nar))
+    top = [(name, count) for name, count in pairs.most_common(3) if count >= 3]
+    wear = {w: nar.count(w) for w in _WEAR_WORDS if nar.count(w)}
+    backstory = {m: nar.count(m) for m in _BACKSTORY_MARKERS if nar.count(m)}
+    return {
+        "subject_ba_top": top,
+        "subject_ba_max": top[0][1] if top else 0,
+        "wear_total": sum(wear.values()),
+        "wear_words": list(wear),
+        "backstory_total": sum(backstory.values()),
+        "backstory_words": list(backstory),
+        "chars": len(nar),
+    }
 
 
 def _pure_dialogue_paragraph(para: str) -> int | None:

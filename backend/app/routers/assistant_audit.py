@@ -125,7 +125,7 @@ def _require_novels(db: Session, novel_ids: list[int] | None) -> list[int] | Non
         )
     missing = [nid for nid in novel_ids if db.get(RawNovel, nid) is None]
     if missing:
-        raise HTTPException(status_code=404, detail=f"语料不存在：{missing}")
+        raise HTTPException(status_code=404, detail="有语料不存在（可能已被删除）")
     # 去重保序：同一个 id 传两遍不该让规则跑两遍
     return list(dict.fromkeys(novel_ids))
 
@@ -183,7 +183,7 @@ def _run_audit(
         run.finished_at = _now_utc()
         run.model = "(blocked_by_registry)"
         db.commit()
-        raise HTTPException(status_code=403, detail="Assistant 越权调用写工具")
+        raise HTTPException(status_code=403, detail="助手不能直接改内容，请走提案确认")
     except Exception as exc:  # noqa: BLE001 - 取数坏了必须留痕，不静默降级
         logger.warning("assistant 审核规则跑批失败（%s）：%s", note, exc)
         run.status = "failed"
@@ -192,7 +192,7 @@ def _run_audit(
         run.note = f"{note}失败：{str(exc)[:120]}"
         db.commit()
         raise HTTPException(
-            status_code=500, detail=f"{note}失败：{str(exc)[:200]}"
+            status_code=500, detail=f"这次{note}没跑通，请稍后重试"
         )
     tool_results: dict[str, Any] = dict(report.tool_results)
 
@@ -309,7 +309,7 @@ def assistant_audit_corpus(
             f"分片 {stats.get('chunks_audited', 0)} 个"
         )
         if novel_ids is not None:
-            base += f"（指定 novel_ids={novel_ids}）"
+            base += f"（只审指定的 {len(novel_ids)} 本）"
         return base
 
     return _run_audit(

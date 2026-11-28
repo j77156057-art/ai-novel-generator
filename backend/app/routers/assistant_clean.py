@@ -153,12 +153,12 @@ def _require_scope(db: Session, novel_id: int | None,
                    chunk_ids: list[int] | None) -> None:
     """显式给定的 novel_id / chunk_ids 必须存在 → 否则 404（不静默审空集）。"""
     if novel_id is not None and db.get(RawNovel, novel_id) is None:
-        raise HTTPException(status_code=404, detail=f"语料 novel_id={novel_id} 不存在")
+        raise HTTPException(status_code=404, detail="这本语料不存在（可能已被删除）")
     if chunk_ids:
         missing = [cid for cid in dict.fromkeys(chunk_ids)
                    if db.get(NovelChunk, cid) is None]
         if missing:
-            raise HTTPException(status_code=404, detail=f"分片不存在：{missing}")
+            raise HTTPException(status_code=404, detail="有分片不存在（可能已被删除）")
 
 
 def _select_chunks(db: Session, *, novel_id: int | None,
@@ -192,10 +192,23 @@ def _context(text: str, start: int, end: int, pad: int = _CONTEXT_PAD) -> str:
     return text[s:e].replace("\n", "\\n")
 
 
+#: 各判据的短名（issue 标题用；内部规则名不直接摊给作者）。
+_RULE_LABELS: dict[str, str] = {
+    text_clean.RULE_REPLACEMENT_CHAR: "替换符",
+    text_clean.RULE_ILLEGAL_CONTROL: "非法控制符",
+    text_clean.RULE_ENCODING_RESIDUE: "编码残留",
+    text_clean.RULE_BROKEN_LINE: "断行切断",
+    text_clean.RULE_SINGLE_CHAR_PARA: "单字成段",
+    text_clean.RULE_ULTRA_SHORT_RUN: "连续超短段",
+    text_clean.RULE_DUP_ADJACENT: "相邻重复字",
+    text_clean.RULE_RARE_CHAR: "低频生僻字",
+}
+
+
 #: 各判据的处理建议（人可读；说明该不该自动改）。
 _SUGGESTIONS: dict[str, str] = {
     text_clean.RULE_REPLACEMENT_CHAR:
-        "删除替换符 U+FFFD（可走 corpus_text_edit 提案，before/after 已给）。",
+        "删除替换符 U+FFFD（可走「改参考语料」提案，改前/改后已给）。",
     text_clean.RULE_ILLEGAL_CONTROL:
         "删除非法控制符；并核对导入时的编码探测是否把二进制当成了文本。",
     text_clean.RULE_ENCODING_RESIDUE:
@@ -232,12 +245,15 @@ def _findings_to_issues(
             snippet=ctx or f.fragment,
             score=f.confidence,
         )
+        chunk_pos = (
+            f"第 {chunk.idx + 1} 片" if chunk is not None and chunk.idx is not None else "分片序号未知"
+        )
         issues.append(
             DiagnosticIssue(
                 id=make_issue_id(f.rule, f"{f.chunk_id}:{f.start}", taken),
                 type=ISSUE_TYPE,
                 severity=f.severity,
-                title=f"[{f.rule}] 分片 {f.chunk_id} 偏移 {f.start}",
+                title=f"{_RULE_LABELS.get(f.rule, '文字问题')}：{chunk_pos}，第 {f.start} 字处",
                 claim=f"{f.detail}；原文片段：「{ctx}」",
                 suggestion=_SUGGESTIONS[f.rule],
                 rule=f.rule,
@@ -418,7 +434,9 @@ def _build_suggested_edits(
                 source = "rule"
                 conf = text_clean.fix_confidence(rules_hit)
                 fixed_rules = sorted(rules_hit & text_clean.RULE_FIXABLE)
-                reason = "确定性修正：" + "、".join(fixed_rules)
+                reason = "确定性修正：" + "、".join(
+                    _RULE_LABELS.get(r, "文字问题") for r in fixed_rules
+                )
 
         if after is None:
             continue
@@ -455,6 +473,16 @@ def _proposal_evidence(
     ]
 
 
+#: 模型复核没跑起来的原因 → 人话（内部枚举不直接摆给作者）。
+_MODEL_NOTE_LABELS: dict[str, str] = {
+    "no_eligible_chunks": "没有需要模型判断的分片",
+    "provider_unavailable": "模型渠道不可用",
+    "model_output_unparseable": "模型输出无法解析",
+    "no_suggestions": "模型没有给出修改建议",
+    "ok": "模型已参与",
+}
+
+
 def _compose_answer(
     *,
     issue_count: int,
@@ -469,12 +497,12 @@ def _compose_answer(
     if issue_count == 0:
         return (
             f"已扫描 {chunks_scanned} 个分片，八条确定性判据全部执行，未命中任何"
-            f"可疑点；规则未命中，未调用 Assistant 模型。"
+            f"可疑点；规则未命中，没有调用模型复核。"
         )
     if model_participated:
         head = (
             f"确定性检测命中 {issue_count} 处可疑点，已把命中分片连同上下文交由 "
-            f"Assistant 复核。"
+            f"模型复核。"
         )
     elif model_note == "no_eligible_chunks":
         head = (
@@ -483,15 +511,15 @@ def _compose_answer(
         )
     else:
         head = (
-            f"确定性检测命中 {issue_count} 处可疑点；Assistant provider 未参与"
-            f"（{model_note}），**未做任何模型复核**，以下仅为确定性结果。"
+            f"确定性检测命中 {issue_count} 处可疑点；模型复核没有跑起来"
+            f"（{_MODEL_NOTE_LABELS.get(model_note, '原因未知')}），"
+            f"以下仅为确定性结果。"
         )
     if dry_run:
-        tail = f"dry_run=true：产出 {len(edits)} 条建议修正，未创建任何提案。"
+        tail = f"本次只检测、不写入：产出 {len(edits)} 条建议修正，没有创建任何提案。"
     else:
         tail = (
-            f"已创建 {proposal_count} 条 pending 提案（corpus_text_edit），"
-            f"需人批准后 apply 才会写入 novel_chunks。"
+            f"已创建 {proposal_count} 条待批提案，需要你批准并应用之后才会写回语料。"
         )
     return head + tail
 
@@ -513,12 +541,12 @@ def assistant_clean_corpus(
     """
     if body.project_id is None and body.novel_id is None:
         raise HTTPException(
-            status_code=422, detail="必须至少提供 project_id 或 novel_id 之一"
+            status_code=422, detail="必须至少指定一个项目或一本语料"
         )
     if body.limit < 1 or body.limit > MAX_CLEAN_CHUNK_LIMIT:
         raise HTTPException(
             status_code=422,
-            detail=f"limit 必须在 1..{MAX_CLEAN_CHUNK_LIMIT} 之间，收到 {body.limit}",
+            detail=f"一次最多检查 {MAX_CLEAN_CHUNK_LIMIT} 个分片",
         )
     _require_scope(db, body.novel_id, body.chunk_ids)
     project = _resolve_anchor_project(db, body.project_id, body.novel_id)
@@ -586,7 +614,7 @@ def assistant_clean_corpus(
         for e in edits:
             if e["confidence"] < CONFIDENCE_FLOOR:
                 e["skip_reason"] = (
-                    f"置信度 {e['confidence']} < 门槛 {CONFIDENCE_FLOOR}（仅提示，不落提案）"
+                    f"置信度 {e['confidence']} 低于门槛 {CONFIDENCE_FLOOR}（仅提示，不生成提案）"
                 )
                 continue
             if len(created) >= MAX_CLEAN_PROPOSALS_PER_CALL:
@@ -623,7 +651,7 @@ def assistant_clean_corpus(
                 run.model = "(local_fallback)"
                 db.commit()
                 raise HTTPException(
-                    status_code=500, detail=f"创建语料清洗提案失败：{str(exc)[:200]}"
+                    status_code=500, detail="这次没能生成清洗提案，请稍后重试"
                 ) from exc
             e["proposed"] = True
             created.append(proposal)

@@ -57,6 +57,19 @@ function readableValue(value: unknown): string {
   return String(value);
 }
 
+/** 卡片/个性来源的内部枚举 → 人话（导出文件里也不出现 user/model/derived）。 */
+const SOURCE_LABELS: Record<string, string> = {
+  user: "手写",
+  model: "模型生成",
+  derived: "自动推导",
+};
+
+function sourceLabel(value: unknown): string {
+  const raw = readableValue(value);
+  if (!raw) return "";
+  return SOURCE_LABELS[raw] ?? raw;
+}
+
 function appendCardSection(lines: string[], title: string, value: unknown): void {
   if (value === null || value === undefined) return;
   if (typeof value === "string") {
@@ -85,15 +98,15 @@ export function formatCharacterCardsMarkdown(characters: CharacterCardItem[]): s
       "",
       `- 角色：${readableValue(character.role) || "未填写"}`,
       `- 动机：${readableValue(character.motivation) || "未填写"}`,
-      `- 卡片来源：${readableValue(character.card_source) || "未填写"}`,
-      `- 个性来源：${readableValue(character.persona_source) || "未填写"}`,
+      `- 卡片来源：${sourceLabel(character.card_source) || "未填写"}`,
+      `- 个性来源：${sourceLabel(character.persona_source) || "未填写"}`,
     );
     appendCardSection(lines, "个性", character.persona);
     appendCardSection(lines, "身份", character.card.身份);
     appendCardSection(lines, "能力", character.card.能力);
     appendCardSection(lines, "声纹", character.card.声纹);
     appendCardSection(lines, "关系", character.card.关系);
-    appendCardSection(lines, "来源", character.card.来源);
+    appendCardSection(lines, "来源", sourceLabel(character.card.来源));
   }
   return `${lines.join("\n")}\n`;
 }

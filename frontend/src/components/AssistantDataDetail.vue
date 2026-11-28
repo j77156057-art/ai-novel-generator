@@ -26,6 +26,76 @@ function toolStatusMeta(status: string): { label: string; tag: string } {
   if (status === "denied") return { label: "已拒绝（未执行）", tag: "err" };
   return { label: "执行失败", tag: "warn" };
 }
+
+/** 工具名 → 人话：工具名是内部标识，不直接摆给用户看。 */
+const TOOL_LABELS: Record<string, string> = {
+  search_novel_chunks: "检索参考语料",
+  web_search: "联网搜索",
+  read_generation_segments: "读取正文段落",
+  get_character_profile: "读取角色人设",
+  get_plot_timeline: "读取剧情时间线",
+  get_fact_ledger: "读取事实记录",
+  get_reminders: "读取生成前提醒",
+  summarize_bible: "读取剧情圣经",
+  get_kg_worldview: "读取世界观设定",
+  get_kg_timeline: "读取图谱时间线",
+  get_story_context: "读取故事上下文",
+  get_style_distill_detail: "读取文风档案",
+  get_text_gate_no_generation: "查缺正文的段",
+  run_diagnosis: "运行诊断",
+  list_diagnostic_skills: "列出诊断项",
+  run_diagnostic_task: "运行诊断项",
+  prepare_body_repair: "准备正文修复",
+  list_assistant_runs: "查看助手运行记录",
+  list_proposals: "查看待批提案",
+  list_versions: "查看版本历史",
+  get_active_prompts: "读取当前提示词",
+  list_snapshots: "查看快照",
+  audit_corpus: "审查参考语料",
+  audit_kg: "审查知识图谱",
+  audit_generation: "审查正文",
+  audit_text_quality: "审查文字质量",
+  analyze_logs: "分析运行日志",
+  query_ai_flavor_memory: "查 AI 味记忆",
+  browse: "浏览网页",
+  search: "搜索",
+  rule: "查写作规则",
+  anchor: "查锚点",
+  similar: "查相似片段",
+  inspect_retrieval_trace: "查看检索过程",
+  list_actions: "查看可执行动作",
+  get_workflow_state: "读取工序状态",
+  record_workflow_step: "记录工序进度",
+  propose_action: "提出待批动作",
+  propose_text_edit: "提出正文修改",
+  propose_text_fix: "提出文字修正",
+  read_attachment: "读取附件",
+  preview_attachment_cleaning: "预览附件清洗",
+  check_attachment_cleaning: "检查附件清洗",
+  ingest_attachment: "导入附件",
+  preview_ingest_clean: "预览导入清洗",
+  check_ingest_clean: "检查导入清洗",
+  material_pack_toc: "查看素材包目录",
+  material_pack_search: "检索素材包",
+  material_pack_get: "读取素材条目",
+  material_pack_by_use: "按用途查素材",
+};
+
+function toolLabel(name: string): string {
+  return TOOL_LABELS[name] ?? "未识别的工具";
+}
+
+/**
+ * 读取步骤的名字：后端工具轮下发的是工具名（`search_novel_chunks`），
+ * 固定上下文那几条本来就是中文（「读取剧情圣经」）。含中文的原样显示，
+ * 纯英文标识符走工具名映射，不把内部工具名摊给作者。
+ */
+function stepNameLabel(name: string): string {
+  const raw = (name || "").trim();
+  if (!raw) return "读取资料";
+  if (/[\u4e00-\u9fa5]/.test(raw)) return raw;
+  return TOOL_LABELS[raw] ?? "读取资料";
+}
 </script>
 
 <template>
@@ -57,7 +127,7 @@ function toolStatusMeta(status: string): { label: string; tag: string } {
             class="detail-item"
           >
             <div class="detail-item-head">
-              <span class="detail-item-name">{{ step.name }}</span>
+              <span class="detail-item-name">{{ stepNameLabel(step.name) }}</span>
               <span v-if="step.meta" class="detail-item-meta">{{ step.meta }}</span>
             </div>
             <pre v-if="step.detail" class="detail-pre">{{ step.detail }}</pre>
@@ -74,9 +144,6 @@ function toolStatusMeta(status: string): { label: string; tag: string } {
           >
             <div class="detail-item-head">
               <span class="tag accent">{{ sourceLabel(ev.source) }}</span>
-              <span class="detail-item-meta mono">kind={{ ev.kind }}</span>
-              <span class="detail-item-meta mono">score={{ Number(ev.score).toFixed(3) }}</span>
-              <span class="detail-item-meta mono">ref={{ ev.ref_id }}</span>
             </div>
             <pre class="detail-pre">{{ ev.snippet }}</pre>
           </div>
@@ -91,12 +158,11 @@ function toolStatusMeta(status: string): { label: string; tag: string } {
             class="detail-item"
           >
             <div class="detail-item-head">
-              <span class="tag mono">#{{ t.seq }} · 第 {{ t.step }} 轮</span>
-              <span class="tag accent mono">{{ t.name }}</span>
+              <span class="tag accent">{{ toolLabel(t.name) }}</span>
               <span class="tag" :class="toolStatusMeta(t.status).tag">
                 {{ toolStatusMeta(t.status).label }}
               </span>
-              <span class="detail-item-meta mono">{{ t.latency_ms }}ms</span>
+              <span class="detail-item-meta mono">{{ t.latency_ms }} 毫秒</span>
             </div>
             <div class="detail-line mono">参数：{{ t.arguments }}</div>
             <div

@@ -304,7 +304,7 @@ def test_apply_without_approve_is_rejected(client, db_session, project_id):
     code, body = _apply(client, payload["proposal"]["id"])
 
     assert code == 409
-    assert "不允许动作" in json.dumps(body, ensure_ascii=False)
+    assert "不能应用" in json.dumps(body, ensure_ascii=False)
     assert _business_snapshot(db_session, project_id) == before
     assert db_session.scalar(select(func.count(Version.id))) == 0
 
@@ -1346,7 +1346,7 @@ def test_missing_baseline_fails_loud_on_apply(db_session, project_id):
         db_session.commit()
         with pytest.raises(proposal_lib.ProposalError) as exc:
             proposal_lib.apply_proposal(db_session, proposal=proposal, actor="t")
-        assert "base_content_hash" in str(exc.value)
+        assert "基线" in str(exc.value)
         # 关键：不能落到 TargetDrifted 分支之外的「成功写入」
         db_session.expire_all()
         assert db_session.get(Generation, gen_id).text != "未经漂移检测就想写入的内容"

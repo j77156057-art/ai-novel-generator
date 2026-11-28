@@ -24,7 +24,7 @@ router = APIRouter(prefix="/api/projects/{project_id}/kg-v3", tags=["kg-v3"])
 def _require_project(db: Session, project_id: int) -> Project:
     proj = db.get(Project, project_id)
     if proj is None:
-        raise HTTPException(status_code=404, detail=f"项目 {project_id} 不存在")
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
     return proj
 
 

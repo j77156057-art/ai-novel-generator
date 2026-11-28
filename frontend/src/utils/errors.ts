@@ -20,9 +20,9 @@ export function errorText(err: unknown): string {
     if (typeof detail === "string" && detail) return detail;
     return err.message;
   }
-  // 后端没起来时浏览器抛的是 TypeError: Failed to fetch（各浏览器文案不同）。
+  // 服务没起来时浏览器抛的是 TypeError: Failed to fetch（各浏览器文案不同）。
   if (err instanceof TypeError && /fetch/i.test(err.message)) {
-    return "无法连接服务，请检查网络连接或后端启动状态。";
+    return "连不上，请检查网络连接，或稍后重试。";
   }
   return err instanceof Error ? err.message : String(err);
 }

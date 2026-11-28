@@ -161,7 +161,7 @@ def test_apply_refuses_repair_without_independent_acceptance(db):
     db.commit()
     proposal.status = "approved"
     db.commit()
-    with pytest.raises(InvalidTransition, match="semantic"):
+    with pytest.raises(InvalidTransition, match="独立验收"):
         apply_proposal(db, proposal=proposal)
 
 

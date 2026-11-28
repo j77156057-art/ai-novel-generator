@@ -16,11 +16,12 @@
  *
  * ## total 为 0 时的不确定态
  *
- * 后端在语料加载采样之前**探不明**一共有多少块，此时 `progress_total === 0`。
+ * 后端在语料加载采样之前**探不明**一共有多少片，此时 `progress_total === 0`。
  * 这里渲染成流动条纹而不是「0 / 0 = 0%」——后者会让用户以为卡死了。
  */
 import { computed } from "vue";
 import type { DistillJob, DistillStatus } from "@/api/types";
+import { fmtDateTime } from "@/utils/datetime";
 
 const props = withDefaults(
   defineProps<{
@@ -56,7 +57,7 @@ const indeterminate = computed(() => !props.job.progress_total);
 /**
  * 百分比（0~100）。
  *
- * 刻意 **clamp 到 100**：后端对剩余未探明语料是按「已探明语料的平均块数」
+ * 刻意 **clamp 到 100**：后端对剩余未探明语料是按「已探明语料的平均片数」
  * 估算总数的，估算偶尔会略小于实际完成数，直接除会得到 103% 这种越界值。
  */
 const percent = computed(() => {
@@ -66,23 +67,22 @@ const percent = computed(() => {
   return Math.max(0, Math.min(100, Math.round(raw)));
 });
 
-/** 「第 5 / 12 块」——不确定态下只给已完成数，不编一个分母。 */
+/** 「第 5 / 12 片」——不确定态下只给已完成数，不编一个分母。 */
 const counterText = computed(() => {
-  if (indeterminate.value) return `已完成 ${props.job.progress_current} 块`;
-  return `${props.job.progress_current} / ${props.job.progress_total} 块`;
+  if (indeterminate.value) return `已完成 ${props.job.progress_current} 片`;
+  return `${props.job.progress_current} / ${props.job.progress_total} 片`;
 });
 
 /** 阶段文字兜底：后端还没来得及写 stage 时也得有一句人话。 */
-const stageText = computed(() => props.job.stage || "正在等待服务端上报进度…");
+const stageText = computed(() => props.job.stage || "正在等待进度上报…");
 
 /** 已经跑了的时长足迹。没有 finished_at 时显示 started_at，都没有就留空。 */
 const timeHint = computed(() => {
   const t = props.job.finished_at || props.job.started_at;
   if (!t) return "";
-  const d = new Date(t);
-  if (Number.isNaN(d.getTime())) return "";
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${props.job.finished_at ? "结束" : "开始"}于 ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  const when = fmtDateTime(t, "");
+  if (!when) return "";
+  return `${props.job.finished_at ? "结束" : "开始"}于 ${when}`;
 });
 
 /** 成功后的摘要（每一项都可能为 null；为 null 的项不显示，不显示"0"蒙混）。 */
@@ -134,7 +134,7 @@ const summary = computed(() => {
     <!-- 失败必须给出原因：进度条转半天然后什么都不说，是最难自查的一种失败 -->
     <div v-if="job.status === 'failed'" class="notice err distill-error">
       <strong>提炼失败</strong>
-      <div class="distill-error-body">{{ job.error || "（服务端未返回原因）" }}</div>
+      <div class="distill-error-body">{{ job.error || "没有拿到失败原因" }}</div>
       <div class="faint">
         常见原因：未配置提炼用的模型密钥、模型返回超时、参考语料为空。修好后重新点「开始提炼」即可。
       </div>
@@ -148,7 +148,7 @@ const summary = computed(() => {
     </div>
 
     <div v-else-if="job.status === 'pending'" class="faint distill-tip">
-      任务已提交，正在等待后台线程接手。可以放心继续下一步 —— 提炼在后台跑，进度不会丢。
+      任务已提交，正在等待后台接手。可以放心继续下一步 —— 提炼在后台跑，进度不会丢。
     </div>
   </div>
 </template>

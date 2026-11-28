@@ -4,6 +4,7 @@ import { useRouter } from "vue-router";
 import { api } from "@/api/client";
 import type { ProjectOut } from "@/api/types";
 import { errorText } from "@/utils/errors";
+import { fmtDateTime } from "@/utils/datetime";
 
 const router = useRouter();
 const projects = ref<ProjectOut[]>([]);
@@ -73,10 +74,7 @@ function resetFilters() {
 }
 
 function formatDate(value: string | null) {
-  if (!value) return "创建时间未知";
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return "创建时间未知";
-  return new Intl.DateTimeFormat("zh-CN", { year: "numeric", month: "2-digit", day: "2-digit" }).format(date);
+  return fmtDateTime(value, "创建时间未知");
 }
 
 function formatIndex(index: number) {
@@ -87,7 +85,7 @@ function formatIndex(index: number) {
 <template>
   <header class="page-head project-head">
     <div>
-      <div class="eyebrow">Manuscript library</div>
+      <div class="eyebrow">书稿库</div>
       <h1>书稿工作台</h1>
       <p>每一部小说都是一份持续生长的书稿。回到目录，接着上次的段落继续。</p>
     </div>
@@ -155,9 +153,12 @@ function formatIndex(index: number) {
                 <time class="project-date" :datetime="p.created_at || undefined">{{ formatDate(p.created_at) }}</time>
               </div>
               <h3 :title="p.title">{{ p.title }}</h3>
-              <p class="project-meta"><span>{{ p.genre || "未设置类型" }}</span><span>{{ p.style || "未设置风格" }}</span></p>
+              <p class="project-meta"><span>{{ p.genre || "类型未定" }}</span><span>{{ p.style || "风格未定" }}</span></p>
             </div>
-            <div class="project-progress"><strong>{{ p.segment_count || 0 }}</strong><span>生成段落</span></div>
+            <div class="project-progress">
+              <template v-if="p.segment_count"><strong>{{ p.segment_count }}</strong><span>生成段落</span></template>
+              <span v-else class="faint">还没写正文</span>
+            </div>
           </router-link>
           <div class="project-card-foot">
             <span class="project-mode">{{ p.mode === "expert" ? "专家构思" : "快速构思" }}</span>
@@ -196,9 +197,9 @@ function formatIndex(index: number) {
 
       <section class="project-summary" aria-label="项目概览">
         <span class="rail-kicker">本工作区</span>
-        <div><span>全部书稿</span><strong>{{ loading && !projects.length ? "—" : projects.length }}</strong></div>
-        <div><span>正在创作</span><strong>{{ loading && !projects.length ? "—" : activeCount }}</strong></div>
-        <div><span>已生成段落</span><strong>{{ loading && !projects.length ? "—" : segmentCount }}</strong></div>
+        <div><span>全部书稿</span><strong>{{ loading && !projects.length ? "统计中" : projects.length }}</strong></div>
+        <div><span>正在创作</span><strong>{{ loading && !projects.length ? "统计中" : activeCount }}</strong></div>
+        <div><span>已生成段落</span><strong>{{ loading && !projects.length ? "统计中" : segmentCount }}</strong></div>
       </section>
     </aside>
   </div>

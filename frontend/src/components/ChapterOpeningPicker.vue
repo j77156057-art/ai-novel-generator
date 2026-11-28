@@ -13,6 +13,8 @@ import type { ChapterOpeningOption } from "@/api/types";
 const props = defineProps<{
   chapter: number;
   isFirst: boolean;
+  /** 短篇：整篇一段、不分章，标题与文案都不提「章」。 */
+  isShort?: boolean;
   source: "model" | "fallback" | "";
   options: ChapterOpeningOption[];
   loading?: boolean;
@@ -57,7 +59,15 @@ function autoPick(): void {
   <div class="opening-card">
     <div class="opening-head">
       <div>
-        <strong>{{ isFirst ? "第一章想怎么开头？" : `第 ${chapter} 章想怎么开头？` }}</strong>
+        <strong>{{
+          props.isShort
+            ? "这一段想怎么开头？"
+            : props.chapter > 0
+              ? props.isFirst
+                ? "第一章想怎么开头？"
+                : `第 ${props.chapter} 章想怎么开头？`
+              : "这一章想怎么开头？"
+        }}</strong>
         <p class="faint opening-hint">
           <template v-if="source === 'model'">建议由模型根据大纲、时间线、上一章和钩子生成。</template>
           <template v-else-if="source === 'fallback'">模型不可用，下面是根据大纲、时间线和上一章拼出的规则建议。</template>

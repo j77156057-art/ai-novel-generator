@@ -312,6 +312,13 @@ MODE_UNBAN = "unban"
 
 REPAIR_MODES = (MODE_REMOVE_WORD, MODE_DROP_RULE, MODE_UNBAN)
 
+#: 修法 → 人话（错误提示用；内部枚举不直接摆给作者）。
+REPAIR_MODE_LABELS = {
+    MODE_REMOVE_WORD: "删掉这个词",
+    MODE_DROP_RULE: "删掉整条规则",
+    MODE_UNBAN: "从禁用清单里去掉",
+}
+
 
 @dataclass
 class RepairPlan:

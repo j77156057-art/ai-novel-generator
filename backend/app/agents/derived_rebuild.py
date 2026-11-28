@@ -13,6 +13,36 @@ from app.kg.ledger import rebuild_facts
 # 重建入口可能在本模块或来源模块上被替换（测试替身）：解析时取被替换的那个。
 _ORIGINAL_REBUILDERS={'rebuild_generated_graph':rebuild_generated_graph,'rebuild_facts':rebuild_facts}
 
+#: 失败码 → 作者能看懂的一句话（内部码不外露）。
+FAILURE_MESSAGES: dict[str, str] = {
+    'project_not_found': '这个项目不存在（可能已被删除）',
+    'rebuild_requires_clean_session': '上一次改动还没保存完，请稍后重试',
+    'stale_body_fingerprint': '正文在这期间被改过，请重新发起',
+    'rebuild_requires_body_revision': '当前没有需要重建的内容',
+    'rebuild_scope_too_large': '一次最多重建 10 段，请分批处理',
+    'local_fallback': '没有可用的模型渠道，重建需要模型参与',
+    'invalid_summary': '模型这次没给出可用的摘要，请重试',
+    'missing_timeline_state': '时间线状态缺失，请先重新规划',
+    'missing_frozen_node_binding': '这一段没有绑定剧情节点，无法重建',
+    'missing_frozen_node_contract': '这一段的剧情节点缺少进入/退出条件，无法重建',
+    'completion_judge_failed': '完成度判定没跑通，请稍后重试',
+    'segments_required': '还没有正文，没有可重建的内容',
+    'nothing_to_unlock': '当前没有需要解除的限制',
+    'body_changed_since_rebuild': '重建之后正文又改过，请先重新重建',
+    'acceptance_not_accepted': '整段验收还没通过，暂时不能解除限制',
+    'acceptance_body_mismatch': '验收对应的正文已经变了，请重新验收',
+    'derived_rebuild_missing': '还没重建过派生数据，请先重建',
+    'derived_rebuild_incomplete': '派生数据还没重建完，请先重建',
+    'kg_not_rebuilt': '知识图谱还没重建完，请先重建',
+    'facts_not_rebuilt': '事实账本还没重建完，请先重建',
+    'completion_not_rejudged': '完成度还没重新判定，请先重建',
+}
+
+
+def failure_message(code: str) -> str:
+    """把内部失败码翻成一句人话；不认识的码给通用兜底。"""
+    return FAILURE_MESSAGES.get(code, '这一步没成功，请稍后重试')
+
 
 def _rows(db, project_id):
     return list(db.scalars(select(Generation).where(Generation.project_id==project_id).order_by(Generation.segment_no,Generation.id)))

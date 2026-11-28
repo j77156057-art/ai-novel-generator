@@ -17,6 +17,7 @@ import { computed, onMounted, onUnmounted, ref } from "vue";
 import { useRoute } from "vue-router";
 import { api } from "@/api/client";
 import { errorText as textOf } from "@/utils/errors";
+import { fmtDateTime } from "@/utils/datetime";
 import ProjectNav from "@/components/ProjectNav.vue";
 import type {
   CharacterTemplateDetail,
@@ -66,17 +67,25 @@ function stopPoll(): void {
 }
 
 function fmtDate(value: string | null | undefined): string {
-  if (!value) return "—";
-  const d = new Date(value);
-  return Number.isNaN(d.getTime()) ? value : d.toLocaleString();
+  return fmtDateTime(value);
 }
 
 const tierList = computed<NarrativeTier[]>(() => tiers.value?.tiers ?? []);
 
-const tierName = computed(() => {
-  const found = tierList.value.find((t) => t.key === tier.value);
-  return found?.name || tier.value || "默认档";
-});
+/** 档位 key → 中文名兜底（档位表还没加载时也不回显 full / balanced 这类英文键）。 */
+const TIER_FALLBACK_LABELS: Record<string, string> = {
+  full: "完整",
+  balanced: "平衡",
+  fast: "快速",
+};
+
+function tierNameOf(key: string | null | undefined): string {
+  const k = String(key || "").trim();
+  if (!k) return "默认档";
+  return tierList.value.find((t) => t.key === k)?.name || TIER_FALLBACK_LABELS[k] || "档位未知";
+}
+
+const tierName = computed(() => tierNameOf(tier.value));
 
 const appliedId = computed(() => project.value?.character_template_id ?? null);
 
@@ -85,11 +94,11 @@ function statusLabel(status: string | null | undefined): string {
   if (status === "running") return "提炼中";
   if (status === "success") return "已完成";
   if (status === "failed") return "失败";
-  return status || "—";
+  return "状态未知";
 }
 
 function tierLabel(item: CharacterTemplateItem): string {
-  return tierList.value.find((t) => t.key === item.tier)?.name || item.tier;
+  return tierNameOf(item.tier);
 }
 
 async function loadTemplates(): Promise<void> {
@@ -181,7 +190,7 @@ async function start(): Promise<void> {
       force: force.value,
     });
     if (res.reused) {
-      actionNote.value = `这条档位已有任务在跑，已接上进度（#${res.job_id}）。`;
+      actionNote.value = "这条档位已有任务在跑，已接上进度。";
     } else if (res.from_cache) {
       actionNote.value = "库里已有同档同语料的模板，本次直接复用，不会重新调模型。";
     } else {
@@ -257,7 +266,7 @@ onMounted(load);
         <h1>人物塑造模板</h1>
         <p class="faint">
           从参考语料提炼「怎么把人物写活」的规则（性格 / 行为 / 关系 / 口头禅），
-          按档位入库、跨项目复用；应用到项目后才会进入生成提示。
+          按档位存进模板库、跨项目复用；应用到项目后才会进入生成提示。
         </p>
       </div>
       <router-link class="btn" :to="`/projects/${projectId}`">返回工作台</router-link>
@@ -291,7 +300,7 @@ onMounted(load);
           </label>
         </div>
         <p class="faint tier-note">
-          当前档位：{{ tierName }}。换档后旧档模板不会被注入（后端按档位过滤，避免拿 A 档方法论配 B 档档案）。
+          当前档位：{{ tierName }}。换档后旧档模板不会被注入（系统按档位过滤，避免拿 A 档方法论配 B 档档案）。
         </p>
 
         <div class="actions">
@@ -308,7 +317,7 @@ onMounted(load);
 
         <div v-if="job && starting" class="job">
           <div class="job-head">
-            <span class="tag accent">任务 #{{ job.id }}</span>
+            <span class="tag accent">提炼任务</span>
             <span class="tag">{{ statusLabel(job.status) }}</span>
             <span class="faint">{{ job.stage || "等待后台开始" }}</span>
           </div>
@@ -319,7 +328,7 @@ onMounted(load);
             />
           </div>
           <p v-if="job.progress_total" class="faint">
-            {{ job.progress_current }} / {{ job.progress_total }} 块
+            {{ job.progress_current }} / {{ job.progress_total }} 片
           </p>
         </div>
       </div>
@@ -343,11 +352,10 @@ onMounted(load);
                 </button>
               </div>
               <p class="faint">
-                {{ item.rule_count }} 条规则 · 采样 {{ item.n_chunks }} 块
+                {{ item.rule_count }} 条规则 · 采样 {{ item.n_chunks }} 片
                 <template v-if="item.rejected"> · 证据不足被拒 {{ item.rejected }}</template>
                 <template v-if="item.applied_at"> · 最近应用 {{ fmtDate(item.applied_at) }}</template>
               </p>
-              <p class="faint mono tpl-id">{{ item.id }}</p>
               <div v-if="expandedId === item.id" class="rules-box">
                 <span v-if="detailLoadingId === item.id" class="faint">读取规则…</span>
                 <span v-else-if="detailError" class="notice err">{{ detailError }}</span>
@@ -505,7 +513,6 @@ onMounted(load);
   margin-bottom: 2px;
 }
 .tpl-item p { margin: 2px 0; font-size: var(--fs-xs); }
-.tpl-id { font-size: var(--fs-2xs); word-break: break-all; }
 .rules-box {
   margin-top: 6px;
   padding: 8px 10px;

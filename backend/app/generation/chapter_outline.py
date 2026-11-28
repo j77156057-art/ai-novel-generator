@@ -289,7 +289,7 @@ def _entry_map(
         raw_chapter = item.get("chapter")
         if isinstance(raw_chapter, bool) or not isinstance(raw_chapter, int):
             errors.append(_error(
-                "invalid_entry", f"chapter 必须是整数，收到 {raw_chapter!r}",
+                "invalid_entry", f"章号必须是整数，收到 {raw_chapter!r}",
                 chapter=raw_chapter,
             ))
             continue
@@ -302,7 +302,7 @@ def _entry_map(
         entry = item.get("entry")
         if entry is not None and not isinstance(entry, str):
             errors.append(_error(
-                "invalid_entry", f"第 {raw_chapter} 章的 entry 必须是字符串或 null",
+                "invalid_entry", f"第 {raw_chapter} 章的内容必须是文本或留空",
                 chapter=raw_chapter,
             ))
             continue
@@ -374,7 +374,7 @@ def validate_chapter_range(
         if entry is not None and not entry.strip():
             errors.append(_error(
                 "empty_entry",
-                f"第 {chapter} 章的 entry 是空字符串；要标记缺省请用 null",
+                f"第 {chapter} 章的内容是空的；要标记「这章没内容」请留空不填",
                 chapter=chapter,
             ))
             continue
@@ -392,7 +392,7 @@ def validate_chapter_range(
         if written_chapters and chapter <= written_chapters:
             warnings.append(_warning(
                 "written_chapter_edit",
-                f"第 {chapter} 章已定稿；改章纲只影响重写，不会修改已落库正文",
+                f"第 {chapter} 章已定稿；改章纲只影响重写，不会改动已保存的正文",
                 chapter=chapter,
             ))
     _check(checks, skipped, "chapter_continuity",

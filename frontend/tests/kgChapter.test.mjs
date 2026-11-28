@@ -45,7 +45,7 @@ test("章号未知与区间漂移分开成句，各自带数", () => {
   assert.equal(view.driftText, "区间漂移 3711");
   assert.notEqual(view.unknownText, view.driftText);
   assert.ok(view.excludedText.includes("12039"), view.excludedText);
-  assert.equal(view.bookLabel, "当前书 #7");
+  assert.equal(view.bookLabel, "当前书");
   assertNoVagueWording(view.unknownText);
   assertNoVagueWording(view.driftText);
   assertNoVagueWording(view.detail);

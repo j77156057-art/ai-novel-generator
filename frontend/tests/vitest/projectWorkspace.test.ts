@@ -153,36 +153,44 @@ describe("ProjectWorkspace", () => {
     applyDefaults();
   });
 
-  it("步骤 6 的写作执行看板展示进度与 KG 待登记风险", async () => {
-    // plot_bible 非空 → inferStep() = 6。
+  it("默认进入写作台：书头 + 待处理 + 设定入口", async () => {
+    // plot_bible 非空也不再决定「落在第几步」——默认视图是写作台。
     apiMock.getProject.mockResolvedValue(projectFixture({ plot_bible: {} }));
     const wrapper = await mountWorkspace();
     const text = wrapper.text();
-    expect(wrapper.find('[aria-label="写作执行看板"]').exists()).toBe(true);
-    expect(text).toContain("正文进度");
-    expect(text).toContain("0 段");
-    expect(text).toContain("KG 待登记 2");
-    expect(text).toContain("12 / 12");
-    expect(text).toContain("KG 还有 2 个未填坑没登记台账");
-    expect(text).toContain("可以继续写第 1 段");
+    expect(wrapper.find('[aria-label="写作台"]').exists()).toBe(true);
+    expect(text).toContain("待处理");
+    expect(text).toContain("开始写第一段");
+    expect(text).toContain("参考语料");
+    expect(text).toContain("剧情圣经");
+    // 向导不再是首屏：写作看板收进了「设定与素材」抽屉。
+    expect(wrapper.find('[aria-label="写作执行看板"]').exists()).toBe(false);
 
     wrapper.unmount();
   });
 
-  it("步骤 5 伏笔台账可从 KG 一键登记未填坑", async () => {
+  it("从写作台进抽屉后，步骤 5 伏笔台账可从 KG 一键登记未填坑", async () => {
     // 只有 premise → inferStep() = 5。
     const wrapper = await mountWorkspace();
+    // 写作台的「剧情圣经」chip 会打开抽屉并定位到第 5 页。
+    const shelf = wrapper
+      .findAll("button")
+      .find((item) => item.text().includes("剧情圣经"));
+    expect(shelf, "写作台应有「剧情圣经」入口").toBeTruthy();
+    await shelf!.trigger("click");
+    await flushPromises();
+
     const button = wrapper
       .findAll("button")
-      .find((item) => item.text().includes("从 KG 登记未填坑"));
-    expect(button, "KG 登记按钮应出现在伏笔台账面板").toBeTruthy();
+      .find((item) => item.text().includes("从知识图谱登记未填坑"));
+    expect(button, "知识图谱登记按钮应出现在伏笔台账面板").toBeTruthy();
     expect(button!.text()).toContain("2 条");
 
     await button!.trigger("click");
     await flushPromises();
 
     expect(apiMock.importForeshadowsFromKg).toHaveBeenCalledWith(8);
-    expect(wrapper.text()).toContain("已从 KG 登记 2 条未填坑");
+    expect(wrapper.text()).toContain("已从知识图谱登记 2 条未填坑");
 
     wrapper.unmount();
   });

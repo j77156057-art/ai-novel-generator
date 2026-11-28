@@ -886,10 +886,10 @@ def _faq_dimensions(ctx: dict[str, Any]) -> str:
         f"维度不是一个孤零零的「{dim.get('extract_count', 13)}」。代码里的口径是：\n"
         f"- {dim.get('extract_count', 13)} 个提炼维度（NARRATIVE_DIMENSIONS）：{extract}\n"
         f"- 运行时额外算 1 个「文风漂移分析」（开头与结尾的文风差多少），"
-        f"落库合计 {dim.get('stored_count', 14)} 个维度\n"
+        f"最终存下 {dim.get('stored_count', 14)} 个维度\n"
         f"- 另有 {dim.get('forbidden_count', 4)} 个反向禁忌维度：{forbidden}\n\n"
         f"所以全部维度键是 {dim.get('total_keys', 18)} 个。快速档砍的是节拍序列、"
-        "潜台词模式这两个提炼维度，落库维度随之从 14 降到 12。"
+        "潜台词模式这两个提炼维度，最终存下的维度随之从 14 降到 12。"
     )
 
 
@@ -915,9 +915,12 @@ def _faq_full(ctx: dict[str, Any]) -> str:
     ratio = int((full.get("sample_ratio") or 0) * 100)
     # 全本耗时不能取档位的 estimated_minutes：采样被覆盖成 200 章后，
     # 那个数会变成 200 章的估算，和「全本 1528 章」对不上。
-    full_minutes = ctx.get("full_corpus_minutes") or full.get("estimated_minutes") or "?"
+    full_minutes = ctx.get("full_corpus_minutes") or full.get("estimated_minutes")
     hours = ctx.get("full_corpus_hours")
-    duration = f"{full_minutes} 分钟" + (f"（约 {hours} 小时）" if hours else "")
+    duration = (
+        f"{full_minutes} 分钟" + (f"（约 {hours} 小时）" if hours else "")
+        if full_minutes else "时间还没估出来"
+    )
     return (
         f"先说现状：代码里没有第四个「全本」档位，只有完整/平衡/快速三档。"
         f"完整档本身是按语料 {ratio}% 采样，不是整本灌进去。\n\n"
@@ -969,7 +972,7 @@ _FAQ_LENGTH = (
 
 _FAQ_BACK = (
     "可以。点卡片上的「上一步」我就退回上一题，之前选过的不丢，卡片会带回原来的值；"
-    "在最后的汇总页，点任意一行也能直接跳回那一项改。刷新页面也不会丢——进度存在服务端。"
+    "在最后的汇总页，点任意一行也能直接跳回那一项改。刷新页面也不会丢——进度会保存下来。"
 )
 
 _FAQ_ARCHIVE = (

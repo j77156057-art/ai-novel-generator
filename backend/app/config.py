@@ -503,6 +503,15 @@ class Settings(BaseSettings):
     #: （推不出非零章分位）时才用这里。留空表示不设配置覆盖，退回常量表
     #: （0.0，即旧口径），并由 `gate_limits.fallback_used/fallback_reason` 留痕。
     ultra_short_dialogue_max_ratio: float | None = None
+    #: **短篇**的 `极短纯对白段占比` 上限（2026-11-25）。短篇不走确定性并段
+    #: （`allow_dialogue_merge=False`），闸门却仍按「整段只有引号且 ≤4 字」判；
+    #: 无参考书时退回常量 p90=0，等于每篇必挂一项（真机 11.5% / 14.4% 都判不过）。
+    #: 短篇改用这个上限（与参考书值取较大者）；serial 不受影响。None = 不放宽。
+    short_ultra_short_dialogue_max_ratio: float | None = 0.2
+    #: 草稿模式「AI 行内补全」单次默认字数上限（2026-11-26）。
+    #: 默认 60 字 ≈ 1–2 行：补全是**接着作者这句话写完**，不是代写一整段。
+    #: 前端可传更小的值，但不能超过这里。
+    draft_ghost_max_chars: int = 60
     #: `对白字占比` 参考线（p25/p50/p75）的**退回值**（v12，非判罚）：正常路径由
     #: 参考档案的章级分位现推，换参考书自动重推；只有无参考书/有效章不足时
     #: 才用这里。留空表示不设配置覆盖，退回常量表

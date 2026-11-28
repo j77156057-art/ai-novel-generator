@@ -170,13 +170,18 @@ VERDICT_DEGENERATE = "degenerate"
 VERDICT_SKIPPED_SHORT = "skipped_short"
 
 
-# ─── 判据 A：篇幅不足（正文 vs 项目字数预算，不是 vs 改写前原文）──────────────
+# ─── 判据 A：篇幅（正文 vs 本次生成的字数预算，不是 vs 改写前原文）──────────────
 
 #: 低于预算的这个比例判 `short`。与重写提示词的 80%–120% 区间同源。
 MIN_LENGTH_RATIO = 0.80
 
+#: 高于预算的这个比例判 `long`。与 `style.consistency.LENGTH_LIMIT_RATIO`（上限闸
+#: 的 120%）同一把尺：闸门拦下的稿子，篇幅判据也必须如实标出来，不能仍报 ok。
+MAX_LENGTH_RATIO = 1.20
+
 LENGTH_VERDICT_OK = "ok"
 LENGTH_VERDICT_SHORT = "short"
+LENGTH_VERDICT_LONG = "long"
 LENGTH_VERDICT_NOT_APPLICABLE = "not_applicable"
 
 
@@ -373,9 +378,9 @@ class RepetitionReport:
 
 @dataclass(frozen=True)
 class LengthReport:
-    """篇幅判据结论（正文 vs 项目字数预算）。
+    """篇幅判据结论（正文 vs 本次生成预算）。
 
-    四态：`ok` / `short` / `undetected`（预算缺失）/ `not_applicable`
+    五态：`ok` / `short` / `long` / `undetected`（预算缺失）/ `not_applicable`
     （局部改写路径，跌幅归 `scope_guard.detect_length_drop`）。
     """
 
@@ -385,6 +390,7 @@ class LengthReport:
     ratio: float | None
     reason_text: str
     min_ratio: float = MIN_LENGTH_RATIO
+    max_ratio: float = MAX_LENGTH_RATIO
 
     def to_dict(self) -> dict:
         return {
@@ -393,6 +399,7 @@ class LengthReport:
             "budget": self.budget,
             "ratio": self.ratio,
             "min_ratio": self.min_ratio,
+            "max_ratio": self.max_ratio,
             "reason_text": self.reason_text,
         }
 
@@ -718,24 +725,27 @@ def analyze_length(
     *,
     is_rewrite: bool = False,
     min_ratio: float = MIN_LENGTH_RATIO,
+    max_ratio: float = MAX_LENGTH_RATIO,
 ) -> LengthReport:
-    """篇幅判据：正文相对**项目字数预算**（`projects.generation_length`）。
+    """篇幅判据：正文相对**本次生成的字数预算**（`max_chars`）。
 
     与 `scope_guard.detect_length_drop` 的分工（不要合并）：
 
-    - 本函数：`chars / budget < 80%` → `short`。用于**新生成的整段**。
+    - 本函数：`chars / budget` 低于 80% → `short`，高于 120% → `long`。
+      用于**新生成的整段**；两个方向共用上限闸的同一比例。
     - `detect_length_drop`：改写后相对**改写前原文**跌幅 >20% → 提示。
       用于**局部改写**，此时本函数传 `is_rewrite=True`，返回
       `not_applicable`，两者各报各的。
 
     Args:
         text: 正文（`None` 按空串）。
-        budget: 项目字数预算；`None`/`<=0` → `undetected`（不得当成 ok）。
+        budget: 本次生成的字数预算；`None`/`<=0` → `undetected`（不得当成 ok）。
         is_rewrite: 是否为改写既有段落的路径。
-        min_ratio: 判定线（生产用默认 0.80）。
+        min_ratio: 下限判定线（生产用默认 0.80）。
+        max_ratio: 上限判定线（生产用默认 1.20，与上限闸同源）。
 
     Returns:
-        `LengthReport`，verdict ∈ {ok, short, undetected, not_applicable}。
+        `LengthReport`，verdict ∈ {ok, short, long, undetected, not_applicable}。
     """
     # 与上限闸同一把尺：`char_count` = len(text) 原样（含标点与换行）。
     chars = char_count(text)
@@ -750,6 +760,7 @@ def analyze_length(
                 "scope_guard.detect_length_drop 单独报告"
             ),
             min_ratio=min_ratio,
+            max_ratio=max_ratio,
         )
     if not budget or int(budget) <= 0:
         return LengthReport(
@@ -758,10 +769,10 @@ def analyze_length(
             budget=None,
             ratio=None,
             reason_text=(
-                "未检测：项目未设置 generation_length（字数预算），"
-                "无法计算篇幅比例"
+                "未检测：没有可用的字数预算，无法计算篇幅比例"
             ),
             min_ratio=min_ratio,
+            max_ratio=max_ratio,
         )
     budget = int(budget)
     # 判定用**未取整**的比例：2399/3000=0.79967 必须判 short，
@@ -779,6 +790,20 @@ def analyze_length(
                 f"{_fmt_pct(ratio)}（<{_fmt_pct(min_ratio)}）"
             ),
             min_ratio=min_ratio,
+            max_ratio=max_ratio,
+        )
+    if ratio_raw > max_ratio:
+        return LengthReport(
+            verdict=LENGTH_VERDICT_LONG,
+            chars=chars,
+            budget=budget,
+            ratio=ratio,
+            reason_text=(
+                f"篇幅超出：正文 {chars} 字，是字数预算 {budget} 字的 "
+                f"{_fmt_pct(ratio)}（>{_fmt_pct(max_ratio)}）"
+            ),
+            min_ratio=min_ratio,
+            max_ratio=max_ratio,
         )
     return LengthReport(
         verdict=LENGTH_VERDICT_OK,
@@ -786,10 +811,11 @@ def analyze_length(
         budget=budget,
         ratio=ratio,
         reason_text=(
-            f"篇幅达标：正文 {chars} 字，达到字数预算 {budget} 字的 "
-            f"{_fmt_pct(ratio)}（>={_fmt_pct(min_ratio)}）"
+            f"篇幅达标：正文 {chars} 字，是字数预算 {budget} 字的 "
+            f"{_fmt_pct(ratio)}（{_fmt_pct(min_ratio)}–{_fmt_pct(max_ratio)}）"
         ),
         min_ratio=min_ratio,
+        max_ratio=max_ratio,
     )
 
 
@@ -988,6 +1014,10 @@ def parse_quality(raw: str | None) -> dict:
         "checked_at": None,
         # 老行 / 未检测：一致性层没有结论时是 None，不给空数组（空数组会被读成「查过，零问题」）
         "coherence": None,
+        # 对白口语 / 叙述句式体检（只报告）。老行没有这两个键 → None，
+        # 与「测过且零问题」区分开。
+        "dialogue_colloquial": None,
+        "narrative_repetition": None,
     }
     if not raw:
         return empty
@@ -1015,4 +1045,7 @@ def parse_quality(raw: str | None) -> dict:
         # 一致性层（说话人/时间线/指代/伏笔）。老行没有这个键 → None（未检测），
         # 与「检测过且零问题」区分开，读取侧不需要额外判断。
         "coherence": data.get("coherence"),
+        # 对白口语 / 叙述句式体检：原样透传（形状由 stylometry 定义）。
+        "dialogue_colloquial": data.get("dialogue_colloquial"),
+        "narrative_repetition": data.get("narrative_repetition"),
     }

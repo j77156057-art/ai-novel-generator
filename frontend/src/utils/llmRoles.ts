@@ -33,7 +33,7 @@ export interface LlmRoleMeta {
 
 export const LLM_ROLE_META: Record<LlmRole, LlmRoleMeta> = {
   writer: {
-    title: "生成模型（Writer）",
+    title: "生成模型",
     purpose: "正文生成用的模型：向导里的续写、重生成、让模型出方案，都走它。",
     short: "生成模型",
     saveLabel: "保存生成模型",
@@ -42,7 +42,7 @@ export const LLM_ROLE_META: Record<LlmRole, LlmRoleMeta> = {
     supportsLimits: true,
   },
   assistant: {
-    title: "助手模型（Assistant）",
+    title: "助手模型",
     purpose: "助手用的模型：只读问答、结构化诊断、提案与版本审核，都走它。",
     short: "助手模型",
     saveLabel: "保存助手模型",
@@ -51,11 +51,11 @@ export const LLM_ROLE_META: Record<LlmRole, LlmRoleMeta> = {
     supportsLimits: true,
   },
   distiller: {
-    title: "提炼模型（Distiller）",
+    title: "提炼模型",
     // 刻意写清「文风档案抽取用（长任务）」：否则会和项目里的「蒸馏档位」
     // （full / balanced / fast，采样与计算档位）混淆成同一件事。
     purpose:
-      "文风档案抽取用：把参考语料压成可注入的文风特征。长任务，建议把 timeout 配大。"
+      "文风档案抽取用：把参考语料压成可注入的文风特征。长任务，建议把超时配大。"
       + "（注意：它决定「用哪个模型抽」，与「提炼档位」决定「抽多细」不是一回事。）",
     short: "提炼模型",
     saveLabel: "保存提炼模型",

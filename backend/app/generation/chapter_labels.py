@@ -68,9 +68,9 @@ class ChapterIdentityError(ValueError):
     def _message(self) -> str:
         where = f"第{self.segment_no}段" if self.segment_no is not None else "未知段"
         return (
-            f"拒绝写入{where}：章号无法解析（{self.reason}）；"
-            f"原文={self.label!r}；位置={self.where}；"
-            "章号只能由 chapter_labels.resolve() 产出，禁止回落到段号"
+            f"没有写入{where}：章号认不出来（{self.reason}）；"
+            f"原文={self.label!r}。"
+            "章号必须由系统按章纲生成，不能用段号顶替"
         )
 
     def to_dict(self) -> dict:
@@ -131,13 +131,13 @@ def parse_requested(raw: str | None) -> tuple[int, int] | None:
     m = _REQUESTED_RE.match(text)
     if not m:
         raise ChapterRangeError(
-            f"chapter_range 需形如 '44' 或 '44-46'，收到 {raw!r}")
+            f"章号要写成「44」或「44-46」这样的形式，收到的是「{raw}」")
     start = int(m.group(1))
     end = int(m.group(2)) if m.group(2) else start
     if start < 1:
-        raise ChapterRangeError(f"chapter_range 的章号必须 ≥ 1，收到 {raw!r}")
+        raise ChapterRangeError(f"章号要从 1 开始，收到的是「{raw}」")
     if end < start:
-        raise ChapterRangeError(f"chapter_range 区间倒序，收到 {raw!r}")
+        raise ChapterRangeError(f"章号区间的结束章不能早于开始章，收到的是「{raw}」")
     return start, end
 
 
@@ -211,7 +211,7 @@ def resolve(
             if clash:
                 raise ChapterRangeError(
                     "章号已存在：" + "、".join(f"第{n}章" for n in clash)
-                    + "（如需重写请走 /regenerate-stream）")
+                    + "（要重写已有章节，请用「重新生成」）")
     meta = title_meta(project, start, end)
     return {
         "label": build_label(start, end, meta["title"]),
@@ -243,15 +243,14 @@ def resolve_many(
         start, end = requested
         if start + count - 1 > end:
             raise ChapterRangeError(
-                f"chapter_range={raw!r} 只覆盖 {end - start + 1} 章，"
-                f"但 segments={count}")
+                f"章号区间只覆盖 {end - start + 1} 章，但这次要写 {count} 段")
     taken = set(existing_chapters(db, project.id))
     out: list[dict] = []
     for i in range(count):
         chapter = start + i
         if chapter in taken:
             raise ChapterRangeError(
-                f"章号已存在：第{chapter}章（如需重写请走 /regenerate-stream）")
+                f"章号已存在：第{chapter}章（要重写已有章节，请用「重新生成」）")
         meta = title_meta(project, chapter, chapter)
         out.append({
             "label": build_label(chapter, chapter, meta["title"]),

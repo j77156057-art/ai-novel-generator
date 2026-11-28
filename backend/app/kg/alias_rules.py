@@ -87,7 +87,7 @@ def judge_alias(form: str, chapters, contexts=None,
         return {
             "ok": False,
             "verdict": "single_chapter",
-            "reason": f"仅在 {chs[0] if chs else '?'} 章出现，不足以证明全篇使用",
+            "reason": "只在一章里出现，不足以证明全篇都在用这个叫法",
         }
 
     return {

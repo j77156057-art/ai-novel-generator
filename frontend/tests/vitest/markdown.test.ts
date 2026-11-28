@@ -27,6 +27,24 @@ describe("renderMarkdown", () => {
     expect(html).toContain("<code>plot_bible</code>");
     expect(html).toContain("<table>");
     expect(html).toContain("<td>设局</td>");
+    // 宽表要放进可横向滚动的容器，否则窄屏会把每列挤成一列字。
+    expect(html).toContain('class="md-table-wrap"');
+  });
+
+  it("表格按表头列数补齐，少写/多写单元格不错位", () => {
+    const html = renderMarkdown(
+      "| 角色 | 动机 | 状态 |\n| --- | --- | --- |\n| 许砚 | 查真相 |\n| 罗建平 | 守住旧账 | 在场 | 多余 |",
+    );
+    expect(html).toContain("<td>许砚</td><td>查真相</td><td></td>");
+    expect(html).toContain("<td>罗建平</td><td>守住旧账</td><td>在场</td>");
+    // 表头三列，多余单元格被丢弃。
+    expect(html).not.toContain("多余");
+  });
+
+  it("允许只写一根连字符的分隔行", () => {
+    const html = renderMarkdown("| A | B |\n| - | - |\n| 1 | 2 |");
+    expect(html).toContain("<th>A</th>");
+    expect(html).toContain("<td>1</td>");
   });
 
   it("空文本返回空串", () => {

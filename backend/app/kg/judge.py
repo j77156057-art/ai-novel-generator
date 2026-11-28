@@ -182,9 +182,10 @@ def check_teleportation(db, project_id: int, text: str, segment_no: int,
             rule="teleportation",
             severity="err",
             entity=ent.canonical_name,
-            message=f"{ent.canonical_name} 出现在 {loc_ent.canonical_name if loc_ent else '?'}，"
-                    f"但最近已知状态在 {st.new_value or '?'}，且无移动动词衔接",
-            evidence=[f"state@{st.segment_no}: {st.new_value}", f"event@{segment_no}: {ev.summary}"],
+            message=f"{ent.canonical_name} 出现在 {loc_ent.canonical_name if loc_ent else '地点未知'}，"
+                    f"但最近已知状态在 {st.new_value or '地点未知'}，中间也没有移动的描写",
+            evidence=[f"第 {st.segment_no} 段的状态：{st.new_value or '地点未知'}",
+                      f"第 {segment_no} 段的事件：{ev.summary}"],
         ))
     return findings
 
@@ -262,8 +263,10 @@ def check_unauthorized_knowledge(db, project_id: int, text: str, segment_no: int
                 rule="unauthorized_knowledge",
                 severity="err",
                 entity=ent.canonical_name,
-                message=f"{ent.canonical_name} 提及 {other.canonical_name}，但无学习记录",
-                evidence=[f"secrets: {ent_secrets}", f"no knowledge: {ent.canonical_name}→{other.canonical_name}"],
+                message=f"{ent.canonical_name} 提到了 {other.canonical_name}，"
+                        f"但没有记录显示他/她学到过这件事",
+                evidence=[f"这个角色身上的秘密：{'、'.join(str(s) for s in ent_secrets)}",
+                          f"没有「{ent.canonical_name} 知道 {other.canonical_name}」的记录"],
             ))
             break  # 每角色最多一条，避免刷屏
     return findings
@@ -351,9 +354,9 @@ def check_secret_leak(db, project_id: int, text: str, segment_no: int,
                     severity="warn",
                     entity=speaker.canonical_name,
                     message=f"{speaker.canonical_name} 说出了秘密「{(row.known_text or '').strip()[:40]}」，"
-                            f"但无该角色学到此秘密的记录",
-                    evidence=[f"secret@holder={row.entity_id}: {(row.known_text or '').strip()}",
-                              f"segment={segment_no}"],
+                            f"但没有记录显示他/她学到过这条秘密",
+                    evidence=[f"秘密原文：{(row.known_text or '').strip()}",
+                              f"出现在第 {segment_no} 段"],
                 ))
                 break  # 每说话人最多一条，避免刷屏
     return findings
@@ -398,11 +401,11 @@ def check_impossible_sequences(db, project_id: int, text: str, segment_no: int,
             findings.append(JudgeFinding(
                 rule="impossible_sequences",
                 severity="err",
-                entity=f"seq{prev[2]}→{ev.sequence}",
-                message=f"事件 {prev[2]}（{prev[1]}年）在事件 {ev.sequence}（{year}年）之前，"
-                        f"但 sequence 顺序相反",
-                evidence=[f"seq{prev[2]}: {prev[1]} ({prev[3]})",
-                          f"seq{ev.sequence}: {year} ({(ev.summary or '')[:40]})"],
+                entity=f"第 {prev[2]} 条 → 第 {ev.sequence} 条",
+                message=f"第 {prev[2]} 条事件发生在 {prev[1]} 年，第 {ev.sequence} 条发生在 {year} 年，"
+                        f"但两条的先后顺序反了",
+                evidence=[f"第 {prev[2]} 条：{prev[1]} 年（{prev[3]}）",
+                          f"第 {ev.sequence} 条：{year} 年（{(ev.summary or '')[:40]}）"],
             ))
         prev = (era, year, ev.sequence, (ev.summary or "")[:40])
     return findings
@@ -510,11 +513,11 @@ def check_foreshadow_expiry(db, project_id: int, text: str, segment_no: int,
             overdue = current_chapter - payoff
             message = (f"伏笔「{fs.name}」计划第 {payoff} 章回收，"
                        f"已超期 {overdue} 章仍未揭晓")
-            evidence = [f"planted@{fs.planted_chapter}", f"planned_payoff@{payoff}",
-                        f"now@{current_chapter}"]
+            evidence = [f"埋下于第 {fs.planted_chapter} 章", f"计划第 {payoff} 章回收",
+                        f"当前写到第 {current_chapter} 章"]
             if _evidence_unavailable:
-                message += "（正文证据不可用：仅按数值不变式判定，待正文补齐后复核）"
-                evidence.append("evidence_unavailable")
+                message += "（暂时读不到正文，只按章号推算；正文补齐后请再复核一次）"
+                evidence.append("正文暂时读不到")
             findings.append(JudgeFinding(
                 rule="foreshadow_expiry",
                 severity="warn",

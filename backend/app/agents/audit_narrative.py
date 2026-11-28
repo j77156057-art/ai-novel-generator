@@ -239,7 +239,7 @@ def rule_empty_dimensions(profile: dict, expected: list[str] | None = None) -> t
             "可能原因：模型没输出该维度 / 输出被证据校验全额 rejected / "
             "解析失败。"
         ),
-        "suggestion": "用更低的采样粒度（单 chunk）重跑这些维度，看是否有输出。",
+        "suggestion": "用更低的采样粒度（每次只取一片）重跑这些维度，看是否有输出。",
         "ref": {"empty_dims": empty},
     }], stats
 
@@ -254,7 +254,7 @@ def run_narrative_audit(
             "severity": "info",
             "title": "项目还没有叙事档案",
             "detail": "未提炼或提炼失败，生成时不会注入文风规则。",
-            "suggestion": "调用 build-narrative 提炼。",
+            "suggestion": "先提炼一份文风档案（在文风档案页发起提炼）。",
             "ref": {},
         }], {}
 

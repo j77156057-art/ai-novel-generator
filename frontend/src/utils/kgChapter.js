@@ -20,7 +20,7 @@ export function buildBookScopeStatus(scope) {
   if (!scope || !scope.entities) {
     return {
       tone: "idle",
-      bookLabel: "书维度未读取",
+      bookLabel: "本书范围未读取",
       unknown: 0,
       drift: 0,
       excluded: 0,
@@ -40,7 +40,7 @@ export function buildBookScopeStatus(scope) {
   const bookLabel =
     resolved === null || resolved === undefined
       ? "未指定本书（只读项目级）"
-      : `当前书 #${resolved}`;
+      : "当前书";
 
   const details = [];
   if (excluded > 0) {

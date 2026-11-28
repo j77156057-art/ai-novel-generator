@@ -336,7 +336,7 @@ def test_written_body_without_a_segment_contract_is_blocked():
     state = evaluate(db, p)
     by_id = {s['id']: s for s in state['steps']}
     assert by_id['write_body']['state'] == 'blocked', by_id['write_body']
-    assert '段契约' in by_id['write_body']['reason']
+    assert '段落基准' in by_id['write_body']['reason']
     assert by_id['review_body']['state'] == 'blocked', by_id['review_body']
     assert 'missing_saved_authority' in by_id['review_body']['reason']
 
@@ -405,6 +405,43 @@ def test_workflow_api_returns_the_state(api_db, client):
     assert data['summary']
 
 
+def test_backfill_contracts_api_fills_missing_and_is_idempotent(api_db, client):
+    """POST /timeline/backfill-contracts：给旧段补契约，正文一个字不动。
+
+    真机：项目 32 第 1 段在没有章纲时写出，后来补了章纲，工作台永远卡在
+    「第 1 段没有对应的段契约」。补完 → 写正文 done、正文审查变成待做。
+    """
+    from app.generation.timeline import (
+        assign_chapter_ranges, plan_timeline, state_to_dict,
+    )
+    from app.models import Generation
+
+    db, p = api_db
+    p.outline = ['第1章 起']
+    st = plan_timeline(total_segments=4)
+    st.nodes['n1'].title = '开局'
+    assign_chapter_ranges(st, 1)
+    p.plot_timeline = state_to_dict(st)
+    gen = Generation(project_id=p.id, segment_no=1, text='正文不动。',
+                     chapter_range='第1章')
+    db.add(gen)
+    db.commit()
+
+    resp = client.post(f'/api/projects/{p.id}/timeline/backfill-contracts', json={})
+    assert resp.status_code == 200, resp.text
+    data = resp.json()
+    assert data['filled'] == [{'segment_no': 1, 'node_id': 'n1'}]
+    assert data['contracts'] == ['1']
+    # 正文没有被改写。
+    db.refresh(gen)
+    assert gen.text == '正文不动。'
+
+    again = client.post(f'/api/projects/{p.id}/timeline/backfill-contracts', json={})
+    assert again.status_code == 200
+    assert again.json()['filled'] == []
+    assert again.json()['skipped'] == [1]
+
+
 def test_workflow_log_records_a_step_without_writing_anything_else(api_db, client):
     """POST /api/projects/{id}/workflow/log → 只留痕（不执行写动作）。"""
     db, p = api_db
@@ -454,7 +491,7 @@ def test_recording_an_unknown_step_is_refused():
     out = get_tool_registry().invoke(
         'record_workflow_step', db, p.id, step_id='not_a_step', action='x')
     assert out['ok'] is False
-    assert '未知工序' in out['note']
+    assert '没有这道工序' in out['note']
 
 
 def test_agent_tool_is_read_only():

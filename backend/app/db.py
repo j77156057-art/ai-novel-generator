@@ -220,6 +220,11 @@ def _migrate_sqlite_columns(target_engine=None) -> None:  # noqa: ANN001
         # 只加列不回填：NULL = 该行生成于本列落地前（不是「没有提示词」）。
         ("generations", "prompt_json", "TEXT"),
         ("generations", "authority_json", "TEXT"),
+        # —— 2026-11-25 作者草稿模式 ——
+        # source: 'ai' | 'user'；老行补 'ai' = 与加列前完全一致。
+        ("generations", "source", "VARCHAR(16) NOT NULL DEFAULT 'ai'"),
+        ("generations", "draft_id", "INTEGER"),
+        ("generations", "review_json", "TEXT"),
         ("kg_nodes", "source", "VARCHAR(64)"),
         # —— v3.0 KG 书维度：实体/提及归属哪本书 ——
         # NULL = 项目级通配（归不出书的行 / 老数据），读侧与加列前完全一致。

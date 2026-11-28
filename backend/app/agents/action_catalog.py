@@ -51,7 +51,7 @@ _POLICY_HINTS: dict[str, str] = {
     "auto_read": "可直接执行",
     "propose_write": "只能提出，用户点确认卡片后才执行",
     "frontend_only": "只能由用户在前端页面操作，不得代执行",
-    "unwired_read": "后端已就绪但尚未接入，回答时如实说明",
+    "unwired_read": "功能已就绪但尚未接入，回答时如实说明",
 }
 
 #: 同一问句命中多个操作时的排序：能直接做的排前面。
@@ -335,7 +335,7 @@ ACTIONS: tuple[ActionSpec, ...] = (
         policy="frontend_only",
         endpoint="/api/assistant/versions/{version_id}/restore",
         method="POST",
-        frontend_entry="版本恢复入口（当前仅后端有，前端未接）",
+        frontend_entry="版本恢复入口（当前只有接口，页面还没接）",
         triggers=("版本回滚", "恢复版本", "历史版本"),
         requires_confirmation=True,
     ),
@@ -828,7 +828,7 @@ def actions_prompt_block(query: str, *, limit: int = 4) -> str:
         return ""
 
     lines = [
-        "可执行操作（运行时来自后端动作目录；目录外的一律视为不支持，不要承诺）："
+        "可执行操作（运行时来自动作目录；目录外的一律视为不支持，不要承诺）："
     ]
     for spec in matched:
         hint = _POLICY_HINTS[spec.policy]

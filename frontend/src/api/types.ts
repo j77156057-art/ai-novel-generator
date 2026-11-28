@@ -336,6 +336,8 @@ export interface ProjectOut {
   plot_bible: PlotBible | null;
   generation_length: number;
   segment_count: number;
+  /** 作品形态："short" = 短篇（整篇一段，不分章）。 */
+  work_type?: string | null;
   /** 项目已落库的蒸馏档位；null = 尚未选过（后端按默认档跑）。 */
   narrative_tier: string | null;
   /** 已落库文风档案（蒸馏库「应用」写入的单槽缓存）；null = 尚未蒸馏/应用。 */
@@ -1133,6 +1135,18 @@ export interface GenerateStreamDoneMeta {
    * 旧后端不返回 → undefined；前端只在拿到值时渲染，不写死兜底文案。
    */
   structure_check?: Record<string, unknown> | null;
+  /**
+   * 对白口语体检（后端 `done` 实际发射的 `dialogue_colloquial`，dict | None）。
+   * 与 `quality_json.dialogue_colloquial` 同一份计算；旧后端不返回 → undefined。
+   */
+  dialogue_colloquial?: Record<string, unknown> | null;
+  /**
+   * 叙述句式体检（后端 `done` 实际发射的 `narrative_repetition`，dict | None）。
+   * 与 `quality_json.narrative_repetition` 同一份计算；旧后端不返回 → undefined。
+   */
+  narrative_repetition?: Record<string, unknown> | null;
+  /** 本段生成告警（文风硬指标 / 篇幅 / 语言残留等）；旧后端不返回 → undefined。 */
+  warnings?: string[];
 }
 
 /**
@@ -1160,6 +1174,12 @@ export interface RegenerateStreamDoneMeta {
   rewrite_info?: Record<string, unknown> | null;
   /** 本章实际收到的章纲回执（缺纲/跳过项）；旧后端不返回 → undefined。 */
   outline?: GenerationOutlineNotice;
+  /** 对白口语体检（后端 `done` 实际发射的 `dialogue_colloquial`，dict | None）。 */
+  dialogue_colloquial?: Record<string, unknown> | null;
+  /** 叙述句式体检（后端 `done` 实际发射的 `narrative_repetition`，dict | None）。 */
+  narrative_repetition?: Record<string, unknown> | null;
+  /** 本段生成告警（文风硬指标 / 篇幅 / 语言残留等）；旧后端不返回 → undefined。 */
+  warnings?: string[];
 }
 
 // ==================================================================
@@ -1912,11 +1932,11 @@ export interface DistillJob {
   /** 本次实际使用的档位 key（full/balanced/fast）。 */
   tier: string | null;
   status: DistillStatus;
-  /** 人话阶段名，如「语料 2/3：提炼第 5/12 块」，直接显示给用户。 */
+  /** 人话阶段名，如「语料 2/3：提炼第 5/12 片」，直接显示给用户。 */
   stage: string | null;
-  /** 已完成块数。 */
+  /** 已完成片数。 */
   progress_current: number;
-  /** 总块数。**0 表示总数还没探明**，此时必须渲染不确定态，不能拿 0 当分母。 */
+  /** 总片数。**0 表示总数还没探明**，此时必须渲染不确定态，不能拿 0 当分母。 */
   progress_total: number;
   /** 成功后回填的摘要：实际采样章节数 / 规则条数 / 被拒规则数。失败时保持 null。 */
   n_chapters: number | null;
@@ -2423,6 +2443,8 @@ export interface WizardCommitSegment {
   segment_no: number | null;
   chars: number;
   excerpt: string;
+  /** 该段的生成告警（超篇幅、语言残留等）；旧后端没有这个字段。 */
+  warnings?: string[];
 }
 
 export interface WizardCommitResult {
@@ -2455,6 +2477,8 @@ export interface WizardCommitResult {
   character?: string;
   scene?: string;
   segments?: WizardCommitSegment[];
+  /** 整次开写的合并告警（去重）；旧后端没有这个字段。 */
+  warnings?: string[];
 }
 
 export interface WizardStateResponse {
@@ -2515,9 +2539,9 @@ export interface WizardNoticePayload {
   message?: string;
   /** 「接着问：要现在开始写吗？」——完成/失败后的下一步问句。 */
   next?: string;
-  /** 中断回执专用：还有已完成的块可复用，前端据此显示「继续蒸馏」按钮。 */
+  /** 中断回执专用：还有已完成的片可复用，前端据此显示「继续蒸馏」按钮。 */
   resumable?: boolean;
-  /** 中断时已落库的完成块数 / 总数（续跑进度）。 */
+  /** 中断时已落库的完成片数 / 总数（续跑进度）。 */
   completed_chunks?: number;
   total_chunks?: number;
 }
@@ -2879,9 +2903,31 @@ export interface WorkflowStep {
   note: string;
 }
 
+/**
+ * 一张阶段卡（按产物聚合，替代固定进度条）。
+ *
+ * `requires` 只表达前置依赖；`focus` 标出当前最该看的那张卡。
+ */
+export interface WorkflowStage {
+  id: string;
+  title: string;
+  state: WorkflowStepState;
+  state_label?: string;
+  reason: string;
+  artifact: {
+    kind: string;
+    count: number;
+    summary: string;
+    view: { route: string; label?: string };
+  };
+  deepen_hint: string;
+  requires: string[];
+  actions: string[];
+  focus?: boolean;
+}
+
 /** 一条等着你处理的改动（只读清单；批准与写进正文仍走审批闸门）。 */
-export interface WorkflowPendingProposal {
-  id: number;
+export interface WorkflowPendingProposal {  id: number;
   /** 要改哪儿（人话，例如「正文第 3 段」）。 */
   target: string;
   /** 为什么改。 */
@@ -2951,13 +2997,91 @@ export interface WorkflowDecision {
   step_id: string;
 }
 
+// ==================================================================
+// 作者草稿模式
+// ==================================================================
+
+export interface ChapterDraftState {
+  exists: boolean;
+  id?: number;
+  segment_no: number;
+  chapter_no?: number | null;
+  chapter_label?: string | null;
+  text: string;
+  word_count: number;
+  revision: number;
+  status: string;
+  updated_at: string | null;
+}
+
+export interface DraftCharacterHint {
+  name: string;
+  role?: string | null;
+  self_call?: string | null;
+  tone?: string | null;
+  banned: string[];
+  catchphrase: string[];
+}
+
+export interface DraftContext {
+  segment_no: number;
+  chapter_no: number;
+  chapter_label: string;
+  outline_entry: string;
+  target_chars: number;
+  characters: DraftCharacterHint[];
+  plotholes: { question?: string | null; source?: string | null }[];
+  items: { name: string; kind: string }[];
+  has_user_profile: boolean;
+  has_generation?: boolean;
+  draft: ChapterDraftState;
+}
+
+export interface DraftIssue {
+  kind: string;
+  severity: "info" | "warn" | "error";
+  message: string;
+  quote?: string;
+  insert_text?: string;
+}
+
+export interface DraftLiveCheck {
+  segment_no: number;
+  word_count: number;
+  issues: DraftIssue[];
+  beat: string;
+  missing: string[];
+  note: string;
+}
+
+export interface DraftSubmitResult {
+  generation_id: number;
+  segment_no: number;
+  review_id: number;
+  status: string;
+}
+
+export interface DraftReview {
+  id: number;
+  status: string;
+  verdict: string | null;
+  model_participated: boolean;
+  report: {
+    checks?: Record<string, unknown>;
+    issues?: DraftIssue[];
+    note?: string;
+  } | null;
+  created_at: string | null;
+}
+
 /** 一个项目的工序链状态。 */
-export interface WorkflowState {
-  project_id: number;
+export interface WorkflowState {  project_id: number;
   status: "active" | "done" | "blocked";
   current_step: string | null;
   summary: string;
   steps: WorkflowStep[];
+  /** 按产物聚合的阶段卡；旧后端不返回时前端回退到 steps。 */
+  stages?: WorkflowStage[];
   gates: string[];
   needs_decision: WorkflowDecision | null;
   /** 等着你处理的改动（待批 + 已批待写进正文）。 */

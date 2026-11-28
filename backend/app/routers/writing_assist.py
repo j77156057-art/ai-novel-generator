@@ -32,7 +32,7 @@ class ChapterOpeningBody(StrictRequest):
 def _require_project(db: Session, project_id: int) -> Project:
     project = db.get(Project, project_id)
     if project is None:
-        raise HTTPException(status_code=404, detail="项目不存在")
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
     return project
 
 

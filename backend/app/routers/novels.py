@@ -34,7 +34,7 @@ def upload(
     if len(data) > settings.upload_max_bytes:
         raise HTTPException(
             status_code=413,
-            detail=f"文件过大（上限 {settings.upload_max_bytes} 字节）",
+            detail=f"文件太大（上限 {settings.upload_max_bytes // (1024 * 1024)} MB）",
         )
     # 不再硬编码 utf-8：GBK / GB18030 的国内网文 txt 会被自动识别并正确解码。
     # 全部候选都失败时 decode_text 抛 EncodingDetectionError，这里转成 400 +
@@ -101,5 +101,5 @@ def search(
     novel_id: int, q: str, k: int = 10, db: Session = Depends(get_db)
 ) -> list[dict]:
     if db.get(RawNovel, novel_id) is None:
-        raise HTTPException(status_code=404, detail="novel 不存在")
+        raise HTTPException(status_code=404, detail="这本语料不存在（可能已被删除）")
     return hybrid_search(db, novel_id, q, k=k)

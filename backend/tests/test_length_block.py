@@ -157,6 +157,23 @@ def test_real_chapter_lengths_are_inside_band():
         assert report.chars == n
 
 
+def test_over_budget_is_reported_as_long():
+    """超上限必须如实判 long：3601 / 3000 = 120.03% 已经越过上限闸的线。"""
+    report = analyze_length(_mixed(3601), 3000)
+    assert report.verdict == "long"
+    assert report.budget == 3000
+    assert report.max_ratio == pytest.approx(1.20)
+    assert "篇幅超出" in report.reason_text
+    assert report.to_dict()["verdict"] == "long"
+    assert report.to_dict()["max_ratio"] == pytest.approx(1.20)
+
+
+def test_long_verdict_uses_the_call_budget_not_project_default():
+    """向导里把整篇改成 8000 时，篇幅按 8000 判：16878 判 long 而不是按 3000 算的 562%。"""
+    assert analyze_length(_text(16878), 8000).verdict == "long"
+    assert analyze_length(_text(8000), 8000).verdict == "ok"
+
+
 def test_upper_and_lower_bounds_count_the_same_text():
     """同一份稿子、同一个计数：下限报告与上限闸读到的字符数必须相等。"""
     budget = 3000

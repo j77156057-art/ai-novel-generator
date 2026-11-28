@@ -12,7 +12,10 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "backend"))
 
 from app.db import Base  # noqa: E402
 import app.models  # noqa: F401,E402
-from app.generation.engine import _commit_segment  # noqa: E402
+from app.generation.engine import (  # noqa: E402
+    _commit_segment,
+    backfill_missing_segment_contracts,
+)
 from app.generation.timeline import (  # noqa: E402
     assign_chapter_ranges,
     plan_timeline,
@@ -99,6 +102,50 @@ def test_contract_follows_chapter_mapping(db):
 
     assert _contracts(proj)[str(segment_no)]["node_id"] == "n2"
     assert gen.chapter_range == "第2章"
+
+
+def test_backfill_missing_contracts_for_existing_segment(db):
+    """已写正文但缺段契约（旧项目 / 先写后补章纲）→ 用当前节点补一份，幂等。
+
+    真机：项目 32 第 1 段在还没有章纲时写出，后来补了章纲，但契约只在落库
+    那一刻冻结，于是工作台永远卡在「第 1 段没有对应的段契约」。
+    """
+    proj = _project_with_timeline(db)
+    gen, segment_no = _commit_segment(
+        db, proj, "正文", "摘要",
+        chapter_range="第1章",
+        prompt_json='{"system": "SYS"}',
+        authority_json='{"version": 1}',
+    )
+    # 模拟旧数据：正文在，契约/规划不在。
+    data = dict(proj.plot_timeline or {})
+    data.pop("planning", None)
+    proj.plot_timeline = data
+    db.commit()
+
+    out = backfill_missing_segment_contracts(proj, [gen])
+    assert out["filled"] == [{"segment_no": segment_no, "node_id": "n1"}]
+    assert out["skipped"] == [] and out["failed"] == []
+    contract = _contracts(proj)[str(segment_no)]
+    assert contract["node_id"] == "n1"
+    assert contract["generation_id"] == gen.id
+    assert contract["chapter_range"] == "第1章"
+
+    # 幂等：已有契约不重写，也不覆盖。
+    out2 = backfill_missing_segment_contracts(proj, [gen])
+    assert out2["filled"] == []
+    assert out2["skipped"] == [segment_no]
+
+
+def test_backfill_without_timeline_reports_reason(db):
+    """没有节点（还没规划）时不臆造契约，明确返回原因。"""
+    proj = Project(title="t", outline=["第1章 起"])
+    db.add(proj)
+    db.commit()
+    gen, _ = _commit_segment(db, proj, "正文", "摘要", chapter_range="第1章")
+    out = backfill_missing_segment_contracts(proj, [gen])
+    assert out["filled"] == []
+    assert out["reason"] == "no_timeline"
 
 
 def test_no_timeline_keeps_plot_timeline_empty(db):

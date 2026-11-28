@@ -17,6 +17,7 @@ import { computed, onMounted, onUnmounted, ref } from "vue";
 import { useRoute } from "vue-router";
 import { ApiError, api } from "@/api/client";
 import { errorText as textOf } from "@/utils/errors";
+import { fmtDateTime } from "@/utils/datetime";
 import ProjectNav from "@/components/ProjectNav.vue";
 import type {
   BookDigest,
@@ -109,9 +110,7 @@ const checks = computed<[string, BookDigestCheck][]>(() =>
 const passed = computed(() => verify.value?.passed ?? digest.value?.verify_passed ?? null);
 
 function fmtDate(value: string | null | undefined): string {
-  if (!value) return "—";
-  const d = new Date(value);
-  return Number.isNaN(d.getTime()) ? value : d.toLocaleString();
+  return fmtDateTime(value);
 }
 
 function statusLabel(status: string | null | undefined): string {
@@ -119,12 +118,12 @@ function statusLabel(status: string | null | undefined): string {
   if (status === "running") return "生成中";
   if (status === "success") return "已完成";
   if (status === "failed") return "失败";
-  return status || "—";
+  return "状态未知";
 }
 
 /** 百分比展示：后端存的是 0~1 的比值。 */
 function pct(value: unknown): string {
-  return typeof value === "number" ? `${(value * 100).toFixed(1)}%` : "—";
+  return typeof value === "number" ? `${(value * 100).toFixed(1)}%` : "比例未知";
 }
 
 /** 单项验收的一句话明细（不同 check 的字段不同，这里按项分派）。 */
@@ -137,9 +136,9 @@ function checkDetail(key: string, c: BookDigestCheck): string {
     const folded =
       charsIn != null && charsOut != null && charsOut > 0
         ? (charsIn / charsOut).toFixed(1)
-        : "—";
-    const target = typeof c.target_ratio === "number" ? c.target_ratio : "—";
-    return `${charsIn ?? "—"} → ${charsOut ?? "—"} 字 · ${folded}:1（目标 ≥${target}:1）`;
+        : "压缩比未知";
+    const target = typeof c.target_ratio === "number" ? c.target_ratio : "目标未知";
+    return `${charsIn ?? "字数未知"} → ${charsOut ?? "字数未知"} 字 · ${folded}:1（目标 ≥${target}:1）`;
   }
   if (key === "mainline_coverage" || key === "character_coverage") {
     return `覆盖 ${c.covered ?? 0}/${c.candidates ?? 0} · ${pct(c.value)}`;
@@ -162,18 +161,19 @@ function checkText(c: BookDigestCheck): string {
   return "不适用";
 }
 
-function versionLabel(v: BookDigestSummary): string {
-  return `#${v.id} · ${fmtDate(v.created_at)} · ${v.status === "archived" ? "旧版" : "当前"}`;
+function versionLabel(v: BookDigestSummary, index: number): string {
+  const ordinal = history.value.length - index;
+  return `第 ${ordinal} 版 · ${fmtDate(v.created_at)} · ${v.status === "archived" ? "旧版" : "当前"}`;
 }
 
 function statNum(v: BookDigestSummary, key: string): string {
   const raw = v.stats?.[key];
-  return typeof raw === "number" ? String(raw) : "—";
+  return typeof raw === "number" ? String(raw) : "数量未知";
 }
 
 const compareSides = computed(() => [
-  { key: "A", data: compareLeft.value },
-  { key: "B", data: compareRight.value },
+  { key: "版本 A", data: compareLeft.value },
+  { key: "版本 B", data: compareRight.value },
 ]);
 
 async function compareVersions(): Promise<void> {
@@ -402,7 +402,7 @@ onMounted(load);
                 @change="onBookChange"
               >
                 <option v-for="b in books" :key="b.id" :value="b.id">
-                  {{ b.title || `语料 #${b.id}` }}
+                  {{ b.title || "未命名语料" }}
                 </option>
               </select>
             </label>
@@ -432,7 +432,7 @@ onMounted(load);
               刷新结果
             </button>
             <span v-if="currentBook" class="faint">
-              {{ currentBook.title || `语料 #${currentBook.id}` }}
+              {{ currentBook.title || "未命名语料" }}
             </span>
           </div>
 
@@ -441,7 +441,7 @@ onMounted(load);
 
           <div v-if="job && starting" class="job">
             <div class="job-head">
-              <span class="tag accent">任务 #{{ job.id }}</span>
+              <span class="tag accent">拆书任务</span>
               <span class="tag">{{ statusLabel(job.status) }}</span>
               <span class="faint">{{ job.stage || "等待后台开始" }}</span>
             </div>
@@ -452,7 +452,7 @@ onMounted(load);
               />
             </div>
             <p v-if="job.progress_total" class="faint">
-              {{ job.progress_current }} / {{ job.progress_total }} 块
+              {{ job.progress_current }} / {{ job.progress_total }} 片
             </p>
           </div>
         </div>
@@ -470,7 +470,7 @@ onMounted(load);
                 {{ passed === false ? "有项未通过" : passed ? "全部通过" : "结论未知" }}
               </span>
               <span class="faint">
-                {{ MODE_LABELS[digest.mode] || digest.mode }}
+                {{ MODE_LABELS[digest.mode] || "模式未知" }}
                 <template v-if="digest.mode_reason"> · {{ digest.mode_reason }}</template>
               </span>
               <span class="faint">生成于 {{ fmtDate(digest.created_at) }}</span>
@@ -479,13 +479,13 @@ onMounted(load);
             <ul class="checks">
               <li v-for="[key, c] in checks" :key="key" class="check-row">
                 <span class="tag" :class="checkTone(c)">{{ checkText(c) }}</span>
-                <b>{{ CHECK_LABELS[key] || key }}</b>
+                <b>{{ CHECK_LABELS[key] || "未识别的检查项" }}</b>
                 <span class="faint">{{ checkDetail(key, c) }}</span>
               </li>
             </ul>
 
             <p v-if="digest.not_applicable?.length" class="faint">
-              不适用（没跑到，不算通过）：{{ digest.not_applicable.map((k) => CHECK_LABELS[k] || k).join("、") }}
+              不适用（没跑到，不算通过）：{{ digest.not_applicable.map((k) => CHECK_LABELS[k] || "未识别的检查项").join("、") }}
             </p>
 
             <details v-if="digest.evidence_detail" class="evidence">
@@ -493,13 +493,13 @@ onMounted(load);
               <p class="faint">
                 保留 {{ digest.evidence_detail.kept }} · 丢弃 {{ digest.evidence_detail.dropped }} ·
                 重新归属 {{ digest.evidence_detail.reattributed }} · 丢弃率
-                {{ pct(digest.evidence_detail.dropped_ratio) }}（阈值
+                {{ pct(digest.evidence_detail.dropped_ratio) }}（门槛
                 {{ pct(digest.evidence_detail.threshold) }}）
               </p>
             </details>
 
             <h2 class="text-title">摘要正文</h2>
-            <pre class="digest-text">{{ digest.text || "（后端没有渲染文本）" }}</pre>
+            <pre class="digest-text">{{ digest.text || "还没有生成摘要正文" }}</pre>
           </template>
         </div>
 
@@ -515,14 +515,14 @@ onMounted(load);
           <template v-else>
             <div class="compare-bar">
               <select v-model.number="compareA" class="input" aria-label="对比版本 A">
-                <option v-for="h in history" :key="`a-${h.id}`" :value="h.id">
-                  {{ versionLabel(h) }}
+                <option v-for="(h, i) in history" :key="`a-${h.id}`" :value="h.id">
+                  {{ versionLabel(h, i) }}
                 </option>
               </select>
               <span class="faint">对比</span>
               <select v-model.number="compareB" class="input" aria-label="对比版本 B">
-                <option v-for="h in history" :key="`b-${h.id}`" :value="h.id">
-                  {{ versionLabel(h) }}
+                <option v-for="(h, i) in history" :key="`b-${h.id}`" :value="h.id">
+                  {{ versionLabel(h, i) }}
                 </option>
               </select>
               <button class="btn" type="button" :disabled="comparing" @click="compareVersions">
@@ -535,7 +535,6 @@ onMounted(load);
                 <template v-if="side.data">
                   <div class="compare-head">
                     <span class="tag">{{ side.key }}</span>
-                    <span class="faint mono">#{{ side.data.id }}</span>
                     <span class="tag" :class="side.data.verify_passed ? 'ok' : 'warn'">
                       {{ side.data.verify_passed ? "验收通过" : "有项未通过" }}
                     </span>
@@ -547,7 +546,7 @@ onMounted(load);
                     保留 {{ statNum(side.data, "kept") }} ·
                     丢弃 {{ statNum(side.data, "dropped") }}
                   </p>
-                  <pre class="digest-text compare-text">{{ side.data.text || "（空）" }}</pre>
+                  <pre class="digest-text compare-text">{{ side.data.text || "这一版没有摘要正文" }}</pre>
                 </template>
               </article>
             </div>

@@ -54,12 +54,12 @@ from app.style import stylometry
 #: (`project_narrative_safe`) 走的就是不传的那条路。
 #:
 #: `总数` 允许为 0，含义是「还没探明」：蒸馏要等语料加载、采样之后才知道
-#: 一共有多少块。前端据此渲染不确定态，绝不拿 0 当分母。
+#: 一共有多少片。前端据此渲染不确定态，绝不拿 0 当分母。
 ProgressCallback = Callable[[str, int, int], None]
 
 #: 心跳回调签名：`(本批已完成数, 本批总数, 阶段前缀)`。
 #:
-#: 与 `ProgressCallback` 的分工：进度回调报「块」，块级进度要等一本语料的全部
+#: 与 `ProgressCallback` 的分工：进度回调报「片」，片级进度要等一本语料的全部
 #: 并发调用回来才动；心跳按**每一条 LLM 调用返回**触发，只回答「后台线程还活着
 #: 吗、这一批完成了几个」。阶段前缀由提炼侧给出人话（如「语料 2/2：并发提炼中」），
 #: 后台任务负责拼上「（已完成 37/92）」并按间隔节流写 `stage`。
@@ -70,7 +70,7 @@ HeartbeatCallback = Callable[[int, int, str], None]
 #: 叙事档案的形状修订号。**任何会改变档案字段的改动都必须把它 +1。**
 #:
 #: 与 `style/pipeline.py` 的 `PIPELINE_SCHEMA` 同理：指纹只有 `source_ids + narrative_version`，
-#: 管不到「档案长什么样」。加字段时老档案不会自动失效，前端拿到的摘要会永远少一块。
+#: 管不到「档案长什么样」。加字段时老档案不会自动失效，前端拿到的摘要会永远少一片。
 NARRATIVE_VERSION = 7
 
 #: 采样比例：从全文章节中采样的百分比。
@@ -92,15 +92,15 @@ MIN_SAMPLE_CHARS = 300_000
 #: 30 万字 ≈ 100+ 章网文，足够覆盖角色对白与场景多样性。
 MIN_SAMPLE_CHARS = 300_000
 
-#: 每块最少章节数（太少提炼不出模式）
+#: 每片最少章节数（太少提炼不出模式）
 MIN_CHAPTERS_PER_CHUNK = 5
 
-#: 系统提示里「反向禁忌」块的标题前缀（prompt_audit 用它判定这一块是否存在）。
+#: 系统提示里「反向禁忌」段的标题前缀（prompt_audit 用它判定这一段是否存在）。
 #: 批 7 前置：`agents/prompt_audit.py` 直接 import 这个名字。
 FORBIDDEN_SECTION_MARKER = "【反向禁忌"
 
-#: 每个蒸馏块的目标字数（保守兜底值，不含渠道覆盖）。
-#: 按字数而不是章数：不同书章长差 3-5 倍，固定章数会让块大小失真。
+#: 每个蒸馏片的目标字数（保守兜底值，不含渠道覆盖）。
+#: 按字数而不是章数：不同书章长差 3-5 倍，固定章数会让片大小失真。
 TARGET_BLOCK_CHARS = 20_000
 
 
@@ -109,7 +109,7 @@ def _chapters_per_block(
 ) -> int:
     """估算「装够 target_chars 字需要多少章」。
 
-    按中位章长算而不是均值——均值会被少数超长章拉高，导致块里装的章数偏少。
+    按中位章长算而不是均值——均值会被少数超长章拉高，导致片里装的章数偏少。
     """
     lens = sorted(len(t) for _, t in chapters if t)
     if not lens:
@@ -121,7 +121,7 @@ def _chapters_per_block(
 
 
 def _resolve_block_chars(provider, requested: int | None = None) -> int:
-    """决定本次提炼每个块的目标字数。优先级：显式参数 > 用户配置 > 渠道实测 > 兜底。
+    """决定本次提炼每片的目标字数。优先级：显式参数 > 用户配置 > 渠道实测 > 兜底。
 
     渠道值取 `provider.distill_block_chars`（0 = 该渠道没实测过）。
     用户可通过 `settings.distill_block_chars` 强行覆盖（0 = 不覆盖）。
@@ -136,7 +136,7 @@ def _resolve_block_chars(provider, requested: int | None = None) -> int:
 
 
 def _configured_block_chars() -> int:
-    """用户显式配置的块大小覆盖（0 = 不覆盖）。配置不可读时返回 0。"""
+    """用户显式配置的片大小覆盖（0 = 不覆盖）。配置不可读时返回 0。"""
     try:
         from app.config import settings as _st
         return int(getattr(_st, "distill_block_chars", 0) or 0)
@@ -145,9 +145,9 @@ def _configured_block_chars() -> int:
 
 
 def _block_chars_for_fingerprint() -> int:
-    """算指纹用的块大小——不构造 provider，但与 `_resolve_block_chars` 同源。
+    """算指纹用的片大小——不构造 provider，但与 `_resolve_block_chars` 同源。
 
-    块大小只有两个来源：① `settings.distill_block_chars`（显式覆盖）；
+    片大小只有两个来源：① `settings.distill_block_chars`（显式覆盖）；
     ② 渠道类的 `distill_block_chars`（实测能力）。两者都不依赖实例。
     """
     forced = _configured_block_chars()
@@ -182,7 +182,7 @@ SCENE_KEYWORDS = {
 #: 档案里 3,448 条中标题唯一的有 3,371 条（97.8%），实际是逐章剧情摘要而不是
 #: 「反复出现的场景模板」；建卡硬过滤只淘汰 53 条（全是模糊词），说明它不是被
 #: 过滤掉的，而是**本身就没有可复用的信号**。渲染侧每轮只取 1 条，而
-#: `chunk_meta.summary` + `scene_labels` 已覆盖同一用途。停用后每块少 1 次调用。
+#: `chunk_meta.summary` + `scene_labels` 已覆盖同一用途。停用后每片少 1 次调用。
 #:
 #: 下一个看到维度清单少一项的人，先看这条，别当成漏抽。
 DEPRECATED_DIMENSIONS = ("高频场景模板",)
@@ -369,7 +369,7 @@ class NarrativeTier:
         }
 
 
-#: 快速档砍掉的两个维度（都在 v5 引入的增量能力里）。砍这两个 = 每块少 2 次
+#: 快速档砍掉的两个维度（都在 v5 引入的增量能力里）。砍这两个 = 每片少 2 次
 #: LLM 调用，维度数 13 → 11（与停用「高频场景模板」之前的快速档同为 11 维）。
 _FAST_TIER_DROP_DIMENSIONS = ("节拍序列", "潜台词模式")
 
@@ -469,26 +469,26 @@ def _tier_signature(tier: NarrativeTier) -> str:
 
 
 # ====================================================================
-# 断点续跑：块级完成标记
+# 断点续跑：片级完成标记
 # ====================================================================
 #
-# 蒸馏 400+ 分钟里几乎全部时间花在「每块一次 LLM 调用」。块级产出原来只活在
+# 蒸馏 400+ 分钟里几乎全部时间花在「每片一次 LLM 调用」。片级产出原来只活在
 # `extract_narrative_profile` 的内存累加器里，进程一没就全部作废。这一组函数
-# 把「每块的净产出」在块处理完的当下写进 `distill_chunks`，续跑时回灌并跳过。
+# 把「每片的净产出」在片处理完的当下写进 `distill_chunks`，续跑时回灌并跳过。
 #
 # 复用的前提是**输入完全一致**：scope 把语料集合、档位配置、提炼版本号、采样
-# 上限揉成哈希。任一项变了就查不到旧块——宁可重跑，也不能拼出「一半旧档 + 一半
+# 上限揉成哈希。任一项变了就查不到旧片——宁可重跑，也不能拼出「一半旧档 + 一半
 # 新档」的档案（那是没有任何报错的静默错误）。
 
-#: 辅助阶段的合成 chunk_key 前缀（角色声音 / 文风漂移不是「块」，但同样值得
-#: 跨轮跳过）。带这个前缀的行不计入「已完成块数」。
+#: 辅助阶段的合成 chunk_key 前缀（角色声音 / 文风漂移不是「片」，但同样值得
+#: 跨轮跳过）。带这个前缀的行不计入「已完成片数」。
 _AUX_KEY_PREFIX = "aux_"
 
 
 def distill_resume_scope(
     source_ids: list[int], cfg: NarrativeTier, max_chapters: int = 180
 ) -> str:
-    """一次提炼断点的作用域哈希（只有 scope 相同才允许复用已完成块）。"""
+    """一次提炼断点的作用域哈希（只有 scope 相同才允许复用已完成片）。"""
     blob = json.dumps(
         {
             "source_ids": sorted(int(i) for i in source_ids),
@@ -503,17 +503,17 @@ def distill_resume_scope(
 
 
 def _chunk_key(novel_id: int, chapter_range: str, chunk_text: str) -> str:
-    """块的稳定标识：同一 scope 下同一段章节正文永远得到同一个 key。
+    """片的稳定标识：同一 scope 下同一段章节正文永远得到同一个 key。
 
-    采样是确定性的（本模块无 random），所以「同样的输入 → 同样的块」成立；
-    正文一改（重新导入/清洗），key 就变，旧块不会被错用。
+    采样是确定性的（本模块无 random），所以「同样的输入 → 同样的片」成立；
+    正文一改（重新导入/清洗），key 就变，旧片不会被错用。
     """
     blob = f"{int(novel_id)}|{chapter_range}|{chunk_text}"
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 
 
 def _load_done_chunks(db: Session, project_id: int, scope: str) -> dict[str, dict]:
-    """读本 scope 下所有已完成块（key → payload）。读失败按「没有断点」处理。"""
+    """读本 scope 下所有已完成片（key → payload）。读失败按「没有断点」处理。"""
     try:
         from app.models import DistillChunk
 
@@ -532,10 +532,10 @@ def _load_done_chunks(db: Session, project_id: int, scope: str) -> dict[str, dic
 
 
 def _chunk_provenance(db: Session, project_id: int, scope: str) -> dict[str, str]:
-    """读断点块的来源（`provider` 列）；老行没记过 → `"未知"`。
+    """读断点片的来源（`provider` 列）；老行没记过 → `"未知"`。
 
     用途只有一个：续跑时把「这批断点是谁产的」写进日志。跨 provider 续跑时，
-    若来源分布出现多代，说明早先的块不是当前网关产的，排查证据质量时要分开看。
+    若来源分布出现多代，说明早先的片不是当前网关产的，排查证据质量时要分开看。
     """
     try:
         from app.models import DistillChunk
@@ -565,12 +565,12 @@ def _save_done_chunk(
     provider: str | None = None,
     endpoint: str | None = None,
 ) -> None:
-    """落一个块的完成标记（幂等 upsert）。
+    """落一个片的完成标记（幂等 upsert）。
 
     失败只记日志：存断点是增强，不能因为存断点失败就把整次提炼搞挂。
 
-    `provider` / `endpoint` 记录「这块是谁产的」：同 scope 下可能跨 provider 续跑，
-    没有这两列就分不清哪些块来自旧网关。老行保持 NULL，不回填。
+    `provider` / `endpoint` 记录「这片是谁产的」：同 scope 下可能跨 provider 续跑，
+    没有这两列就分不清哪些片来自旧网关。老行保持 NULL，不回填。
     """
     try:
         from app.models import DistillChunk
@@ -637,8 +637,8 @@ def _clear_scope_chunks(db: Session, project_id: int, scope: str) -> None:
 def _clear_stale_scope_chunks(db: Session, project_id: int, keep_scope: str) -> int:
     """换档/换语料后清掉旧 scope 的断点，返回删除行数。
 
-    scope 由「语料集合 + 档位 + 章数上限」算得：任一项变了，旧块就永远不会
-    再被续跑读到，留着只会残留过期语料、并在排查时混淆「这批切块哪来的」。
+    scope 由「语料集合 + 档位 + 章数上限」算得：任一项变了，旧片就永远不会
+    再被续跑读到，留着只会残留过期语料、并在排查时混淆「这批切片哪来的」。
     只删同项目的其它 scope，不动本次 scope 的断点。
     """
     try:
@@ -665,7 +665,7 @@ def _clear_stale_scope_chunks(db: Session, project_id: int, keep_scope: str) -> 
 
 
 def count_done_chunks(db: Session, project_id: int, scope: str) -> int:
-    """已完成的主提炼块数（不含辅助阶段），供中断回执报「已保留 X/Y 块」。"""
+    """已完成的主提炼片数（不含辅助阶段），供中断回执报「已保留 X/Y 片」。"""
     try:
         from app.models import DistillChunk
 
@@ -688,7 +688,7 @@ def _apply_chunk_payload(
     all_rules: dict[str, list[dict]],
     all_forbidden: dict[str, list[str]],
 ) -> None:
-    """把已完成块的净产出回灌进累加器（不做二次校验——入账时已校验过）。"""
+    """把已完成片的净产出回灌进累加器（不做二次校验——入账时已校验过）。"""
     for dim, items in (payload.get("rules") or {}).items():
         if isinstance(items, list):
             all_rules.setdefault(str(dim), []).extend(items)
@@ -698,7 +698,7 @@ def _apply_chunk_payload(
 
 
 def _merge_rows_into_chapters(rows) -> list[tuple[int, str]]:
-    """把同一 ``chapter_no`` 的块按 ``idx`` 顺序拼回整章。
+    """把同一 ``chapter_no`` 的片按 ``idx`` 顺序拼回整章。
 
     入参 ``rows`` 必须已按 ``(chapter_no, idx, id)`` 排好序；本函数只做聚合，
     不再排序。``chapter_no`` 为空的历史数据退化为用 ``idx`` 当章号。
@@ -720,8 +720,8 @@ def _merge_rows_into_chapters(rows) -> list[tuple[int, str]]:
 def _load_novel_chapters(db: Session, novel_id: int) -> list[tuple[int, str]]:
     """加载一本语料的全部章节，返回 [(chapter_no, text), ...]，按章节号排序。
 
-    ``novel_chunks.idx`` 是**章内块序号**（每章从 0 重数），不能单独作为全书
-    排序键；这里按 ``(chapter_no, idx)`` 排序后，再把同一章的块拼回整章。
+    ``novel_chunks.idx`` 是**章内片序号**（每章从 0 重数），不能单独作为全书
+    排序键；这里按 ``(chapter_no, idx)`` 排序后，再把同一章的片拼回整章。
     这样返回的每个元素才是一章完整正文，采样、漂移首尾章与 ``chapter_range``
     都以真实章节为单位。
     """
@@ -764,10 +764,10 @@ def build_deterministic_features(chunk_text: str) -> dict:
     """v2.230：零 LLM 的确定性文体指标。
 
     这些数字 L1 stylometry 在整本书上算过一遍（20 个特征），但叙事提炼
-    分块跑时手上没有块级数字，只能让 LLM「读一遍再描述风格」。结果是
+    分片跑时手上没有片级数字，只能让 LLM「读一遍再描述风格」。结果是
     LLM 用形容词复述本来可以精确计算的东西（「句子长短交错」「对白较多」）。
 
-    这里给每个块算一份硬指标，两个用途：
+    这里给每个片算一份硬指标，两个用途：
     1. 作为事实前缀塞进 extract prompt——LLM 只解释「为什么这样写」，
        不再从零发现数字，输出有锚点、不会瞎编
     2. 「文笔量化审计」维度直接由它生成（零 LLM），该维度不再让 LLM 输出
@@ -775,7 +775,7 @@ def build_deterministic_features(chunk_text: str) -> dict:
     指标选择原则：只保留**能明确区分作者指纹**的，不加装饰性统计。
 
     Args:
-        chunk_text: 单个块的正文。
+        chunk_text: 单个片的正文。
 
     Returns:
         可直接 JSON 序列化的字典。空文本时返回空字典。
@@ -795,7 +795,7 @@ def build_deterministic_features(chunk_text: str) -> dict:
     # 对白：引号内容。
     # 不加长度上限：旧写法 `{1,500}` 会让超过 500 字的整段对白**一条都不匹配**，
     # 直接从「对白句数 / 平均长度 / 占正文比」里消失（P2-2 实测对白占比偏低）。
-    # 该修正只影响此后新蒸馏的块；已有档案里的历史块数字保持原样，不重算。
+    # 该修正只影响此后新蒸馏的片；已有档案里的历史片数字保持原样，不重算。
     dialogues = re.findall(r"[“「]([^”」]+)[”」]", chunk_text)
     dlg_lens = [len(d) for d in dialogues]
     dlg_chars = sum(dlg_lens)
@@ -826,8 +826,8 @@ def build_deterministic_features(chunk_text: str) -> dict:
 
     # 口径警告（短句率差三倍的根因）：
     # 这里的「短句」= 整句长度 <= 5，len(s) 含句末标点；不是全文统计里常见的
-    # 「<15 字」。novel 7 实测：块级 ≤5 中位 14.7%；全文 <15 为 41.0%。
-    # 差三倍是「阈值 5 vs 15」和「块级中位 vs 全文汇总」两个口径叠加的结果，
+    # 「<15 字」。novel 7 实测：片级 ≤5 中位 14.7%；全文 <15 为 41.0%。
+    # 差三倍是「阈值 5 vs 15」和「片级中位 vs 全文汇总」两个口径叠加的结果，
     # 两者不可直接对账。保留 ≤15 一列只为以后比较，不替换 ≤5。
     le5 = sum(1 for x in sent_lens if x <= 5) / len(sent_lens)
     le15 = sum(1 for x in sent_lens if x <= 15) / len(sent_lens)
@@ -940,7 +940,7 @@ def _format_features_rule(feats: dict) -> str:
 
 
 def _build_extract_prompt(chunk_text: str, chunk_label: str) -> tuple[str, str]:
-    """构造单块提炼的 system/user prompt（v2.260 拆分前的原版）。
+    """构造单片提炼的 system/user prompt（v2.260 拆分前的原版）。
 
     ## v2.260 拆分
 
@@ -1534,7 +1534,7 @@ def _sample_chapters_v6(
     """按百分比采样 + 对话密集优先 + 场景均衡。
 
     ``chapters`` 必须是**真实章节**（一个 ``chapter_no`` 一条完整正文），由
-    ``_load_novel_chapters`` 按章聚合后传入；不再是 ``novel_chunks`` 的块行。
+    ``_load_novel_chapters`` 按章聚合后传入；不再是 ``novel_chunks`` 的片行。
 
     策略：
     1. 按 ratio 计算采样量（603 章 × 30% = 180 章）
@@ -1584,7 +1584,7 @@ def _sample_chapters_v6(
 
     # 每种场景至少取 3 章（对话密度最高的）。
     # chapters 已按章聚合，正常情况下 chapter_no 唯一；picked_nos 只用于防御
-    # 调用方传入未聚合的块行，避免同一章被重复计入。
+    # 调用方传入未聚合的片行，避免同一章被重复计入。
     picked: list[tuple[int, str]] = []
     picked_nos: set[int] = set()
     per_scene_min = 3
@@ -1603,7 +1603,7 @@ def _sample_chapters_v6(
             key=lambda x: -x[0],
         )
         for _, ch_no, text in all_scored[:remaining]:
-            # 防御未聚合输入：同一章只收一次，避免重复块虚增覆盖。
+            # 防御未聚合输入：同一章只收一次，避免重复片虚增覆盖。
             if ch_no in picked_nos:
                 continue
             picked.append((ch_no, text))
@@ -1620,7 +1620,7 @@ def _sample_chapters_fixed(
 
     ``chapters`` 是真实章节（一个 ``chapter_no`` 一条完整正文）。"取后 2/3"
     指按章节号跳过全书前 1/3 的**章节**，再从剩余章节里均匀采样；不再是按
-    ``novel_chunks`` 块行跳过前 1/3（那会误把各章开头块当成"早期章节"）。
+    ``novel_chunks`` 片行跳过前 1/3（那会误把各章开头片当成"早期章节"）。
 
     平衡档 / 快速档用这个（docs 记载v3/v5 时代就是固定 30 章）。
     与 `_sample_chapters_v6` 的区别：**不做**对话密度排序、**不做**场景均衡——
@@ -2814,7 +2814,7 @@ def _build_subtext_prompt(chunk_text: str, chunk_label: str) -> tuple[str, str]:
 
 
 def _build_kg_events_prompt(chunk_text: str, chunk_label: str) -> tuple[str, str]:
-    """构造「每块 KG 事件」抽取 prompt（第 6 个调用，默认关闭）。
+    """构造「每片 KG 事件」抽取 prompt（第 6 个调用，默认关闭）。
 
     为什么单独一次调用而不是塞进主提炼：主提炼输出的是「怎么写」的抽象规则，
     事件抽取输出的是「发生了什么」的事实清单，两者在提示词里互相稀释。
@@ -2827,11 +2827,11 @@ def _build_kg_events_prompt(chunk_text: str, chunk_label: str) -> tuple[str, str
         "供故事线时间线使用。\n\n"
         "规则：\n"
         "1. 只抽**推动剧情的事实**（谁做了什么、结果如何），不抽氛围描写、心理活动、设定说明\n"
-        "2. 每块最多 12 条，按时间顺序排列；同一件事不要拆成多条\n"
+        "2. 每片最多 12 条，按时间顺序排列；同一件事不要拆成多条\n"
         "3. 「章」必须是标题「第X-Y章」范围内的整数\n"
         "4. 「人物」只写规范全名，不要写「他」「那名男子」这类代称\n"
         "5. 「证据」必须是从给定文本逐字摘抄的连续 20–60 字，禁止写占位说明\n"
-        "6. 没有明显剧情事件的过渡块，返回空数组 `[]`，不要硬凑\n\n"
+        "6. 没有明显剧情事件的过渡片，返回空数组 `[]`，不要硬凑\n\n"
         "输出格式（JSON）：\n"
         '{\n'
         '  "事件": [\n'
@@ -3271,8 +3271,8 @@ def _build_drift_prompt(chunks_info: list[tuple[str, str]], chunk_label: str,
 
     `chunks_info` 是**整段全文**（早期前 5 章 / 晚期后 5 章），不再截 2000 字——
     不到一章的样本得不出「对白密度变化」这种需要跨章统计的结论。
-    `metrics_text` 是同一时期首/末 10 块的确定性统计，要求模型解释数字而不是
-    凭观感猜（历史上它曾给出与 635 个量化块相反的「对白密度升高」）。
+    `metrics_text` 是同一时期首/末 10 片的确定性统计，要求模型解释数字而不是
+    凭观感猜（历史上它曾给出与 635 个量化片相反的「对白密度升高」）。
     """
     system = (
         "你是一位资深中文网文编辑。你的任务是对比**同一作者在不同时期的文风差异**。\n\n"
@@ -3306,7 +3306,7 @@ def _build_drift_prompt(chunks_info: list[tuple[str, str]], chunk_label: str,
 
 
 def _format_drift_metrics(early_feats: dict, late_feats: dict) -> str:
-    """把首/末 10 块的确定性指标渲染成漂移 prompt 的对照数据。"""
+    """把首/末 10 片的确定性指标渲染成漂移 prompt 的对照数据。"""
     if not early_feats or not late_feats:
         return ""
 
@@ -3386,7 +3386,7 @@ def resolve_distill_provider():
 # 蒸馏失败的归因（把「全部调用失败」拆成用户能动手的几类）
 # ====================================================================
 #
-# 修复前：所有块都失败时统一报「API key 无效 / 已限流 / 网络不通？」。
+# 修复前：所有片都失败时统一报「API key 无效 / 已限流 / 网络不通？」。
 # 实测很大一部分失败既不是 key 也不是网络，而是**模型返回的内容不满足蒸馏的
 # JSON 协议**：没配 key 时的本地兜底模板、thinking 模型吃满 max_tokens 后被截断
 # 的半截 JSON。用户照着提示去查 key 和网络，永远查不到根因。
@@ -3403,7 +3403,7 @@ def resolve_distill_provider():
 
 #: 失败桶 → 人话标签。
 _FAILURE_LABELS: dict[str, str] = {
-    "no_key": "没有可用的模型 API key（走的是本地兜底模板）",
+    "no_key": "没有可用的模型 API key（现在用的是本地模板）",
     "auth": "API key 无效或无权限",
     "rate_limit": "模型限流 / 配额用尽",
     "model_not_found": "模型名不存在",
@@ -3416,7 +3416,7 @@ _FAILURE_LABELS: dict[str, str] = {
 #: 失败桶 → 可执行的下一步（报错里逐条附上，不再让用户猜）。
 _FAILURE_NEXT_STEPS: dict[str, str] = {
     "no_key": "在 .env 配置 WRITER_API_KEY 或 DISTILLER_API_KEY，或在「模型设置」里"
-              "给提炼单独选一个模型；本地兜底模板只产出占位文本，不产出提炼规则。",
+              "给提炼单独选一个模型；本地模板只产出占位文本，不产出提炼规则。",
     "auth": "核对 distiller / writer 的 api_key 与 base_url 是否配套（换渠道后 key "
             "也要换），并确认该 key 未被禁用。",
     "rate_limit": "稍后重试或换一个模型 / 账号；免费档的日限额按账号计，"
@@ -3429,7 +3429,7 @@ _FAILURE_NEXT_STEPS: dict[str, str] = {
                  "或换一个不把思维链写进 content 的模型。",
     "protocol": "换一个指令遵循更好的模型，并确认它没把推理过程混进 content；"
                 "提示词要求纯 JSON，返回散文 / 模板即属此类。",
-    "unknown": "看后端日志里的原始异常（日志会打出 provider 的具体报错），据此再定位。",
+    "unknown": "看运行日志里的原始异常（日志会打出模型渠道的具体报错），据此再定位。",
 }
 
 #: 报错里列桶的固定顺序（保证同一组失败每次输出一致）。
@@ -3469,10 +3469,10 @@ def _classify_provider_error(exc: Exception) -> str:
 
 
 def _classify_chunk_failure(raws: list, provider=None) -> str:
-    """一块语料为什么没产出任何规则。
+    """一片语料为什么没产出任何规则。
 
     真异常优先于「有文本但解析不出来」——前者是调用层面失败，后者是协议层面失败。
-    多个 prompt 同块失败时，取信息量最大的那个桶（auth > rate_limit > 404 > network）。
+    多个 prompt 同片失败时，取信息量最大的那个桶（auth > rate_limit > 404 > network）。
     """
     errors = [r for r in raws if isinstance(r, Exception)]
     if errors:
@@ -3513,14 +3513,14 @@ def _describe_provider(provider) -> str:
 def _format_distill_failure(
     failed: int, reasons: dict[str, int], provider=None
 ) -> str:
-    """把「N 块全失败」渲染成按原因分组的报错文本。"""
-    lines = [f"提炼失败：{failed} 个语料块全部未产出任何规则。"]
+    """把「N 片全失败」渲染成按原因分组的报错文本。"""
+    lines = [f"提炼失败：{failed} 片语料全部未产出任何规则。"]
     for key in _FAILURE_ORDER:
         count = reasons.get(key, 0)
         if not count:
             continue
         lines.append(
-            f"- {_FAILURE_LABELS[key]}：{count} 块。下一步：{_FAILURE_NEXT_STEPS[key]}"
+            f"- {_FAILURE_LABELS[key]}：{count} 片。下一步：{_FAILURE_NEXT_STEPS[key]}"
         )
     if provider is not None:
         lines.append(f"本次使用的提炼模型：{_describe_provider(provider)}")
@@ -3612,19 +3612,19 @@ def _stream_chunks(
     on_done: Callable[[int, int], None] | None = None,
     on_chunk: Callable[[dict, list], None] | None = None,
 ) -> None:
-    """按**块**流式执行：某块的 prompt 全部返回就立刻回调，不再等整本 gather。
+    """按**片**流式执行：某片的 prompt 全部返回就立刻回调，不再等整本 gather。
 
     ## 为什么不能再用一次大 gather（2026-11-12 五小时额度墙的教训）
 
-    旧实现把一个语料所有块的 5 个 prompt 拍平成几百条，一次
-    `asyncio.gather` 等**全部**返回后才逐块处理、逐块 `_save_done_chunk`。
-    于是 04:56 撞上 MiniMax 五小时额度墙时，一整本书已经跑完的 160 块也
+    旧实现把一个语料所有片的 5 个 prompt 拍平成几百条，一次
+    `asyncio.gather` 等**全部**返回后才逐片处理、逐片 `_save_done_chunk`。
+    于是 04:56 撞上 MiniMax 五小时额度墙时，一整本书已经跑完的 160 片也
     一起丢在内存里（`distill_chunks` 一行没写），只能从头再来。
 
-    现在每个块是一个独立协程：它自己的 5 条调用一返回，就立刻把这块交给
-    `on_chunk` 解析并落库。撞墙最多损失**在飞的十几块**，已完成块全部保住。
+    现在每个片是一个独立协程：它自己的 5 条调用一返回，就立刻把这片交给
+    `on_chunk` 解析并落库。撞墙最多损失**在飞的十几片**，已完成片全部保住。
 
-    `max_concurrent` 仍然限制**单条 LLM 调用**的并发（不是块数），与旧口径
+    `max_concurrent` 仍然限制**单条 LLM 调用**的并发（不是片数），与旧口径
     一致；`on_done` 仍是每有一条调用返回就触发的心跳。
     """
 
@@ -3653,7 +3653,7 @@ async def _stream_chunks_async(
                 return await provider.async_chat(
                     prompt[0], prompt[1], constraints=prompt[2]
                 )
-            except Exception as exc:  # noqa: BLE001 —— 单条失败只回传给本块
+            except Exception as exc:  # noqa: BLE001 —— 单条失败只回传给本片
                 return exc
             finally:
                 done += 1
@@ -3668,9 +3668,9 @@ async def _stream_chunks_async(
         if on_chunk is not None:
             try:
                 on_chunk(spec, list(raws))
-            except Exception as exc:  # noqa: BLE001 —— 单块解析/落库失败不阻断其余块
+            except Exception as exc:  # noqa: BLE001 —— 单片解析/落库失败不阻断其余片
                 logging.getLogger(__name__).warning(
-                    "提炼块处理失败 novel_id=%s range=%s: %s",
+                    "提炼片处理失败 novel_id=%s range=%s: %s",
                     spec.get("nid"), spec.get("cr"), exc,
                 )
 
@@ -3779,10 +3779,10 @@ def _norm_scene_label(value: Any) -> str | None:
 def _parse_chunk_meta(
     parsed: dict, novel_id: int, chapter_range: str
 ) -> tuple[dict, list[str]]:
-    """从主提炼结果里取三个块级字段，**逐字段容错**。
+    """从主提炼结果里取三个片级字段，**逐字段容错**。
 
     返回 `(meta, missing_fields)`。任何字段缺失/类型不对只记名字，
-    不抛异常、不拖垮同块的其他字段与规则落库。
+    不抛异常、不拖垮同片的其他字段与规则落库。
     """
     missing: list[str] = []
     meta: dict = {
@@ -3859,7 +3859,7 @@ def _parse_chunk_meta(
 def _parse_kg_events(
     parsed: dict, novel_id: int, chapter_range: str, chapter_nos: list[int]
 ) -> tuple[list[dict], list[str]]:
-    """解析每块 KG 事件（可选第 6 个调用）。逐条容错。"""
+    """解析每片 KG 事件（可选第 6 个调用）。逐条容错。"""
     missing: list[str] = []
     raw = parsed.get("事件")
     if not isinstance(raw, list):
@@ -3918,19 +3918,19 @@ def extract_narrative_profile(
         progress: 可选的进度回调 `progress(stage, current, total)`，用于后台
             提炼任务的进度条。**None 时行为与加进度之前完全一致**——采样、
             维度、provider 选择、返回结构一项都不变。
-            单位是「块（chunk）」：一本语料切成若干块，每块一次 `provider.chat`，
+            单位是「片（chunk）」：一本语料切成若干片，每片一次 `provider.chat`，
             这就是用户能感知到的天然粒度。
         heartbeat: 可选的心跳回调 `(已完成, 本批总数, 阶段前缀)`，**每有一条
             LLM 请求返回就打一次**。只为后台看护的心跳（`progress_at`）与一句
-            人话计数服务——块级进度在一次 gather 里是攒着报的，几十分钟没有写入
+            人话计数服务——片级进度在一次 gather 里是攒着报的，几十分钟没有写入
             会被误判成卡住。不参与任何提炼决策。
-        resume: 是否复用 `distill_chunks` 里已完成的块（断点续跑）。True 时
-            已完成块不建 prompt、不调 LLM，直接回灌净产出；False（默认）时
+        resume: 是否复用 `distill_chunks` 里已完成的片（断点续跑）。True 时
+            已完成片不建 prompt、不调 LLM，直接回灌净产出；False（默认）时
             行为与引入续跑之前逐字节一致——生成路径走的就是不传的那条。
         max_concurrent: 单本语料的 LLM 并发数（默认 5，按智谱免费档调过）。
             付费模型可调高；只是并发窗口，不影响采样、维度与产出结构。
-        with_kg_events: 是否每块多跑一次「KG 事件抽取」（第 6 个调用）。
-            默认关闭；开启后单块 6 次调用，产出 `kg_events` 顶层字段。
+        with_kg_events: 是否每片多跑一次「KG 事件抽取」（第 6 个调用）。
+            默认关闭；开启后单片 6 次调用，产出 `kg_events` 顶层字段。
             做成开关是为了先看主流程数据，再决定是否默认开。
 
     返回结构（可直接 JSON 落库到 `Project.style_narrative`）：
@@ -3969,7 +3969,7 @@ def extract_narrative_profile(
     #: 消费方：`generation/prompts._character_profile_block` 与角色扮演对话。
     character_profiles: list[dict] = []
     l2_audit: list[dict] = []
-    #: 块级附加字段（场景标签 / 章节摘要 / 人物别名）与 KG 事件。
+    #: 片级附加字段（场景标签 / 章节摘要 / 人物别名）与 KG 事件。
     #: 逐字段容错：某个字段解析失败只记 field_missing，不影响规则落库。
     all_chunk_meta: list[dict] = []
     all_kg_events: list[dict] = []
@@ -3978,35 +3978,35 @@ def extract_narrative_profile(
     #: v2.265 角色名审计结果（只标记不删除，供人工复核）
     voice_audit: dict | None = None
     total_chapters = 0
-    # —— 失败块统计（P1-2 修复：LLM 全挂不许静默 success）——
-    # chunks_attempted：真正发起了主提炼调用的块数（空块不计）；
-    # failed_chunks：其中 chat 抛错或返回不可解析 JSON 的块数。
+    # —— 失败片统计（P1-2 修复：LLM 全挂不许静默 success）——
+    # chunks_attempted：真正发起了主提炼调用的片数（空片不计）；
+    # failed_chunks：其中 chat 抛错或返回不可解析 JSON 的片数。
     # 附加维度（禁忌/节拍/场景/潜台词/角色声音/漂移）的失败不计入——
     # 它们是增强，单独失败不该判整次蒸馏失败（与原行为一致，仍只记日志）。
     chunks_attempted = 0
     failed_chunks = 0
-    #: 失败块的原因分桶（见 _classify_chunk_failure / _format_distill_failure）。
-    #: 只在「全部块都失败」时用来生成分原因的报错；部分失败仍然只记计数。
+    #: 失败片的原因分桶（见 _classify_chunk_failure / _format_distill_failure）。
+    #: 只在「全部片都失败」时用来生成分原因的报错；部分失败仍然只记计数。
     failed_reasons: dict[str, int] = {}
 
     # —— 进度上报的累计量（只在 progress 非 None 时有意义）——
-    # blocks_done：已完成块数（跨语料累计）；
-    # blocks_seen / books_seen：已探明的块数与语料数，用来估剩余语料的块数。
+    # blocks_done：已完成片数（跨语料累计）；
+    # blocks_seen / books_seen：已探明的片数与语料数，用来估剩余语料的片数。
     total_books = len(novel_ids)
     blocks_done = 0
     blocks_seen = 0
     books_seen = 0
     est_total = 0
 
-    # —— 断点续跑：先读本 scope 下已完成的块 ——
+    # —— 断点续跑：先读本 scope 下已完成的片 ——
     # 只有 resume=True 才回灌；False 时整条链路与引入续跑之前一致。
     scope = distill_resume_scope(novel_ids, cfg, max_chapters)
-    # 换档/换语料 → 旧 scope 的切块清掉，避免下一次蒸馏读到过期语料。
+    # 换档/换语料 → 旧 scope 的切片清掉，避免下一次蒸馏读到过期语料。
     _clear_stale_scope_chunks(db, project.id, scope)
     done_chunks: dict[str, dict] = (
         _load_done_chunks(db, project.id, scope) if resume else {}
     )
-    #: 起始进度 = 已保留的主提炼块数。不归零——续跑的进度条要从上次停的地方接着走。
+    #: 起始进度 = 已保留的主提炼片数。不归零——续跑的进度条要从上次停的地方接着走。
     blocks_done = sum(1 for k in done_chunks if not k.startswith(_AUX_KEY_PREFIX))
     if resume and done_chunks:
         prov: dict[str, int] = {}
@@ -4018,7 +4018,7 @@ def extract_narrative_profile(
         progress("正在准备参考语料", 0, 0)
     if blocks_done and progress is not None:
         progress(
-            f"继续上次：已保留 {blocks_done} 块，跳过已完成部分",
+            f"继续上次：已保留 {blocks_done} 片，跳过已完成部分",
             blocks_done,
             0,
         )
@@ -4037,7 +4037,7 @@ def extract_narrative_profile(
         chapters = _load_novel_chapters(db, nid)
         if not chapters:
             continue
-        # 角色声音的出场频次按**全书**精确计数（不是按采样块），供渲染层按用途排序。
+        # 角色声音的出场频次按**全书**精确计数（不是按采样片），供渲染层按用途排序。
         novel_texts[int(nid)] = "\n".join(t for _, t in chapters if t)
 
         # 按档位采样：完整档走百分比 + 对话密集优先 + 场景均衡；
@@ -4045,16 +4045,16 @@ def extract_narrative_profile(
         sampled = sample_chapters_for_tier(chapters, cfg)
         total_chapters += len(sampled)
 
-        # 分块：固定 5 个真实章节一块（= MIN_CHAPTERS_PER_CHUNK）。
-        # 20 章一块在完整档读全本后单块可达 16 万字，超出多数模型上下文；
-        # 5 章一块把单块压到约 3~4 万字，同时保留足够的跨章上下文。
-        # 章已按 chapter_no 聚合，块内 chapter_range 单调递增。
+        # 切片：固定 5 个真实章节一片（= MIN_CHAPTERS_PER_CHUNK）。
+        # 20 章一片在完整档读全本后单片可达 16 万字，超出多数模型上下文；
+        # 5 章一片把单片压到约 3~4 万字，同时保留足够的跨章上下文。
+        # 章已按 chapter_no 聚合，片内 chapter_range 单调递增。
         chunk_size = MIN_CHAPTERS_PER_CHUNK
         chunk_starts = list(range(0, len(sampled), chunk_size))
         n_chunks = len(chunk_starts)
 
-        # —— 先切块并算稳定 key（只做切片 + 拼接，不调 LLM，开销可忽略）——
-        # 必须先切完才知道哪些块已完成，才能算出本次真正要跑的块数。
+        # —— 先切片并算稳定 key（只做切片 + 拼接，不调 LLM，开销可忽略）——
+        # 必须先切完才知道哪些片已完成，才能算出本次真正要跑的片数。
         prepared: list[dict] = []
         for ci, i in enumerate(chunk_starts):
             chunk = sampled[i : i + chunk_size]
@@ -4070,8 +4070,8 @@ def extract_narrative_profile(
                 "key": _chunk_key(nid, chapter_range, chunk_text),
             })
 
-        # 已完成块回灌：净产出直接进累加器，不再建 prompt、不再调 LLM。
-        # 失败块（上次没写进断点）会落到 pending 里，这次重新尝试。
+        # 已完成片回灌：净产出直接进累加器，不再建 prompt、不再调 LLM。
+        # 失败片（上次没写进断点）会落到 pending 里，这次重新尝试。
         pending_chunks: list[dict] = []
         restored_here = 0
         for spec in prepared:
@@ -4088,12 +4088,12 @@ def extract_narrative_profile(
             chunks_attempted += 1
             restored_here += 1
 
-        # 估算总块数：已探明语料的**平均块数** × 剩余未探明语料数。
+        # 估算总片数：已探明语料的**平均片数** × 剩余未探明语料数。
         # 为什么是估算而不是精确值：精确值要先把每本语料都加载+采样一遍，
         # 那等于把最贵的一步做两次。估算法的性质是——跑到最后一本时剩余项
         # 归零，est_total 自动收敛成精确值，进度条不会停在 97%。
-        # 下限兜底取「已完成 + 本次还要跑的块数」：后一本语料若比已探明的平均值
-        # 厚重，估算值会小于实际要跑的块数，进度百分比就会越过 100%。这里保证
+        # 下限兜底取「已完成 + 本次还要跑的片数」：后一本语料若比已探明的平均值
+        # 厚重，估算值会小于实际要跑的片数，进度百分比就会越过 100%。这里保证
         # 「当前已跑 ≤ 总数」这条不变量成立，前端不必再做防御。
         books_seen += 1
         blocks_seen += n_chunks
@@ -4112,11 +4112,11 @@ def extract_narrative_profile(
 
         if progress is not None:
             resume_note = (
-                f"，继续上次（已保留 {restored_here} 块）" if restored_here else ""
+                f"，继续上次（已保留 {restored_here} 片）" if restored_here else ""
             )
             progress(
                 f"语料 {book_idx}/{total_books}：已采样 {len(sampled)} 章，"
-                f"切 {n_chunks} 块{resume_note}",
+                f"切 {n_chunks} 片{resume_note}",
                 blocks_done,
                 est_total,
             )
@@ -4165,10 +4165,10 @@ def extract_narrative_profile(
             chunk_prompts.append((en_system, en_user, None))
             chunk_prompt_kinds.append("extract_narrative")
 
-            # 反向禁忌只取全书第一块：这是「作者从不用的表达」的全局结论，
-            # 每块都跑一遍既贵又容易被局部片段带偏。这里必须用块序号 ci 判断；
-            # 旧代码误用了上一个循环遗留的 i（= 最后一块的起始下标），
-            # 导致多块语料永远不构造这条 prompt，FORBIDDEN_DIMENSIONS 恒为空。
+            # 反向禁忌只取全书第一片：这是「作者从不用的表达」的全局结论，
+            # 每片都跑一遍既贵又容易被局部片段带偏。这里必须用片序号 ci 判断；
+            # 旧代码误用了上一个循环遗留的 i（= 最后一片的起始下标），
+            # 导致多片语料永远不构造这条 prompt，FORBIDDEN_DIMENSIONS 恒为空。
             if ci == 0:
                 f_system, f_user = _build_forbidden_prompt(chunk_text, f"语料{nid} 第{chunk[0][0]}-{chunk[-1][0]}章")
                 chunk_prompts.append((f_system, f_user, None))
@@ -4208,10 +4208,10 @@ def extract_narrative_profile(
             })
 
         def _consume_chunk(spec: dict, raws: list) -> None:
-            """一块的 5 个维度都回来了：解析 → 并入累加器 → 立刻落库并 commit。
+            """一片的 5 个维度都回来了：解析 → 并入累加器 → 立刻落库并 commit。
 
-            由 `_stream_chunks` 在**每块自己的调用全部返回后**立即回调，不再
-            等整本语料 gather。块解析/落库异常由调用方兜住，不影响其余块。
+            由 `_stream_chunks` 在**每片自己的调用全部返回后**立即回调，不再
+            等整本语料 gather。片解析/落库异常由调用方兜住，不影响其余片。
             """
             nonlocal blocks_done, rejected, chunks_attempted, failed_chunks
             ci = spec["ci"]
@@ -4223,12 +4223,12 @@ def extract_narrative_profile(
                 "cr": spec["cr"],
                 "key": spec["key"],
             }
-            # 每处理完一块 blocks_done 就 +1（含失败块——它也算「跑过」）。
-            # blocks_done 起始值已含续跑回灌的块数，所以进度条不会归零。
+            # 每处理完一片 blocks_done 就 +1（含失败片——它也算「跑过」）。
+            # blocks_done 起始值已含续跑回灌的片数，所以进度条不会归零。
             blocks_done += 1
             if progress is not None:
                 progress(
-                    f"语料 {book_idx}/{total_books}：提炼第 {ci + 1}/{n_chunks} 块",
+                    f"语料 {book_idx}/{total_books}：提炼第 {ci + 1}/{n_chunks} 片",
                     blocks_done,
                     est_total,
                 )
@@ -4238,15 +4238,15 @@ def extract_narrative_profile(
             chunk = b["chunk"]
             chunk_key = b["key"]
 
-            # 2026-11-12：本块的**真实** novel_chunks 行与整章文本，一次查好。
-            # 旧档案只写 chunk[0][0]（蒸馏块起始章），证据实际章最多偏 4 章，
+            # 2026-11-12：本片的**真实** novel_chunks 行与整章文本，一次查好。
+            # 旧档案只写 chunk[0][0]（蒸馏片起始章），证据实际章最多偏 4 章，
             # 检索侧只能拿 5 章窗口硬找。新档案逐条写 chunk_id + evidence_chapter_no。
             block_rows, chapter_norm = _load_block_chunk_rows(
                 db, nid, [ch for ch, _ in chunk]
             )
 
             def _anchor_fields(rule: str) -> dict:
-                """证据 → 真实块 id + 证据实际章号的落库字段。"""
+                """证据 → 真实片 id + 证据实际章号的落库字段。"""
                 cid, ech = _resolve_evidence_anchor(
                     _rule_evidence(rule), block_rows, chapter_norm
                 )
@@ -4257,14 +4257,14 @@ def extract_narrative_profile(
                     "evidence_chapter_no": ech if ech is not None else chunk[0][0],
                 }
 
-            # 本块净产出先收在局部：解析成功才一次性并入累加器 + 落断点。
-            # 失败块什么都不写（续跑时会被重新尝试），因此 failed_chunks 不会跨轮累加。
+            # 本片净产出先收在局部：解析成功才一次性并入累加器 + 落断点。
+            # 失败片什么都不写（续跑时会被重新尝试），因此 failed_chunks 不会跨轮累加。
             chunk_rules: dict[str, list[dict]] = {}
             chunk_forbidden: dict[str, list[str]] = {}
             chunk_rejected = 0
 
             # v2.230：「文笔量化审计」由确定性指标生成，完全不依赖 LLM。
-            # 放在 extract 判空之前——即使这一块的 LLM 调用失败，硬指标仍然产出。
+            # 放在 extract 判空之前——即使这一片的 LLM 调用失败，硬指标仍然产出。
             # 这是该维度从 LLM 输出清单里移除后唯一的数据来源。
             _feats = build_deterministic_features(chunk_text)
             if _feats:
@@ -4289,12 +4289,12 @@ def extract_narrative_profile(
             raw_character = _raw_for("extract_character")
             raw_narrative = _raw_for("extract_narrative")
 
-            # —— 失败块统计（P1-2 修复：LLM 全挂不许静默 success）——
-            # master 侧把各块 prompt 拍平后一次 _gather_chat 并发发出，单块不再有
-            # 「这一块 chat 抛错」的边界；等价口径 = 本块的两组主提炼 prompt
+            # —— 失败片统计（P1-2 修复：LLM 全挂不许静默 success）——
+            # master 侧把各片 prompt 拍平后一次 _gather_chat 并发发出，单片不再有
+            # 「这一片 chat 抛错」的边界；等价口径 = 本片的两组主提炼 prompt
             # （角色组 / 叙事组，无条件构造）都拿不到可用结果。
-            # chunks_attempted 计「真正发起了主提炼调用的块数」，failed_chunks 计
-            # 其中解析不出任何预期维度的块数——与串行版的判定语义一致。
+            # chunks_attempted 计「真正发起了主提炼调用的片数」，failed_chunks 计
+            # 其中解析不出任何预期维度的片数——与串行版的判定语义一致。
             chunks_attempted += 1
             expected_dims = set(tier_dims) | set(FORBIDDEN_DIMENSIONS)
 
@@ -4311,8 +4311,8 @@ def extract_narrative_profile(
             # 不计失败的话，「LLM 全程返回兜底文案」会静默 success + 0 规则。
             if not parsed or not (set(parsed) & expected_dims):
                 failed_chunks += 1
-                # 记录本块的真实失败原因（异常类型 / 离线兜底 / 协议不符），
-                # 供「全部块失败」时按原因分组报错。
+                # 记录本片的真实失败原因（异常类型 / 离线兜底 / 协议不符），
+                # 供「全部片失败」时按原因分组报错。
                 block_raws = [
                     b["raws"][b["kinds"].index(k)]
                     for k in ("extract_character", "extract_narrative")
@@ -4320,13 +4320,13 @@ def extract_narrative_profile(
                 ]
                 reason = _classify_chunk_failure(block_raws, provider)
                 failed_reasons[reason] = failed_reasons.get(reason, 0) + 1
-                # 失败块不写断点（续跑时重试），但**本块的确定性硬指标仍要保留**——
+                # 失败片不写断点（续跑时重试），但**本片的确定性硬指标仍要保留**——
                 # 「文笔量化审计」不依赖 LLM，没有理由跟着失败一起丢。
                 for dim, items in chunk_rules.items():
                     all_rules.setdefault(dim, []).extend(items)
-                return  # 失败块不落断点（续跑时重试），本块到此结束
+                return  # 失败片不落断点（续跑时重试），本片到此结束
 
-            # —— 块级附加字段（场景标签 / 章节摘要 / 人物别名）——
+            # —— 片级附加字段（场景标签 / 章节摘要 / 人物别名）——
             # 逐字段容错：缺哪个就记 field_missing，其余字段照常落库。
             chunk_meta, meta_missing = _parse_chunk_meta(parsed, nid, chapter_range)
             for name in meta_missing:
@@ -4469,7 +4469,7 @@ def extract_narrative_profile(
                                     **_anchor_fields(rule),
                                 })
 
-            # —— 块完成：并入累加器 + 落断点 ——
+            # —— 片完成：并入累加器 + 落断点 ——
             # 顺序很重要：先并入再落库，落库失败也只是一条 warning，不影响本次产出；
             # 反过来则可能出现「库里记了完成、内存里没这份规则」的静默丢数据。
             for dim, items in chunk_rules.items():
@@ -4497,8 +4497,8 @@ def extract_narrative_profile(
                 endpoint=getattr(provider, "base_url", None),
             )
 
-        # 按块流式跑：每块自己的 5 条调用一返回就回调 `_consume_chunk` 并入 +
-        # 落库 + commit。撞额度墙时只损失在飞的块，已完成块全部保住。
+        # 按片流式跑：每片自己的 5 条调用一返回就回调 `_consume_chunk` 并入 +
+        # 落库 + commit。撞额度墙时只损失在飞的片，已完成片全部保住。
         if chunk_specs:
             _stream_chunks(
                 provider,
@@ -4510,8 +4510,8 @@ def extract_narrative_profile(
                 on_chunk=_consume_chunk,
             )
 
-        # 本语料的块已全部跑完。块数已在逐块处理时累加（含续跑回灌的块），
-        # 所以这里不再按 n_chunks 整体补记——否则续跑时会把已完成块重复计数。
+        # 本语料的片已全部跑完。片数已在逐片处理时累加（含续跑回灌的片），
+        # 所以这里不再按 n_chunks 整体补记——否则续跑时会把已完成片重复计数。
 
         # —— v5：角色声音提取（针对性：每个角色检索出场最多的章节）——
         if progress is not None:
@@ -4653,7 +4653,7 @@ def extract_narrative_profile(
                 # 整章全文，不截 2000 字：不到一章的样本撑不起「对白密度」结论。
                 early_text = "\n\n".join(t for _, t in early if t)
                 late_text = "\n\n".join(t for _, t in late if t)
-                # 首/末 10 块（≈50 章）的系统实测指标，要求模型解释数字而非凭观感猜。
+                # 首/末 10 片（≈50 章）的系统实测指标，要求模型解释数字而非凭观感猜。
                 early_feats = build_deterministic_features(
                     "\n\n".join(t for _, t in chapters[:50] if t)
                 )
@@ -4727,7 +4727,7 @@ def extract_narrative_profile(
         progress("正在汇总提炼出的规则", blocks_done, max(blocks_done, 1))
 
     # —— 静默空结果护栏（P1-2 修复）——
-    # 语料为空 / 所有块全部调用失败，都不许以「成功」收场：
+    # 语料为空 / 所有片全部调用失败，都不许以「成功」收场：
     # 二者的表现都是「蒸馏完成但 0 条规则」，用户无从分辨是语料问题、
     # key 问题还是限流，比直接失败难排查得多。
     if total_chapters == 0:
@@ -4752,7 +4752,7 @@ def extract_narrative_profile(
         "rules": all_rules,
         "forbidden": all_forbidden,
         "rejected": rejected,
-        # 部分块失败时 >0：任务仍算成功，但前端/日志能看见「有块被跳过」
+        # 部分片失败时 >0：任务仍算成功，但前端/日志能看见「有片被跳过」
         "failed_chunks": failed_chunks,
         # 声音排序索引：渲染层按用途（原创/续写/对话）用不同口径取前 N 条。
         "voice_stats": voice_stats,
@@ -4762,7 +4762,7 @@ def extract_narrative_profile(
         # 不做自动删除——审计本身会误判（雪中「红薯」是丫鬟名却被标为普通名词）。
         "voice_name_audit": voice_audit or {"suspicious": [], "checked": 0,
                                             "skipped": False},
-        # —— 块级附加索引（2026-11-12）——
+        # —— 片级附加索引（2026-11-12）——
         # 每条带 chapter_range，可按章检索；场景标签只是模型的软标注，
         # 后续要用锚点原文抽检一致率，不能直接当 ground truth。
         "chunk_meta": all_chunk_meta,
@@ -5091,9 +5091,9 @@ def project_narrative(
         content_hash: 调用方已算好的 `corpus_content_hash`（如
             `start_distill` 的缓存预测里算过一次）。传了就不重算——
             同一条提交链路里「预测算一次 + 后台再算一次」是重复劳动。
-        resume: 是否复用 `distill_chunks` 里已完成的块（断点续跑）。
+        resume: 是否复用 `distill_chunks` 里已完成的片（断点续跑）。
             **只对后台蒸馏任务传 True**；生成路径不传，行为与引入续跑之前一致。
-            `force=True` 会顺带清掉本 scope 的块级断点——用户明确要求重算时
+            `force=True` 会顺带清掉本 scope 的片级断点——用户明确要求重算时
             不能拿上一次的半成品拼出新档案。`resume=True` 时不清：续跑必须
             先读到断点，清了就等于整轮重跑。
 
@@ -5122,8 +5122,8 @@ def project_narrative(
     profile = None
 
     if force and not resume:
-        # 用户明确要求重算（且不是续跑）：清掉本 scope 的块级断点，否则「重算」会
-        # 跳过已完成块，拿上一次的半成品拼出一份看起来全新的档案。
+        # 用户明确要求重算（且不是续跑）：清掉本 scope 的片级断点，否则「重算」会
+        # 跳过已完成片，拿上一次的半成品拼出一份看起来全新的档案。
         # resume=True 时**绝不能清**：续跑的全部价值就是复用这些断点，先清再读
         # 等于每次都从零开始。清理只对非 resume 的整轮重跑生效。
         _clear_scope_chunks(
@@ -5912,7 +5912,7 @@ _QUOTE_SPLIT_RE = re.compile(r"[“”‘’「」『』【】\"]+")
 #: 证据按句切分的边界。归一化前先切，再逐句去标点匹配。
 _EVIDENCE_SENTENCE_RE = re.compile(r"[。！？；!?;]+")
 #: 证据「核心」的最短长度：证据开头几个字被模型改写（补主语、换称呼）时，
-#: 跳过开头 1–6 字再匹配；14 字连续原文在章内的区分度足够，不会锚错块。
+#: 跳过开头 1–6 字再匹配；14 字连续原文在章内的区分度足够，不会锚错片。
 _EVIDENCE_CORE_MIN_CHARS = 14
 _EVIDENCE_JOIN_RE = re.compile(
     r"(?:原文写|原文是|原文|又写|并写|以及|叙述接|前面紧接|紧接着|后接|"
@@ -5944,19 +5944,19 @@ def _resolve_evidence_anchor(
     block_rows: list[tuple[int, int, str]],
     chapter_norm: list[tuple[int, str]],
 ) -> tuple[int | None, int | None]:
-    """定位证据落在哪个真实块、哪一章。
+    """定位证据落在哪个真实片、哪一章。
 
     2026-11-12：档案里必须写 `chunk_id`（真实 `novel_chunks.id`）和
     `evidence_chapter_no`（证据实际所在章）。旧档案把 `chapter_no` 写成
-    「提炼块的起始章」，导致证据最多偏 4 章，事后只能靠 5 章窗口硬找。
+    「提炼片的起始章」，导致证据最多偏 4 章，事后只能靠 5 章窗口硬找。
 
     Args:
         evidence: `证据：` 后面的原文引文。
         block_rows: `[(novel_chunks.id, chapter_no, 归一化文本)]`，按 (章, idx) 排好。
-        chapter_norm: `[(chapter_no, 归一化整章文本)]`，证据跨块时兜底拿章号。
+        chapter_norm: `[(chapter_no, 归一化整章文本)]`，证据跨片时兜底拿章号。
 
     Returns:
-        `(novel_chunk_id, chapter_no)`；块级定位不到但章级能定位时 id 为 None；
+        `(novel_chunk_id, chapter_no)`；片级定位不到但章级能定位时 id 为 None；
         都定位不到返回 `(None, None)`。
     """
     ev = _norm_evidence(evidence)
@@ -6002,9 +6002,9 @@ def _resolve_evidence_anchor(
 def _load_block_chunk_rows(
     db: Session, novel_id: int, chapter_nos: list[int]
 ) -> tuple[list[tuple[int, int, str]], list[tuple[int, str]]]:
-    """取本提炼块的 `novel_chunks` 行与整章文本，供证据定位。
+    """取本提炼片的 `novel_chunks` 行与整章文本，供证据定位。
 
-    只在本块处理时查一次：块内每条规则复用，不按规则发查询。
+    只在本片处理时查一次：片内每条规则复用，不按规则发查询。
     """
     from app.models import NovelChunk
 
@@ -6148,9 +6148,9 @@ def _cluster_deciles(items: list, dim: str,
 
 
 def _parse_audit_metrics(profile: dict) -> dict[str, float]:
-    """从「文笔量化审计」条目里取全书分块实测的中位数。
+    """从「文笔量化审计」条目里取全书分片实测的中位数。
 
-    这些条目每块一条（book 7 = 635 条），中位数代表全书常态，用来对账
+    这些条目每片一条（book 7 = 635 条），中位数代表全书常态，用来对账
     「规则里声称的数字」。没有任何条目时返回空 dict（可验证性按 0.5 中性处理）。
     """
     items = ((profile or {}).get("rules") or {}).get("文笔量化审计") or []
@@ -8132,10 +8132,10 @@ def extract_character_template(
 ) -> Any:
     """提炼人物塑造模板（独立产物，按档位分开存放）。
 
-    为什么独立：叙事档案一次完整档要 42 分钟，而模板只要每块一次调用
-    （约 1/8 的量）。单独抽、单独存，不需要为了加这一块方法论把整本档案重蒸。
+    为什么独立：叙事档案一次完整档要 42 分钟，而模板只要每片一次调用
+    （约 1/8 的量）。单独抽、单独存，不需要为了加这一片方法论把整本档案重蒸。
 
-    复用与叙事档案同一套采样与分块（同一档位 → 同一批章节 → 同一档位签名），
+    复用与叙事档案同一套采样与切片（同一档位 → 同一批章节 → 同一档位签名），
     两条产物的 id 前缀一致，一眼能看出「这档的档案」与「这档的模板」配对。
 
     存 `character_templates` 表，id = `<档位>:<档位签名>:<正文哈希前 8>`。
@@ -8178,7 +8178,7 @@ def extract_character_template(
         if not chapters:
             continue
         sampled = sample_chapters_for_tier(chapters, cfg)
-        # 块大小跟渠道走（与叙事档案同一把尺），见 `_resolve_block_chars`。
+        # 片大小跟渠道走（与叙事档案同一把尺），见 `_resolve_block_chars`。
         block_chars = _resolve_block_chars(provider)
         block_size = max(
             MIN_CHAPTERS_PER_CHUNK,
@@ -8219,14 +8219,14 @@ def extract_character_template(
                 continue
             raw_rules.extend(parse_character_template(raw))
 
-        # 专名表过滤（没有表就整块不产 —— 宁可没有，不要泄漏）。
+        # 专名表过滤（没有表就整片不产 —— 宁可没有，不要泄漏）。
         entity_names: list[str] = []
         try:
             from app.style.entity_store import ensure_table, entity_entries
             entity_names = entity_entries(ensure_table(db, nid, provider=provider))
         except Exception as exc:  # noqa: BLE001
             logging.getLogger(__name__).warning(
-                "人物塑造模板：专名表不可用 novel_id=%s（%s），本块不产", nid, exc)
+                "人物塑造模板：专名表不可用 novel_id=%s（%s），本片不产", nid, exc)
             entity_names = []
         if not entity_names:
             rejected_total += len(raw_rules)
@@ -8240,7 +8240,7 @@ def extract_character_template(
             progress(f"语料 {book_idx}/{total_books}：提炼人物塑造模板",
                      blocks_done, est_total)
 
-    # 去重（不同块常给出同一条做法）+ 总量上限（档案不该无限膨胀）。
+    # 去重（不同片常给出同一条做法）+ 总量上限（档案不该无限膨胀）。
     unique: list[str] = []
     seen: set[str] = set()
     for rule in kept_rules:

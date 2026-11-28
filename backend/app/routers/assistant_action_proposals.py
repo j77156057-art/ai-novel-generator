@@ -90,7 +90,7 @@ def _raise_http(exc: Exception) -> None:
 def _get(db: Session, proposal_id: int) -> ActionProposal:
     row = db.get(ActionProposal, proposal_id)
     if row is None:
-        raise HTTPException(status_code=404, detail=f'动作提案 {proposal_id} 不存在')
+        raise HTTPException(status_code=404, detail='这条动作提案不存在（可能已被清理）')
     return row
 
 
@@ -105,7 +105,7 @@ def list_action_proposals(
     if status is not None and status not in action_lib.STATUSES:
         raise HTTPException(
             status_code=422,
-            detail=f'status 必须是 {list(action_lib.STATUSES)} 之一')
+            detail='状态筛选值不认识，请刷新页面后重试')
     q = select(ActionProposal).where(ActionProposal.project_id == project_id)
     if status is not None:
         q = q.where(ActionProposal.status == status)
@@ -161,7 +161,7 @@ def approve_action_proposal(
     """pending → approved。**只改状态，不执行动作。**"""
     if body.action != 'approve':
         raise HTTPException(status_code=422,
-                            detail=f"action 必须是 'approve'，收到 {body.action!r}")
+                            detail="这个操作只接受「通过」")
     row = _get(db, proposal_id)
     try:
         action_lib.validate_action(row.status, 'approve')
@@ -188,7 +188,7 @@ def reject_action_proposal(
     """pending → rejected（终态）。永不执行。"""
     if body.action != 'reject':
         raise HTTPException(status_code=422,
-                            detail=f"action 必须是 'reject'，收到 {body.action!r}")
+                            detail="这个操作只接受「驳回」")
     row = _get(db, proposal_id)
     try:
         action_lib.validate_action(row.status, 'reject')
@@ -218,7 +218,7 @@ def apply_action_proposal(
     """
     if body.action != 'apply':
         raise HTTPException(status_code=422,
-                            detail=f"action 必须是 'apply'，收到 {body.action!r}")
+                            detail="这个操作只接受「应用」")
     row = _get(db, proposal_id)
     try:
         result: dict[str, Any] = action_lib.apply_action_proposal(

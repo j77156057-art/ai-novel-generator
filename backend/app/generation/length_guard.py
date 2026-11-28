@@ -18,7 +18,7 @@ SHORT_LENGTH_ACCEPT_MULTIPLIER = 2.5
 
 
 class LengthBlocked(RuntimeError):
-    """终稿超过篇幅上限、压缩后仍未压回：拒绝落库。
+    """终稿超过篇幅上限、压缩后仍未压回：这一段不保存。
 
     与 `StructureBlocked` 同一条纪律——在 `_commit_segment` 写库前抛，本章
     不产生 Generation 行。异常自带 `to_dict()`，路由把它翻成 422 + blocked 明细。
@@ -29,9 +29,8 @@ class LengthBlocked(RuntimeError):
         self.label = label
         self.evidence = evidence
         super().__init__(
-            f"拒绝落库第{segment_no}段（{label}）：终稿 {evidence['chars']} 字符"
-            f" > 上限 {evidence['limit']}（路径={evidence.get('path')}，"
-            f"压缩已接受={evidence.get('compression_accepted')}）"
+            f"第 {segment_no} 段（{label}）没有保存：终稿 {evidence['chars']} 字，"
+            f"超过上限 {evidence['limit']} 字，压缩后仍然超"
         )
 
     def to_dict(self) -> dict:

@@ -84,7 +84,7 @@ def inspect_session(
     if not rows:
         return {
             "session_id": sid, "verdict": "healthy",
-            "summary": f"会话 {sid} 没有轨迹行（可能还没开始检索）。",
+            "summary": "这次检索没有轨迹行（可能还没开始检索）。",
             "metrics": {"calls": 0}, "findings": [],
         }
 
@@ -175,8 +175,9 @@ def inspect_session(
     if missing_seq or dup_seq:
         add(
             "trace_misaligned", "high",
-            f"轨迹 seq 有缺口/重复（缺 {missing_seq[:6]}，重 {dup_seq[:6]}），"
-            "说明有工具调用没落行或同一 seq 写了多行，调用数与日志对不上。",
+            f"轨迹序号有缺口或重复（缺 {'、'.join(map(str, missing_seq[:6])) or '无'}，"
+            f"重 {'、'.join(map(str, dup_seq[:6])) or '无'}），"
+            "说明有工具调用没落行或同一序号写了多行，调用数与日志对不上。",
             {"calls": calls, "missing_seq": missing_seq, "duplicate_seq": dup_seq},
             "检查工具的所有提前 return 是否都走统一出口；用本工具复核。",
         )
@@ -239,10 +240,9 @@ def inspect_session(
         add(
             "adoption_not_backfilled", "medium",
             f"读了 {rule_calls} 次规则/锚点，但段末没有任何采纳回填"
-            "（adopted_rule_ids 全为 NULL）。",
+            "（采纳记录为空）。",
             {"rule_calls": rule_calls, "backfill_state": backfill_state},
-            "段末调用采纳判定（retrieval.adoption.backfill_adoption）；"
-            "判不了的应为 unjudgeable，不要当成未采用。",
+            "段末要调用采纳判定做回填；判不了的应记为「判不了」，不要当成未采用。",
         )
     elif rule_calls >= ADOPTION_MIN_RULE_CALLS and backfill_state == "backfilled_zero":
         add(
@@ -251,8 +251,8 @@ def inspect_session(
             "（结论是未采用或判不了，不是漏回填）。",
             {"rule_calls": rule_calls, "backfilled_rows": len(backfill_rows),
              "backfill_state": backfill_state},
-            "看该段 adoption.distribution：unjudgeable 占多说明规则偏抽象，"
-            "属正常；not_detected 占多才需要检查判定输入是否混了参考书证据。",
+            "看这段的采纳分布：「判不了」占多说明规则偏抽象，"
+            "属正常；「没有命中」占多才需要检查判定输入是否混了参考书证据。",
         )
 
     high = sum(1 for f in findings if f["level"] == "high")

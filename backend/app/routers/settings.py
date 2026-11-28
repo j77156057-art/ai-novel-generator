@@ -80,7 +80,7 @@ from app.llm.registry import (
 )
 from app.models import AppSetting
 from app.schemas import StrictRequest
-from app.text_values import parse_bool
+from app.text_values import mask_secret, parse_bool
 
 router = APIRouter(prefix="/api/settings", tags=["settings"])
 
@@ -210,7 +210,7 @@ PROVIDER_META: dict[str, dict] = {
         "default_models": ["qwen2.5:7b", "qwen2.5:14b", "llama3.1:8b"],
     },
     "local": {
-        "label": "本地兜底（模板，不调模型）",
+        "label": "本地模板（不调模型）",
         "key_hint": "",
         "free_note": "确定性模板生成，离线可跑，非模型质量；要跑本地模型请选「本地模型（Ollama）」",
         "default_models": ["local-template"],
@@ -291,11 +291,8 @@ _CHANNEL_FALLBACK_ROLES: frozenset[str] = frozenset({ASSISTANT_ROLE, DISTILLER_R
 
 
 def _mask(key: str) -> str:
-    if not key:
-        return ""
-    if len(key) <= 8:
-        return "***"
-    return f"{key[:4]}***{key[-4:]}"
+    """密钥脱敏：统一走 `text_values.mask_secret`（全项目唯一实现）。"""
+    return mask_secret(key)
 
 
 def _legacy_effective_config() -> dict[str, Any]:
@@ -353,7 +350,7 @@ def _resolve_role_config(role: str) -> dict[str, Any]:
                 "budget_floor": bool(settings.writer_budget_floor),
             }
         return _legacy_effective_config()
-    raise ValueError(f"未知 role: {role!r}（应为 {_ROLES} 之一）")
+    raise ValueError(f"没有这个角色：{role!r}（只能是 {_ROLES} 之一）")
 
 
 def _active_role_provider(role: str) -> Any:
@@ -703,8 +700,8 @@ def _put_legacy(body: LlmConfigIn, provider: str, db: Session) -> dict:
         raise HTTPException(
             status_code=400,
             detail=(
-                "base_url / max_tokens / timeout / thinking / budget_floor "
-                "仅在 role 模式下有效；legacy 模式（不带 role）不接受这些字段"
+                "接口地址、输出上限、超时、思考档位、预算地板这些设置"
+                "只在按角色保存时有效；不指定角色时不能带这些设置"
             ),
         )
 
@@ -991,7 +988,7 @@ def put_llm_config(body: LlmConfigIn, db: Session = Depends(get_db)) -> dict:
 
     provider = (body.provider or "").strip()
     if provider not in PROVIDER_META:
-        raise HTTPException(status_code=400, detail=f"未知渠道：{provider}")
+        raise HTTPException(status_code=400, detail="不认识的模型渠道")
     if body.role is None:
         return _put_legacy(body, provider, db)
     return _put_role(body, provider, body.role, db)
@@ -1125,7 +1122,7 @@ def test_llm_config(body: LlmTestIn, db: Session = Depends(get_db)) -> dict:
     """用给定（或已保存/默认）配置发一个真实小请求，验证 key 与模型可用。不落库。"""
     provider = (body.provider or "").strip()
     if provider not in PROVIDER_META:
-        return {"ok": False, "error": f"未知渠道：{provider}"}
+        return {"ok": False, "error": "不认识的模型渠道"}
 
     if body.role is not None:
         # ---- 角色模式：缺省值从该角色当前生效配置取 ----

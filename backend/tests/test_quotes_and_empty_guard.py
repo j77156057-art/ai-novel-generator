@@ -109,7 +109,7 @@ def test_commit_segment_rejects_empty_text():
     try:
         _commit_segment(s, p, "   \n  ", "summary")
     except ValueError as exc:
-        assert "为空" in str(exc)
+        assert "空的" in str(exc)
     else:  # pragma: no cover
         raise AssertionError("空正文必须被拒绝")
     assert s.query(Generation).filter_by(project_id=p.id).count() == 0

@@ -19,6 +19,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from app.text_values import redact_secrets
 from app.web_search.base import SearchProviderError, SearchResult
 
 
@@ -45,15 +46,18 @@ def _read_json(
     except urllib.error.HTTPError as exc:
         detail = ""
         try:
-            detail = exc.read().decode("utf-8", "replace")[:200]
+            # 先脱敏再截断：错误体可能回显 key（有的渠道 401 会把收到的
+            # Authorization 原样写回），这段 detail 会经 `/settings/web-search/test`
+            # 的 error 字段直接回给前端。
+            detail = redact_secrets(exc.read().decode("utf-8", "replace"))[:200]
         except Exception:  # noqa: BLE001
             pass
         if exc.code in (401, 403):
             if label == "SearXNG":
                 raise SearchProviderError(
                     "SearXNG 返回 401/403：请确认实例地址正确，"
-                    "并确认实例的 settings.yml 里 search.formats 包含 json"
-                    "（多数公网实例默认关闭 JSON API）"
+                    "并确认实例配置已开启 JSON 输出（search.formats 含 json）"
+                    "（多数公网实例默认关闭 JSON 接口）"
                 ) from exc
             raise SearchProviderError(
                 f"{label} 拒绝了这个 Key（401/403），请在设置里检查 API Key"

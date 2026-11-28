@@ -141,11 +141,89 @@ _STEP_LABELS = {
     "scene": "情境",
     "distill": "提炼",
     "corpus": "语料",
+    # 可跳过的其余步骤：漏了就会在回执里回显英文键（world / protagonist…）。
+    "pov": "写法",
+    "premise": "核心冲突",
+    "protagonist": "主角",
+    "world": "世界观约束",
+    "power": "金手指边界",
+    "scale": "篇幅与更新",
+    "system": "力量体系",
+    "book_scope": "事实来源书",
+    "work_type": "篇幅类型",
+    "branch": "创作方向",
+    "cards": "角色卡",
+    "confirm": "确认",
 }
 
 
 def _label(step: str) -> str:
-    return _STEP_LABELS.get(step, step)
+    return _STEP_LABELS.get(step, "这一步")
+
+
+#: 提炼任务状态 → 人话（回执里用，绝不回显 pending / running 这类英文键）。
+_DISTILL_STATUS_LABELS = {
+    "pending": "排队中",
+    "running": "正在跑",
+    "success": "已完成",
+    "failed": "失败",
+}
+
+#: 提炼档位 key → 中文名（与 `style/narrative.py` 的档位注册表同口径）。
+_DISTILL_TIER_LABELS = {
+    "full": "完整",
+    "balanced": "平衡",
+    "fast": "快速",
+}
+
+
+def _distill_status_label(status: Any) -> str:
+    return _DISTILL_STATUS_LABELS.get(str(status or ""), "状态未知")
+
+
+def _distill_tier_label(tier: Any) -> str:
+    return _DISTILL_TIER_LABELS.get(str(tier or ""), "档位未知")
+
+
+#: 动作键 → 人话（撤销回执里用，绝不回显 set_tier 这类英文键）。
+_ACTION_LABELS = {
+    "set_tier": "改提炼档位",
+    "set_sampling": "改采样章数",
+    "trigger_distill": "起提炼任务",
+    "set_length": "改每段字数",
+    "set_chapters": "改本次段数",
+    "set_genre": "改题材",
+    "set_style": "改风格",
+    "set_outline": "改大纲开关",
+    "skip_step": "跳过步骤",
+    "move_step": "调整步骤顺序",
+    "insert_question": "插入问题",
+    "undo": "撤销上一步",
+}
+
+#: 作用对象（审计行的 target）→ 人话。
+_TARGET_LABELS = {
+    "project.narrative_tier": "提炼档位",
+    "project.narrative_sample_chapters": "采样章数",
+    "distill run": "提炼任务",
+    "distill": "提炼任务",
+    "project.generation_length": "每段字数",
+    "session.answers.chapters": "本次段数",
+    "project.genre": "题材",
+    "project.style": "风格",
+    "session.answers.outline": "是否先出大纲",
+    "session.overrides.skip": "跳过的步骤",
+    "session.overrides.order": "步骤顺序",
+    "session.overrides.custom": "自定义问题",
+}
+
+
+def _action_label(action: Any) -> str:
+    return _ACTION_LABELS.get(str(action or ""), "改配置")
+
+
+def _target_label(target: Any) -> str:
+    return _TARGET_LABELS.get(str(target or ""), "项目设置")
 
 
 # ---------------------------------------------------------------------------
@@ -456,7 +534,8 @@ def apply(
             db,
         )
         impact = (
-            f"任务 #{res.get('job_id')} 已提交（{res.get('status')}，tier={res.get('tier')}）；"
+            f"提炼任务已提交（{_distill_status_label(res.get('status'))}，"
+            f"档位 {_distill_tier_label(res.get('tier'))}）；"
             "后台跑，进度在项目工作台看。这条不可撤销——任务已经起跑。"
         )
         row = _audit(
@@ -464,11 +543,7 @@ def apply(
             action=kind, target="distill", old=None, new=res,
             impact=impact, undoable=False, undo_payload={},
         )
-        return _ok(
-            f"已提交提炼 {impact}",
-            row,
-            job=res,
-        )
+        return _ok(impact, row, job=res)
 
     if kind == "set_length":
         n = int(action.get("value") or 0)
@@ -673,7 +748,7 @@ def _apply_undo(db: Session, project, session, row: WizardActionAudit) -> dict[s
 
     return {
         "message": (
-            f"已撤销：{row.action}（{row.target}）。"
+            f"已撤销：{_action_label(row.action)}（{_target_label(row.target)}）。"
             f"恢复成 {row.old_value if row.old_value is not None else '未设置'}；"
             f"刚才那次改动的值 {row.new_value} 不再生效。"
         ),

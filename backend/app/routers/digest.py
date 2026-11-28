@@ -64,10 +64,10 @@ def start_digest(
     """
     proj = db.get(Project, project_id)
     if proj is None:
-        raise HTTPException(status_code=404, detail="project 不存在")
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
     novel = db.get(RawNovel, body.novel_id)
     if novel is None:
-        raise HTTPException(status_code=404, detail="语料不存在")
+        raise HTTPException(status_code=404, detail="这本语料不存在（可能已被删除）")
 
     from app.style.digest import MODE_AUTO, MODE_RETRIEVAL, MODE_WHOLE
     from app.style.jobs import create_distill_run, find_active_book_run
@@ -75,10 +75,10 @@ def start_digest(
     if body.mode not in (MODE_AUTO, MODE_WHOLE, MODE_RETRIEVAL):
         raise HTTPException(
             status_code=400,
-            detail=f"mode={body.mode!r} 不认识；可选：{MODE_AUTO} / {MODE_WHOLE} / {MODE_RETRIEVAL}",
+            detail="摘要方式不认识；可选：自动 / 整本 / 检索",
         )
     if not (1.0 <= body.target_ratio <= 100.0):
-        raise HTTPException(status_code=400, detail="target_ratio 必须在 1~100 之间")
+        raise HTTPException(status_code=400, detail="压缩比必须在 1~100 之间")
 
     # 并发防重：同一本书已有在跑的摘要就别再起一条（那是一次模型调用级别的开销）。
     active = find_active_book_run(db, body.novel_id)

@@ -27,7 +27,7 @@ export function useDistillPolling(opts: {
 
   /**
    * 百分比只在**总数探明**时才显示；total=0 绝不拿 0 当分母编一个数。
-   * 运行中上限 99%：块提炼完之后还有收尾段，显示 100% 但仍在跑就是在撒谎。
+   * 运行中上限 99%：片提炼完之后还有收尾段，显示 100% 但仍在跑就是在撒谎。
    */
   const distillPercent = computed<number | null>(() => {
     const j = distillJob.value;
@@ -46,7 +46,7 @@ export function useDistillPolling(opts: {
 
   function distillTag(job: DistillJob | null): string {
     if (!job) return "";
-    return DISTILL_TAG[job.health ?? job.status] ?? job.status;
+    return DISTILL_TAG[job.health ?? job.status] ?? "状态未知";
   }
 
   /** 进度条里那句话：优先用后端给的 health_note（带具体分钟数）。 */
@@ -54,7 +54,7 @@ export function useDistillPolling(opts: {
     if (!job) return "";
     if (job.health_note) return job.health_note;
     if (job.stage) return job.stage;
-    return job.status;
+    return DISTILL_TAG[job.status] ?? "提炼进行中";
   }
 
   function schedule(delay = 3000): void {

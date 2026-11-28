@@ -82,3 +82,49 @@ def test_toggle_off_keeps_old_rewrite_first_order(monkeypatch):
     assert calls["rewrite"] >= 1
     assert path["rewrite_skipped"] is None
     assert len(text) <= 4800
+
+
+def _stub_rewrite_call(monkeypatch, replies: list[str]) -> dict[str, int]:
+    calls = {"n": 0}
+
+    def fake_stream(_provider, _system, _user):
+        calls["n"] += 1
+        return [replies[min(calls["n"] - 1, len(replies) - 1)]]
+
+    monkeypatch.setattr(engine, "_rewrite_prompt", lambda *a, **k: ("sys", "user"))
+    monkeypatch.setattr(engine, "_selfcheck_enabled", lambda _project: False)
+    monkeypatch.setattr(engine, "_stream_with_retry", fake_stream)
+    return calls
+
+
+def test_rewrite_retries_once_on_empty_reply(monkeypatch):
+    """重写轮空返回不能一次就放弃：同请求重试一次，第二次可用就采用。"""
+    calls = _stub_rewrite_call(monkeypatch, ["", "改写后的正文。" * 60])
+    text = "原文。" * 200
+
+    out, info = engine._rewrite_with_evidence(
+        None, None, _Provider(), text, ["极短纯对白段占比过高"], None,
+    )
+
+    assert calls["n"] == 2
+    assert out and out.startswith("改写后的正文")
+    assert info["rewritten_chars"] == len(out)
+    assert "failed" not in info
+
+
+def test_rewrite_reports_reason_when_both_replies_unusable(monkeypatch):
+    """两次都空：如实返回失败原因与回复规模，别只留一句 empty_rewrite。"""
+    calls = _stub_rewrite_call(monkeypatch, ["", ""])
+    text = "原文。" * 200
+
+    out, info = engine._rewrite_with_evidence(
+        None, None, _Provider(), text, ["极短纯对白段占比过高"], None,
+    )
+
+    assert calls["n"] == 2
+    assert out is None
+    assert info["failed"] is True
+    assert info["error"] == "empty_rewrite"
+    assert info["reply_chars"] == 0
+    assert info["original_chars"] == len(text)
+

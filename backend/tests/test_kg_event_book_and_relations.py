@@ -177,7 +177,7 @@ def test_relationships_are_anchored_deduped_and_book_scoped():
     ]
     text = format_slice_for_prompt(sl)
     assert "【既有人物关系（已发生的事实，不得改写）】" in text
-    assert "- 小杨↔失踪者A：ally" in text
+    assert "- 小杨↔失踪者A：盟友" in text
 
 
 def test_relationships_respect_limit():

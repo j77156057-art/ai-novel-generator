@@ -120,7 +120,7 @@ async function generateSystem(): Promise<void> {
     systems.value = res.体系;
     tiers.value = [];
     syncJson();
-    genNote.value = "已生成草稿：确认后点「保存体系与分层」才会落库（旧档位分层已清空，请重新生成）。";
+    genNote.value = "已生成草稿：确认后点「保存体系与分层」才会保存（旧档位分层已清空，请重新生成）。";
   } catch (err) {
     genError.value = `生成失败：${textOf(err)}`;
   } finally {
@@ -144,7 +144,7 @@ async function generateTiers(): Promise<void> {
     }
     tiers.value = res.档位层;
     syncJson();
-    genNote.value = "已按页面当前体系生成档位分层草稿：确认后点「保存体系与分层」才会落库。";
+    genNote.value = "已按页面当前体系生成档位分层草稿：确认后点「保存体系与分层」才会保存。";
   } catch (err) {
     genError.value = `生成分层失败：${textOf(err)}`;
   } finally {

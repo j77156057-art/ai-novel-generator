@@ -308,7 +308,7 @@ def test_concurrent_rewrite_http_returns_409_friendly(db):
     assert d2["can_takeover"] is True
     assert d2["options"][0]["id"] == "takeover"
     assert d2["owner_pid"] == os.getpid()
-    assert "心跳已停" in d2["message"]
+    assert "没有动静" in d2["message"]
 
 
 # ---------------------------------------------------------------------------
@@ -698,7 +698,7 @@ def test_abandoned_live_process_lease_needs_explicit_takeover(db):
         begin_snapshot(db, project, _gen(db, project, 2), instruction="再试一次")
     msg = str(ei.value)
     assert "第 2 段正在重写中" in msg
-    assert "心跳已停" in msg and "可强制接管" in msg
+    assert "没有动静" in msg and "可以强制接管" in msg
     assert "UNIQUE" not in msg.upper() and "INTEGRITYERROR" not in msg.upper()
     assert ei.value.can_takeover is True
     assert ei.value.detail["options"][0]["id"] == "takeover"
@@ -729,8 +729,8 @@ def test_takeover_rejected_when_heartbeat_fresh(db):
     with pytest.raises(SnapshotBusy) as ei:
         begin_snapshot(db, project, _gen(db, project, 2), takeover=True)
     msg = str(ei.value)
-    assert "这段正由另一个进程写入" in msg
-    assert "未能接管" in msg
+    assert "另一个窗口刚开始写这一段" in msg
+    assert "没能接管" in msg
     assert ei.value.takeover_failed is True
     assert ei.value.can_takeover is False
     assert "UNIQUE" not in msg.upper() and "INTEGRITYERROR" not in msg.upper()

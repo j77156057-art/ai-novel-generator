@@ -696,6 +696,98 @@ class Generation(Base):
     #: 当次权威输入快照（JSON 文本）：plot_bible、outline/叙事档案哈希、
     #: 章区间等。用于回答「当时模型看到的是哪一版权威」。
     authority_json = Column(Text, nullable=True)
+    #: 正文来源：`ai` = 模型生成（既有行为）；`user` = 作者在草稿模式手写提交。
+    #: 老行补默认 `ai`，读侧与加列前完全一致。
+    source = Column(String(16), nullable=False, default="ai", server_default="ai")
+    #: 作者手写提交时关联的草稿 id（NULL = AI 生成 / 旧行）。
+    draft_id = Column(Integer, nullable=True)
+    #: 作者手写提交后的机器+模型联合校验报告（JSON 文本）；NULL = 未校验。
+    review_json = Column(Text, nullable=True)
+
+
+class ChapterDraft(Base):
+    """作者手写的章节草稿（自动保存；提交后成为正式 Generation）。
+
+    与 `Generation` 的分工：草稿是**未定稿**的工作区，只有用户点提交才写正文；
+    每章一条（`project_id + segment_no` 唯一），revision 用于 CAS 防并发覆盖。
+    """
+
+    __tablename__ = "chapter_drafts"
+
+    id = Column(Integer, primary_key=True)
+    project_id = Column(Integer, ForeignKey("projects.id"), nullable=False)
+    segment_no = Column(Integer, nullable=False)
+    chapter_no = Column(Integer, nullable=True)
+    chapter_label = Column(String(64), nullable=True)
+    text = Column(Text, nullable=True)
+    word_count = Column(Integer, nullable=False, default=0, server_default="0")
+    #: 每次保存 +1；提交时带 revision 做 CAS，避免两个标签页互相覆盖。
+    revision = Column(Integer, nullable=False, default=0, server_default="0")
+    status = Column(
+        String(16), nullable=False, default="editing", server_default="editing"
+    )
+    #: AI 补写采纳区间等来源信息（JSON 文本），用于习惯档案排除 AI 代笔部分。
+    provenance_json = Column(Text, nullable=True)
+    quality_json = Column(Text, nullable=True)
+    created_at = Column(DateTime, nullable=False, default=_utcnow)
+    updated_at = Column(DateTime, nullable=False, default=_utcnow)
+    submitted_generation_id = Column(Integer, nullable=True)
+
+    __table_args__ = (
+        UniqueConstraint("project_id", "segment_no", name="uq_chapter_draft_segment"),
+        Index("ix_chapter_draft_project", "project_id"),
+    )
+
+
+class ChapterDraftReview(Base):
+    """草稿提交后的联合校验报告（只报告，不阻断入库）。"""
+
+    __tablename__ = "chapter_draft_reviews"
+
+    id = Column(Integer, primary_key=True)
+    project_id = Column(Integer, ForeignKey("projects.id"), nullable=False)
+    draft_id = Column(Integer, ForeignKey("chapter_drafts.id"), nullable=True)
+    generation_id = Column(Integer, ForeignKey("generations.id"), nullable=True)
+    #: live（输入时）/ submit（提交后）。
+    stage = Column(String(16), nullable=False, default="submit")
+    status = Column(String(16), nullable=False, default="running")
+    verdict = Column(String(32), nullable=True)
+    report_json = Column(Text, nullable=True)
+    model_participated = Column(
+        Boolean, nullable=False, default=False, server_default="0"
+    )
+    created_at = Column(DateTime, nullable=False, default=_utcnow)
+
+    __table_args__ = (
+        Index("ix_chapter_draft_review_project", "project_id", "id"),
+    )
+
+
+class UserHabitProfile(Base):
+    """作者本人的写作习惯档案（与蒸馏语料档案完全隔离）。
+
+    键固定 `user:{project_id}`；内容来自 `generations.source='user'` 的正文统计 +
+    可选的模型归纳。**绝不写入 `style_distills`**，避免与参考书档案串档。
+    """
+
+    __tablename__ = "user_habit_profiles"
+
+    id = Column(Integer, primary_key=True)
+    project_id = Column(Integer, ForeignKey("projects.id"), nullable=False)
+    profile_key = Column(String(64), nullable=False)
+    version = Column(Integer, nullable=False, default=1, server_default="1")
+    content_json = Column(Text, nullable=True)
+    #: 参与统计的 generation id 列表（JSON）。
+    source_generation_ids = Column(JSON, nullable=True)
+    sample_chars = Column(Integer, nullable=False, default=0, server_default="0")
+    source_hash = Column(String(64), nullable=True)
+    status = Column(String(16), nullable=False, default="active", server_default="active")
+    created_at = Column(DateTime, nullable=False, default=_utcnow)
+    updated_at = Column(DateTime, nullable=False, default=_utcnow)
+
+    __table_args__ = (
+        UniqueConstraint("project_id", "profile_key", name="uq_user_habit_project_key"),
+    )
 
 
 class GenerationSnapshot(Base):
@@ -1055,7 +1147,7 @@ class DistillRun(Base):
     `progress_total == 0` 表示「总数还没探明」——前端此时渲染不确定态，
     绝不拿 0 当分母算出 0% 或 NaN。
 
-    `stage` 是**人话阶段名**（如「语料 2/3：提炼第 5/12 块」），直接显示给用户。
+    `stage` 是**人话阶段名**（如「语料 2/3：提炼第 5/12 片」），直接显示给用户。
 
     ## 摘要字段为什么在这里冗余一份
 
@@ -1084,7 +1176,7 @@ class DistillRun(Base):
     novel_id = Column(Integer, ForeignKey("raw_novels.id"), nullable=True, index=True)
     # pending | running | success | failed
     status = Column(String(16), nullable=False, default="pending")
-    # 人话阶段名（如「语料 2/3：提炼第 5/12 块」），直接显示给用户
+    # 人话阶段名（如「语料 2/3：提炼第 5/12 片」），直接显示给用户
     stage = Column(String(255), nullable=True)
     progress_current = Column(Integer, nullable=False, default=0)
     progress_total = Column(Integer, nullable=False, default=0)  # 0 = 总数未探明
@@ -1961,13 +2053,13 @@ class BookDigest(Base):
     novel_id = Column(Integer, ForeignKey("raw_novels.id"), nullable=False, index=True)
     # 产物结构版本（见 app.style.digest.DIGEST_VERSION）。结构变了旧产物失效。
     digest_version = Column(Integer, nullable=False, default=1)
-    # 抽取档位：whole（整本一次投喂）/ retrieval（切块抽 + 合并）。
+    # 抽取档位：whole（整本一次投喂）/ retrieval（分片抽 + 合并）。
     mode = Column(String(16), nullable=False, default="auto")
-    # 为什么选这一档（人话）。界面上要能看到「为什么是切块抽」。
+    # 为什么选这一档（人话）。界面上要能看到「为什么是分片抽」。
     mode_reason = Column(Text, nullable=True)
     # 语料正文 sha256：正文变了摘要必须重算（与 style_distills 同口径）。
     content_hash = Column(String(64), nullable=False, index=True)
-    # 三块产物（timeline / characters / reactions）。
+    # 三部分产物（timeline / characters / reactions）。
     payload = Column(JSON, nullable=True)
     # 渲染后的文本（进上下文的就是它；JSON 是存储形态，文本是消费形态）。
     text = Column(Text, nullable=True)

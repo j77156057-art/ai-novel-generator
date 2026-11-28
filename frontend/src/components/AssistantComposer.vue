@@ -51,6 +51,18 @@ const quoteMenu = ref<"" | "ref" | "cmd">("");
 const queryInput = ref<HTMLTextAreaElement | null>(null);
 const fileInput = ref<HTMLInputElement | null>(null);
 
+/** 清洗预览里的差异类型（difflib 的 opcode）→ 人话。 */
+const CHANGE_KIND_LABELS: Record<string, string> = {
+  replace: "替换",
+  delete: "删除",
+  insert: "新增",
+  equal: "未变",
+};
+
+function changeKindLabel(kind: string): string {
+  return CHANGE_KIND_LABELS[kind] ?? "改动";
+}
+
 /** 输入框随内容长高（上限 180px），不出现双滚动条。 */
 function autoGrowComposer(): void {
   const el = queryInput.value;
@@ -118,7 +130,11 @@ defineExpose({ focus });
 
 <template>
   <div class="composer-wrap">
-    <div v-if="!props.wizardActive && !props.roleMode" class="quick-row">
+    <!-- 空态时快捷提示已经铺在对话区，这里不再重复一排同样的 chip -->
+    <div
+      v-if="!props.wizardActive && !props.roleMode && props.quickPrompts.length"
+      class="quick-row"
+    >
       <button
         v-for="p in props.quickPrompts"
         :key="p.label"
@@ -209,11 +225,11 @@ defineExpose({ focus });
               </p>
               <ul v-if="props.previewOf(file.metadata.attachment_id).data?.changes.length" class="file-changes">
                 <li v-for="(change, i) in props.previewOf(file.metadata.attachment_id).data?.changes ?? []" :key="i">
-                  <span class="mono">{{ change.kind }}</span> 第 {{ change.chapter_no ?? "?" }} 章 ·
+                  <span>{{ changeKindLabel(change.kind) }}</span> {{ change.chapter_no != null ? `第 ${change.chapter_no} 章` : "章号未知" }} ·
                   删 {{ change.removed_chars }} 字
                   <div class="file-diff">
-                    <del>{{ change.before || "（空）" }}</del>
-                    <ins>{{ change.after || "（空）" }}</ins>
+                    <del>{{ change.before || "（原本为空）" }}</del>
+                    <ins>{{ change.after || "（删掉后为空）" }}</ins>
                   </div>
                 </li>
               </ul>
@@ -291,8 +307,6 @@ defineExpose({ focus });
     </form>
 
     <div class="composer-meta">
-      <span class="ok">● 流式输出已开启</span>
-      <span class="dot">·</span>
       <span v-if="props.wizardActive">引导进行中，第一处提到「写小说」也会进入引导</span>
       <span v-else-if="props.roleMode">角色对话中，回答不会写入正文</span>
       <span v-else>不会修改正文，写操作需你确认</span>
@@ -406,8 +420,6 @@ defineExpose({ focus });
   color: var(--fg-faint);
   font-size: var(--fs-3xs);
 }
-.composer-meta .ok { color: var(--ok); }
-.composer-meta .dot { opacity: 0.6; }
 .composer-hint {
   display: flex;
   align-items: center;

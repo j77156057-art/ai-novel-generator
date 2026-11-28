@@ -26,9 +26,11 @@
  */
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
+import DraftEditor from "@/components/DraftEditor.vue";
 import { api, planGateStatus } from "@/api/client";
 import type { PlanGateStatus } from "@/api/client";
 import { errorText as textOf } from "@/utils/errors";
+import { kgNodeLabel as kgNodeLabelOf } from "@/utils/kgNode";
 import type {
   GeneratePlan,
   GenerationOut,
@@ -78,12 +80,13 @@ const emit = defineEmits<{
   }): void;
 }>();
 
-type TabKey = "text" | "setting" | "plot" | "timeline" | "kg" | "context";
+type TabKey = "text" | "draft" | "setting" | "plot" | "timeline" | "kg" | "context";
 
 const router = useRouter();
 
 const TAB_LABELS: { key: TabKey; label: string }[] = [
   { key: "text", label: "正文" },
+  { key: "draft", label: "我来写" },
   { key: "setting", label: "设定" },
   { key: "plot", label: "剧情" },
   { key: "timeline", label: "世界线" },
@@ -333,6 +336,14 @@ const kgSource = ref<"generated" | "all">("generated");
 const currentSegment = computed(
   () => segments.value.find((s) => s.segment_no === currentSegmentNo.value) ?? null,
 );
+/** 草稿默认写「当前段」；还没有正文时写第 1 段，有正文时续下一段。 */
+const draftSegmentNo = computed(() => {
+  if (currentSegmentNo.value !== null) return currentSegmentNo.value;
+  if (segments.value.length) {
+    return Math.max(...segments.value.map((s) => s.segment_no)) + 1;
+  }
+  return 1;
+});
 const dirty = computed(() => draftText.value !== savedText.value);
 const currentChars = computed(() => draftText.value.length);
 const streamChars = computed(() => streamText.value.length);
@@ -461,6 +472,13 @@ function switchTab(key: TabKey): void {
   if (key === "context") void loadContext();
 }
 
+/** 手写章节提交成功：重读段列表并定位到刚提交的那一段。 */
+async function onDraftSubmitted(payload: { segment_no: number }): Promise<void> {
+  await loadSegments();
+  selectSegment(payload.segment_no);
+  emit("updated");
+}
+
 /** 正文改了，图谱就可能变：丢掉旧快照，正停在图谱页时立刻重读。 */
 function invalidateKg(): void {
   kg.value = null;
@@ -543,7 +561,7 @@ async function rebuildKg(skipConfirm = false): Promise<void> {
     const segments = res.segments ?? res.replayed;
     const failed = res.failed?.length ?? 0;
     if (res.rebuilt === false) {
-      kgError.value = `重建失败：${res.reason || "后端未返回原因"}`;
+      kgError.value = `重建失败：${res.reason || "没拿到失败原因"}`;
     } else {
       kgRebuildNote.value =
         `已从正文重建图谱${segments != null ? `（${segments} 段）` : ""}` +
@@ -796,7 +814,7 @@ async function detectGaps(): Promise<GapItem[]> {
       pushGap(out, {
         key: "kg_v3_failed", group: "派生",
         title: `图谱抽取有 ${failedExtract} 段失败/卡住`,
-        detail: "去图谱页查看失败明细并重捞；不处理会让后续一致性检查缺数据。",
+        detail: "去图谱页查看失败明细并重新排入；不处理会让后续一致性检查缺数据。",
         kind: "jump", path: kgPath,
       });
     }
@@ -928,10 +946,10 @@ function cascadeText(cascade: GenerationEditCascade): string {
   if (cascade.summary) done.push("剧情总结");
   if (cascade.tree) done.push("摘要树");
   if (cascade.kg) done.push("图谱");
-  if (cascade.v3_enqueued) done.push("v3 批抽（已入队）");
+  if (cascade.v3_enqueued) done.push("图谱抽取（已排入）");
   const base = done.length
     ? `已保存；${done.join(" / ")} 已随之更新。`
-    : "已保存；后端未声明配套重算结果。";
+    : "已保存；没有需要一并更新的内容。";
   if (cascade.errors?.length) {
     return `${base} 但有 ${cascade.errors.length} 项没跑成：${cascade.errors.join("；")}`;
   }
@@ -993,7 +1011,7 @@ async function runContinue(): Promise<void> {
       },
       (meta) => {
         landedRef.value = { segment_no: meta.segment_no, chars: meta.chars };
-        genNote.value = `第 ${meta.segment_no} 段已落库 · ${meta.chars} 字。`;
+        genNote.value = `第 ${meta.segment_no} 段已保存 · ${meta.chars} 字。`;
       },
       controller.signal,
       (chars, text) => {
@@ -1015,7 +1033,7 @@ async function runContinue(): Promise<void> {
       emit("generated", landed);
       emit("updated");
     } else {
-      genNote.value = "生成流已结束，但后端没有回传落库段号。";
+      genNote.value = "生成结束了，但没拿到保存的段号。";
     }
   } catch (err) {
     if (isAbort(err)) {
@@ -1067,7 +1085,7 @@ async function runRegenerate(): Promise<void> {
       },
       (meta) => {
         landedRef.value = { segment_no: meta.segment_no, chars: meta.chars };
-        genNote.value = `第 ${meta.segment_no} 段已重生成并落库 · ${meta.chars} 字。`;
+        genNote.value = `第 ${meta.segment_no} 段已重生成并保存 · ${meta.chars} 字。`;
       },
       controller.signal,
       (chars, text) => {
@@ -1089,7 +1107,7 @@ async function runRegenerate(): Promise<void> {
       emit("generated", landed);
       emit("updated");
     } else {
-      genNote.value = "生成流已结束，但后端没有回传落库段号。";
+      genNote.value = "生成结束了，但没拿到保存的段号。";
     }
   } catch (err) {
     if (isAbort(err)) {
@@ -1185,21 +1203,50 @@ const currentTimelineNode = computed(() => {
   return timelineNodes.value.find((n) => n.id === id) ?? null;
 });
 
-const kgByType = computed<{ type: string; count: number; names: string[] }[]>(() => {
+/** 世界线节点的章号区间：两端都缺时说「章号未知」，不显示「—–— 章」。 */
+function timelineRangeText(node: { chapter_start?: number | null; chapter_end?: number | null }): string {
+  const start = node.chapter_start ?? null;
+  const end = node.chapter_end ?? null;
+  if (start == null && end == null) return "章号未知";
+  if (start != null && end != null && start !== end) return `第 ${start}–${end} 章`;
+  return `第 ${start ?? end} 章`;
+}
+
+/** 图谱节点类型 → 人话标题（界面不出现 character / plothole 这类内部名）。 */
+const KG_TYPE_LABELS: Record<string, string> = {
+  character: "角色",
+  plothole: "未填坑",
+  relationship: "关系",
+  chapter: "章节",
+  worlditem: "道具",
+  event: "事件",
+};
+
+/**
+ * 图谱节点取一个可读的名字。
+ *
+ * 清洗与兜底逻辑收在 `utils/kgNode.ts`：项目工作台也显示坑节点，
+ * 两处各写一份必然漂移（同一个坑在两个页面显示不同）。
+ */
+const kgNodeLabel = kgNodeLabelOf;
+
+const kgByType = computed<{ type: string; label: string; count: number; names: string[] }[]>(() => {
   const graph = kg.value;
   if (!graph) return [];
   const buckets = new Map<string, string[]>();
   for (const node of graph.nodes) {
-    const name =
-      (typeof node.props?.name === "string" && node.props.name) ||
-      (typeof node.props?.title === "string" && node.props.title) ||
-      `#${node.id}`;
+    const name = kgNodeLabel(node);
     const list = buckets.get(node.type) ?? [];
     list.push(name);
     buckets.set(node.type, list);
   }
   return [...buckets.entries()]
-    .map(([type, names]) => ({ type, count: names.length, names }))
+    .map(([type, names]) => ({
+      type,
+      label: KG_TYPE_LABELS[type] ?? "类型未知",
+      count: names.length,
+      names,
+    }))
     .sort((a, b) => b.count - a.count);
 });
 
@@ -1355,7 +1402,7 @@ watch(
               :disabled="!currentSegment || generating"
               @click="onRegenerateClick"
             >
-              {{ confirmRegen ? `确认覆盖第 ${currentSegmentNo} 段` : "重生成本段" }}
+              {{ confirmRegen ? `确认覆盖第 ${currentSegmentNo} 段` : "重新生成本段" }}
             </button>
             <label class="faint wp-foreshadow-mode">
               伏笔
@@ -1379,7 +1426,7 @@ watch(
               {{ generating && genMode === "continue" ? "生成中…" : "续写下一段" }}
             </button>
             <span v-if="generating" class="faint wp-gen-timer">
-              作者 Agent · {{ agentHeadline }} · {{ genWaitSeconds }} 秒 · {{ streamChars }} 字
+              写作流程 · {{ agentHeadline }} · {{ genWaitSeconds }} 秒 · {{ streamChars }} 字
             </span>
             <button
               v-if="generating"
@@ -1418,6 +1465,15 @@ watch(
           </nav>
 
           <div class="wp-content">
+            <!-- 我来写：作者手写 + 实时提醒 + 幽灵续写 -->
+            <section v-if="tab === 'draft'" class="wp-pane">
+              <DraftEditor
+                :project-id="props.projectId"
+                :segment-no="draftSegmentNo"
+                @updated="onDraftSubmitted"
+              />
+            </section>
+
             <!-- 正文 -->
             <section v-if="tab === 'text'" class="wp-pane">
               <div v-if="!segments.length" class="wp-empty">
@@ -1441,11 +1497,11 @@ watch(
                 <div v-if="generating" class="wp-stream">
                   <div class="wp-agent">
                     <div class="wp-agent-head">
-                      <span class="tag accent">作者 Agent</span>
+                      <span class="tag accent">写作流程</span>
                       <b class="wp-agent-title">{{ agentHeadline }}</b>
-                      <span class="faint mono">{{ genWaitSeconds }}s</span>
+                      <span class="faint mono">{{ genWaitSeconds }} 秒</span>
                     </div>
-                    <ol class="wp-agent-steps" aria-label="作者 Agent 执行轨迹">
+                    <ol class="wp-agent-steps" aria-label="写作流程执行轨迹">
                       <li
                         v-for="step in agentSteps"
                         :key="step.key"
@@ -1508,9 +1564,9 @@ watch(
                     :key="`r-${i}`"
                     class="wp-item"
                   >
-                    <b>{{ r.a || "?" }}</b>
+                    <b>{{ r.a || "角色未知" }}</b>
                     <span class="faint"> —{{ r.relation || "关系未定" }}→ </span>
-                    <b>{{ r.b || "?" }}</b>
+                    <b>{{ r.b || "角色未知" }}</b>
                   </div>
                 </div>
                 <div v-if="bibleConflicts.length" class="wp-block">
@@ -1561,7 +1617,7 @@ watch(
                     </span>
                   </div>
                   <p class="faint">
-                    {{ summaryText(seg.summary) || "（这一段还没有摘要）" }}
+                    {{ summaryText(seg.summary) || "这一段还没有摘要" }}
                   </p>
                 </div>
               </div>
@@ -1588,7 +1644,7 @@ watch(
               </div>
               <template v-if="contextPlan">
                 <div class="wp-text-meta">
-                  <span class="mono">前情块 {{ contextPlan.prior_blocks.length }}</span>
+                  <span class="mono">前情段 {{ contextPlan.prior_blocks.length }}</span>
                   <span class="mono">摘要 {{ contextPlan.prior_summaries.length }}</span>
                   <span class="mono">检索 {{ contextPlan.rag_context.length }}</span>
                   <span class="mono">
@@ -1665,9 +1721,7 @@ watch(
                     <div class="wp-item-head">
                       <b>{{ node.title }}</b>
                       <span class="mono faint">
-                        {{ node.chapter_start ? `第 ${node.chapter_start}` : "—" }}–{{
-                          node.chapter_end || "—"
-                        }} 章
+                        {{ timelineRangeText(node) }}
                       </span>
                       <span v-if="node.emotion" class="tag">{{ node.emotion }}</span>
                       <span class="tag mono">{{ node.kind === "branch" ? "支线" : "主线" }}</span>
@@ -1732,7 +1786,7 @@ watch(
                   </div>
                   <div v-for="bucket in kgByType" :key="bucket.type" class="wp-block">
                     <h3>
-                      {{ bucket.type }}
+                      {{ bucket.label }}
                       <span class="mini">{{ bucket.count }}</span>
                     </h3>
                     <div class="wp-chips">

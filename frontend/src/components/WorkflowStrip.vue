@@ -30,11 +30,18 @@ import {
   pendingProposalTone,
   proposalStateLabel as stateLabel,
   proposalTargetLabel as targetLabel,
+  workflowStages,
   workflowTracks,
 } from "@/utils/workflowDisplay";
-import type { WorkflowTrackView } from "@/utils/workflowDisplay";
+import WorkflowStageCard from "@/components/WorkflowStageCard.vue";
+import { fmtDateTime } from "@/utils/datetime";
 
 const props = defineProps<{ projectId: number }>();
+
+const emit = defineEmits<{
+  /** 阶段卡「和助理深化」：把预填提示词交给页面，不自动发送。 */
+  (e: "deepen", hint: string): void;
+}>();
 
 const state = ref<WorkflowState | null>(null);
 /** 等着你批准/执行的动作（agent 提的「做什么事」）。 */
@@ -44,36 +51,13 @@ const history = ref<AssistantProposal[]>([]);
 const loading = ref(false);
 const error = ref<string | null>(null);
 
-/** 两轨分组后的展示模型（纯函数算，见 utils/workflowDisplay.ts）。 */
+/** 阶段卡：按产物聚合，替代原来的固定进度条。 */
+const stageViews = computed(() => workflowStages(state.value));
+
+/** 旧后端没有 stages 时的兜底：仍按两轨展示步骤，不让面板整块空掉。 */
 const tracks = computed(() =>
   state.value ? workflowTracks(state.value.steps, state.value.current_step) : [],
 );
-
-/**
- * 总进度：已完成工序 / 全部工序。
- *
- * 为什么可以直接按工序数算：工序链本身就是「先备料再写正文」的线性流程，
- * 每一步的完成状态由服务端重新评估得出（不是日志里的一句话）。这里只做
- * 除法，不猜权重 —— 「备齐提示词」和「写正文」同样算一步，比例才不会被
- * 主观权重带偏。
- */
-const progress = computed(() => {
-  const steps = state.value?.steps ?? [];
-  const done = steps.filter((s) => s.state === "done").length;
-  const total = steps.length;
-  return {
-    done,
-    total,
-    pct: total ? Math.round((done / total) * 100) : 0,
-    blocked: steps.some((s) => s.state === "blocked"),
-  };
-});
-
-/** 每条轨自己走了几步（「4/5」这种，比一排色块更好读）。 */
-function laneDone(track: WorkflowTrackView): string {
-  const done = track.steps.filter((item) => item.step.state === "done").length;
-  return `${done}/${track.steps.length}`;
-}
 
 /** 等着你处理的改动。 */
 const openProposals = computed<WorkflowPendingProposal[]>(
@@ -84,6 +68,50 @@ const openProposals = computed<WorkflowPendingProposal[]>(
 const busyId = ref<number | null>(null);
 /** 一句人话反馈（做完之后说什么 / 失败为什么）。 */
 const notice = ref<string | null>(null);
+
+/** 「写了正文但缺段契约」的修复状态（与提案提示分开，互不覆盖）。 */
+const backfilling = ref(false);
+const backfillNotice = ref<string | null>(null);
+
+/**
+ * 工序链里有没有「有正文、没段契约」的阻塞。
+ *
+ * 旧项目 / 先写正文后补章纲的项目会出现：契约只在落库那一刻冻结，没有修复
+ * 入口时，写正文与正文审查会一直卡在「第 N 段没有对应的段契约」。
+ */
+const contractsMissing = computed(() =>
+  (state.value?.steps ?? []).some(
+    (s) =>
+      s.state === "blocked" &&
+      // 兼容旧后端文案（段契约）与新文案（段落基准）。
+      /段契约|段落基准/.test(s.reason || ""),
+  ),
+);
+
+/** 按当前时间线补齐缺的段契约：只补规划指针，不改正文。 */
+async function backfillContracts(): Promise<void> {
+  if (!props.projectId || backfilling.value) return;
+  backfilling.value = true;
+  backfillNotice.value = null;
+  try {
+    const res = await api.backfillSegmentContracts(props.projectId);
+    if (res.filled.length) {
+      const segs = res.filled.map((x) => `第 ${x.segment_no} 段`).join("、");
+      backfillNotice.value = `已补段落基准：${segs}（正文未改动）。`;
+    } else if (res.reason === "no_timeline") {
+      backfillNotice.value = "还没有可用的时间线节点：先规划世界线，再补段落基准。";
+    } else if (res.reason === "short_work") {
+      backfillNotice.value = "短篇没有段落基准，这步不适用。";
+    } else {
+      backfillNotice.value = "没有需要补的段落基准。";
+    }
+    await load();
+  } catch (err) {
+    backfillNotice.value = errorText(err);
+  } finally {
+    backfilling.value = false;
+  }
+}
 /** 展开了改动细节的提案 id。 */
 const openDiffId = ref<number | null>(null);
 /** 改动细节（按提案 id 存 diff 文本）。 */
@@ -101,24 +129,15 @@ function proposalStateLabel(status: string): string {
 /** 展开了哪条历史改动的 diff。 */
 const openHistoryDiffId = ref<number | null>(null);
 
-/**
- * 两处默认**收起**。
- *
- * 为什么：这个面板在对话框**上面**，展开成九条会把输入框顶出屏幕。
- * 紧凑条一行就能看完「走到哪、卡在哪」，细节按需展开。
- */
-const expanded = ref(false);
+/** 改动历史默认收起：它只是「查账用」的，展开会把下面的对话框顶下去。 */
 const showHistory = ref(false);
 
 function toggleHistoryDiff(proposal: AssistantProposal): void {
   openHistoryDiffId.value = openHistoryDiffId.value === proposal.id ? null : proposal.id;
 }
 
-/** 时间：只到分钟（够人认「什么时候改的」）。 */
-function fmtWhen(value: string | null | undefined): string {
-  if (!value) return "";
-  return value.replace("T", " ").slice(0, 16);
-}
+/** 时间：只到分钟（够人认「什么时候改的」），按中文习惯显示。 */
+const fmtWhen = fmtDateTime;
 
 async function load(): Promise<void> {
   if (!props.projectId) return;
@@ -175,7 +194,7 @@ async function toggleDiff(proposal: WorkflowPendingProposal): Promise<void> {
   if (diffs.value[proposal.id] !== undefined) return;
   try {
     const detail = await api.getProposal(proposal.id);
-    diffs.value = { ...diffs.value, [proposal.id]: detail.proposal.diff || "（没有改动细节）" };
+    diffs.value = { ...diffs.value, [proposal.id]: detail.proposal.diff || "没有改动细节" };
   } catch (err) {
     diffs.value = { ...diffs.value, [proposal.id]: errorText(err) };
   }
@@ -199,7 +218,7 @@ async function act(
       notice.value = res.note ?? "已批准。正文还没改 —— 要写进去再点一次「写进正文」。";
     } else if (action === "apply") {
       const res = await api.applyProposal(proposal.id);
-      notice.value = `已写进正文（版本 ${res.version_id}）。`;
+      notice.value = "已写进正文。";
     } else {
       const res = await api.rejectProposal(proposal.id);
       notice.value = res.note ?? "已拒绝，这条不会再动。";
@@ -262,12 +281,8 @@ async function actAction(
 <template>
   <section class="card wf-strip">
     <div class="card-title">
-      全流程进度
+      作品阶段
       <span class="row tight">
-        <span v-if="state" class="wf-pct-compact">{{ progress.pct }}%</span>
-        <button class="link-btn" @click="expanded = !expanded">
-          {{ expanded ? "收起" : "展开" }}
-        </button>
         <button class="link-btn" :disabled="loading" @click="load">
           {{ loading ? "刷新中…" : "刷新" }}
         </button>
@@ -278,61 +293,41 @@ async function actAction(
     <div v-else-if="!state" class="muted">读取工序状态…</div>
 
     <template v-else>
-      <!-- 进度条：一条总进度 + 两条轨的分段细条。
-           段=一道工序，填充=已完成；当前步加一圈描边。 -->
-      <div class="wf-progress" :class="{ 'wf-blocked-flow': progress.blocked }">
-        <div class="wf-progress-top">
-          <span class="wf-progress-label">写作进度</span>
-          <span class="wf-progress-pct">{{ progress.pct }}%</span>
-        </div>
-        <div
-          class="wf-progress-bar"
-          role="progressbar"
-          :aria-valuenow="progress.pct"
-          aria-valuemin="0"
-          aria-valuemax="100"
-        >
-          <span class="wf-progress-fill" :style="{ width: progress.pct + '%' }" />
-        </div>
+      <p class="wf-progress-note" :title="state.summary">{{ state.summary }}</p>
 
-        <div v-if="expanded" class="wf-lanes">
-          <div v-for="track in tracks" :key="track.id" class="wf-lane">
-            <span class="wf-lane-title">{{ track.title }}</span>
-            <span class="wf-lane-segs">
-              <span
-                v-for="item in track.steps"
-                :key="item.step.id"
-                class="wf-seg"
-                :class="[item.tone, { 'wf-seg-current': item.current }]"
-                :title="`${item.step.title}｜${item.label}｜${item.step.reason}`"
-              />
-            </span>
-            <span class="wf-lane-count">{{ laneDone(track) }}</span>
-          </div>
-        </div>
-
-        <p class="wf-progress-note" :title="state.summary">{{ state.summary }}</p>
+      <!-- 阶段卡：按产物聚合，不再是固定排序的百分比进度条。 -->
+      <div v-if="stageViews.length" class="wf-stages">
+        <WorkflowStageCard
+          v-for="view in stageViews"
+          :key="view.stage.id"
+          :view="view"
+          :project-id="props.projectId"
+          @deepen="emit('deepen', $event)"
+        />
       </div>
 
-      <template v-if="expanded">
-        <!-- 两条轨：先备提示词，再写正文。分组是为了让顺序一眼可见。 -->
-        <div v-for="track in tracks" :key="track.id" class="wf-track-row">
-          <div class="wf-track-title">{{ track.title }}</div>
-          <div class="row tight wf-steps">
-            <span
-              v-for="item in track.steps"
-              :key="item.step.id"
+      <!-- 旧后端没有 stages：回退成紧凑步骤列表，不伪造阶段。 -->
+      <div v-else class="wf-legacy">
+        <div v-for="track in tracks" :key="track.id" class="wf-legacy-track">
+          <span class="faint">{{ track.title }}</span>
+          <span
+            v-for="item in track.steps"
+            :key="item.step.id"
             class="wf-step"
             :class="[item.tone, { 'wf-current': item.current }]"
-            :title="`${item.step.title}｜${item.step.reason}｜派发：${item.step.dispatch}`"
-          >
-            <span class="wf-dot" />
-            {{ item.step.title }}
-            <span class="wf-state">{{ item.label }}</span>
-          </span>
+            :title="`${item.step.title}｜${item.step.reason}`"
+          >{{ item.step.title }} · {{ item.label }}</span>
         </div>
       </div>
-      </template>
+
+      <!-- 有正文缺段落基准：给一个明确的修复入口，补的是规划指针，不动正文。 -->
+      <div v-if="contractsMissing" class="row tight" style="margin-top: 6px">
+        <span class="faint">有正文缺段落基准，正文审查没有对照依据。</span>
+        <button class="link-btn" :disabled="backfilling" @click="backfillContracts">
+          {{ backfilling ? "补段落基准中…" : "补段落基准（不改正文）" }}
+        </button>
+      </div>
+      <p v-if="backfillNotice" class="notice info">{{ backfillNotice }}</p>
 
       <div v-if="state.needs_decision" class="notice info">
         需要你定：{{ state.needs_decision.title }} —— {{ state.needs_decision.question }}
@@ -464,6 +459,24 @@ async function actAction(
 <style scoped>
 .wf-strip {
   margin-bottom: 16px;
+}
+
+/* 阶段卡：按产物展示，不再有固定排序的进度条。 */
+.wf-stages {
+  margin-top: 8px;
+}
+/* 旧后端回退：紧凑步骤列表，至少还能看「走到哪、卡在哪」。 */
+.wf-legacy {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+}
+.wf-legacy-track {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
 }
 
 /* ---------- 写作进度：总进度条 + 两条轨的分段细条 ---------- */

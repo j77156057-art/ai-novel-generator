@@ -9,6 +9,7 @@ import logging
 
 from app.db import init_db, SessionLocal
 from app import health as health_mod
+from app.log_redaction import install_secret_redaction
 from app.routers import novels
 from app.routers import projects
 from app.routers import generation
@@ -29,6 +30,7 @@ from app.routers import assistant_action_proposals as assistant_action_proposals
 from app.routers import assistant_attachments as assistant_attachments_router
 from app.routers import assistant_memory as assistant_memory_router
 from app.routers import chapter_outline as chapter_outline_router
+from app.routers import drafts as drafts_router
 from app.routers import rhythm as rhythm_router
 from app.routers import timeline as timeline_router
 from app.routers import story_cards as story_cards_router
@@ -45,6 +47,9 @@ logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s %(levelname)s %(name)s: %(message)s",
 )
+# 日志兜底脱敏：厂商错误体可能回显 key，任何一处 logger 调用都可能把它带进
+# 日志文件。逐个调用点去改不可维护，所以在 handler 层统一洗一遍。
+install_secret_redaction()
 
 
 @asynccontextmanager
@@ -217,6 +222,7 @@ app.include_router(assistant_attachments_router.router)
 app.include_router(assistant_memory_router.router)
 # 章纲写入/编辑：/api/projects/{id}/chapter-outline/*。
 app.include_router(chapter_outline_router.router)
+app.include_router(drafts_router.router)
 # 时间线节点（B2）：/api/projects/{id}/timeline*。
 app.include_router(timeline_router.router)
 # 高潮密度蒸馏（B6）：/api/projects/{id}/rhythm/distill。

@@ -110,7 +110,6 @@ class SnapshotBusy(SnapshotError):
         self.can_takeover = can_takeover
         self.takeover_failed = takeover_failed
 
-        who = f"pid={owner_pid if owner_pid is not None else '未知'}"
         stale = int(stale_seconds or 0)
         if owner_pid is None and stale_seconds is None:
             # 唯一索引冲突后回查时行已消失（刚被别的请求收割/接管）。
@@ -120,19 +119,18 @@ class SnapshotBusy(SnapshotError):
             )
         elif takeover_failed:
             msg = (
-                f"第 {segment_no} 段正在重写中：这段正由另一个进程写入"
-                f"（{who}，心跳仍新鲜），未能接管；请稍后重试，或等原写入结束。"
+                f"第 {segment_no} 段正在重写中：另一个窗口刚开始写这一段，"
+                "没能接管；请稍后重试，或等那边写完。"
             )
         elif can_takeover:
             msg = (
-                f"第 {segment_no} 段正在重写中（{who}，心跳已停 {stale} 秒），"
-                "可强制接管；否则请等这次完成后再试（同一段同时只能有一个重写）。"
+                f"第 {segment_no} 段正在重写中（已经 {stale} 秒没有动静），"
+                "可以强制接管；否则请等这次完成后再试（同一段同时只能有一个重写）。"
             )
         else:
             msg = (
-                f"第 {segment_no} 段正在重写中（{who}，心跳正常，"
-                f"{stale} 秒前更新），请等这次完成后再试"
-                "（同一段同时只能有一个重写）。"
+                f"第 {segment_no} 段正在重写中（{stale} 秒前还有更新），"
+                "请等这次完成后再试（同一段同时只能有一个重写）。"
             )
         super().__init__(msg)
 

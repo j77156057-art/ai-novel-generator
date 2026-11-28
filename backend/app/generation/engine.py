@@ -20,7 +20,9 @@ from app.agents.prompt_overrides import PromptKey, resolve_prompt_block
 from app.config import settings
 from app.generation.chapter_labels import commit_meta as _chapter_commit_meta
 from app.generation.chapter_labels import require_label as _require_chapter_label
+from app.generation.char_set import strip_archaic_selfref as _strip_archaic_selfref
 from app.generation.char_set import strip_embedded_latin as _strip_embedded_latin
+from app.generation.char_set import strip_scene_separators as _strip_scene_separators
 from app.generation.char_set import to_simplified as _to_simplified
 from app.generation.compression import (
     _compression_round,
@@ -112,6 +114,7 @@ from app.style.quotes import normalize_to_reference
 from app.style.consistency import (
     ARCHIVE_BLOCK_PERCENTILES,
     ARCHIVE_CHAPTER_PERCENTILES,
+    CHAPTER_GATE_LIMITS,
     GEN_GATE_LIMITS,
     SENTENCE_SCOPE_FROM_CHAPTER,
     SHORT_SENTENCE_MAX_LEN,
@@ -941,6 +944,38 @@ def _archive_gate_limits(db, project: Project) -> dict:
         return _gate_fallback(project, fallback, "derive_error")
 
 
+def _short_ultra_limit(limits: dict | None) -> dict | None:
+    """短篇放宽「极短纯对白段占比」上限；配置为空时原样返回。
+
+    短篇在 `_refine_draft` 里**不做确定性并段**（`allow_dialogue_merge=False`），
+    但闸门仍按「整段只有引号且 ≤4 字」判上限；无参考书时退回常量 p90=0，
+    等于每篇必挂一项（真机 A 11.5% / B 14.4%，`passed` 都因此判不过）。
+    短篇改用配置上限（默认 20%）；有参考书时取「两者较大」——参考书没有这种
+    短篇写法，照它的 p90 只会更严。serial 完全不受影响。
+    """
+    ratio = getattr(settings, "short_ultra_short_dialogue_max_ratio", None)
+    if ratio is None:
+        return limits
+    base = {k: dict(v) for k, v in (limits or CHAPTER_GATE_LIMITS).items()}
+    row = dict(base.get("极短纯对白段占比") or {})
+    row["max"] = max(float(row.get("max") or 0.0), float(ratio))
+    base["极短纯对白段占比"] = row
+    return base
+
+
+def _ultra_short_gate_requires_zero() -> bool:
+    """当前闸门是否要求「极短纯对白段」为 0（连载无参考书时的退回值）。
+
+    只读 contextvar：短篇 `_short_ultra_limit` 放宽到 0.2 后这里返回 False，
+    并段仍受 `spc_cap` 约束；连载退回 0 时才允许越过 spc 把极短段并干净。
+    """
+    row = active_gate_limits().get("极短纯对白段占比") or {}
+    try:
+        return float(row.get("max") or 0.0) <= 0.0
+    except (TypeError, ValueError):
+        return False
+
+
 def _apply_gate_limits(db, project: Project, seg_no: int | None = None) -> dict:
     """把参考语料推出的结构判罚带写进当前 context，返回元信息供留痕。
 
@@ -955,8 +990,17 @@ def _apply_gate_limits(db, project: Project, seg_no: int | None = None) -> dict:
     target_chars = int(
         length_limits(getattr(project, "generation_length", None))["target"]
     )
-    judge = paragraph_floor_limits(meta.get("chapter_limits"), target_chars)
-    full = paragraph_floor_limits(meta.get("full_limits"), target_chars)
+    chapter_limits = meta.get("chapter_limits")
+    full_limits = meta.get("full_limits")
+    if is_short_project(project):
+        # 短篇放宽极短纯对白段上限（见 `_short_ultra_limit` 的实测依据）。
+        # full 只在有档案时改：无档案时 full 为 None，若在这里合成一个只有两项的
+        # 表，`set_gate_limits(full=...)` 会把 15 项常量表覆盖成残缺版本。
+        chapter_limits = _short_ultra_limit(chapter_limits)
+        if full_limits:
+            full_limits = _short_ultra_limit(full_limits)
+    judge = paragraph_floor_limits(chapter_limits, target_chars)
+    full = paragraph_floor_limits(full_limits, target_chars)
     meta["chapter_limits"] = judge
     meta["full_limits"] = full
     if judge:
@@ -964,6 +1008,10 @@ def _apply_gate_limits(db, project: Project, seg_no: int | None = None) -> dict:
             judge=judge,
             full=full,
         )
+    else:
+        # 无参考书时也要**显式写回**常量带：contextvar 会残留上一个项目
+        # （如刚跑过短篇）的判罚带，连载会白拿短篇放宽后的极短对白上限。
+        set_gate_limits(judge=CHAPTER_GATE_LIMITS, full=GEN_GATE_LIMITS)
     # 实际生效的段数下限：有档案用折算后的判罚带，无档案用常量带回退折算。
     effective = judge or paragraph_floor_limits(active_gate_limits(), target_chars)
     meta["段数"] = (effective or {}).get("段数")
@@ -1765,7 +1813,8 @@ def _quality_check(
     三个字段各自独立：`repetition`（复读）、`length`（正文 vs 字数预算）、
     `summary_style`（梗概式推进）。只标记、不拦截。
 
-    - `budget`：项目 `generation_length`。整段生成传它；缺失时篇幅判据为
+    - `budget`：**本次生成**的字数预算（`_assemble_quality` 传 `max_chars`，
+      缺省才回落到项目 `generation_length`）。缺失时篇幅判据为
       `undetected`，不会假装达标。
     - `is_rewrite`：改写既有段落的路径传 True，篇幅判据返回
       `not_applicable`（跌幅由 `detect_length_drop` 单独报告）。
@@ -2736,6 +2785,65 @@ def _record_segment_contract(
     return contract
 
 
+def backfill_missing_segment_contracts(
+    project: Project,
+    rows: list[Generation],
+    *,
+    only: set[int] | None = None,
+) -> dict:
+    """为**已落库**但缺段契约的正文补冻结契约（不碰正文一个字）。
+
+    为什么需要：契约只在 `_commit_segment` 落库那一刻冻结。旧项目 / 先写正文
+    后补章纲的项目，会留下「有正文、没契约」的段——工作台与正文审查都会卡在
+    「第 N 段没有对应的段契约」，且没有任何修复入口。
+
+    这里用**当前时间线**里该章对应的节点补一份契约：节点字段是当前版本的，
+    `prompt_sha256` / `authority_sha256` 仍取该段落库时留下的
+    `generations.prompt_json / authority_json`，能核对的输入没有被改写。
+    已存在的契约一律跳过（幂等）；短篇 / 没有节点时返回原因，不臆造。
+
+    Returns:
+        `{"filled": [{"segment_no", "node_id"}], "skipped": [段号],
+          "failed": [段号], "reason": ""}`
+    """
+    if is_short_project(project):
+        return {"filled": [], "skipped": [], "failed": [], "reason": "short_work"}
+    saved = project.plot_timeline if isinstance(project.plot_timeline, dict) else None
+    if not saved or not (saved.get("nodes") or {}):
+        return {"filled": [], "skipped": [], "failed": [], "reason": "no_timeline"}
+
+    existing = ((saved.get("planning") or {}).get("segment_contracts") or {})
+    filled: list[dict] = []
+    skipped: list[int] = []
+    failed: list[int] = []
+    for row in sorted(rows, key=lambda r: int(r.segment_no or 0)):
+        seg = int(row.segment_no or 0)
+        if seg <= 0 or (only is not None and seg not in only):
+            continue
+        if existing.get(str(seg)):
+            skipped.append(seg)
+            continue
+        label = str(row.chapter_range or f"段{seg}")
+        contract = _record_segment_contract(
+            project, seg, label,
+            row.prompt_json, row.authority_json, int(row.id),
+        )
+        if contract is None:
+            failed.append(seg)
+        else:
+            filled.append({"segment_no": seg, "node_id": contract["node_id"]})
+            # 后一段要基于「已补上的这一份」判重，避免重复写同一个键。
+            existing = (
+                (project.plot_timeline or {}).get("planning") or {}
+            ).get("segment_contracts") or {}
+    return {
+        "filled": filled,
+        "skipped": skipped,
+        "failed": failed,
+        "reason": "" if filled else "nothing_to_fill",
+    }
+
+
 def _commit_segment(db, project: Project, text: str, summary: str,
                     meta: dict | None = None,
                     quality: dict | None = None,
@@ -2759,7 +2867,7 @@ def _commit_segment(db, project: Project, text: str, summary: str,
     # 落一条 0 字段会污染摘要链、段号与后续前情，且外部只能靠手工删库清理。
     # 生成路径已重试过；这里再拦一次，任何调用方都写不进空段。
     if not str(text or "").strip():
-        raise ValueError("正文为空，拒绝落库（空段会污染摘要链与段号）")
+        raise ValueError("正文是空的，没有保存（空段会打乱摘要链和段号）")
     # 短篇繁简兜底（所有落库路径的最后一道）：正常生成已在 `_refine_draft` 转过，
     # 这里覆盖重生成等旁路；转换幂等，无繁体时零成本。
     if is_short_project(project):
@@ -2776,6 +2884,18 @@ def _commit_segment(db, project: Project, text: str, summary: str,
                     "latin_cleanup": latin_cleanup,
                 },
             }
+    # 场景分隔线兜底（所有落库路径）：重生成等旁路不经过 `_refine_draft`，
+    # 这里再清一次 `---`，保证任何入口都写不进整行连字符。
+    text, separator_info = _strip_scene_separators(text)
+    if separator_info.get("applied"):
+        quality = {
+            **(quality or {}),
+            "char_set": {
+                **((quality or {}).get("char_set") or {}),
+                "applied": True,
+                "scene_separators": separator_info,
+            },
+        }
     segment_no = _next_segment_no(db, project.id)
     if chapter_range is None:
         label = f"段{segment_no}"
@@ -2800,7 +2920,7 @@ def _commit_segment(db, project: Project, text: str, summary: str,
     structure = (quality or {}).get("structure_check") or {}
     if structure.get("enforced"):
         raise StructureBlocked(
-            "结构检测阻断落库：" + "；".join(
+            "结构检测没通过，这一段没有保存：" + "；".join(
                 structure.get("enforced_reasons")
                 or structure.get("blocking_reasons")
                 or []
@@ -4475,8 +4595,20 @@ def _rewrite_with_evidence(db, project, provider, text: str, reasons: list[str],
         # 不再套超时重试——避免「provider 重试 × 外层重试」把预算翻倍。
         # 不传 `constraints`：`stream_chat` 会把它追加到 user 末尾，而重写的
         # user 末尾是待改正文，锁定名单已经在 system 里。
-        rewritten = _strip_thinking(
-            "".join(_stream_with_retry(provider, rw_system, rw_user)))
+        # 空返回重试（2026-11-25）：模型偶发返回空串或只有半截（真机 B 组
+        # 「极短纯对白段」重写轮空返回，终稿被迫退回初稿、passed 判不过）。
+        # 重写是补救不是生成前提，但一次都不重试等于把失败直接落库；
+        # 这里只补一次同请求重试，仍不可用才如实返回失败原因。
+        rewritten = ""
+        for attempt in (1, 2):
+            rewritten = _strip_thinking(
+                "".join(_stream_with_retry(provider, rw_system, rw_user)))
+            if rewritten and len(rewritten) > len(text) * 0.5:
+                break
+            logging.getLogger(__name__).warning(
+                "AI 味重写第 %s 次返回不可用（%s 字，原文 %s 字）",
+                attempt, len(rewritten or ""), len(text),
+            )
         if rewritten and len(rewritten) > len(text) * 0.5:
             info = {
                 "reasons": reasons,
@@ -4500,7 +4632,13 @@ def _rewrite_with_evidence(db, project, provider, text: str, reasons: list[str],
         logging.getLogger(__name__).warning("AI 味重写失败，保留原文: %s", err)
         payload = {"failed": True, "error": err}
         return None, payload
-    return None, None
+    # 两次都不可用：带上回复规模，别让上游只看到一句 empty_rewrite。
+    return None, {
+        "failed": True,
+        "error": "empty_rewrite" if not rewritten else "short_rewrite",
+        "reply_chars": len(rewritten or ""),
+        "original_chars": len(text),
+    }
 
 
 def _dialogue_ratio_of(text: str) -> float:
@@ -4890,6 +5028,7 @@ def _rewrite_rounds(
             break
     # 重写轮结束仍超限：追加一次压缩轮（目标只有一个——压进硬上限）。
     # 压缩轮不受 grew_too_much / 段均规则约束；仍超限则如实返回，由落库侧判 failed。
+    # 短篇豁免：2.5× 硬上限内直接接受（超限只告警），不为压字数多烧一次调用。
     path = "direct" if not rounds else "rewrite"
     if char_count(text) > limit["max"] and not _short_oversize_accepted(
         project, text, max_chars
@@ -4951,13 +5090,13 @@ def _style_warning(text: str, profile: dict | None) -> dict | None:
     if pct is not None:
         if pct < STYLE_WARN_PERCENTILE:
             return None
-        reason = f"percentile {pct}，高于阈值 {STYLE_WARN_PERCENTILE}"
+        reason = f"分位 {pct}，高于阈值 {STYLE_WARN_PERCENTILE}"
         pct_for_payload = pct
     else:
         # 兜底：留出样本不足，分位不可用 → 绝对距离判
         if z is None or z < STYLE_WARN_ABS_Z:
             return None
-        reason = f"mean_abs_z {z}，高于绝对阈值 {STYLE_WARN_ABS_Z}（留出样本不足，分位不可用）"
+        reason = f"平均偏离 {z}，高于阈值 {STYLE_WARN_ABS_Z}（留出样本不足，分位不可用）"
         pct_for_payload = None
 
     return {
@@ -5790,12 +5929,62 @@ def is_short_project(project: Project) -> bool:
     )
 
 
+#: 现代题材：古风自称（老夫/本座/在下）在这里一定是错的。
+_MODERN_GENRES = frozenset({"都市", "言情", "悬疑", "现实", "职场", "校园", "科幻"})
+
+
+def _attach_colloquial_report(text: str, quality: dict, warnings: list[str]) -> None:
+    """对白口语体检写进 quality，并把两类真实缺陷转成可读告警。
+
+    只报告：不改正文、不影响 `passed`、不触发重写（零额外模型调用）。
+    用户要求「小说里大部分是对话，应当是口语」，所以台词里的书面连接词与
+    「他说，……」式转述都要能看见，但改不改由作者决定。
+    """
+    rep = stylometry.dialogue_colloquial_report(text)
+    quality["dialogue_colloquial"] = rep
+    if rep.get("verdict") == "bookish":
+        words = "、".join(rep.get("bookish_words") or [])
+        warnings.append(
+            f"对白书面腔：引号内出现书面连接词 {rep.get('bookish_total') or 0} 次"
+            f"（{words}），建议改成口语说法。"
+        )
+    # 转述体只写进 quality 供查看，不出告警：中文字面判不准「没再问，拔腿就跑」
+    # 与「她说，出差」的差别，宁可不打扰作者。
+    nar = stylometry.narrative_repetition_report(text)
+    quality["narrative_repetition"] = nar
+    # 两项都给阈值：低于阈值不打扰，超过才提示（真机 3.5k 字「周德海把」15 次）。
+    if nar.get("subject_ba_max", 0) >= 8:
+        name, count = nar["subject_ba_top"][0]
+        warnings.append(
+            f"叙述句式重复：「{name}把…」出现 {count} 次，读起来像动作流水账；"
+            "建议换用动作、物件或对白开头。"
+        )
+    if nar.get("wear_total", 0) >= 6:
+        warnings.append(
+            f"旧物磨损描写堆叠：磨得/起毛/发白这类细节共 {nar['wear_total']} 处，"
+            "不必每个道具都配一次「用旧了」的说明。"
+        )
+    if nar.get("backstory_total", 0) >= 5:
+        warnings.append(
+            f"道具来历插叙过多：谁给的/哪年刻的/出事前留下的共 {nar['backstory_total']} 处，"
+            "建议只保留一两处，其余物件只出现、不解释来历。"
+        )
+
+
+def _is_modern_genre(project: Project) -> bool:
+    """题材是否是现代背景；题材缺失时不猜，保持原样。"""
+    return str(getattr(project, "genre", "") or "").strip() in _MODERN_GENRES
+
+
 def _short_oversize_accepted(project: Project, text: str, max_chars: int) -> bool:
     """短篇超字数但在放宽倍数内：接受，不再跑压缩轮/最终字数守卫。
 
     用户明确短篇「篇幅超标没关系」后，8.7k 的终稿跑两轮压缩仍压不回 6k，
     只会白花 2–3 分钟并把正文退回首稿。这里提前判定「可接受超限」，
     压缩与最终守卫都跳过；真正跑飞（超过放宽倍数）仍走原链路。
+
+    2026-11-25 复验：再次确认保留这条——为压字数多跑一轮压缩，token 成本
+    高于「略超目标」的收益；超限只记录告警，不阻断落库。
     """
     if not is_short_project(project):
         return False
@@ -5804,11 +5993,11 @@ def _short_oversize_accepted(project: Project, text: str, max_chars: int) -> boo
 
 
 def _short_foreign_words(text: str, limit: int = 12) -> list[str]:
-    """短篇正文里的英文/拼音残留（只告警，不改正文）。
+    """短篇正文里的英文残留（只告警，不改正文）。
 
-    真机实测出现过「小孩 skin 比大人娇」——中文短篇里夹英文单词很出戏。
-    这里在终稿质量里留一条可见告警，方便人工修；不做自动替换，避免误删
-    品牌名/专有名词。
+    真机实测出现过「小孩 skin 比大人娇」「修过 countless 水箱」——中文短篇里
+    夹英文单词很出戏。小写、夹在中文里的已在 `_strip_embedded_latin` 里清掉，
+    这里把**剩下的**（大写品牌、行首缩写等）留成一条可见告警，交人工判断。
     """
     words = {
         w for w in re.findall(r"[A-Za-z]{2,}", text or "")
@@ -6141,6 +6330,7 @@ def _complete_draft(
         max_hanzi=rhythm.get("ultra_dialogue_max"),
         spc_cap=merge_cap,
         allow_dialogue_merge=allow_dialogue_merge,
+        require_zero=_ultra_short_gate_requires_zero(),
     )
     return text, provider.summarize(text), completion_info, merge_info
 
@@ -6173,6 +6363,10 @@ def _refine_draft(
     重写轮 → 并段 → 对白下限 → 形态/归属/省略号/beat/照搬 → 声纹 → 复述 →
     时代自检 → 并段 → 段数下限 → 引号 → 字数守卫。
     """
+    # 场景分隔线前置清理：`---` 会自己占一段，留到末尾再删会让并段/篇幅/
+    # 段数等度量把它算进去，终稿与质量指标对不上。重写轮的输出可能再次带出，
+    # 所以函数末尾还会补一次（幂等）。
+    text, separator_info = _strip_scene_separators(text)
     text, summary, rewrite_info, rewrite_rounds, length_path = _rewrite_rounds(
         db, project, ctx, provider, text, summary, forbidden, gate,
         research_notes=research_notes,
@@ -6188,6 +6382,7 @@ def _refine_draft(
     text, merge_after = merge_ultra_short_dialogue(
         text, names=list(appeared_names or []), spc_cap=merge_cap,
         allow_dialogue_merge=allow_dialogue_merge,
+        require_zero=_ultra_short_gate_requires_zero(),
     )
 
     # 批 6：文风形态校正链（改写 → 形态 → 归属 → 省略号 → beat → 照搬）。
@@ -6254,6 +6449,7 @@ def _refine_draft(
     text, merge_final = merge_ultra_short_dialogue(
         text, names=list(appeared_names or []), spc_cap=merge_cap,
         allow_dialogue_merge=allow_dialogue_merge,
+        require_zero=_ultra_short_gate_requires_zero(),
     )
 
     # 段数下限兜底：只差一两段时按句末切分，不为一个排版指标再调模型。
@@ -6270,6 +6466,7 @@ def _refine_draft(
         summary = provider.summarize(text)
 
     # 最终字数守卫：并段/切分等后处理可能把正文顶过上限，落库前再压一次。
+    # 短篇在 2.5× 内豁免（见 `_short_oversize_accepted`），不为字数多烧调用。
     final_length_info = None
     if (
         char_count(text) > int(length_limits(max_chars)["max"])
@@ -6302,6 +6499,24 @@ def _refine_draft(
         if applied:
             summary, _ = _to_simplified(summary)
             summary, _ = _strip_embedded_latin(summary)
+    # 现代题材禁古风自称：与篇幅/繁简无关，连载与短篇都做（老夫/本座/在下）。
+    # 古装、仙侠、历史类项目跳过——那里的「老夫」是正常的。
+    if _is_modern_genre(project):
+        text, archaic = _strip_archaic_selfref(text)
+        if archaic.get("applied"):
+            char_set_info = {**char_set_info, "applied": True, "archaic_selfref": archaic}
+            summary, _ = _strip_archaic_selfref(summary)
+    # 场景分隔线兜底：模型偶尔把 markdown 的 `---` 原样写进正文（真机 4 处）。
+    # 与题材无关，正文里不该出现整行连字符；重写轮可能再次带出，这里补一次。
+    text, separator_after = _strip_scene_separators(text)
+    if separator_after.get("applied"):
+        separator_info = {
+            "applied": True,
+            "count": int(separator_info.get("count") or 0)
+            + int(separator_after.get("count") or 0),
+        }
+    if separator_info.get("applied"):
+        char_set_info = {**char_set_info, "applied": True, "scene_separators": separator_info}
 
     return _RefinedDraft(
         text=text,
@@ -6355,9 +6570,12 @@ def _assemble_quality(
     merge_final = refined.merge_final
 
     # 复读闸门（P1 · I2）：落库前算好，与正文同一次 INSERT 落 quality_json。
-    # 篇幅判据用整段预算；P1 是新段生成，不是改写。
+    # 篇幅判据用**本次生成的预算**（`max_chars`），不是项目默认的
+    # `generation_length`：向导/写作面板改过字数时，两者会不一致，
+    # 拿旧默认值比会把 8000 字的目标按 3000 字算成 560%。
+    length_budget = int(max_chars or project.generation_length or 0)
     quality, repetition, warnings = _quality_check(
-        text, budget=project.generation_length)
+        text, budget=length_budget)
     # 落库前对**最终正文**再量一次闸门（重写后可能已修好，也可能仍不达标）。
     # 这是观测与告警口径，不改正文；是否重写在上面已经决定过了。
     gate_final = generation_gate(
@@ -6381,6 +6599,13 @@ def _assemble_quality(
                 "短篇正文含英文单词：" + "、".join(foreign)
                 + "；建议改成中文表达（专有名词除外）。"
             )
+    # 连载的篇幅超出单独提示：短篇上面那条已经覆盖同一事实，不再重复。
+    length_verdict = ((quality or {}).get("length") or {}).get("verdict")
+    if length_verdict == "long" and not is_short_project(project):
+        warnings.append(
+            ((quality or {}).get("length") or {}).get("reason_text")
+            or "篇幅超出字数预算较多，建议压缩。"
+        )
     quality["char_set"] = refined.char_set_info
     if (refined.char_set_info or {}).get("applied"):
         warnings.append(
@@ -6394,7 +6619,13 @@ def _assemble_quality(
             f"（{latin_cleanup.get('count', 0)} 处："
             + "、".join(latin_cleanup.get("removed") or []) + "）。"
         )
-    # 批 6：校正链的逐道留痕（跑没跑、为什么没跑、改了哪些指标）。
+    archaic = (refined.char_set_info or {}).get("archaic_selfref") or {}
+    if archaic.get("applied"):
+        warnings.append(
+            "现代题材里出现古风自称，已改成「我」"
+            f"（{archaic.get('count', 0)} 处："
+            + "、".join(archaic.get("replaced") or []) + "）。"
+        )
     quality["style_corrections"] = refined.style_fix
     quality["dialogue_voice_check"] = refined.voice_check
     quality["voice_rewrite"] = refined.voice_info
@@ -6489,6 +6720,8 @@ def _assemble_quality(
     # 软档观测：偏离档案四分位带但硬闸门判不出来的项（如对白 16.2% vs 中位 22.6%）。
     # 只记录，不影响 passed、不触发重写。
     quality["soft_deviations"] = gate_final.get("soft_deviations") or []
+    # 对白口语体检（2026-11-25）：只报告，不改正文、不触发重写（零额外调用）。
+    _attach_colloquial_report(text, quality, warnings)
     # C（2026-11-13）：重写轮次随正文落库。此前只进接口返回值，事后查不到
     # 「跑了几轮、哪轮失败、为什么没修好」——第 4 章第 2 轮 HTTP 400 就是这样丢的。
     quality["rewrite_rounds"] = rewrite_rounds
@@ -6569,7 +6802,7 @@ def _after_commit(
             kg_stats = _merge_segment_into_graph(db, project.id, text, segment_no)
         except Exception as exc:  # noqa: BLE001
             logging.getLogger(__name__).warning("流式 KG 簿记失败，段落已落库: %s", exc)
-            kg_stats = {"merged": False, "reason": f"KG 簿记失败：{str(exc)[:100]}"}
+            kg_stats = {"merged": False, "reason": f"图谱更新失败：{str(exc)[:100]}"}
     else:
         kg_stats = _merge_segment_into_graph(db, project.id, text, segment_no)
     power_meta = _attach_power_meta(db, gen, power_meta, kg_stats)
@@ -6668,6 +6901,14 @@ def generate_next_segment(
     last["text"] = "\n\n".join(str(r.get("text") or "") for r in results).strip()
     last["short_parts"] = total
     last["short_part_segments"] = [r.get("segment_no") for r in results]
+    # 只保留最后一段的 warnings 会让前几段的超篇幅/语言类告警静默丢失；
+    # 短篇对用户是「一篇」，告警也应按整篇合并（去重保序）。
+    merged_warnings: list[str] = []
+    for part in results:
+        for item in part.get("warnings") or []:
+            if item not in merged_warnings:
+                merged_warnings.append(item)
+    last["warnings"] = merged_warnings
     return last
 
 
@@ -6771,7 +7012,7 @@ def _generate_next_segment_once(
         truncation_info["empty_draft_retry"] = bool(text.strip())
         if not text.strip():
             raise ValueError(
-                "模型返回空正文（重试后仍为空）；本段不落库，请重试生成")
+                "模型返回了空正文（重试后仍为空）；这一段没有保存，请重试生成")
     # 截断判据两条独立：`finish_reason=length`（供给侧硬顶）与 `ends_complete`
     # （末字符不是句末标点）。后者在补写/并段/重写之前对**初稿**取一次。
     draft_ends_complete = bool(
@@ -6907,6 +7148,9 @@ def _generate_next_segment_once(
         # 结构检查（beat / premature / gender）连同每项的 skipped 原因一起回传，
         # 前端不再需要自己猜「为什么没检查」。
         "structure_check": (quality or {}).get("structure_check"),
+        # 对白口语 / 叙述句式体检（只报告）：同步路径与流式 done 同键。
+        "dialogue_colloquial": (quality or {}).get("dialogue_colloquial"),
+        "narrative_repetition": (quality or {}).get("narrative_repetition"),
         "warnings": warnings,
     }
 
@@ -7064,7 +7308,7 @@ def _generate_next_segment_stream_once(
         truncation_info["empty_draft_retry"] = bool(text.strip())
         if not text.strip():
             raise ValueError(
-                "模型返回空正文（重试后仍为空）；本段不落库，请重试生成")
+                "模型返回了空正文（重试后仍为空）；这一段没有保存，请重试生成")
         yield {"type": "chunk", "text": text}
     draft_ends_complete = bool(
         analyze_repetition(text).metrics.ends_complete if text.strip() else False
@@ -7187,6 +7431,10 @@ def _generate_next_segment_stream_once(
         "length": (quality or {}).get("length"),
         "summary_style": (quality or {}).get("summary_style"),
         "structure_check": (quality or {}).get("structure_check"),
+        # 对白口语 / 叙述句式体检（只报告）：落库与 done 同源，前端质量回执
+        # 不必再单独请求 generations 就能显示。
+        "dialogue_colloquial": (quality or {}).get("dialogue_colloquial"),
+        "narrative_repetition": (quality or {}).get("narrative_repetition"),
         "warnings": warnings,
     }
 
@@ -7594,7 +7842,7 @@ def regenerate_segment_stream(
                 provider, system, user, constraints=constraints)
             if not text.strip():
                 raise ValueError(
-                    "模型返回空正文（重试后仍为空）；本次重生成不落库，请重试")
+                    "模型返回了空正文（重试后仍为空）；这次重生成没有保存，请重试")
 
     summary = provider.summarize(text)
 
@@ -7692,6 +7940,13 @@ def regenerate_segment_stream(
         if final_length_info.get("applied"):
             summary = provider.summarize(text)
 
+    # 场景分隔线兜底（重生成路径）：重生成直接写 Generation.text，不走
+    # `_commit_segment`；不在这里清，重生成会把 markdown 的 `---` 重新带回落库正文。
+    # 局部补丁按契约不碰未修改的字符，跳过。
+    separator_info = {"applied": False}
+    if not local_patch:
+        text, separator_info = _strip_scene_separators(text)
+
     # 复读闸门（P3 · I3）：落库前算好，两条子路径都必须带同一份报告。
     # 重写路径不合并 KG，所以这里没有「跳过 KG」的动作（详见方案稿 §3.2）。
     # 篇幅判据：这是改写既有段落，跌幅归 detect_length_drop，本字段
@@ -7707,6 +7962,14 @@ def regenerate_segment_stream(
     quality["paragraph_floor"] = paragraph_info
     quality["merge_final"] = merge_final
     quality["final_length"] = final_length_info
+    # 对白口语体检（与续写同口径，只报告不判罚）。
+    _attach_colloquial_report(text, quality, warnings)
+    if separator_info.get("applied"):
+        quality["char_set"] = {
+            **(quality.get("char_set") or {}),
+            "applied": True,
+            "scene_separators": separator_info,
+        }
 
     new_summary = {
         "text": summary,
@@ -7849,6 +8112,9 @@ def regenerate_segment_stream(
         "replay_guard": {"check": replay_check, "rewrite": replay_info},
         "length": (quality or {}).get("length"),
         "summary_style": (quality or {}).get("summary_style"),
+        # 与续写路径同键：重生成后的对白口语 / 叙述句式体检。
+        "dialogue_colloquial": (quality or {}).get("dialogue_colloquial"),
+        "narrative_repetition": (quality or {}).get("narrative_repetition"),
         "warnings": warnings,
     }
 
@@ -8033,13 +8299,13 @@ def _rewrite_gate(text: str, profile: dict | None) -> tuple[bool, list[dict]]:
             if bound and value < bound:
                 reasons.append({"feature": name, "value": round(value, 1),
                                 "bound": round(bound, 1), "direction": "below",
-                                "detail": f"句长 {value:.1f} 字 < 档案 p10 {bound:.1f} 字"})
+                                "detail": f"句长 {value:.1f} 字，低于档案下沿 {bound:.1f} 字"})
         else:
             bound = float(band.get("p90") or 0.0)
             if bound and value > bound:
                 reasons.append({"feature": name, "value": round(value, 1),
                                 "bound": round(bound, 1), "direction": "above",
-                                "detail": f"句号密度 {value:.1f}/千字 > 档案 p90 {bound:.1f}"})
+                                "detail": f"句号密度 {value:.1f}/千字，高于档案上沿 {bound:.1f}"})
     return bool(reasons), reasons
 
 

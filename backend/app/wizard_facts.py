@@ -50,7 +50,7 @@ MEASURED = {
     "blocks": 764,
     "minutes": 42,
     "model": "glm-4-flash",
-    "note": "42 分钟对应 15% 采样（≈125 章 / 76.5 万字 / 分块后 764 块），"
+    "note": "42 分钟对应 15% 采样（≈125 章 / 76.5 万字 / 分片后 764 片），"
     "不是 833 章全书，也不是 764 章。",
 }
 
@@ -86,7 +86,7 @@ def estimate_minutes(sampled_chars: int) -> dict[str, Any]:
         "basis": (
             f"按文档实测点（{MEASURED['novel']}语料 {MEASURED['corpus_chars'] / 10000:.0f} 万字、"
             f"{MEASURED['sampled_ratio'] * 100:.0f}% 采样约 {MEASURED['sampled_chapters']} 章 / "
-            f"{MEASURED['sampled_chars'] / 10000:.1f} 万字、分块后 {MEASURED['blocks']} 块、"
+            f"{MEASURED['sampled_chars'] / 10000:.1f} 万字、分片后 {MEASURED['blocks']} 片、"
             f"{MEASURED['minutes']} 分钟、{MEASURED['model']}）按字数线性外推，"
             "不是该档实测值"
         ),
@@ -199,9 +199,9 @@ def _novel_stats(db: Session, ids: list[int]) -> list[dict[str, Any]]:
     }
     titles: dict[int, str] = {}
     for novel in db.scalars(select(RawNovel).where(RawNovel.id.in_(ids))).all():
-        titles[int(novel.id)] = str(novel.title or f"#{novel.id}")
+        titles[int(novel.id)] = str(novel.title or "未命名语料")
     return [
-        {"id": nid, "title": titles.get(nid, f"#{nid}"), **stats.get(nid, {"chapters": 0, "chars": 0})}
+        {"id": nid, "title": titles.get(nid, "未命名语料"), **stats.get(nid, {"chapters": 0, "chars": 0})}
         for nid in ids
     ]
 
@@ -302,7 +302,7 @@ def fact_sheet(ctx: dict[str, Any]) -> str:
     )
     lines.append(
         f"- 维度：{dim['extract_count']} 个提炼维度（NARRATIVE_DIMENSIONS）+ 1 个"
-        f"「{EXTRA_DIMENSION}」= {dim['stored_count']} 个落库维度；另有 "
+        f"「{EXTRA_DIMENSION}」= {dim['stored_count']} 个最终存下的维度；另有 "
         f"{dim['forbidden_count']} 个反向禁忌维度，合计 {dim['total_keys']} 个键"
     )
     lines.append("- 提炼维度明细：" + "、".join(dim["extract"]))

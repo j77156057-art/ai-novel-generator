@@ -199,7 +199,7 @@ def test_cascade_falls_back_when_summary_model_fails(db, monkeypatch):
     assert out["summary"] is True
     assert out["tree"] is True
     assert out["kg"] is True
-    assert any("截断兜底" in item for item in out["errors"])
+    assert any("截断原文" in item for item in out["errors"])
     db.refresh(gen)
     assert (gen.summary or {}).get("text", "")
 

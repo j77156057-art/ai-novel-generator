@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 
 from app.db import get_db
 from app.config import settings
+from app.generation.character_card import PLACEHOLDER_NAMES
 from app.kg.build import rebuild_generated_kg
 from app.llm.provider import get_llm_provider
 from app.models import Generation, NovelChunk, Project
@@ -52,7 +53,7 @@ class ExpertAnswersIn(StrictRequest):
 def _require_project(db: Session, project_id: int) -> Project:
     proj = db.get(Project, project_id)
     if proj is None:
-        raise HTTPException(status_code=404, detail="project 不存在")
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
     return proj
 
 
@@ -356,22 +357,45 @@ def _offline_questions(degraded: bool = False) -> dict:
     return out
 
 
+#: 用户真在 premise 里写了名字（「主角叫林深」）就沿用；只认「叫 / 名叫」，
+#: 不认「主角：按自己的设定来」这类占位答案——那会把「按自己」当成名字。
+_PREMISE_NAME = re.compile(
+    r"(?:主角|男主|女主)(?:的名字)?\s*(?:叫|名叫)[「“\"']?([\u4e00-\u9fa5]{2,4})"
+)
+#: 降级模板的默认名字：模型不可用时也必须给「名字」，不能给「主角」这种标签
+#: （否则角色卡、图谱别名、正文指代会一起坏 —— 真机 project 25 的卡就叫「主角」）。
+_FALLBACK_LEAD = "林深"
+_FALLBACK_SUPPORT = "周宁"
+
+
+def _fallback_names(premise: str | None) -> tuple[str, str]:
+    """降级剧情圣经用的人名：能从 premise 读到就用，否则给模板默认名。"""
+    match = _PREMISE_NAME.search(str(premise or ""))
+    lead = match.group(1) if match else _FALLBACK_LEAD
+    if lead in PLACEHOLDER_NAMES:
+        lead = _FALLBACK_LEAD
+    return lead, _FALLBACK_SUPPORT
+
+
 def _offline_bible(proj: Project, answers: dict[str, str]) -> dict:
     """无 LLM 时的确定性剧情圣经，保证向导闭环。"""
     premise = (proj.premise or "").strip() or "（未填写，凭类型与风格自由构思）"
     g = proj.genre or "都市"
     s = proj.style or "番茄"
+    lead, support = _fallback_names(premise)
     if _is_short_project(proj):
         # 短篇：没有主线暗线，只留一条能在本篇内自然回收的小节级暗示。
         return {
             "synopsis": f"【{g}·{s}·短篇】{premise}",
             "characters": [
-                {"name": "主角", "role": f"{g}短篇的核心人物", "motivation": "在处境里做出一个无法回避的选择"},
-                {"name": "关键配角", "role": "与主角构成情绪张力", "motivation": "推动主角面对真实处境"},
+                {"name": lead, "role": f"{g}短篇的核心人物",
+                 "motivation": "在处境里做出一个无法回避的选择"},
+                {"name": support, "role": f"与{lead}构成情绪张力",
+                 "motivation": f"推动{lead}面对真实处境"},
             ],
-            "relationships": [{"a": "主角", "b": "关键配角", "relation": "彼此依靠又彼此试探"}],
+            "relationships": [{"a": lead, "b": support, "relation": "彼此依靠又彼此试探"}],
             "direction": "从日常切入，经过一次转折推进到情感落点，写到一个完整、有余味的结局。",
-            "conflicts": [f"{g}处境下的核心矛盾", "主角内心与选择之间的撕扯"],
+            "conflicts": [f"{g}处境下的核心矛盾", f"{lead}内心与选择之间的撕扯"],
             "foreshadowing": [
                 {
                     "name": "一个反复出现的小物件",
@@ -385,26 +409,28 @@ def _offline_bible(proj: Project, answers: dict[str, str]) -> dict:
     return {
         "synopsis": f"【{g}·{s}】{premise}",
         "characters": [
-            {"name": "主角", "role": f"{g}故事核心人物", "motivation": "在冲突中守住自己想要的东西"},
-            {"name": "关键配角", "role": "与主角是锋利张力来源", "motivation": "推动主角直面真相"},
+            {"name": lead, "role": f"{g}故事核心人物",
+             "motivation": "在冲突中守住自己想要的东西"},
+            {"name": support, "role": f"与{lead}是锋利张力来源",
+             "motivation": f"推动{lead}直面真相"},
         ],
-        "relationships": [{"a": "主角", "b": "关键配角", "relation": "彼此试探、互相掣肘"}],
-        "direction": "从开篇钩子出发，逐步揭开更大的局，主角被迫成长。",
-        "conflicts": [f"{g}世界的核心矛盾", "主角内心与处境的撕扯"],
+        "relationships": [{"a": lead, "b": support, "relation": "彼此试探、互相掣肘"}],
+        "direction": f"从开篇钩子出发，逐步揭开更大的局，{lead}被迫成长。",
+        "conflicts": [f"{g}世界的核心矛盾", f"{lead}内心与处境的撕扯"],
         "foreshadowing": [
             {
                 "name": "凌晨三点十七分固定响起的信号",
                 "tier": "main",
-                "truth": "那通信号是主角未来自己发回的回溯提示，用来阻止一次会让所有人失败的抉择",
+                "truth": f"那通信号是{lead}未来自己发回的回溯提示，用来阻止一次会让所有人失败的抉择",
                 "hints": [
                     "凌晨三点十七分，座机总会响一声就停",
-                    "听筒里有一次极轻的呼吸，节奏和主角自己一模一样",
-                    "每次事件后，主角口袋里会多出一张写着自己笔迹的便签",
+                    f"听筒里有一次极轻的呼吸，节奏和{lead}自己一模一样",
+                    f"每次事件后，{lead}口袋里会多出一张写着自己笔迹的便签",
                 ],
                 "reveal_chapter": None,
             },
             {
-                "name": "配角那句看似随口的话",
+                "name": f"{support}那句看似随口的话",
                 "tier": "arc",
                 "truth": "",
                 "hints": [],

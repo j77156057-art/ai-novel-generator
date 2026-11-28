@@ -37,7 +37,7 @@ const routes = [
     path: "/projects/:id/kg",
     name: "kg-workspace",
     component: () => import("@/views/KgWorkspace.vue"),
-    meta: { title: "KG 工作台", idx: "02" },
+    meta: { title: "知识图谱", idx: "02" },
   },
   {
     // 章纲写入/编辑：逐章状态（已确认/缺失/超出末章）、校验回执、AI 起草。

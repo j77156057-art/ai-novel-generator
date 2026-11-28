@@ -171,7 +171,7 @@ def recover_running(db) -> dict[str, int]:
             continue
         job.status = "queued"
         job.owner = None
-        job.error = "服务重启后重新排队"
+        job.error = "应用重启后重新排队"
         db.add(job)
         stale += 1
         _push(job.id)
@@ -234,13 +234,13 @@ def _run_job(db, job_id: int) -> bool:
             return True
         if job.attempts <= cfg.retries:
             job.status = "queued"
-            job.error = f"{type(exc).__name__}: {exc}"[:500]
+            job.error = f"这次没跑完，稍后自动重试：{exc}"[:500]
             job.owner = None
             db.commit()
             time.sleep(1.0)
             _push(job.id)
         else:
-            _finish(db, job, "failed", f"{type(exc).__name__}: {exc}"[:500])
+            _finish(db, job, "failed", f"重试几次都没跑完：{exc}"[:500])
         return True
 
 

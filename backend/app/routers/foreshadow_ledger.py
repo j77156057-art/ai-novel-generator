@@ -78,7 +78,7 @@ class ForeshadowPlanApply(StrictRequest):
 def _project_or_404(db: Session, project_id: int) -> Project:
     project = db.get(Project, project_id)
     if project is None:
-        raise HTTPException(status_code=404, detail="项目不存在")
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
     return project
 
 
@@ -204,7 +204,7 @@ def apply_foreshadow_plan(
     """应用节奏规划：必须 confirm=true；写入埋设章、回收章与升级点。"""
     project = _project_or_404(db, project_id)
     if not body.confirm:
-        raise HTTPException(status_code=422, detail="必须 confirm=true 才会写入")
+        raise HTTPException(status_code=422, detail="需要先确认才会写入")
     from app.foreshadow_planner import apply_plan
 
     return apply_plan(db, project)

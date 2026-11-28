@@ -147,7 +147,7 @@ def rule_chunk_boundary_damage(
         s = scan_chunks(chunks)
         stats["novels_scanned"] += 1
         stats["chunks_scanned"] += s["n"]
-        title = titles.get(nid, f"novel:{nid}")
+        title = titles.get(nid) or "未命名语料"
 
         # 半句结尾
         if s["tail_pct"] > BROKEN_RATE_THRESHOLD * 100:
@@ -163,7 +163,7 @@ def rule_chunk_boundary_damage(
                 ),
                 suggestion=(
                     "重切语料（用段落/句子边界感知的切分器）。"
-                    "抽查结尾： / ".join(repr(x) for x in s["samples"]["tail"])
+                    "抽查结尾：" + " / ".join(repr(x) for x in s["samples"]["tail"])
                 ),
                 rule="chunk_tail_broken",
                 evidence=(IssueEvidence(
@@ -185,7 +185,7 @@ def rule_chunk_boundary_damage(
                     f"{s['head_broken']}/{s['n']} 个分片的第一字符是逗号/句号等标点，"
                     f"说明它从上文的中间开始。"
                 ),
-                suggestion="重切语料。抽查开头： / ".join(
+                suggestion="重切语料。抽查开头：" + " / ".join(
                     repr(x) for x in s["samples"]["head"]),
                 rule="chunk_head_broken",
                 evidence=(IssueEvidence(
@@ -210,8 +210,8 @@ def rule_chunk_boundary_damage(
                     f"第一种要重切，第二种是语料排版习惯。"
                 ),
                 suggestion=(
-                    "先用 tail_broken 判断是哪种：若 tail_broken 也高，"
-                    "说明是切分问题；若 tail_broken 低而不配平高，"
+                    "先看「分片结尾不是句末标点」那条判断是哪种：若它也高，"
+                    "说明是切分问题；若它低而不配平高，"
                     "则是原文跨段对白，可忽略。抽查： "
                     + " / ".join(repr(x) for x in s["samples"]["unbalanced"])
                 ),

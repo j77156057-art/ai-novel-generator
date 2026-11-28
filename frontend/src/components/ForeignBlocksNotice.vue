@@ -66,9 +66,9 @@ function onToggle(e: Event): void {
     <label v-if="selectable" class="foreign-check">
       <input type="checkbox" :checked="modelValue === true" @change="onToggle" />
       <span>
-        剔除这几段别的书再入库
+        剔除这几段别的书再保存
         <span class="faint">
-          （会删掉约 {{ report.chars.toLocaleString() }} 字；不勾则照常入库，体检结论会留在这本语料的报告里）
+          （会删掉约 {{ report.chars.toLocaleString() }} 字；不勾则照常保存，体检结论会留在这本语料的报告里）
         </span>
       </span>
     </label>

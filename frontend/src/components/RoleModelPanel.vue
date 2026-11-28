@@ -183,7 +183,7 @@ function switchProvider(p: string): void {
 /** 当前渠道是否要求自定义端点（通用 OpenAI 接口 / 本地 Ollama）。 */
 const showBaseUrl = computed(() => needsBaseUrl(form.provider));
 
-/** 不需要在页面填 key 的渠道：本地兜底、本地模型（Ollama 不校验鉴权）。 */
+/** 不需要在页面填 key 的渠道：本地模板、本地模型（Ollama 不校验鉴权）。 */
 const hideKeyField = computed(
   () => form.provider === "local" || form.provider === "ollama",
 );
@@ -196,7 +196,7 @@ const keyPlaceholder = computed(() => {
   if (form.provider === "command-code") {
     return "留空 = 使用环境变量 COMMAND_CODE_GOAT_KEY";
   }
-  return "粘贴 API key";
+  return "粘贴 API Key";
 });
 
 /** 解析非负整数输入：空 → null（不改）；非法 → undefined（调用方报错）。 */
@@ -252,13 +252,26 @@ const thinkingOptions = computed(() => {
   if (form.thinking && !levels.includes(form.thinking)) levels.unshift(form.thinking);
   return levels;
 });
+/** 思考档位的中文名：内部键（high/medium/low/off）不直接展示。 */
+const THINKING_LABELS: Record<string, string> = {
+  high: "高",
+  medium: "中",
+  low: "低",
+  off: "关",
+  none: "关",
+};
+
+function thinkingLabel(level: string): string {
+  return THINKING_LABELS[level] ?? "默认";
+}
+
 const thinkingNote = computed(() => {
   const c = thinkingControl.value;
   if (!c) return "";
   if (c.mode === "none") {
     return c.verification === "verified"
-      ? `${c.note || "该模型没有思考开关"}（当前记录 ${form.thinking || "high"}，不会发给模型）`
-      : `${c.note || "该模型没有思考开关（未验证）"}（当前记录 ${form.thinking || "high"}，不会发给模型）`;
+      ? `${c.note || "该模型没有思考开关"}（当前记录 ${thinkingLabel(form.thinking || "high")}，不会发给模型）`
+      : `${c.note || "该模型没有思考开关（未验证）"}（当前记录 ${thinkingLabel(form.thinking || "high")}，不会发给模型）`;
   }
   return c.note;
 });
@@ -307,18 +320,18 @@ function submitSave(): void {
   if (supportsLimits.value) {
     const maxTokens = parseCount(form.maxTokens);
     if (maxTokens === undefined) {
-      localError.value = "max_tokens 必须是正整数（留空 = 不改变）。";
+      localError.value = "单次上限必须是正整数（留空 = 不改变）。";
       return;
     }
     const timeout = parseCount(form.timeout);
     if (timeout === undefined) {
-      localError.value = "timeout 必须是正整数（秒；留空 = 不改变）。";
+      localError.value = "超时必须是正整数（秒；留空 = 不改变）。";
       return;
     }
     // 关地板 = 严格按用户值执行：两项都必须是明确数字，否则后端也会 400。
     if (!form.budgetFloor && (maxTokens === null || timeout === null)) {
       localError.value =
-        "关闭预算地板时必须同时填写 max_tokens 与 timeout（严格按你的值执行，不再兜底）。";
+        "关闭最低输出预算时必须同时填写单次上限与超时（严格按你的值执行，不再自动抬高）。";
       return;
     }
     payload.max_tokens = maxTokens;
@@ -350,19 +363,19 @@ function submitTest(): void {
       <span v-if="dirty" class="tag warn">有未保存修改</span>
     </header>
 
-    <!-- 当前实际生效值（含是否降级为本地兜底：文字 + 色标双编码） -->
+    <!-- 当前实际生效值（含是否降级为本地模板：文字 + 色标双编码） -->
     <div class="role-effective">
       <template v-if="config">
         <span class="tag" :class="config.is_fallback ? 'warn' : 'info'">
-          {{ config.is_fallback ? "已降级 · 本地兜底" : "生效中" }}
+          {{ config.is_fallback ? "已降级 · 本地模板" : "生效中" }}
         </span>
         <span class="mono effective-line">{{ config.label }} · {{ config.model }}</span>
         <span class="faint effective-line">
-          max_tokens {{ config.max_tokens ?? "—" }} · timeout {{ config.timeout ?? "—" }}s
-          · 思考 {{ config.thinking || "high" }} · 地板 {{ config.budget_floor ? "开" : "关" }}
+          单次上限 {{ config.max_tokens ?? "未设" }} · 超时 {{ config.timeout ?? "未设" }} 秒
+          · 思考强度 {{ thinkingLabel(config.thinking || "high") }} · 最低输出预算 {{ config.budget_floor ? "开" : "关" }}
         </span>
         <span v-if="config.base_url" class="faint effective-line">
-          端点 <span class="mono">{{ config.base_url }}</span>
+          接口地址 <span class="mono">{{ config.base_url }}</span>
         </span>
       </template>
       <span v-else class="faint">尚未取到该角色配置。</span>
@@ -370,7 +383,7 @@ function submitTest(): void {
 
     <!-- 渠道 -->
     <div class="field">
-      <label>渠道 provider</label>
+      <label>渠道</label>
       <div class="chips">
         <button
           v-for="(m, key) in providers"
@@ -390,7 +403,7 @@ function submitTest(): void {
     <!-- 自定义端点：只有「通用 OpenAI 接口」这类无厂商默认地址的渠道需要 -->
     <div v-if="showBaseUrl" class="field">
       <label :for="`${uid}-baseurl`">
-        Base URL 端点<span class="faint">（留空 = 用后端该渠道的默认地址）</span>
+        Base URL<span class="faint">（留空 = 用该渠道的默认地址）</span>
       </label>
       <input
         :id="`${uid}-baseurl`"
@@ -407,7 +420,7 @@ function submitTest(): void {
 
     <!-- API key（脱敏显示，可切换；空 = 不改） -->
     <div v-if="!hideKeyField" class="field">
-      <label :for="`${uid}-key`">API key（留空 = 不改变已存 key）</label>
+      <label :for="`${uid}-key`">API Key（留空 = 保持不变）</label>
       <div class="key-row">
         <input
           :id="`${uid}-key`"
@@ -431,7 +444,7 @@ function submitTest(): void {
 
     <!-- 模型 ID -->
     <div class="field">
-      <label :for="`${uid}-model`">模型 ID model</label>
+      <label :for="`${uid}-model`">模型 ID</label>
       <input
         :id="`${uid}-model`"
         class="input"
@@ -467,14 +480,14 @@ function submitTest(): void {
       <span class="blk-head">候选模型链</span>
       <p class="faint chain-note">
         {{ meta.short }}是<strong>单模型配置</strong>，没有限流切换链
-        （后端不接受该字段）——同一个任务只用一个模型跑到底，避免两次问出两个答案。
+        ——同一个任务只用一个模型跑到底，避免两次问出两个答案。
       </p>
     </div>
 
     <!-- max_tokens / timeout：三角色统一可改（默认地板会兜住过小的值） -->
     <div class="grid-2">
       <div class="field">
-        <label :for="`${uid}-maxtok`">max_tokens{{ supportsLimits ? "（留空 = 不改变）" : "" }}</label>
+        <label :for="`${uid}-maxtok`">单次上限{{ supportsLimits ? "（留空 = 不改变）" : "" }}</label>
         <input
           v-if="supportsLimits"
           :id="`${uid}-maxtok`"
@@ -489,7 +502,7 @@ function submitTest(): void {
         </span>
       </div>
       <div class="field">
-        <label :for="`${uid}-timeout`">timeout 秒{{ supportsLimits ? "（留空 = 不改变）" : "" }}</label>
+        <label :for="`${uid}-timeout`">超时（秒）{{ supportsLimits ? "（留空 = 不改变）" : "" }}</label>
         <input
           v-if="supportsLimits"
           :id="`${uid}-timeout`"
@@ -503,22 +516,22 @@ function submitTest(): void {
           该角色不支持改写超时，此处显示生效值。
         </span>
         <span v-else-if="role === 'distiller'" class="faint limit-note">
-          提炼是长任务：语料越多越慢，建议 ≥180s。
+          提炼是长任务：语料越多越慢，建议 ≥180 秒。
         </span>
       </div>
     </div>
 
-    <!-- 思考强度 + 预算地板：三角色统一可配，默认都是「高的那一档」 -->
+    <!-- 思考强度 + 最低输出预算：三角色统一可配，默认都是「高的那一档」 -->
     <div class="grid-2">
       <div class="field">
-        <label :for="`${uid}-thinking`">思考强度 thinking</label>
+        <label :for="`${uid}-thinking`">思考强度</label>
         <select
           v-if="thinkingOptions.length"
           :id="`${uid}-thinking`"
           class="input"
           v-model="form.thinking"
         >
-          <option v-for="l in thinkingOptions" :key="l" :value="l">{{ l }}</option>
+          <option v-for="l in thinkingOptions" :key="l" :value="l">{{ thinkingLabel(l) }}</option>
         </select>
         <input
           v-else
@@ -530,13 +543,13 @@ function submitTest(): void {
         <p class="faint limit-note">{{ thinkingNote }}</p>
       </div>
       <div class="field">
-        <label :for="`${uid}-floor`">预算地板 budget_floor</label>
+        <label :for="`${uid}-floor`">最低输出预算</label>
         <label class="floor-toggle" :for="`${uid}-floor`">
           <input :id="`${uid}-floor`" v-model="form.budgetFloor" type="checkbox" />
-          <span>{{ form.budgetFloor ? "开：不足 32768/300 自动抬高" : "关：严格按你填的值" }}</span>
+          <span>{{ form.budgetFloor ? "开：输出预算不足时自动抬高" : "关：严格按你填的值" }}</span>
         </label>
         <p class="faint limit-note">
-          默认开（避免思考 token 把正文预算吃光）。关闭时 max_tokens 与 timeout
+          默认开（避免思考占用把正文预算吃光）。关闭时单次上限与超时
           必须都填，否则保存会被拒绝。
         </p>
       </div>

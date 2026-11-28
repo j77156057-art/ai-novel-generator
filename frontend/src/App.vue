@@ -127,7 +127,7 @@ const bookSub = computed(() => {
   const book = currentBook.value;
   if (!book) return "";
   const kind = book.continuation_novel_id ? "续写" : (book.genre || "原创");
-  return `${kind} · 已写 ${book.segment_count ?? 0} 段`;
+  return book.segment_count ? `${kind} · 已写 ${book.segment_count} 段` : `${kind} · 还没写正文`;
 });
 
 onMounted(async () => {

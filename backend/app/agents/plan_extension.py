@@ -347,7 +347,7 @@ def _write_extension(db, project, accepted, authority, timeline, nodes, order,
         "status": "extended",
         "nodes": added_nodes,
         "contracts": added_contracts,
-        "message": f"已在保存权威允许的范围内追加 {len(added_nodes)} 个剧情点并写入契约。",
+        "message": f"已在设定允许的范围内追加 {len(added_nodes)} 个剧情点，并写入段落基准。",
     }
 
 

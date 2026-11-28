@@ -138,13 +138,13 @@ def measure(text: str) -> dict[str, Any]:
 
     paras = stylometry.paragraphs(raw_text)
     # R16：切句改用蒸馏端口径（唯一真源 `stylometry.split_sentences`），
-    # 否则 style_check 的句长类指标与档案里的块级指标永远对不上。
+    # 否则 style_check 的句长类指标与档案里的片级指标永远对不上。
     #
     # v19（2026-11-15）：句长类 5 项改用 `stylometry.sentence_lens`——即只统计
     # 「至少含一个汉字」的句子。`split_sentences` 每遇一个 `…` 就切一刀，`……`
     # 会被切成两个单「…」片段，收尾引号 `”` 也会独立成句；参考书每章中位 14 个
     # 这类无汉字片段，占「句数」约 9%。旧口径下 `短句占比` 量到的主要是标点
-    # 碎片密度，不是短句密度。切句函数本身不动（档案块级指标由它算出）。
+    # 碎片密度，不是短句密度。切句函数本身不动（档案片级指标由它算出）。
     sents = stylometry.split_sentences(raw_text)
     vec = stylometry.features(raw_text, unit_chars=0)
     # `features()` 内部仍走 `sentences()`（档案 L1 就是它算的，不能改），
@@ -473,6 +473,7 @@ def _para_sentence_count(para: str) -> int:
 def merge_ultra_short_dialogue(
     text: str, names: list[str] | None = None, max_hanzi: int | None = None,
     spc_cap: float | None = None, allow_dialogue_merge: bool = True,
+    require_zero: bool = False,
 ) -> tuple[str, dict]:
     """把「整段只有引号、且 ≤ 极短上限汉字」的对白段**确定性并入相邻段**。
 
@@ -504,6 +505,15 @@ def merge_ultra_short_dialogue(
     由调用方传入）就停止本函数后续所有合并并记 `stopped_by_spc_cap`。
     宁可让「段长均值」不达标（那是记录项），也不许为了抬段均好看而把段均句数
     推过参考上沿。
+
+    ## 硬闸门例外（2026-11-25）
+
+    `require_zero=True` 时，若当前闸门把「极短纯对白段占比」判成 0 段（连载
+    无参考书时的退回值），则**允许越过 `spc_cap`** 继续合并，直到极短段清零。
+    理由：`段均句数` 只是软指标（记录项，不进 violations），而极短纯对白段是
+    **硬判罚**；真机第 2 章 spc 2.04 已高于 cap 1.867，合并一开始就被卡住，
+    3 个「喂。」「七十四。」剩下的段直接判不过。例外只越过 spc，不改合并目标
+    的优先级，并在 `ignored_spc_cap` 里留痕。
 
     Args:
         text: 正文。
@@ -544,6 +554,8 @@ def merge_ultra_short_dialogue(
         "merged_into": {"prev": 0, "next": 0, "prev_dlg": 0, "next_dlg": 0},
         "skipped_single_neighbor": 0,
         "stopped_by_spc_cap": 0,
+        # require_zero 时越过 spc_cap 的次数（硬闸门例外，只记不判）。
+        "ignored_spc_cap": 0,
         "samples": [],
     }
     if not paras:
@@ -564,10 +576,17 @@ def merge_ultra_short_dialogue(
 
         # 每并一次段数 -1、句数不变，段均句数只升不降：这一条越线，后面只会更越线，
         # 直接停止全部合并（剩余极短段交给重写轮）。
-        if cap is not None and total_sents / max(1, len(paras) - info["merged"] - 1) > cap:
+        over_cap = (
+            cap is not None
+            and total_sents / max(1, len(paras) - info["merged"] - 1) > cap
+        )
+        if over_cap and not require_zero:
             info["stopped_by_spc_cap"] += 1
             out.extend(paras[i:])
             break
+        if over_cap:
+            # 硬闸门要求极短段为 0：宁可让软指标 spc 略高，也不留判不过的段。
+            info["ignored_spc_cap"] += 1
 
         prev_p = out[-1] if out else None
         next_p = paras[i + 1] if i + 1 < len(paras) else None

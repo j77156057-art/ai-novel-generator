@@ -50,16 +50,6 @@ const emit = defineEmits<{
   (e: "toggle", key: string): void;
 }>();
 
-const RISK_LABEL: Record<string, string> = {
-  low: "低风险 low",
-  medium: "中风险 medium",
-  high: "高风险 high",
-};
-
-function riskLabel(r: string): string {
-  return RISK_LABEL[r] ?? r;
-}
-
 function riskMetaOf(card: ActionCardView): { label: string; tag: string; hint: string } {
   return pendingActionRiskMeta(card.action);
 }
@@ -80,9 +70,9 @@ function resultExtras(
   const proposal = res.proposal;
   if (proposal && typeof proposal === "object") {
     const p = proposal as Record<string, unknown>;
-    if (typeof p.diff === "string" && p.diff) out.push({ label: "改动差异 diff", text: p.diff });
+    if (typeof p.diff === "string" && p.diff) out.push({ label: "改动差异", text: p.diff });
     if (typeof p.after_text === "string" && p.after_text) {
-      out.push({ label: "改后全文 after_text", text: p.after_text });
+      out.push({ label: "改后全文", text: p.after_text });
     }
   }
   const segment = res.segment;
@@ -102,15 +92,8 @@ function rowKey(index: number): string {
   <div class="card-pending">
     <div class="row tight" style="align-items: center">
       <span class="tag accent">{{ pendingActionKindLabel(props.card.action.kind) }}</span>
-      <span class="tag mono">kind={{ props.card.action.kind }}</span>
       <span class="tag" :class="riskMetaOf(props.card).tag">
         {{ riskMetaOf(props.card).label }}
-      </span>
-      <span
-        v-if="props.card.action.body && typeof props.card.action.body.risk_level === 'string'"
-        class="tag mono"
-      >
-        {{ riskLabel(String(props.card.action.body.risk_level)) }}
       </span>
     </div>
 
@@ -124,10 +107,9 @@ function rowKey(index: number): string {
       </div>
     </div>
 
-    <!-- 待确认时明确告知将调用的端点：用户有权知道按下去会发生什么 -->
-    <div v-if="props.card.state === 'pending'" class="faint mono endpoint">
-      将执行 {{ props.card.action.method }} {{ props.card.action.endpoint }}（请求体由服务端下发，
-      前端不参与构造）
+    <!-- 待确认时明确告知按下去会发生什么：用户有权知道后果 -->
+    <div v-if="props.card.state === 'pending'" class="faint endpoint">
+      点确认后才会真正执行；执行前不会改动任何内容。
     </div>
 
     <div v-if="props.card.state === 'running'" class="notice info">
@@ -184,7 +166,7 @@ function rowKey(index: number): string {
       <div>{{ props.card.notice }}</div>
     </div>
 
-    <!-- 执行轨迹：确认 / 请求发出 / 落库 / 完成，各行都带本地时刻 -->
+    <!-- 执行轨迹：确认 / 请求发出 / 写入 / 完成，各行都带本地时刻 -->
     <ol v-if="props.card.trace.length" class="trace">
       <li
         v-for="(s, i) in props.card.trace"

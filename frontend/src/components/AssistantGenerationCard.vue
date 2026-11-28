@@ -86,7 +86,7 @@ function genPercent(card: GenerationCard): number {
       <div class="gen-progress-head">
         <span>
           <template v-if="props.card.progressStage">
-            作者 Agent · {{ props.card.progressStage }}
+            写作流程 · {{ props.card.progressStage }}
             <template v-if="props.card.progressChars"> · {{ props.card.progressChars }} 字</template>
           </template>
           <template v-else-if="props.card.progressChars">

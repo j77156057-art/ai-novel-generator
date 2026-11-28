@@ -105,6 +105,21 @@ MAX_EVIDENCE_PER_ISSUE = 5
 
 _MAX_SNIPPET = 200
 
+#: KG 节点类型 → 人话（证据片段用；内部类型名不直接摊给作者）。
+_NODE_TYPE_LABELS = {
+    "character": "人物",
+    "person": "人物",
+    "location": "地点",
+    "place": "地点",
+    "item": "物品",
+    "object": "物品",
+    "organization": "组织",
+    "org": "组织",
+    "faction": "势力",
+    "event": "事件",
+    "concept": "概念",
+}
+
 #: AI 腔套话 pattern（无档案路径的启发式判据）。
 #: 选样标准：LLM 生成中文小说的高频「氛围/情绪」套话，人类作者也会用，
 #: 但密度显著更低——判的是**密度**，不是出现与否。
@@ -155,7 +170,9 @@ def _kg_source() -> str:
 
 
 def rule_corpus_empty_or_short_chunks(
-    chunks_by_novel: dict[int, list[NovelChunk]], taken: set[str]
+    chunks_by_novel: dict[int, list[NovelChunk]],
+    taken: set[str],
+    novels: dict[int, RawNovel] | None = None,
 ) -> list[DiagnosticIssue]:
     """空分片 / 超短分片。"""
     issues: list[DiagnosticIssue] = []
@@ -167,6 +184,8 @@ def rule_corpus_empty_or_short_chunks(
         ]
         if not bad:
             continue
+        book = (novels or {}).get(novel_id)
+        book_title = (getattr(book, "title", None) or "未命名语料")
         evidence = tuple(
             IssueEvidence(
                 kind="chunk",
@@ -182,11 +201,11 @@ def rule_corpus_empty_or_short_chunks(
                 id=make_issue_id("empty_or_short_chunks", f"novel{novel_id}", taken),
                 type="corpus_quality",
                 severity="warn",
-                title=f"语料 {novel_id} 有 {len(bad)} 个空/超短分片",
+                title=f"《{book_title}》有 {len(bad)} 个空/超短分片",
                 claim=(
-                    f"novel_id={novel_id} 的分片里有 {len(bad)} 个文本为空或不足 "
+                    f"这本语料的分片里有 {len(bad)} 个文本为空或不足 "
                     f"{MIN_CHUNK_CHARS} 字（正常切分约 1200 字/片）。"
-                    f"分片 id：{[c.id for c in bad[:10]]}。"
+                    f"分片序号：{[c.idx for c in bad[:10]]}。"
                 ),
                 suggestion=(
                     "检查该语料的解析与切分：空分片多见于章节解析产出空段、"
@@ -200,7 +219,9 @@ def rule_corpus_empty_or_short_chunks(
 
 
 def rule_corpus_duplicate_chunks(
-    chunks_by_novel: dict[int, list[NovelChunk]], taken: set[str]
+    chunks_by_novel: dict[int, list[NovelChunk]],
+    taken: set[str],
+    novels: dict[int, RawNovel] | None = None,
 ) -> list[DiagnosticIssue]:
     """重复分片：文本完全相同的分片（按 sha256 分组，跨语料也查）。"""
     by_hash: dict[str, list[NovelChunk]] = {}
@@ -211,13 +232,21 @@ def rule_corpus_duplicate_chunks(
                 continue
             by_hash.setdefault(hashlib.sha256(text.encode("utf-8")).hexdigest(), []).append(c)
 
+    books = novels or {}
+
+    def _book_name(novel_id: int) -> str:
+        book = books.get(novel_id)
+        return (getattr(book, "title", None) or "未命名语料") if book else "未命名语料"
+
     issues: list[DiagnosticIssue] = []
     for digest in sorted(by_hash):
         group = by_hash[digest]
         if len(group) < DUPLICATE_MIN_COPIES:
             continue
         first = group[0]
-        novel_ids = sorted({c.novel_id for c in group})
+        names = "、".join(
+            f"《{_book_name(nid)}》" for nid in sorted({c.novel_id for c in group})
+        )
         evidence = tuple(
             IssueEvidence(
                 kind="chunk",
@@ -237,8 +266,7 @@ def rule_corpus_duplicate_chunks(
                 severity="warn",
                 title=f"{len(group)} 个分片文本完全相同",
                 claim=(
-                    f"有 {len(group)} 个分片的文本逐字节相同（涉及语料 {novel_ids}）。"
-                    f"分片 id：{[c.id for c in group[:10]]}。"
+                    f"有 {len(group)} 个分片的文本逐字节相同（涉及{names}）。"
                     f"预览：「{_truncate(first.text, 60)}」。"
                 ),
                 suggestion=(
@@ -300,18 +328,17 @@ def rule_corpus_injection_strings(
                 id=make_issue_id("suspected_injection_strings", f"novel{novel_id}", taken),
                 type="corpus_quality",
                 severity="warn",
-                title=f"语料 {novel_id} 检出 {len(marks)} 个疑似注入串",
+                title=f"《{novels[novel_id].title or '未命名语料'}》检出 {len(marks)} 个疑似注入串",
                 claim=(
-                    f"novel_id={novel_id}（《{novels[novel_id].title or '未命名'}》）检出 "
+                    f"《{novels[novel_id].title or '未命名语料'}》检出 "
                     f"{len(marks)} 个高频句末串，最典型：「{top['text']}」出现 "
                     f"{top['count']} 次、{top['final_ratio']:.0%} 紧跟句末句号『。』"
-                    f"（口径见 corpus_health：只看『。』，不用任意句末标点并集）。"
-                    f"样本：{top.get('samples', [])[:1]}。"
+                    f"样本：「{_truncate(str(top.get('samples', [''])[0]), 60)}」。"
                 ),
                 suggestion=(
-                    "这是盗版站注入的 SEO 水印特征（位置分布判据）。它会稀释"
-                    "文体档案、污染检索与图谱抽取；可用 corpus_health."
-                    "strip_watermarks 清洗后重新拟合该语料的 style_profile。"
+                    "这是盗版站注入的 SEO 水印特征（按出现位置判定）。它会稀释"
+                    "文体档案、污染检索与图谱抽取；建议清洗掉这些水印后"
+                    "重新拟合该语料的文风档案。"
                 ),
                 rule="suspected_injection_strings",
                 evidence=evidence,
@@ -380,21 +407,20 @@ def rule_corpus_foreign_blocks(
                 id=make_issue_id("foreign_book_blocks", f"novel{novel_id}", taken),
                 type="corpus_quality",
                 severity="warn",
-                title=f"语料 {novel_id} 混进了别的书（{foreign.get('block_count')} 段 / "
+                title=f"《{novel.title or '未命名语料'}》混进了别的书（{foreign.get('block_count')} 段 / "
                       f"{int(foreign.get('chars', 0)):,} 字）",
                 claim=(
-                    f"novel_id={novel_id}（《{novel.title or '未命名'}》）里有 "
+                    f"《{novel.title or '未命名语料'}》里有 "
                     f"{foreign.get('block_count')} 段共 {int(foreign.get('chars', 0)):,} 字"
-                    f"（占全文 {float(foreign.get('ratio', 0)) * 100:.2f}%）来自**另一本书**。"
-                    f"判据是「人物聚集度 + 排他性」：这些章里的常用词只在这一小片出现"
+                    f"（占全文 {float(foreign.get('ratio', 0)) * 100:.2f}%）来自另一本书。"
+                    f"判定依据是「人物聚集度 + 排他性」：这些章里的常用词只在这一小片出现"
                     f"（典型独占词：{terms}），而本书的人物遍布全书。"
-                    f"样本：{str(top.get('sample', ''))[:80]}。"
+                    f"样本：{_truncate(str(top.get('sample', '')), 80)}。"
                 ),
                 suggestion=(
                     "混进来的书会同时污染文体档案、风格样例与检索召回。"
-                    "重新投放这份语料并开启「剔除混书块」，或用 "
-                    "app.corpus_health.strip_foreign_blocks 剔除后重新入库；"
-                    "**不要**手工删分片（分片 id 会被蒸馏绑定引用）。"
+                    "重新投放这份语料并开启「剔除混书片段」，或先剔除再重新入库；"
+                    "不要手工删分片（分片会被提炼结果引用）。"
                 ),
                 rule="foreign_book_blocks",
                 evidence=evidence,
@@ -449,27 +475,29 @@ def rule_corpus_missing_style_profile(
             source=_novel_source(nid),
             ref_id=f"novel:{nid}",
             snippet=(
-                f"《{novels[nid].title or '未命名'}》 {len(chunks_by_novel.get(nid) or [])} 个分片，"
-                f"style_profile 为空"
+                f"《{novels[nid].title or '未命名语料'}》 {len(chunks_by_novel.get(nid) or [])} 个分片，"
+                f"还没有文风档案"
             ),
             score=0.4,
         )
         for nid in missing[:MAX_EVIDENCE_PER_ISSUE]
+    )
+    book_names = "、".join(
+        f"《{novels[nid].title or '未命名语料'}》" for nid in missing
     )
     return [
         DiagnosticIssue(
             id=make_issue_id("missing_style_profile", f"n{len(missing)}", taken),
             type="corpus_quality",
             severity="info",
-            title=f"{len(missing)} 个语料未拟合文体档案",
+            title=f"{len(missing)} 本语料还没有文风档案",
             claim=(
-                f"以下语料的 style_profile 为空：{missing}。未拟合档案的语料"
-                f"被项目选为参考时，不会注入文风约束（自由生成）。"
+                f"以下语料还没有文风档案：{book_names}。没有档案的语料"
+                f"被项目选为参考时，不会注入文风约束（等于自由生成）。"
             ),
             suggestion=(
-                "在项目里把这些语料选为参考语料并触发一次档案拟合"
-                "（style.pipeline.build_reference_profile）；语料体量过小"
-                "（分片数不足）时拟合会失败，属预期。"
+                "在项目里把这些语料选为参考语料并触发一次文风提炼；语料体量过小"
+                "（分片数不足）时提炼会失败，属预期。"
             ),
             rule="missing_style_profile",
             evidence=evidence,
@@ -478,7 +506,9 @@ def rule_corpus_missing_style_profile(
 
 
 def rule_corpus_chunks_without_embedding(
-    chunks_by_novel: dict[int, list[NovelChunk]], taken: set[str]
+    chunks_by_novel: dict[int, list[NovelChunk]],
+    taken: set[str],
+    novels: dict[int, RawNovel] | None = None,
 ) -> list[DiagnosticIssue]:
     """未建 embedding 的分片（混合检索的向量路失效，只剩 BM25）。"""
     issues: list[DiagnosticIssue] = []
@@ -486,6 +516,8 @@ def rule_corpus_chunks_without_embedding(
         chunks = chunks_by_novel[novel_id]
         if not chunks:
             continue
+        book = (novels or {}).get(novel_id)
+        book_title = (getattr(book, "title", None) or "未命名语料")
         missing = [c for c in chunks if c.embedding is None or str(c.embedding).strip() in ("", "None")]
         if not missing:
             continue
@@ -507,15 +539,14 @@ def rule_corpus_chunks_without_embedding(
                 ),
                 type="corpus_quality",
                 severity="warn",
-                title=f"语料 {novel_id} 有 {len(missing)}/{len(chunks)} 个分片未建 embedding",
+                title=f"《{book_title}》有 {len(missing)}/{len(chunks)} 个分片没有向量",
                 claim=(
-                    f"novel_id={novel_id} 的分片 {ratio:.0%} 没有向量（embedding 为空），"
-                    f"混合检索对这些分片退化为纯 BM25。分片 id："
-                    f"{[c.id for c in missing[:10]]}。"
+                    f"这本语料 {ratio:.0%} 的分片没有向量（检索用的语义索引为空），"
+                    f"混合检索对这些分片退化为纯关键词匹配。分片序号："
+                    f"{[c.idx for c in missing[:10]]}。"
                 ),
                 suggestion=(
-                    "embedding 缺失通常是入库时向量服务不可用（见 ingestion/store.py "
-                    "的降级路径）。补跑一次 embedding 填充即可恢复向量检索。"
+                    "向量缺失通常是入库时向量服务不可用。补跑一次向量填充即可恢复语义检索。"
                 ),
                 rule="chunks_without_embedding",
                 evidence=evidence,
@@ -566,11 +597,11 @@ def run_corpus_audit(
 
     _run(
         "empty_or_short_chunks",
-        lambda: issues.extend(rule_corpus_empty_or_short_chunks(chunks_by_novel, taken)),
+        lambda: issues.extend(rule_corpus_empty_or_short_chunks(chunks_by_novel, taken, novels)),
     )
     _run(
         "duplicate_chunks",
-        lambda: issues.extend(rule_corpus_duplicate_chunks(chunks_by_novel, taken)),
+        lambda: issues.extend(rule_corpus_duplicate_chunks(chunks_by_novel, taken, novels)),
     )
 
     def _injection() -> None:
@@ -595,7 +626,7 @@ def run_corpus_audit(
     )
     _run(
         "chunks_without_embedding",
-        lambda: issues.extend(rule_corpus_chunks_without_embedding(chunks_by_novel, taken)),
+        lambda: issues.extend(rule_corpus_chunks_without_embedding(chunks_by_novel, taken, novels)),
     )
 
     # —— 切分质量（v2.285）——
@@ -622,7 +653,7 @@ def run_corpus_audit(
                 continue
             s = scan_chunks([c.text or "" for c in clist])
             per[str(nid)] = {
-                "title": novels[nid].title if nid in novels else f"novel:{nid}",
+                "title": (novels[nid].title if nid in novels else None) or "未命名语料",
                 "chunks": s["n"],
                 "tail_pct": s["tail_pct"],
                 "head_pct": s["head_pct"],
@@ -705,7 +736,8 @@ def rule_kg_orphan_nodes(db: Any, project_id: int, taken: set[str]) -> list[Diag
     def _node_label(n: KgNode) -> str:
         props = n.props or {}
         name = props.get("name") or props.get("question") or ""
-        return f"{n.type}:{name}" if name else n.type
+        kind = _NODE_TYPE_LABELS.get(str(n.type or ""), "其它")
+        return f"{kind}「{name}」" if name else kind
 
     evidence = tuple(
         IssueEvidence(
@@ -724,11 +756,11 @@ def rule_kg_orphan_nodes(db: Any, project_id: int, taken: set[str]) -> list[Diag
             severity=severity,
             title=f"{len(orphans)} 个图谱节点没有任何边",
             claim=(
-                f"generated 图谱里有 {len(orphans)}/{len(nodes)} 个节点不与任何"
-                f"其它节点相连。节点 id：{[n.id for n in orphans[:10]]}。"
+                f"正文图谱里有 {len(orphans)}/{len(nodes)} 个节点不与任何"
+                f"其它节点相连。"
             ),
             suggestion=(
-                "孤儿节点不参与关系推理，也不会进 reminders 的关系清单。"
+                "孤儿节点不参与关系推理，也不会出现在生成时的关系提醒里。"
                 "若是抽取遗漏的关系，可在下次生成时自然补上；"
                 "若是噪声实体（碎片名/误识别的物），建议走提案清理。"
             ),
@@ -801,8 +833,8 @@ def rule_kg_dead_character_open_holes(
                 severity="warn",
                 title=f"已死角色「{entity}」仍挂在 {len(hooked)} 条未填坑里",
                 claim=(
-                    f"哨兵状态表记录「{entity}」已死亡，但仍有 {len(hooked)} 条"
-                    f"open 伏笔以它为主角——剧情上等于要求一个已死角色回来收尾。"
+                    f"系统已记录「{entity}」死亡，但仍有 {len(hooked)} 条"
+                    f"未回收的伏笔以它为主角——剧情上等于要求一个已死角色回来收尾。"
                 ),
                 suggestion=(
                     f"确认这些伏笔的归属：改由他人生效、或在正文补明确的复活"
@@ -934,7 +966,10 @@ def rule_kg_cooccurrence_without_edge(
                 kind="kg",
                 source=_kg_source(),
                 ref_id=f"pair:{pair[0]}|{pair[1]}",
-                snippet=f"{pair[0]} × {pair[1]} 共现于段 {segs[:8]}，其间无边",
+                snippet=(
+                    f"{pair[0]} × {pair[1]} 共现于第 "
+                    f"{'、'.join(str(s) for s in segs[:8])} 段，其间没有关系边"
+                ),
                 score=0.4,
             )
         )
@@ -951,8 +986,8 @@ def rule_kg_cooccurrence_without_edge(
                 + "。"
             ),
             suggestion=(
-                "共现不等于有关系（同场景无交互极常见），但稳定共现且无边，"
-                "值得确认抽取是否漏掉了这段关系；确有其事再走提案补边。"
+                "共现不等于有关系（同场景无交互极常见），但稳定共现却没有边，"
+                "值得确认抽取是否漏掉了这段关系；确有其事再补上关系。"
             ),
             rule="cooccurrence_without_edge",
             evidence=tuple(evidence),
@@ -1018,10 +1053,10 @@ def rule_generation_no_segments(
             severity="info",
             title="项目尚未生成任何段落",
             claim=(
-                f"项目 {project.id}（《{project.title or '未命名'}》）的 generations "
-                f"表里没有行。审核的其余规则（段长/AI 腔/角色一致性）没有输入。"
+                f"《{project.title or '未命名'}》还没有任何已保存的正文。"
+                f"审核的其余规则（段长 / AI 腔 / 角色一致性）没有可查的内容。"
             ),
-            suggestion="先通过生成端点产出至少一段，再跑生成物审核。",
+            suggestion="先写出一段正文，再跑生成物审核。",
             rule="no_generations",
             evidence=(),
         )
@@ -1040,7 +1075,7 @@ def rule_generation_empty_text(
             kind="generation",
             source=_kg_source(),
             ref_id=str(g.id),
-            snippet=f"段 {g.segment_no} 正文为空",
+            snippet=f"第 {g.segment_no} 段正文为空",
             score=0.5,
         )
         for g in empty[:MAX_EVIDENCE_PER_ISSUE]
@@ -1052,8 +1087,8 @@ def rule_generation_empty_text(
             severity="error",
             title=f"{len(empty)} 个段落正文为空",
             claim=(
-                f"段 {[g.segment_no for g in empty[:10]]} 的 text 为空或全空白——"
-                f"落库了但没有内容（generation id：{[g.id for g in empty[:10]]}）。"
+                f"第 {'、'.join(str(g.segment_no) for g in empty[:10])} 段的正文为空或全空白——"
+                f"已经保存但没有内容。"
             ),
             suggestion=(
                 "空段落会进入摘要链与后续前情，污染上下文。"
@@ -1088,7 +1123,7 @@ def rule_generation_length_outliers(
             kind="generation",
             source=_kg_source(),
             ref_id=str(g.id),
-            snippet=f"段 {g.segment_no}：{len((g.text or '').strip())} 字（目标 {target}，{ratio:.0%}）",
+            snippet=f"第 {g.segment_no} 段：{len((g.text or '').strip())} 字（目标 {target}，{ratio:.0%}）",
             score=0.45,
         )
         for g, ratio in outliers[:MAX_EVIDENCE_PER_ISSUE]
@@ -1103,7 +1138,7 @@ def rule_generation_length_outliers(
                 f"以项目设定单段 {target} 字为基准，{len(outliers)} 个段落的长度"
                 f"超出 [{low:.0f}, {high:.0f}] 区间："
                 + "；".join(
-                    f"段 {g.segment_no} {len((g.text or '').strip())} 字（{ratio:.0%}）"
+                    f"第 {g.segment_no} 段 {len((g.text or '').strip())} 字（{ratio:.0%}）"
                     for g, ratio in outliers[:10]
                 )
                 + "。"
@@ -1169,11 +1204,11 @@ def rule_generation_ai_flavor(
             if value is None:
                 continue
             if value > AI_FLAVOR_MEAN_ABS_Z_WARN:
-                scored.append((g, value, f"特征 |z| 均值 {value:.2f}（阈值 {AI_FLAVOR_MEAN_ABS_Z_WARN}）"))
+                scored.append((g, value, f"特征偏离均值 {value:.2f}（门槛 {AI_FLAVOR_MEAN_ABS_Z_WARN}）"))
         else:
             density = _ai_flavor_without_profile(text)
             if density > AI_CLICHE_DENSITY_WARN:
-                scored.append((g, density, f"套话密度 {density:.1f} 次/百字（阈值 {AI_CLICHE_DENSITY_WARN}）"))
+                scored.append((g, density, f"套话密度 {density:.1f} 次/百字（门槛 {AI_CLICHE_DENSITY_WARN}）"))
     if not scored:
         return []
     evidence = tuple(
@@ -1181,26 +1216,26 @@ def rule_generation_ai_flavor(
             kind="generation",
             source=_kg_source(),
             ref_id=str(g.id),
-            snippet=f"段 {g.segment_no}：{detail}",
+            snippet=f"第 {g.segment_no} 段：{detail}",
             score=0.4,
         )
         for g, _, detail in scored[:MAX_EVIDENCE_PER_ISSUE]
     )
-    mode = "文风档案 z 分数" if profile else "套话密度启发式（无档案）"
+    mode = "对照文风档案的偏离程度" if profile else "套话密度（没有文风档案时的粗筛）"
     return [
         DiagnosticIssue(
             id=make_issue_id("ai_flavor_score", f"n{len(scored)}", taken),
             type="generation_quality",
             severity="warn",
-            title=f"{len(scored)} 个段落 AI 腔打分离群",
+            title=f"{len(scored)} 个段落 AI 腔偏重",
             claim=(
-                f"打分方式：{mode}。以下段落超过阈值："
-                + "；".join(f"段 {g.segment_no}（{detail}）" for g, _, detail in scored[:10])
+                f"打分方式：{mode}。以下段落超过门槛："
+                + "；".join(f"第 {g.segment_no} 段（{detail}）" for g, _, detail in scored[:10])
                 + "。"
             ),
             suggestion=(
                 "AI 腔是风格问题不是事实问题：可对这些段做提示词层面的"
-                "文风约束（prompt_override），或重生成。是否算问题由人判断——"
+                "文风约束，或重生成。是否算问题由人判断——"
                 "本规则只提供可量化的信号。"
             ),
             rule="ai_flavor_score",
@@ -1376,7 +1411,7 @@ def rule_generation_bible_character_mismatch(
                 source=_kg_source(),
                 ref_id=f"bible_character:{n}",
                 snippet=(
-                    f"plot_bible 角色「{n}」在全部生成段中零出现"
+                    f"剧情圣经里的角色「{n}」在全部生成段中零出现"
                     f"（已按全名与去身份前缀的核心名各查一次）"
                 ),
                 score=0.5,
@@ -1388,13 +1423,13 @@ def rule_generation_bible_character_mismatch(
                 id=make_issue_id("bible_character_absent", f"n{len(absent)}", taken),
                 type="consistency",
                 severity="warn",
-                title=f"{len(absent)} 个 plot_bible 角色从未出场",
+                title=f"{len(absent)} 个剧情圣经角色从未出场",
                 claim=(
-                    f"plot_bible 登记了这些角色，但全部 {len(gens)} 个生成段里"
-                    f"一次都没出现：{absent[:10]}。"
+                    f"剧情圣经登记了这些角色，但全部 {len(gens)} 个生成段里"
+                    f"一次都没出现：{'、'.join(absent[:10])}。"
                 ),
                 suggestion=(
-                    "确认是「还没写到」还是「已废案」：后者应从 plot_bible 撤下，"
+                    "确认是「还没写到」还是「已废案」：后者应从剧情圣经里撤下，"
                     "否则角色锁定清单会一直带着不出场的人名。"
                 ),
                 rule="bible_character_absent",
@@ -1429,7 +1464,7 @@ def rule_generation_bible_character_mismatch(
                 kind="kg",
                 source=_kg_source(),
                 ref_id=f"kg_character:{name}",
-                snippet=f"出场角色「{name}」mentions={mentions}，不在 plot_bible 名单",
+                snippet=f"出场角色「{name}」提及 {mentions} 次，不在剧情圣经名单",
                 score=0.4,
             )
             for name, mentions in extra[:MAX_EVIDENCE_PER_ISSUE]
@@ -1439,15 +1474,15 @@ def rule_generation_bible_character_mismatch(
                 id=make_issue_id("generation_character_not_in_bible", f"n{len(extra)}", taken),
                 type="consistency",
                 severity="info",
-                title=f"{len(extra)} 个高频出场角色不在 plot_bible",
+                title=f"{len(extra)} 个高频出场角色不在剧情圣经",
                 claim=(
                     f"这些角色出场 ≥{PROMINENT_CHARACTER_MENTIONS} 次但不在 "
-                    f"plot_bible 名单："
+                    f"剧情圣经名单："
                     + "、".join(f"{n}（{m} 次）" for n, m in extra[:10])
                     + "。"
                 ),
                 suggestion=(
-                    "新角色随剧情出现是正常的；该进 bible 的（主要人物/关系方）"
+                    "新角色随剧情出现是正常的；该进剧情圣经的（主要人物/关系方）"
                     "补进去，后续的角色锁定与伏笔约束才覆盖得到。"
                 ),
                 rule="generation_character_not_in_bible",

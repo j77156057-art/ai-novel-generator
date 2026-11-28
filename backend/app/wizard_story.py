@@ -21,7 +21,7 @@ import re
 from typing import Any
 
 #: 故事塑造阶段会问的步骤。genre 由原流程保留，其余由本模块按题材动态插入。
-STORY_STEPS = ("genre", "pov", "premise", "protagonist", "world", "power", "scale")
+STORY_STEPS = ("genre", "pov", "premise", "protagonist", "world", "power", "tone", "scale")
 
 #: 题材 → 题材族。族只决定「问什么、先问什么」，不决定具体剧情。
 FAMILY_OF_GENRE = {
@@ -38,14 +38,14 @@ FAMILY_OF_GENRE = {
 #: 每个族的追问顺序。`scale`（篇幅/更新）统一放最后。
 #: 顺序即理由：先问这个题材里最容易写崩的那一项。
 _FAMILY_ORDER = {
-    "mystery": ["premise", "pov", "protagonist", "world", "scale"],
-    "speculative": ["world", "premise", "protagonist", "power", "pov", "scale"],
-    "fantasy": ["power", "world", "protagonist", "premise", "pov", "scale"],
-    "game": ["power", "world", "protagonist", "premise", "pov", "scale"],
-    "romance": ["protagonist", "premise", "pov", "world", "scale"],
-    "history": ["world", "protagonist", "premise", "pov", "scale"],
-    "urban": ["premise", "protagonist", "world", "pov", "scale"],
-    "generic": ["pov", "premise", "protagonist", "world", "scale"],
+    "mystery": ["premise", "pov", "protagonist", "world", "tone", "scale"],
+    "speculative": ["world", "premise", "protagonist", "power", "pov", "tone", "scale"],
+    "fantasy": ["power", "world", "protagonist", "premise", "pov", "tone", "scale"],
+    "game": ["power", "world", "protagonist", "premise", "pov", "tone", "scale"],
+    "romance": ["protagonist", "premise", "pov", "world", "tone", "scale"],
+    "history": ["world", "protagonist", "premise", "pov", "tone", "scale"],
+    "urban": ["premise", "protagonist", "world", "pov", "tone", "scale"],
+    "generic": ["pov", "premise", "protagonist", "world", "tone", "scale"],
 }
 
 #: 题材同义词。只在短句里生效，避免一整段剧情梗概里的「现实」被当成都市。
@@ -548,6 +548,19 @@ def _default_power(family: str) -> str:
     return "力量/金手指有明确上限与代价，不能无成本解决冲突。"
 
 
+def _default_tone(family: str) -> str:
+    """情感基调默认值：按题材族给最常见的那一种，不写空话。"""
+    return {
+        "romance": "温情、克制：靠日常细节和沉默承载感情，不靠事件堆叠。",
+        "urban": "克制、真实：情绪落在具体动作和物件上，不写直白的抒情。",
+        "mystery": "冷静、压抑：紧张感来自信息差，不靠猎奇。",
+        "history": "厚重、克制：个人命运压在大势之下。",
+        "speculative": "冷静、思辨：情绪让位于处境与代价。",
+        "fantasy": "有质感、不轻飘：情绪跟着代价走。",
+        "game": "轻快、有爽感：节奏明快，情绪直给。",
+    }.get(family, "克制、真实：情绪落在具体动作和物件上。")
+
+
 def defaults(
     answers: dict[str, Any],
     genre_keys: tuple[str, ...] = (),
@@ -562,6 +575,7 @@ def defaults(
         "protagonist": "由模型在设定与大纲里给出主角姓名与基础设定。",
         "world": _default_world(family),
         "power": _default_power(family),
+        "tone": _default_tone(family),
         "scale": "30 万字，一次写完",
     }
 
@@ -755,6 +769,25 @@ def question(
             },
         }
 
+    if step == "tone":
+        return {
+            "title": "这个故事的情绪基调是什么？",
+            "why": "基调决定节奏与钩子的强度：温情/治愈类要允许慢下来、靠细节托情绪；"
+            "选悬疑/热血则反过来，事件密度优先。写进项目参数后，生成会按它约束。",
+            "card": {
+                "type": "text",
+                "field": "tone",
+                "default": answers.get("tone") or _default_tone(family),
+                "placeholder": "例如：温情克制，靠日常细节承载感情",
+                "suggestions": [
+                    "温情、克制：靠日常细节和沉默承载感情",
+                    "悬疑、压抑：紧张感来自信息差",
+                    "热血、明快：节奏快，情绪外放",
+                    "幽默、轻快：用荒诞和反差消解沉重",
+                ],
+            },
+        }
+
     if step == "scale":
         return {
             "title": "全书想要多长？更新节奏怎么走？",
@@ -816,12 +849,22 @@ _LABELS = {
     "premise": "核心冲突",
     "protagonist": "主角",
     "world": "世界观约束",
+    "tone": "情感基调",
     "power": "金手指边界",
     "scale": "篇幅与更新",
     "length": "每段字数",
     "chapters": "本次段数",
     "style": "风格",
     "genre_tags": "题材标签",
+    "outline": "章纲",
+    "cards": "角色卡",
+    "corpus": "参考语料",
+    "refs": "参考语料",
+    "branch": "创作方向",
+    "work_type": "篇幅类型",
+    "character": "角色",
+    "scene": "情境",
+    "confirm": "确认",
 }
 
 #: 供 flow / 前端复用的中文步骤名。

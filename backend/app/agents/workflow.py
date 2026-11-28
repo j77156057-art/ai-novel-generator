@@ -481,22 +481,22 @@ def _write_body(db: Any, project: Any, ctx: dict[str, Any] | None = None) -> tup
         if not _has_outline(project):
             return ('blocked',
                     '还没有剧情大纲 —— 写出来的正文过不了正文审查'
-                    '（正文审查要拿每段的段契约当判据基准）。',
+                    '（正文审查要拿每段的段落基准当判据）。',
                     '先规划大纲')
         return 'pending', '还没有正文 —— 按你定的章数与字数写。'
     if missing and not _is_short(project):
         return ('blocked',
                 f'已写出 {len(rows)} 段，但第 '
-                f'{"、".join(str(n) for n in missing)} 段没有对应的段契约'
+                f'{"、".join(str(n) for n in missing)} 段没有对应的段落基准'
                 ' —— 正文审查过不去（先补规划）。',
-                '先补段契约')
+                '先补段落基准')
     return 'done', f'已写出 {len(rows)} 段。'
 
 
 def _review_body(db: Any, project: Any, ctx: dict[str, Any] | None = None) -> tuple[str, ...]:
     if _is_short(project):
-        # 短篇没有段契约 / 时间线，这套按契约验收的审查不适用。
-        return 'skipped', '短篇跳过大纲/时间线，不做段契约审查。'
+        # 短篇没有段落基准 / 时间线，这套按基准验收的审查不适用。
+        return 'skipped', '短篇跳过大纲/时间线，不做段落基准审查。'
     from app.models import Generation
     rows = list(db.scalars(
         select(Generation).where(Generation.project_id == project.id)
@@ -509,13 +509,13 @@ def _review_body(db: Any, project: Any, ctx: dict[str, Any] | None = None) -> tu
     missing = [r.segment_no for r in rows if not contracts.get(str(r.segment_no))]
     if missing:
         return ('blocked',
-                f'第 {"、".join(str(n) for n in missing)} 段没有对应的段契约 —— '
-                '正文审查没有判据基准（封闭清单审计会判成 missing_saved_authority）。',
-                '先补段契约')
+                f'第 {"、".join(str(n) for n in missing)} 段没有对应的段落基准 —— '
+                '正文审查没有判据（封闭清单审计会判成 missing_saved_authority）。',
+                '先补段落基准')
     timeline = project.plot_timeline or {}
     pending = timeline.get('pending_acceptance') or {}
     if not pending:
-        return 'pending', '还没做整段验收（要先跑闭环审计）。'
+        return 'pending', '还没做整段验收（要先跑一次整段检查）。'
     if pending.get('state') == 'accepted':
         coverage = pending.get('plan_coverage') or {}
         blocking = coverage.get('blocking') or []
@@ -724,7 +724,13 @@ def evaluate(db: Any, project: Any) -> dict[str, Any]:
             s['state_label'] = _DEFAULT_STATE_LABELS.get(s['state'], '未知')
         if s['id'] == current and s['state'] == 'pending':
             s['state_label'] = '下一步'
+    # 阶段卡：按产物聚合，替代前端的固定排序进度条。只读，不改上面的 steps。
+    # 延迟导入避免与 workflow_stages 形成循环（它在函数内才读 STEP_WRITE_KINDS）。
+    from app.agents.workflow_stages import build_stages
+
+    stages = build_stages(db, project)
     return {'status': status, 'current_step': current, 'steps': steps,
+            'stages': stages,
             'gates': [g['id'] for g in gates], 'summary': summary,
             'needs_decision': needs_decision,
             'open_proposals': list(ctx['open_proposals'])}
@@ -825,7 +831,7 @@ def generation_block(db: Any, project: Any) -> dict[str, Any] | None:
         return {
             'status': 'workflow_needs_outline',
             'message': ('还没有剧情大纲 —— 写出来的正文过不了正文审查'
-                        '（正文审查要拿每段的段契约当判据基准）。'
+                        '（正文审查要拿每段的段落基准当判据）。'
                         '跟助理说一声就能让它起草一份，你确认后就能写正文了。'),
         }
     pending = list(db.scalars(

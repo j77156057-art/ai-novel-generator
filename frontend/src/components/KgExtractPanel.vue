@@ -172,10 +172,10 @@ function submitSave(): void {
 </script>
 
 <template>
-  <section class="kg-panel" aria-label="KG 抽取渠道">
+  <section class="kg-panel" aria-label="知识图谱抽取渠道">
     <header class="role-head">
       <div class="role-head-text">
-        <h3 class="role-title">KG 抽取渠道（知识图谱抽取）</h3>
+        <h3 class="role-title">知识图谱抽取渠道</h3>
         <p class="role-purpose">
           实体 / 关系抽取用哪个渠道、哪几个模型。默认跟随主渠道；
           改成独立渠道后只有抽取走它，写正文的渠道与预算不变。
@@ -188,19 +188,19 @@ function submitSave(): void {
     <div class="role-effective">
       <template v-if="config">
         <span class="tag" :class="!config.valid ? 'err' : config.is_fallback ? 'warn' : 'info'">
-          {{ !config.valid ? "配置非法" : config.is_fallback ? "已降级 · 本地兜底" : "生效中" }}
+          {{ !config.valid ? "配置非法" : config.is_fallback ? "已降级 · 本地模板" : "生效中" }}
         </span>
         <span class="mono effective-line">
-          {{ config.effective_label }} · {{ config.models.join(" → ") || "—" }}
+          {{ config.effective_label }} · {{ config.models.join(" → ") || "未配置模型" }}
         </span>
         <span class="faint effective-line">
-          总预算 {{ config.total_timeout }}s · 首字节 {{ config.first_byte_timeout }}s
+          总预算 {{ config.total_timeout }} 秒 · 首字节 {{ config.first_byte_timeout }} 秒
         </span>
         <span class="faint effective-line">
           {{ config.follow_main ? "跟随主渠道" : "独立抽取渠道" }}
         </span>
       </template>
-      <span v-else class="faint">尚未取到 KG 抽取配置。</span>
+      <span v-else class="faint">尚未取到知识图谱抽取配置。</span>
     </div>
 
     <div v-if="config && !config.valid" class="notice err">
@@ -209,7 +209,7 @@ function submitSave(): void {
 
     <!-- 渠道：跟随主渠道 + 后端允许的渠道（非法值没有入口，后端另有 400 兜底） -->
     <div class="field">
-      <label>渠道 provider</label>
+      <label>渠道</label>
       <div class="chips">
         <button
           type="button"
@@ -256,7 +256,7 @@ function submitSave(): void {
 
     <div class="row tight role-actions">
       <button type="button" class="btn primary" :disabled="busy" @click="submitSave">
-        {{ busy ? "保存中…" : "保存 KG 抽取配置" }}
+        {{ busy ? "保存中…" : "保存知识图谱抽取配置" }}
       </button>
     </div>
 

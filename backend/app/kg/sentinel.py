@@ -1194,7 +1194,7 @@ def _active_rules() -> dict:
     """
     notes = {
         "item_owner_conflict": "需要先声明物品身份唯一（账本暂不产出物品事实，故默认沉默）",
-        "alias_split": "判定由账本出（plan_alias_merges 的待裁决提案），本模块不重复实现",
+        "alias_split": "判定由账本出（待裁决的合并提案），本模块不重复实现",
     }
     return {
         name: {"severity": sev, "desc": desc,

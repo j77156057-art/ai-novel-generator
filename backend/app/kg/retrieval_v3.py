@@ -27,6 +27,39 @@ from app.models import (
 #: 双向关系类型；其余按 from→to 单向渲染（亲属类方向靠 rel_type 本身表达）。
 _SYMMETRIC_REL_TYPES = frozenset({"ally", "enemy", "sibling", "romantic", "friend", "rival"})
 
+#: 内部枚举 → 中文。这段文本会原样展示给作者（知识图谱页「注入的提示词文本」），
+#: 也会注入模型；两处都不该出现 character / located_at 这类内部键。
+_KIND_LABELS = {
+    "character": "人物", "person": "人物",
+    "location": "地点", "place": "地点",
+    "item": "物品", "object": "物品",
+    "organization": "组织", "org": "组织", "faction": "势力",
+    "event": "事件", "concept": "概念", "power_system": "体系",
+}
+
+_REL_LABELS = {
+    "ally": "盟友", "enemy": "敌对", "romantic": "情感", "mentor": "导师",
+    "subordinate": "从属", "belongs_to": "隶属", "family": "亲属",
+    "friend": "朋友", "rival": "对手", "colleague": "同事",
+    "located_at": "位于", "owns": "持有", "sibling": "手足",
+}
+
+_STATE_LABELS = {
+    "location": "位置", "injury": "伤势", "mood": "情绪",
+    "goal": "目标", "inventory": "随身物品", "alive": "生死",
+}
+
+_FORESHADOW_LABELS = {
+    "planted": "已埋下", "developing": "推进中", "paid_off": "已回收",
+    "expired": "已过期", "open": "未回收", "resolved": "已回收",
+}
+
+
+def _label(mapping: dict[str, str], raw: str | None, fallback: str) -> str:
+    if not raw:
+        return fallback
+    return mapping.get(raw, fallback)
+
 
 def slice_for_prompt(
     db,
@@ -322,16 +355,19 @@ def format_slice_for_prompt(sl: dict) -> str:
         lines.append("【近期出场实体】")
         for e in sl["recent_entities"]:
             ctx = f"（{e['context']}）" if e.get("context") else ""
-            lines.append(f"- {e['name']}（{e['kind']}）{ctx}")
+            kind = _label(_KIND_LABELS, e.get("kind"), "类型未知")
+            lines.append(f"- {e['name']}（{kind}）{ctx}")
     if sl.get("character_states"):
         lines.append("【角色当前状态】")
         for s in sl["character_states"]:
-            lines.append(f"- {s['character']}·{s['state_type']}: {s['new_value']}")
+            st = _label(_STATE_LABELS, s.get("state_type"), "状态类型未知")
+            lines.append(f"- {s['character']}·{st}: {s['new_value']}")
     if sl.get("active_foreshadows"):
         lines.append("【未回收伏笔】")
         for f in sl["active_foreshadows"]:
             due = f"，计划第{f['planned_payoff_chapter']}章回收" if f.get("planned_payoff_chapter") else ""
-            lines.append(f"- {f['name']}（{f['status']}{due}）")
+            status = _label(_FORESHADOW_LABELS, f.get("status"), "状态未知")
+            lines.append(f"- {f['name']}（{status}{due}）")
     if sl.get("known_facts"):
         lines.append("【角色已知情报】")
         for k in sl["known_facts"]:
@@ -341,7 +377,8 @@ def format_slice_for_prompt(sl: dict) -> str:
         lines.append("【既有人物关系（已发生的事实，不得改写）】")
         for r in sl["relationships"]:
             mark = "↔" if r.get("rel_type") in _SYMMETRIC_REL_TYPES else "→"
-            lines.append(f"- {r['from']}{mark}{r['to']}：{r['rel_type']}")
+            rel = _label(_REL_LABELS, r.get("rel_type"), "关系未识别")
+            lines.append(f"- {r['from']}{mark}{r['to']}：{rel}")
     if sl.get("recent_events"):
         lines.append("【近期事件】")
         for ev in sl["recent_events"][:10]:

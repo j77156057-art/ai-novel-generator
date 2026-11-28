@@ -8,11 +8,11 @@ import type { AssistantPendingAction, AssistantSeverity } from "@/api/types";
 /** severity 同时给文字标签 + 标签 class，双编码。 */
 export function severityMeta(s: string): { label: string; tag: string } {
   const map: Record<AssistantSeverity, { label: string; tag: string }> = {
-    error: { label: "错误 error", tag: "err" },
-    warn: { label: "警告 warn", tag: "warn" },
-    info: { label: "提示 info", tag: "info" },
+    error: { label: "错误", tag: "err" },
+    warn: { label: "警告", tag: "warn" },
+    info: { label: "提示", tag: "info" },
   };
-  return map[s as AssistantSeverity] ?? { label: s, tag: "" };
+  return map[s as AssistantSeverity] ?? { label: "级别未知", tag: "" };
 }
 
 /**
@@ -48,7 +48,7 @@ export function pendingActionRiskMeta(
       hint:
         typeof detail.risk_hint === "string" && detail.risk_hint
           ? detail.risk_hint
-          : "确认后已有正文会被顶掉（旧内容进版本历史，可用版本回滚兜底）。",
+          : "确认后已有正文会被顶掉（旧内容进版本历史，可用版本回滚找回）。",
     };
   }
   if (action.kind === "proposal") {
@@ -104,7 +104,7 @@ export function pendingActionRiskMeta(
     hint:
       typeof detail.risk_hint === "string" && detail.risk_hint
         ? detail.risk_hint
-        : "确认后 Writer 会新写一段并入库，已有段落不受影响。",
+        : "确认后会新写一段正文，已有段落不受影响。",
   };
 }
 
@@ -116,27 +116,82 @@ export function pendingActionKindLabel(kind: string): string {
   return "待确认动作";
 }
 
-/** evidence.source 的人话说法；原始值在界面上始终并列显示。 */
+/**
+ * 引导里「助理改了一次配置」的动作名（后端 wizard_actions 的 action 值）。
+ *
+ * 界面只说改了什么，不出现 set_tier / project.narrative_tier 这类内部标识。
+ */
+const WIZARD_ACTION_LABELS: Record<string, string> = {
+  set_tier: "改提炼档位",
+  set_sampling: "改采样章数",
+  trigger_distill: "触发提炼",
+  set_length: "改每段字数",
+  set_chapters: "改章数",
+  set_genre: "改类型",
+  set_style: "改风格",
+  set_outline: "改大纲开关",
+  skip_step: "跳过步骤",
+  move_step: "调整步骤顺序",
+  insert_question: "插入问题",
+  undo: "撤销上一步",
+};
+
+export function wizardActionLabel(action: string): string {
+  return WIZARD_ACTION_LABELS[action] ?? "改配置";
+}
+
+/** 动作作用的对象（后端 target 值）→ 人话。 */
+const WIZARD_TARGET_LABELS: Record<string, string> = {
+  "project.narrative_tier": "提炼档位",
+  "project.narrative_sample_chapters": "采样章数",
+  "distill run": "提炼任务",
+  distill: "提炼任务",
+  "project.generation_length": "每段字数",
+  "session.answers.chapters": "章数",
+  "project.genre": "类型",
+  "project.style": "风格",
+  "session.answers.outline": "是否先出大纲",
+  "session.overrides.skip": "跳过的步骤",
+  "session.overrides.order": "步骤顺序",
+  "session.overrides.custom": "自定义步骤",
+};
+
+export function wizardTargetLabel(target: string): string {
+  return WIZARD_TARGET_LABELS[target] ?? "项目设置";
+}
+
+/** 联网检索渠道键（与后端 `web_search.service._PROVIDER_LABELS` 同一组）。 */
+const WEB_SOURCE_KEYS = new Set([
+  "web",
+  "tavily",
+  "brave",
+  "serper",
+  "bocha",
+  "exa",
+  "searxng",
+]);
+
+/** evidence.source 的人话说法；内部来源键不直接展示给作者。 */
 export function sourceLabel(source: string): string {
   const s = (source || "").toLowerCase();
   if (s === "generation") return "本次生成正文";
   if (s === "novel" || s.startsWith("novel:")) return "参考语料";
   if (s === "kg") return "知识图谱 / 提醒";
-  if (s === "fact") return "事实账本";
+  if (s === "fact") return "事实记录";
   if (s === "run") return "助手运行日志";
   if (s === "generated") return "助手调动生成的正文";
-  if (s === "web" || s === "tavily") return "联网检索";
-  return "其它来源";
+  // 联网来源的 source 是渠道键（tavily / brave / serper / bocha / exa / searxng），
+  // 对作者统一说「联网检索」，不把渠道键当来源名摆出来。
+  if (WEB_SOURCE_KEYS.has(s)) return "联网检索";
+  if (s === "bible" || s === "plot_bible") return "剧情圣经";
+  if (s === "diagnostic") return "诊断结论";
+  if (s === "rollback") return "版本回滚记录";
+  if (s.startsWith("project:")) return "项目设定";
+  return "来源未识别";
 }
 
-/** 后端 ISO8601 → 展示用「YYYY-MM-DD HH:MM:SS」（只做 T→空格，不做时区换算）。 */
-export function fmtTime(value: string | null | undefined): string {
-  if (!value) return "—";
-  return value.replace("T", " ").slice(0, 19);
-}
-
-/** 长哈希掐头去尾；null → —。 */
+/** 长哈希掐头去尾；空值说「哈希未知」。 */
 export function shortHash(hash: string | null | undefined): string {
-  if (!hash) return "—";
+  if (!hash) return "哈希未知";
   return hash.length > 20 ? `${hash.slice(0, 12)}…${hash.slice(-4)}` : hash;
 }

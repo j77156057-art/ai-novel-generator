@@ -10,6 +10,7 @@ import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
+from app.text_values import redact_secrets
 from app.web_search.base import SearchProviderError, SearchResult
 
 _TAVILY_DEFAULT_URL = "https://api.tavily.com"
@@ -61,7 +62,9 @@ class TavilyProvider:
         except urllib.error.HTTPError as exc:
             detail = ""
             try:
-                detail = exc.read().decode("utf-8", "replace")[:200]
+                # 先脱敏再截断：错误体可能回显 key，这段会进 SearchProviderError
+                # 的 message，最终经 `/settings/web-search/test` 回给前端。
+                detail = redact_secrets(exc.read().decode("utf-8", "replace"))[:200]
             except Exception:  # noqa: BLE001
                 pass
             if exc.code in (401, 403):

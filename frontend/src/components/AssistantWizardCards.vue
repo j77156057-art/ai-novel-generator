@@ -92,7 +92,7 @@ function confirmRemove(name: string): void {
     <div class="row tight">
       <span class="tag mono">角色卡 {{ cardCount }} 张</span>
       <span v-if="props.result.character_cards?.collisions" class="tag">
-        声纹撞车 {{ props.result.character_cards.collisions }}
+        声线重复 {{ props.result.character_cards.collisions }}
       </span>
       <button
         v-if="missingNames.length"

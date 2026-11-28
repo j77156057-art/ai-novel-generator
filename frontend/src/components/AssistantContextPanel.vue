@@ -21,6 +21,8 @@ const props = defineProps<{
   bookSegments: number | null;
   bookChars: number | null;
   chapterCount: number;
+  /** 短篇：整篇一段、不分章，章纲/章进度一律不展示。 */
+  isShortWork: boolean;
   bibleCharacters: number;
   bibleRelations: number;
   chips: { label: string; accent?: boolean }[];
@@ -36,6 +38,8 @@ const emit = defineEmits<{
   (e: "manage-memory"): void;
   (e: "open-model-settings"): void;
   (e: "open-rail"): void;
+  /** 阶段卡「和助理深化」：页面只预填输入框，不自动发送。 */
+  (e: "deepen", hint: string): void;
 }>();
 
 const workflowStripRef = ref<{ load: () => Promise<void> } | null>(null);
@@ -58,7 +62,11 @@ defineExpose({ reloadWorkflow });
          WorkflowStrip 是多根组件（进度 + 提案 + 动作 + 历史），class 无法自动继承，
          所以外面套一层容器承载右栏的收窄样式。 -->
     <div v-if="!props.badId" class="ctx-workflow">
-      <WorkflowStrip ref="workflowStripRef" :project-id="props.projectId" />
+      <WorkflowStrip
+        ref="workflowStripRef"
+        :project-id="props.projectId"
+        @deepen="emit('deepen', $event)"
+      />
     </div>
 
     <div class="ctx-card">
@@ -68,11 +76,11 @@ defineExpose({ reloadWorkflow });
       </h3>
       <div class="ctx-row">
         <span>已写正文</span>
-        <b>{{ props.bookSegments ?? "—" }} 段 · {{ props.bookChars === null ? "—" : props.bookChars.toLocaleString() }} 字</b>
+        <b v-if="props.bookSegments">{{ props.bookSegments }} 段 · {{ props.bookChars === null ? "字数未知" : `${props.bookChars.toLocaleString()} 字` }}</b>
+        <b v-else-if="props.bookSegments === 0">还没写正文</b>
+        <b v-else>段数未知</b>
       </div>
-      <div class="ctx-row">
-        <span>章纲</span><b>{{ props.chapterCount || "—" }} 章</b>
-      </div>
+      <!-- 章纲总数不在这里重复：下面「章节进度」已经用「已写 / 总数」表达同一件事。 -->
       <div class="ctx-row">
         <span>剧情圣经</span>
         <b>{{ props.bibleCharacters }} 角色 · {{ props.bibleRelations }} 关系</b>
@@ -95,7 +103,6 @@ defineExpose({ reloadWorkflow });
       <div v-for="(ev, i) in props.evidence.slice(0, 6)" :key="i" class="ctx-ev">
         <div class="ctx-ev-head">
           <span class="src">{{ sourceLabel(ev.source) }}</span>
-          <span>{{ Number(ev.score).toFixed(2) }}</span>
         </div>
         <p>{{ ev.snippet }}</p>
       </div>
@@ -118,10 +125,10 @@ defineExpose({ reloadWorkflow });
       <button class="link-btn" @click="emit('open-model-settings')">模型设置</button>
     </div>
 
-    <div class="ctx-card">
+    <div v-if="!props.isShortWork" class="ctx-card">
       <h3>章节进度</h3>
       <div class="ctx-row">
-        <span>已写</span><b>{{ props.writtenChapters }} / {{ props.chapterCount || "—" }}</b>
+        <span>已写</span><b>{{ props.writtenChapters }} / {{ props.chapterCount || "总数未知" }} 章</b>
       </div>
       <div v-if="props.latestWrittenChapter" class="ctx-row">
         <span>最新</span><b>第 {{ props.latestWrittenChapter }} 章</b>
@@ -271,10 +278,12 @@ defineExpose({ reloadWorkflow });
 .ctx-workflow :deep(.wf-progress-bar) { height: 3px; }
 
 /* ---------- 窄屏：上下文变成右侧抽屉 ---------- */
+/* 以对话工作面（.desk，已设 position: relative）为定位参照：
+   抽屉只在工作面内滑出，天然不会盖住全局顶栏与项目导航。 */
 @media (max-width: 1360px) {
   .ctx-close { display: inline-flex; }
   .ctx-panel {
-    position: fixed;
+    position: absolute;
     top: 0;
     bottom: 0;
     right: 0;

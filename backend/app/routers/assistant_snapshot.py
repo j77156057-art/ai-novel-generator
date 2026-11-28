@@ -107,7 +107,7 @@ def post_rollback(body: RollbackRequest, db: Session = Depends(get_db)) -> dict:
         if body.segment_no is None:
             raise HTTPException(
                 status_code=422,
-                detail="snapshot_id 与 segment_no 至少给一个（只给 segment_no 即「撤销上一次」）",
+                detail="请指定要回滚的快照或段号（只给段号即「撤销上一次」）",
             )
         return rollback_latest(
             db, project, body.segment_no, mode=body.mode, actor=body.actor

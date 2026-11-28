@@ -286,7 +286,7 @@ function pickCharacter(c: string) {
           @input="cutoffInputs[nid] = (($event.target as HTMLInputElement).value || null); saveCutoff(nid)"
         />
         <span class="cut-label">章</span>
-        <span class="faint">全书 {{ novelChapterMax[nid] || 0 }} 章</span>
+        <span class="faint">{{ novelChapterMax[nid] ? `全书 ${novelChapterMax[nid]} 章` : "全书章数未知" }}</span>
       </div>
       <p v-if="cutoffIncomplete" class="muted rp-note">
         没有边界就等于整本不可见 —— 他会「什么都不知道」。填上章节即可。
@@ -322,7 +322,8 @@ function pickCharacter(c: string) {
             >
               {{ originTag(s) }}
             </span>
-            <span class="faint">{{ s.basis }} · 第 {{ s.chapter_no ?? "?" }} 章</span>
+            <!-- 来源标签已经说明「他亲历 / 他在场听到」，不再重复 basis 那句同义解释。 -->
+            <span class="faint">{{ s.chapter_no != null ? `第 ${s.chapter_no} 章` : "章号未知" }}</span>
             <p class="rp-src-text">{{ s.text }}</p>
           </div>
         </details>

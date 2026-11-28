@@ -267,7 +267,7 @@ async function saveCard(): Promise<void> {
   saveError.value = "";
   try {
     await api.saveCharacterCard(projectId.value, name, cardFromDraft(draft.value));
-    flash.value = `已保存「${name}」的角色卡（来源=user，自动流程不再覆盖）。`;
+    flash.value = `已保存「${name}」的角色卡（标记为手写，自动流程不再覆盖）。`;
     closeEditor();
     await load();
   } catch (err) {
@@ -309,7 +309,7 @@ async function runBatch(): Promise<void> {
       name, card, picked: true,
     }));
     const clash = res.冲突?.length ? `；声纹冲突 ${res.冲突.length} 处` : "";
-    batchInfo.value = `已生成 ${batchDrafts.value.length} 个草稿（第 ${res.轮次} 轮${clash}）。确认后再保存，未勾选的不落库。`;
+    batchInfo.value = `已生成 ${batchDrafts.value.length} 个草稿（第 ${res.轮次} 轮${clash}）。确认后再保存，未勾选的不保存。`;
   } catch (err) {
     batchError.value = `批量生成失败：${textOf(err)}`;
   } finally {
@@ -344,6 +344,17 @@ async function saveBatch(): Promise<void> {
 
 function hasCard(card: CharacterCard): boolean {
   return Object.keys(card ?? {}).length > 0;
+}
+
+/** 卡片来源的中文名：内部枚举（user/model/derived）不直接展示。 */
+function cardSourceLabel(source: string | null | undefined): string {
+  const map: Record<string, string> = {
+    user: "手写",
+    model: "模型生成",
+    derived: "自动推导",
+  };
+  if (!source) return "";
+  return map[source] ?? "自动生成";
 }
 
 function identityLine(card: CharacterCard): string {
@@ -499,7 +510,7 @@ onMounted(load);
           <button class="btn" type="button" :disabled="aiBusy" @click="aiComplete">
             {{ aiBusy ? "补全中…" : "AI 补全（先预览）" }}
           </button>
-          <span class="faint">只补进下方草稿，点保存才落库。</span>
+          <span class="faint">只补进下方草稿，点保存才会写入。</span>
         </div>
         <div v-if="aiError" class="notice err">{{ aiError }}</div>
         <div v-if="aiInfo" class="notice info">{{ aiInfo }}</div>
@@ -573,7 +584,7 @@ onMounted(load);
               <b>{{ c.name }}</b>
               <span v-if="c.role" class="tag">{{ c.role }}</span>
               <span v-if="c.card_source" class="tag" :class="c.card_source === 'user' ? 'ok' : ''">
-                {{ c.card_source === "user" ? "手写" : c.card_source }}
+                {{ cardSourceLabel(c.card_source) }}
               </span>
             </div>
             <div class="tpl-card-actions">

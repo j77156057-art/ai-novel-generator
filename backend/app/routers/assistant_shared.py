@@ -67,7 +67,7 @@ def _require_project(db: Session, project_id: int) -> Project:
     """project_id 必须存在；不存在 → 404（不静默按「空项目」继续）。"""
     proj = db.get(Project, project_id)
     if proj is None:
-        raise HTTPException(status_code=404, detail="project 不存在")
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
     return proj
 
 

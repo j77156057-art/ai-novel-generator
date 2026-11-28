@@ -252,7 +252,7 @@ function changePage(next: number) {
 }
 
 function yearLabel(year: number | null) {
-  return year ? `${year} 年` : "未知";
+  return year ? `${year} 年` : "年份未知";
 }
 
 function jobLabel(job: MaterialResearchJob) {
@@ -265,7 +265,7 @@ function jobLabel(job: MaterialResearchJob) {
     failed: "失败",
     cancelled: "已取消",
   };
-  return map[job.status] ?? job.status;
+  return map[job.status] ?? "状态未知";
 }
 
 onMounted(async () => {
@@ -288,7 +288,7 @@ onUnmounted(() => {
     <h1>素材包</h1>
     <p>
       这本书专属的写作素材：后台按章纲调研、标注年份与可用处，生成时按需注入。
-      素材越多越依赖目录检索，助手与写作 agent 都可以调用素材包工具。
+      素材越多越依赖目录检索，助手与写作流程都可以调用素材包工具。
     </p>
   </header>
 
@@ -345,9 +345,9 @@ onUnmounted(() => {
         :key="job.id"
         class="job-chip"
         :class="job.status"
-        :title="job.error || job.status"
+        :title="job.error || jobLabel(job)"
       >
-        #{{ job.id }} · {{ jobLabel(job) }} · {{ job.usable_count }} 条可用
+        {{ jobLabel(job) }} · {{ job.usable_count }} 条可用
       </span>
     </div>
   </section>
@@ -370,7 +370,7 @@ onUnmounted(() => {
       >
         {{ item.key }} · {{ item.count }}
       </button>
-      <span v-if="!toc.categories.length" class="muted">暂无分类</span>
+      <span v-if="!toc.categories.length" class="muted">还没有分类</span>
     </div>
     <div class="toc-row">
       <span class="toc-label">年份</span>
@@ -390,10 +390,10 @@ onUnmounted(() => {
         :title="`只看年份未知的可用素材（${unknownYearCount} 条）`"
         @click="applyYear('')"
       >
-        未知 · {{ unknownYearCount }}
+        年份未知 · {{ unknownYearCount }}
       </button>
       <span v-if="!toc.years.filter((y) => y.key).length && !unknownYearCount" class="muted">
-        暂无年份
+        还没有年份
       </span>
     </div>
     <div v-if="toc.use_cases.filter((u) => u.key).length" class="toc-row">
@@ -424,7 +424,7 @@ onUnmounted(() => {
             :title="item.use_case || ''"
             @click="findTitle(item.title)"
           >
-            <span class="year">{{ item.published_year ? item.published_year + " 年" : "未知" }}</span>
+            <span class="year">{{ item.published_year ? item.published_year + " 年" : "年份未知" }}</span>
             {{ item.title }}
           </li>
         </ul>
@@ -432,7 +432,7 @@ onUnmounted(() => {
           仅显示前 {{ section.items.length }} 条，点分类查看全部
         </p>
       </section>
-      <p v-if="!directorySections.length" class="muted">暂无可用素材，先跑一次调研。</p>
+      <p v-if="!directorySections.length" class="muted">还没有可用素材，先跑一次调研。</p>
     </div>
   </section>
 
@@ -482,7 +482,7 @@ onUnmounted(() => {
                 {{ row.title }}
                 <span v-if="row.origin === 'manual'" class="origin">手动</span>
               </div>
-              <div class="snippet">{{ row.summary || row.snippet || "（暂无摘要）" }}</div>
+              <div class="snippet">{{ row.summary || row.snippet || "还没有摘要" }}</div>
             </td>
             <td class="nowrap">
               <span
@@ -493,8 +493,8 @@ onUnmounted(() => {
               </span>
             </td>
             <td class="nowrap">{{ row.category || "未分类" }}</td>
-            <td>{{ row.use_case || "—" }}</td>
-            <td class="nowrap">{{ row.use_count }} 次</td>
+            <td>{{ row.use_case || "还没填用途" }}</td>
+            <td class="nowrap">{{ row.use_count ? `${row.use_count} 次` : "还没用过" }}</td>
             <td class="nowrap actions">
               <button class="link" @click="startEdit(row)">编辑</button>
               <button class="link danger" @click="remove(row)">删除</button>

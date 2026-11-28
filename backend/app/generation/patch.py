@@ -210,7 +210,7 @@ def _cn_to_int(token: str) -> int:
             total += (current or 1) * unit
             current = 0
         else:
-            raise PatchError("index_invalid", f"句子编号不是可解析的数字：{token!r}")
+            raise PatchError("index_invalid", f"句子编号认不出来：{token!r}")
     return total + current
 
 
@@ -221,17 +221,17 @@ def _bounded_scope(
     if not (1 <= from_index <= total and 1 <= to_index <= total):
         raise PatchError(
             "index_out_of_range",
-            f"指令解析出的编号越界：{from_index}..{to_index}，有效范围 1..{total}。",
+            f"句子编号超出范围：{from_index}..{to_index}，这一段只有 1..{total} 句。",
         )
     if from_index > to_index:
         raise PatchError(
             "index_reversed",
-            f"指令解析出的编号反了：{from_index} > {to_index}。",
+            f"句子编号写反了：{from_index} 在 {to_index} 之后。",
         )
     if from_index == 1 and to_index == total:
         raise PatchError(
             "span_whole_segment",
-            f"指令解析出的范围 1..{total} 覆盖全文：这不是局部改写。",
+            f"选中的是 1..{total} 句，等于整段：这不是局部改写。",
         )
     return {
         "from_index": from_index,
@@ -248,15 +248,15 @@ def _count_scope(
     """数量词 → 编号区间；超上界失败关闭（**不截断**）。"""
     if count < 1:
         raise PatchError(
-            "index_out_of_range", f"指令解析出的句数不是正数：{count}。"
+            "index_out_of_range", f"要改的句数不是正数：{count}。"
         )
     limit = max(SCOPE_COUNT_MIN, total // SCOPE_COUNT_DIVISOR)
     if count > limit or count >= total:
         raise PatchError(
             "scope_count_too_large",
-            f"指令要求改 {count} 句，超过上界 {limit} 句（全文 {total} 句；"
-            f"上界 = max({SCOPE_COUNT_MIN}, total // {SCOPE_COUNT_DIVISOR})，"
-            "且必须少于全文）。已失败关闭，不会截断成上界。",
+            f"要改 {count} 句，超过一次能改的上限 {limit} 句（这一段共 {total} 句；"
+            f"上限取 {SCOPE_COUNT_MIN} 句与全文 1/{SCOPE_COUNT_DIVISOR} 中较大的那个，"
+            "且必须少于全文）。不会自动缩到上限，请缩小范围再试。",
         )
     from_index = total - count + 1 if from_tail else 1
     to_index = total if from_tail else count
@@ -406,13 +406,13 @@ def _as_index(value, name: str) -> int:
 
 def _parse_replacement(payload: dict) -> str:
     if "replacement" not in payload:
-        raise PatchError("replacement_missing", "补丁缺少 replacement 字段。")
+        raise PatchError("replacement_missing", "补丁里没有改写后的内容。")
     value = payload.get("replacement")
     if not isinstance(value, str):
-        raise PatchError("replacement_missing", "replacement 不是字符串。")
+        raise PatchError("replacement_missing", "改写后的内容不是文本。")
     text = value.strip()
     if not text:
-        raise PatchError("empty_patch", "replacement 为空。")
+        raise PatchError("empty_patch", "改写后的内容是空的。")
     return text
 
 
@@ -421,7 +421,7 @@ def _validate_replacement(
     span_sentences: int, total_sentences: int,
 ) -> None:
     if replacement == span_text:
-        raise PatchError("no_change", "改写结果与原文该范围完全相同。")
+        raise PatchError("no_change", "改写结果和原文这一段完全一样。")
     # 多句跨度：句数必须一致。落库按字符区间整段替换，机械上不存在还原
     # 歧义；这条约束的作用是锁住局部边界——不允许 2 句悄悄扩成 3–4 句，
     # 也不允许合并成 1 句后失去逐句对应关系。连续句末标点由 split_sentences
@@ -431,8 +431,8 @@ def _validate_replacement(
         if replacement_sentences != span_sentences:
             raise PatchError(
                 "replacement_sentence_mismatch",
-                f"待改范围是 {span_sentences} 句，改写后是 "
-                f"{replacement_sentences} 句；多句跨度要求句数一致。",
+                f"选中的是 {span_sentences} 句，改写后变成 "
+                f"{replacement_sentences} 句；多句改写要求句数不变。",
             )
     # 整段判据：长度与句数同时逼近全文，才判「replacement 是整段」。
     length_is_whole = len(replacement) >= WHOLE_SEGMENT_LENGTH_RATIO * len(before_text)
@@ -443,20 +443,20 @@ def _validate_replacement(
     if length_is_whole and sentences_is_whole:
         raise PatchError(
             "replacement_whole_segment",
-            f"replacement 有 {len(replacement)} 字、"
-            f"{_sentence_count(replacement)} 句，判定为整段而非局部改写。",
+            f"改写结果有 {len(replacement)} 字、"
+            f"{_sentence_count(replacement)} 句，看起来是整段重写而不是局部改写。",
         )
     limit = max(len(span_text) * REPLACEMENT_RATIO, len(span_text) + REPLACEMENT_SLACK)
     if len(replacement) > limit:
         raise PatchError(
             "replacement_too_long",
-            f"replacement 有 {len(replacement)} 字，所选范围只有 "
-            f"{len(span_text)} 字。",
+            f"改写结果有 {len(replacement)} 字，选中的范围只有 "
+            f"{len(span_text)} 字，超出太多。",
         )
     if span_sentences <= 1 and _sentence_count(replacement) >= 3:
         raise PatchError(
             "replacement_too_long",
-            "只选了一句，replacement 却是多句：不像局部改写。",
+            "只选了一句，改写结果却是好几句：不像局部改写。",
         )
 
 
@@ -471,16 +471,16 @@ def _check_model_indices(payload: dict, scope: dict) -> None:
     if from_value is None or to_value is None:
         raise PatchError(
             "index_missing",
-            "目标范围已由程序确定，模型返回的编号字段却不完整。",
+            "要改的范围已经定好了，但模型回的句子编号不完整。",
         )
     from_index = _as_index(from_value, "from_index")
     to_index = _as_index(to_value, "to_index")
     if (from_index, to_index) != (scope["from_index"], scope["to_index"]):
         raise PatchError(
             "index_mismatch",
-            f"模型给的编号是 {from_index}..{to_index}，"
-            f"程序解析出的目标范围是 {scope['from_index']}..{scope['to_index']}；"
-            "两者不一致，拒绝按模型编号改写。",
+            f"模型给的句子编号是 {from_index}..{to_index}，"
+            f"实际要改的是 {scope['from_index']}..{scope['to_index']}；"
+            "两边对不上，没有按模型的编号改写。",
         )
 
 
@@ -500,14 +500,14 @@ def _tier_a_replacement(reply: str, scope: dict) -> tuple[str, bool]:
     """
     raw = (reply or "").strip()
     if not raw:
-        raise PatchError("empty_patch", "模型返回为空。")
+        raise PatchError("empty_patch", "模型什么都没返回。")
     text = raw
     fenced = _FENCE_RE.search(text)
     if fenced:
         text = fenced.group(1).strip()
     text = _strip_target_delimiters(text)
     if not text:
-        raise PatchError("empty_patch", "模型返回为空。")
+        raise PatchError("empty_patch", "模型什么都没返回。")
 
     if not text.startswith("{"):
         replacement = text
@@ -516,11 +516,11 @@ def _tier_a_replacement(reply: str, scope: dict) -> tuple[str, bool]:
         try:
             payload = json.loads(text)
         except Exception as exc:  # noqa: BLE001
-            raise PatchError("unparsable", "模型返回的 JSON 无法解析。") from exc
+            raise PatchError("unparsable", "模型返回的 JSON 解析不了。") from exc
         if isinstance(payload, str):
             payload = {"replacement": payload}
         if not isinstance(payload, dict):
-            raise PatchError("unparsable", "补丁 JSON 不是对象。")
+            raise PatchError("unparsable", "模型返回的 JSON 不是一个对象。")
         _check_model_indices(payload, scope)
         replacement = _parse_replacement(payload)
 
@@ -531,7 +531,7 @@ def _tier_a_replacement(reply: str, scope: dict) -> tuple[str, bool]:
     if not stripped or not _has_body_text(stripped):
         raise PatchError(
             "replacement_numbering_only",
-            "替换文本剥掉行首编号后只剩空白/标点，没有正文。",
+            "去掉行首编号后只剩空白或标点，没有正文。",
         )
     return stripped, had_numbering
 
@@ -556,12 +556,12 @@ def _load_candidates_payload(reply: str):
     try:
         payload = json.loads(raw)
     except Exception as exc:  # noqa: BLE001 - 模型返回不可控
-        raise PatchError("unparsable", "模型返回不是可解析的 JSON。") from exc
+        raise PatchError("unparsable", "模型返回的不是能解析的 JSON。") from exc
     if isinstance(payload, str):
         try:
             payload = json.loads(payload)
         except Exception as exc:  # noqa: BLE001
-            raise PatchError("unparsable", "候选 JSON 是字符串，里面也不是对象。") from exc
+            raise PatchError("unparsable", "候选内容是一段字符串，里面也不是对象。") from exc
     if isinstance(payload, list):
         return payload
     if isinstance(payload, dict):
@@ -571,7 +571,7 @@ def _load_candidates_payload(reply: str):
                 return value
         if any(key in payload for key in ("from_index", "index", "start")):
             return [payload]
-    raise PatchError("unparsable", "候选 JSON 既不是数组，也没有 candidates 列表。")
+    raise PatchError("unparsable", "候选内容既不是列表，也没有候选区间。")
 
 
 def _candidate_indices(item: dict, total: int) -> tuple[int, int] | None:
@@ -657,8 +657,8 @@ def parse_candidates_reply(reply: str, before_text: str) -> list[dict]:
     if not accepted:
         raise PatchError(
             "no_valid_candidate",
-            f"模型给出的 {len(items)} 个候选全部越界/倒序/重叠/超过局部上界"
-            f"（最多 {limit} 句），已失败关闭。",
+            f"模型给出的 {len(items)} 个候选全都不可用（越界、倒序、重叠或超过"
+            f"一次能改的 {limit} 句），这次没有改动正文。",
         )
     return accepted
 
@@ -672,7 +672,7 @@ def scope_from_selection(
             return _bounded_scope(from_index, to_index, total, None, source="user")
     raise PatchError(
         "selection_not_in_candidates",
-        f"选定区间 {from_index}..{to_index} 不在本次候选清单内。",
+        f"选中的 {from_index}..{to_index} 句不在这次的候选清单里。",
     )
 
 

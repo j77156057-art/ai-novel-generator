@@ -79,6 +79,13 @@ SOURCE_MODEL = "model"
 SOURCE_DERIVED = "derived"
 SOURCE_USER = "user"
 
+#: 不能当人名的「角色标签」。降级剧情圣经、用户草图里会出现「主角 / 关键配角」
+#: 这类占位词，模型会把它原样当成姓名，生成一张叫「主角」的卡（真机 project 25）。
+#: 统一放在这里：建卡（character_card_gen）与降级模板（routers/wizard）共用一份。
+PLACEHOLDER_NAMES = frozenset({
+    "主角", "主人公", "男主", "女主", "配角", "关键配角", "反派", "人物", "角色",
+})
+
 #: 句子长度档位 → 可判定的字数区间（供冲突检测与提示词共用）。
 #:
 #: 实测依据（project=5，五个角色各 43~129 条真实台词）：

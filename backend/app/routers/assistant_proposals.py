@@ -186,7 +186,7 @@ def _raise_http(exc: Exception) -> None:
         raise HTTPException(status_code=409, detail=exc.report) from exc
     if isinstance(exc, proposal_lib.ProposalError):
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    raise HTTPException(status_code=500, detail=f"提案操作失败: {exc}") from exc
+    raise HTTPException(status_code=500, detail="提案操作失败，请稍后重试") from exc
 
 
 # ====================================================================
@@ -197,14 +197,14 @@ def _raise_http(exc: Exception) -> None:
 def _require_project(db: Session, project_id: int) -> Project:
     proj = db.get(Project, project_id)
     if proj is None:
-        raise HTTPException(status_code=404, detail="project 不存在")
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
     return proj
 
 
 def _get_proposal(db: Session, proposal_id: int) -> EditProposal:
     proposal = db.get(EditProposal, proposal_id)
     if proposal is None:
-        raise HTTPException(status_code=404, detail=f"提案 {proposal_id} 不存在")
+        raise HTTPException(status_code=404, detail="这条提案不存在（可能已被删除）")
     return proposal
 
 
@@ -217,14 +217,11 @@ def _require_run(db: Session, run_id: int, project_id: int) -> AgentRun:
     """
     run = db.get(AgentRun, run_id)
     if run is None:
-        raise HTTPException(status_code=404, detail=f"AgentRun {run_id} 不存在")
+        raise HTTPException(status_code=404, detail="这次助手运行记录不存在（可能已被清理）")
     if int(run.project_id) != int(project_id):
         raise HTTPException(
             status_code=409,
-            detail=(
-                f"AgentRun {run_id} 属于项目 {run.project_id}，不属于当前项目 "
-                f"{project_id}；run_id 必须与 project_id 同属一个项目"
-            ),
+            detail="这次助手运行记录不属于当前项目，请刷新后重试",
         )
     return run
 
@@ -268,7 +265,7 @@ def _collect_issue_material(
             )
     raise HTTPException(
         status_code=404,
-        detail=f"诊断 issue {issue_id!r} 不存在（可用 scope='all' 重跑 /diagnose 查看全部 issue id）",
+        detail="这条诊断问题不存在（可能已过期，可重新体检一次）",
     )
 
 
@@ -340,7 +337,7 @@ def create_proposal(
     return {
         "proposal": proposal_lib.proposal_to_dict(proposal),
         "next_action": "approve",
-        "note": "提案已创建，业务内容未改动；需approve 后再 apply 才会生效",
+        "note": "提案已创建，业务内容未改动；要批准并应用之后才会生效",
     }
 
 
@@ -361,7 +358,7 @@ def list_proposals(
     if status is not None and status not in proposal_lib.PROPOSAL_STATUSES:
         raise HTTPException(
             status_code=422,
-            detail=f"status 必须是 {list(proposal_lib.PROPOSAL_STATUSES)} 之一",
+            detail="提案状态不认识，请刷新后重试",
         )
     q = select(EditProposal).where(EditProposal.project_id == project_id)
     if status is not None:
@@ -402,7 +399,7 @@ def approve_proposal(
     if body.action != "approve":
         raise HTTPException(
             status_code=422,
-            detail=f"action 必须是 'approve'，收到 {body.action!r}",
+            detail="这个操作只接受「通过」",
         )
     proposal = _get_proposal(db, proposal_id)
     try:
@@ -415,7 +412,7 @@ def approve_proposal(
     return {
         "proposal": proposal_lib.proposal_to_dict(proposal),
         "next_action": "apply",
-        "note": "已批准；业务内容仍未改动，需显式调用 apply 才会写入",
+        "note": "已批准；业务内容仍未改动，要再点「应用」才会写入",
     }
 
 
@@ -429,7 +426,7 @@ def reject_proposal(
     if body.action != "reject":
         raise HTTPException(
             status_code=422,
-            detail=f"action 必须是 'reject'，收到 {body.action!r}",
+            detail="这个操作只接受「驳回」",
         )
     proposal = _get_proposal(db, proposal_id)
     try:
@@ -445,7 +442,7 @@ def reject_proposal(
     db.refresh(proposal)
     return {
         "proposal": proposal_lib.proposal_to_dict(proposal),
-        "note": "已拒绝；提案为终态，不可再approve / apply",
+        "note": "已拒绝；提案到此结束，不能再批准或应用",
     }
 
 
@@ -474,7 +471,7 @@ def apply_proposal(
     if body.action != "apply":
         raise HTTPException(
             status_code=422,
-            detail=f"action 必须是 'apply'，收到 {body.action!r}",
+            detail="这个操作只接受「应用」",
         )
     proposal = _get_proposal(db, proposal_id)
     try:
@@ -520,13 +517,13 @@ def apply_selected_proposals(
     if body.action != "apply":
         raise HTTPException(
             status_code=422,
-            detail=f"action 必须是 'apply'，收到 {body.action!r}",
+            detail="这个操作只接受「应用」",
         )
     ids = list(dict.fromkeys(body.proposal_ids))
     if not ids:
         raise HTTPException(
             status_code=422,
-            detail="proposal_ids 不能为空；批量应用必须**显式枚举**要应用的提案 id",
+            detail="批量应用必须明确列出要应用的提案",
         )
     if len(ids) > proposal_lib.MAX_BULK_APPLY:
         raise HTTPException(
@@ -546,7 +543,7 @@ def apply_selected_proposals(
         else:
             proposals.append(row)
     if missing:
-        raise HTTPException(status_code=404, detail=f"提案不存在：{missing}")
+        raise HTTPException(status_code=404, detail="有提案不存在（可能已被删除）")
 
     result = proposal_lib.apply_selected(db, proposals=proposals, actor=body.actor)
     if not result.get("ok"):
@@ -572,7 +569,7 @@ def list_versions(
     if kind is not None and kind not in proposal_lib.VERSION_KINDS:
         raise HTTPException(
             status_code=422,
-            detail=f"kind 必须是 {list(proposal_lib.VERSION_KINDS)} 之一",
+            detail="版本类型不认识，请刷新后重试",
         )
     q = select(Version).where(Version.project_id == project_id)
     if kind is not None:
@@ -600,7 +597,7 @@ def diff_versions(
     dst = db.get(Version, to_id)
     if src is None or dst is None:
         missing = from_id if src is None else to_id
-        raise HTTPException(status_code=404, detail=f"Version {missing} 不存在")
+        raise HTTPException(status_code=404, detail="这个历史版本不存在（可能已被清理）")
     return {
         "from_version": proposal_lib.version_to_dict(src),
         "to_version": proposal_lib.version_to_dict(dst),
@@ -623,11 +620,11 @@ def restore_version(
     if body.action != "restore":
         raise HTTPException(
             status_code=422,
-            detail=f"action 必须是 'restore'，收到 {body.action!r}",
+            detail="这个操作只接受「恢复」",
         )
     version = db.get(Version, version_id)
     if version is None:
-        raise HTTPException(status_code=404, detail=f"Version {version_id} 不存在")
+        raise HTTPException(status_code=404, detail="这个历史版本不存在（可能已被清理）")
     try:
         result = proposal_lib.restore_version(
             db, version=version, actor=body.actor, expected_hash=body.expected_hash
@@ -662,7 +659,7 @@ def prompts_active(project_id: int, db: Session = Depends(get_db)) -> dict:
         "prompt_keys": list(PROMPT_KEYS),
         "blocks": blocks,
         "has_override": any(b["source"] == "runtime_override" for b in blocks),
-        "note": "source=code_default 表示未设置运行时覆写，代码默认提示词原样生效",
+        "note": "来源为「代码默认」表示没有设置运行时覆写，代码里的默认提示词原样生效",
     }
 
 
@@ -691,18 +688,19 @@ def rebuild_project_derived(req: DerivedRebuildRequest, db: Session = Depends(ge
 
     `unlock`：仅当重建全部成功且回读通过后，才解除守卫放行生成。
     """
-    from app.agents.derived_rebuild import rebuild_derived, unlock_generation
+    from app.agents.derived_rebuild import failure_message, rebuild_derived, unlock_generation
     try:
         if req.action == 'unlock':
             return unlock_generation(db, req.project_id, base_fingerprint=req.base_fingerprint)
         return rebuild_derived(db, req.project_id, base_fingerprint=req.base_fingerprint)
     except PermissionError as exc:
-        raise HTTPException(403, detail=str(exc)) from exc
+        raise HTTPException(403, detail=failure_message(str(exc))) from exc
     except ValueError as exc:
         code = str(exc)
+        message = failure_message(code)
         if code == 'project_not_found':
-            raise HTTPException(404, detail=code) from exc
+            raise HTTPException(404, detail=message) from exc
         # unlock 的每一个失败码都表示「还没准备好」，不是「请求写错了」。
         if req.action == 'unlock' or code.startswith('stale'):
-            raise HTTPException(409, detail=code) from exc
-        raise HTTPException(422, detail=code) from exc
+            raise HTTPException(409, detail=message) from exc
+        raise HTTPException(422, detail=message) from exc

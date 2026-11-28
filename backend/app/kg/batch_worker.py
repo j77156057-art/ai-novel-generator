@@ -2144,10 +2144,10 @@ def _annotate_no_generation(db: Session, project_id: int,
         "threshold": NO_GENERATION_ALERT_THRESHOLD,
         "cumulative_count": total,
         "segments": segs,
-        "message": (f"项目累计 {total} 段 no_generation（阈值 "
+        "message": (f"项目累计 {total} 段找不到对应正文（门槛 "
                     f"{NO_GENERATION_ALERT_THRESHOLD}）：段号 {segs}。"
                     "段号写错 / 写到不存在的段也会落进这一类，需人工核对；"
-                    "本条不阻断落库。"),
+                    "本条不阻断保存。"),
     }
 
 

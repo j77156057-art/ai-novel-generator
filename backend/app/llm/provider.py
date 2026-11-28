@@ -28,6 +28,7 @@ import uuid
 
 from app.config import KG_EXTRACT_CHANNELS, settings
 from app.llm.reasoning import ReasoningFilter, strip_reasoning
+from app.text_values import redact_secrets
 
 logger = logging.getLogger("llm.provider")
 
@@ -203,10 +204,14 @@ def _http_error_brief(exc: Exception) -> str:
 
     400 这类参数错误的真因全在响应体里，urllib 的 `str(exc)` 只有
     「HTTP Error 400: Bad Request」——不读 body 等于没留痕。
+
+    **响应体必须先脱敏**：这段文本会进 `logger.error`（链尾留痕）与
+    `RuntimeError` 消息，而部分厂商会在错误体里回显收到的 key
+    （`{"error":"invalid api_key sk-..."}`）。不洗就等于把密钥写进日志。
     """
     code = _http_code(exc)
-    body = _read_error_body(exc)
-    text = " ".join(str(exc).split())
+    body = redact_secrets(_read_error_body(exc))
+    text = redact_secrets(" ".join(str(exc).split()))
     if code is not None:
         return f"HTTP {code}" + (f": {body[:300]}" if body else f"（{text}）")
     return f"{type(exc).__name__}: {text}" if text else type(exc).__name__

@@ -243,13 +243,18 @@ def _run_evidence(run: dict, snippet: str, score: float = 0.5) -> IssueEvidence:
 
 
 def _run_label(run: dict) -> str:
-    """run 的短描述（进 evidence snippet）：`run {id} {status} {model} {耗时}`。"""
+    """run 的短描述（进 evidence snippet）：`第 N 次调用 · 状态 · 模型 · 耗时`。"""
     duration_ms = run.get("duration_ms")
-    dur = f"{duration_ms / 1000:.1f}s" if duration_ms is not None else "未完成"
-    return (
-        f"run {run.get('id')} status={run.get('status')} "
-        f"model={run.get('model') or '(空)'} 耗时={dur}"
+    dur = f"{duration_ms / 1000:.1f} 秒" if duration_ms is not None else "还没跑完"
+    status = {"success": "成功", "failed": "失败", "running": "进行中"}.get(
+        str(run.get("status") or ""), "状态未知"
     )
+    model = run.get("model") or ""
+    if model == MARKER_LOCAL_FALLBACK:
+        model = "本地模板"
+    elif model == MARKER_BLOCKED:
+        model = "被拦截"
+    return f"第 {run.get('id')} 次调用 · {status} · {model or '模型未知'} · 耗时 {dur}"
 
 
 # ------------------------------------------------------------------
@@ -285,12 +290,12 @@ def rule_run_failure_rate(runs: list[dict], taken: set[str]) -> list[DiagnosticI
             claim=(
                 f"最近 {len(finished)} 次已收尾的助手调用中有 {len(failed)} 次失败"
                 f"（失败率 {rate:.0%}，阈值 {FAILURE_RATE_WARN:.0%}）。"
-                f"失败 run id：{[r.get('id') for r in failed[:10]]}。"
+                f"失败的调用编号：{[r.get('id') for r in failed[:10]]}。"
             ),
             suggestion=(
-                "逐条看失败 run 的 model 字段：若为 (local_fallback) 是 provider "
-                "不可用（key/限流/网络），若为 (blocked_by_registry) 是越权被拦；"
-                "若是空 model 则多半是路由层异常，需要看服务端日志。"
+                "逐条看失败调用的模型字段：标着「本地模板」的是模型渠道不可用"
+                "（密钥、限流或网络），标着「被拦截」的是越权被拦；"
+                "模型字段为空则多半是路由异常，需要看运行日志。"
             ),
             rule="run_failure_rate_anomaly",
             evidence=evidence,
@@ -321,17 +326,17 @@ def rule_registry_blocked_attempts(runs: list[dict], taken: set[str]) -> list[Di
             id=make_issue_id("registry_blocked_attempts", f"n{len(blocked)}", taken),
             type="security",
             severity="error",
-            title=f"{len(blocked)} 次越权尝试被工具注册表拦截",
+            title=f"{len(blocked)} 次越权尝试被拦下",
             claim=(
-                f"历史里有 {len(blocked)} 次 run 以 (blocked_by_registry) 收场："
-                f"Assistant 侧有代码路径试图调用 write_/commit_ 等黑名单工具，"
-                f"被 AssistantToolRegistry 的双重门拒绝。run id："
+                f"历史里有 {len(blocked)} 次调用以「被拦截」收场："
+                f"助手侧有代码路径试图调用写操作类工具，"
+                f"被只读工具范围挡下。调用编号："
                 f"{[r.get('id') for r in blocked[:10]]}。"
             ),
             suggestion=(
-                "核对这几次 run 的请求来源：正常业务不会触发黑名单工具。"
-                "若来自新接入的工具/提示词，说明角色锁边界被试探，应回到"
-                " app.agents.registry 的白名单收口，而不是放行单个工具名。"
+                "核对这几次调用的请求来源：正常业务不会触发写操作类工具。"
+                "若来自新接入的工具或提示词，说明角色锁边界被试探，应回到"
+                "工具范围清单收口，而不是放行单个工具名。"
             ),
             rule="registry_blocked_attempts",
             evidence=evidence,
@@ -361,16 +366,16 @@ def rule_local_fallback_degradation(runs: list[dict], taken: set[str]) -> list[D
             id=make_issue_id("local_fallback_degradation", f"n{len(degraded)}", taken),
             type="provider_health",
             severity="warn",
-            title=f"{len(degraded)} 次调用降级为本地兜底（未过模型）",
+            title=f"{len(degraded)} 次调用降级为本地模板（没走模型）",
             claim=(
-                f"历史里有 {len(degraded)} 次 run 以 (local_fallback) 收场："
-                f"Assistant provider 构造或调用失败，回答仅为规则/检索结果。"
-                f"run id：{[r.get('id') for r in degraded[:10]]}。"
+                f"历史里有 {len(degraded)} 次调用以「本地模板」收场："
+                f"助手模型渠道构造或调用失败，回答只是规则与检索结果。"
+                f"调用编号：{[r.get('id') for r in degraded[:10]]}。"
             ),
             suggestion=(
-                "检查对应时段的 assistant provider 配置（/api/settings/llm 的 "
-                "assistant 对象）：api_key 是否失效、渠道是否限流、"
-                "model 是否下架。持续降级时，诊断结论请只当规则结果用。"
+                "检查对应时段的助手模型配置（设置页的助手角色）："
+                "密钥是否失效、渠道是否限流、模型是否下架。"
+                "持续降级时，诊断结论请只当规则结果用。"
             ),
             rule="local_fallback_degradation",
             evidence=evidence,
@@ -403,11 +408,11 @@ def rule_empty_evidence_runs(runs: list[dict], taken: set[str]) -> list[Diagnost
             severity=severity,
             title=f"{len(empty)} 次调用没有留下任何证据",
             claim=(
-                f"{len(empty)} 次 run 的 evidence 条数为 0（共 {len(runs)} 条被分析）。"
-                f"run id：{[r.get('id') for r in empty[:10]]}。"
+                f"{len(empty)} 次调用的证据条数为 0（共 {len(runs)} 条被分析）。"
+                f"调用编号：{[r.get('id') for r in empty[:10]]}。"
             ),
             suggestion=(
-                "空证据的结论无法复核。若这些 run 是提案创建/审批类操作属正常；"
+                "没有证据的结论无法复核。若这些调用是提案创建/审批类操作属正常；"
                 "若是诊断/问答类，说明检索与规则都没有产出——检查项目的语料、"
                 "图谱与生成段是否为空。"
             ),
@@ -480,15 +485,15 @@ def rule_run_duration_outliers(runs: list[dict], taken: set[str]) -> list[Diagno
             severity="warn",
             title=f"{len(outliers)} 次调用耗时离群",
             claim=(
-                f"{len(outliers)}/{len(durations)} 次已收尾 run 的耗时超过判据"
+                f"{len(outliers)}/{len(durations)} 次已收尾调用的耗时超过判据"
                 f"（{stat_note}）。最慢的几次："
-                + "；".join(f"run {r.get('id')} {d:.1f}s" for r, d in ranked[:10])
+                + "；".join(f"第 {r.get('id')} 次 {d:.1f} 秒" for r, d in ranked[:10])
                 + "。"
             ),
             suggestion=(
-                "耗时突增常见于 provider 重试退避（429/5xx）或上下文过长。"
-                "对照同期 provider 状态与 generation_length 排查；"
-                "若为个别 run 偶发无需处理，持续离群应调小 assistant timeout 或换渠道。"
+                "耗时突增常见于模型渠道重试退避（限流或渠道报错）或上下文过长。"
+                "对照同期渠道状态与单段字数排查；"
+                "若为个别调用偶发无需处理，持续离群应调小助手超时或换渠道。"
             ),
             rule="run_duration_outliers",
             evidence=evidence,

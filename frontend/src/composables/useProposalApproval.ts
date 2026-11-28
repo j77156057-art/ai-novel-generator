@@ -59,7 +59,7 @@ export function useProposalApproval<C extends ApprovalCard>(opts: {
       }
       const res = await api.applyProposal(id);
       card.applied = true;
-      card.notice = `已写入项目（Version #${res.version_id}）。`;
+      card.notice = "已写入项目。";
       opts.onApplied(card, res.version_id);
       // 设定可能刚变：刷新项目，右侧上下文/角色卡跟着更新。
       api
@@ -70,7 +70,7 @@ export function useProposalApproval<C extends ApprovalCard>(opts: {
         });
     } catch (err) {
       const message = opts.textOf(err);
-      card.notice = `写入失败（HTTP ${opts.statusOf(err) ?? "?"}）：${message}`;
+      card.notice = `写入失败（${opts.statusOf(err) ?? "状态未知"}）：${message}`;
       opts.onFailed(card, message);
     } finally {
       promoteBusy[card.key] = false;

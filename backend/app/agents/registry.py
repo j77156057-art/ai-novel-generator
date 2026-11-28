@@ -662,7 +662,7 @@ def _impl_get_character_profile(*, db: Any, project_id: int, name: str,
 
     result = get_character(db, project_id, name)
     if result is None:
-        return {"name": name, "found": False, "note": f"角色 {name!r} 不存在或 source={source!r} 无该角色"}
+        return {"name": name, "found": False, "note": f"没有叫「{name}」的角色（或它不在这个来源里）"}
     return {"name": name, "found": True, "profile": result, "source": source}
 
 
@@ -823,11 +823,11 @@ def _impl_get_style_distill_detail(*, db: Any, project_id: int,
         ).all())
         return {
             "items": [_sd_summary(r) for r in rows],
-            "note": "未指定 distill_id，返回最近 5 条；要全文再带 id 调用。",
+            "note": "没有指定是哪一份文风档案，先返回最近 5 条；要看全文请带上档案编号再查。",
         }
     row: StyleDistill | None = db.get(StyleDistill, int(distill_id))
     if row is None:
-        return {"error": f"文风档案 {distill_id} 不存在"}
+        return {"error": "这份文风档案不存在（可能已被删除）"}
     detail = _sd_summary(row)
     raw = row.style_narrative
     text = raw if isinstance(raw, str) else json.dumps(
@@ -869,7 +869,7 @@ def _impl_run_diagnosis(*, db: Any, project_id: int, scope: str = "all",
 
     project = db.get(Project, project_id)
     if project is None:
-        raise HTTPException(status_code=404, detail="project 不存在")
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
     report = run_diagnostic_rules(
         db, project, scope=scope or "all", query=(query or None),
     )
@@ -1159,7 +1159,7 @@ def _impl_audit_kg(*, db: Any, project_id: int) -> dict[str, Any]:
 
     project = db.get(Project, project_id)
     if project is None:
-        raise HTTPException(status_code=404, detail="project 不存在")
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
     report, stats = run_kg_audit(db, project)
     return _report_to_tool_result(report, stats)
 
@@ -1177,7 +1177,7 @@ def _impl_audit_generation(*, db: Any, project_id: int) -> dict[str, Any]:
 
     project = db.get(Project, project_id)
     if project is None:
-        raise HTTPException(status_code=404, detail="project 不存在")
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
     report, stats = run_generation_audit(db, project)
     return _report_to_tool_result(report, stats)
 
@@ -1199,7 +1199,7 @@ def _impl_audit_text_quality(*, db: Any, project_id: int,
 
     project = db.get(Project, project_id)
     if project is None:
-        return {"found": False, "note": f"项目 {project_id} 不存在"}
+        return {"found": False, "note": "这个项目不存在（可能已被删除）"}
     provider = None
     if check_facts:
         try:
@@ -1464,7 +1464,7 @@ def _impl_get_workflow_state(*, db: Any, project_id: int) -> dict:
 
     project = db.get(Project, project_id)
     if project is None:
-        return {"found": False, "note": f"项目 {project_id} 不存在"}
+        return {"found": False, "note": "这个项目不存在（可能已被删除）"}
     state = evaluate(db, project)
     return {
         "found": True,
@@ -1494,9 +1494,9 @@ def _impl_record_workflow_step(*, db: Any, project_id: int, step_id: str,
 
     project = db.get(Project, project_id)
     if project is None:
-        return {"ok": False, "note": f"项目 {project_id} 不存在"}
+        return {"ok": False, "note": "这个项目不存在（可能已被删除）"}
     if step_id not in STEP_BY_ID:
-        return {"ok": False, "note": f"未知工序：{step_id}",
+        return {"ok": False, "note": "没有这道工序（工序名可能写错了）",
                 "known": sorted(STEP_BY_ID)}
     run = record(db, project, step_id=step_id, action=action, detail=detail,
                  proposal_id=proposal_id)
@@ -1528,7 +1528,7 @@ def _impl_propose_action(*, db: Any, project_id: int, kind: str, title: str,
 
     project = db.get(Project, project_id)
     if project is None:
-        return {"ok": False, "note": f"项目 {project_id} 不存在"}
+        return {"ok": False, "note": "这个项目不存在（可能已被删除）"}
     state = evaluate(db, project)
     current = state.get("current_step") or ""
     allowed = STEP_WRITE_KINDS.get(current, ())
@@ -1617,7 +1617,7 @@ def _impl_propose_text_edit(*, db: Any, project_id: int, type: str,
 
     project = db.get(Project, project_id)
     if project is None:
-        return {"ok": False, "note": f"项目 {project_id} 不存在"}
+        return {"ok": False, "note": "这个项目不存在（可能已被删除）"}
     evidence: list[dict] = []
     if from_issue:
         from app.routers.assistant_proposals import _collect_issue_material
@@ -1626,7 +1626,7 @@ def _impl_propose_text_edit(*, db: Any, project_id: int, type: str,
             issue_reason, issue_evidence = _collect_issue_material(
                 db, project, from_issue)
         except Exception as exc:  # noqa: BLE001 —— issue 找不到就说清，不静默丢证据
-            return {"ok": False, "note": f"诊断 issue {from_issue!r} 取不到：{exc}"}
+            return {"ok": False, "note": f"找不到这条诊断结论：{exc}"}
         if not reason:
             reason = issue_reason
         evidence = list(issue_evidence)
@@ -1680,7 +1680,7 @@ def _impl_propose_text_fix(*, db: Any, project_id: int,
 
     project = db.get(Project, project_id)
     if project is None:
-        return {"ok": False, "note": f"项目 {project_id} 不存在"}
+        return {"ok": False, "note": "这个项目不存在（可能已被删除）"}
     fixes = suggest_punctuation_fixes(db, project)
     target = next((f for f in fixes if int(f['generation_id']) == int(generation_id)), None)
     if target is None:

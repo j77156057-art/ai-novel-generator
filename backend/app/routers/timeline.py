@@ -16,6 +16,7 @@ branch_budget）按当前项目参数复算，所以这里不需要自己维护�
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.db import get_db
@@ -71,10 +72,16 @@ class TimelinePlanIn(StrictRequest):
     keep_user_nodes: bool = True
 
 
+class TimelineBackfillIn(StrictRequest):
+    """补段契约：默认补全部缺失段；`segment_nos` 可只补指定段号。"""
+
+    segment_nos: list[int] | None = None
+
+
 def _require_project(db: Session, project_id: int) -> Project:
     proj = db.get(Project, project_id)
     if proj is None:
-        raise HTTPException(status_code=404, detail="project 不存在")
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
     return proj
 
 
@@ -166,12 +173,12 @@ def assign_ranges(project_id: int, db: Session = Depends(get_db)) -> dict:
     proj = _require_project(db, project_id)
     entries = _outline_entries(proj)
     if not entries:
-        raise HTTPException(status_code=400, detail="项目还没有章纲：先写 outline 再分配章区间")
+        raise HTTPException(status_code=400, detail="项目还没有章纲：先写好章纲再分配章区间")
     state = _state(proj)
     if state is None:
         raise HTTPException(
             status_code=409,
-            detail="时间线尚未规划：先生成一次让引擎建骨架，或调用 /timeline/nodes 追加节点",
+            detail="时间线还没有规划：先生成一次让引擎建骨架，或手动追加节点",
         )
     assign_chapter_ranges(state, len(entries))
     _save(db, proj, state)
@@ -186,19 +193,19 @@ def append_node(
     proj = _require_project(db, project_id)
     entries = _outline_entries(proj)
     if not entries:
-        raise HTTPException(status_code=400, detail="项目还没有章纲：先写 outline 再追加节点")
+        raise HTTPException(status_code=400, detail="项目还没有章纲：先写好章纲再追加节点")
 
     title = (body.title or "").strip()
     if not title or len(title) > 40:
-        raise HTTPException(status_code=400, detail="title 必填且不超过 40 字")
+        raise HTTPException(status_code=400, detail="节点标题必填，且不超过 40 字")
     if body.emotion not in NODE_EMOTIONS:
         raise HTTPException(
-            status_code=400, detail=f"emotion 必须是 {NODE_EMOTIONS} 之一"
+            status_code=400, detail="节点情绪不在可选范围内"
         )
     if len(body.beats) > MAX_BEATS:
-        raise HTTPException(status_code=400, detail=f"beats 最多 {MAX_BEATS} 条")
+        raise HTTPException(status_code=400, detail=f"节拍最多 {MAX_BEATS} 条")
     if body.segment_budget is not None and body.segment_budget < 1:
-        raise HTTPException(status_code=400, detail="segment_budget 必须 ≥ 1")
+        raise HTTPException(status_code=400, detail="段落预算至少为 1")
 
     state = _state(proj)
     if state is None:
@@ -269,7 +276,7 @@ def replan_timeline(
     proj = _require_project(db, project_id)
     entries = _outline_entries(proj)
     if not entries:
-        raise HTTPException(status_code=400, detail="项目还没有章纲：先写 outline 再重规划")
+        raise HTTPException(status_code=400, detail="项目还没有章纲：先写好章纲再重规划")
 
     provider = _provider_or_none()
     if provider is None or isinstance(provider, LocalFallbackLLMProvider):
@@ -310,3 +317,48 @@ def replan_timeline(
     _save(db, proj, state)
 
     return {"replaced": replaced, "timeline": _state_out(proj, state)}
+
+
+@router.post("/{project_id}/timeline/backfill-contracts")
+def backfill_segment_contracts(
+    project_id: int,
+    body: TimelineBackfillIn | None = None,
+    db: Session = Depends(get_db),
+) -> dict:
+    """给「已写正文但缺段契约」的段补冻结契约（只补规划指针，不改正文）。
+
+    旧项目 / 先写正文后补章纲的项目会缺契约，工作台与正文审查会卡在
+    「第 N 段没有对应的段契约」，且此前没有修复入口。这里用**当前时间线**
+    该章对应的节点补一份；已存在的契约跳过（幂等），正文一个字不动。
+    """
+    from app.generation.engine import backfill_missing_segment_contracts
+    from app.models import Generation
+
+    proj = _require_project(db, project_id)
+    rows = list(db.scalars(
+        select(Generation)
+        .where(Generation.project_id == proj.id)
+        .order_by(Generation.segment_no)
+    ))
+    only = (
+        {int(x) for x in (body.segment_nos or [])}
+        if body is not None and body.segment_nos
+        else None
+    )
+    out = backfill_missing_segment_contracts(proj, rows, only=only)
+    if out["filled"]:
+        # JSON 列整体赋值已能触发脏检查；显式标记一次，避免不同数据库驱动的差异。
+        from sqlalchemy.orm.attributes import flag_modified
+
+        flag_modified(proj, "plot_timeline")
+        db.commit()
+        db.refresh(proj)
+    contracts = (
+        ((proj.plot_timeline or {}).get("planning") or {}).get("segment_contracts")
+        or {}
+    )
+    out["contracts"] = sorted(
+        (str(k) for k in contracts),
+        key=lambda x: int(x) if x.isdigit() else 0,
+    )
+    return out

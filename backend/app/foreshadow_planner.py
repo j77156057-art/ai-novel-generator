@@ -71,7 +71,7 @@ def plan_entry(entry: Any, total: int) -> dict:
         if not start:
             start = max(1, round(total * 0.9))
             span = max(MAIN_REVEAL_LAYERS, round(total * 0.1))
-            issues.append("未设置揭晓窗口，按全书 90%/10% 兜底")
+            issues.append("未设置揭晓窗口，按全书 90%/10% 自动排")
         plant = _clamp(_attr(entry, "planted_chapter") or 1, total)
         start = _clamp(start, total)
         if start <= plant:
@@ -123,12 +123,12 @@ def plan_entry(entry: Any, total: int) -> dict:
             if tier == "arc"
             else min(total, (_attr(entry, "planted_chapter") or 1) + 5)
         )
-        issues.append("未设置回收章，按级别默认值兜底")
+        issues.append("未设置回收章，按级别默认值自动排")
     try:
         payoff = int(payoff)
     except (TypeError, ValueError):
         payoff = total
-        issues.append("回收章不是整数，按末章兜底")
+        issues.append("回收章不是整数，按末章排")
     if payoff > total:
         issues.append(f"回收章第 {payoff} 章超出全书 {total} 章，已截到末章")
         payoff = total

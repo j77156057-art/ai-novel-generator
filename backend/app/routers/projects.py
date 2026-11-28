@@ -75,7 +75,7 @@ def extend_project_plan(
     """
     proj = db.get(Project, project_id)
     if proj is None:
-        raise HTTPException(status_code=404, detail="project 不存在")
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
 
     from app.agents.plan_extension import extend_plan
     from app.llm.registry import get_provider_registry
@@ -95,7 +95,7 @@ def create_project(body: ProjectCreate, db: Session = Depends(get_db)) -> Projec
     if body.work_type not in ("serial", "short"):
         raise HTTPException(
             status_code=400,
-            detail=f"work_type 只能是 serial 或 short，收到 {body.work_type!r}",
+            detail="作品形态只能是「连载」或「短篇」",
         )
     proj = Project(
         title=body.title,
@@ -182,7 +182,7 @@ def start_distill(
     """
     proj = db.get(Project, project_id)
     if proj is None:
-        raise HTTPException(status_code=404, detail="project 不存在")
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
 
     from app.style.narrative import resolve_tier, tier_with_sampling
 
@@ -272,17 +272,17 @@ def resume_distill(
 
     与 `POST /{id}/distill` 的差别只有两点：
 
-    1. 明确带 `resume=True` —— 复用 `distill_chunks` 里已完成的块，
-       已完成的块不会再调一次 LLM；
+    1. 明确带 `resume=True` —— 复用 `distill_chunks` 里已完成的片，
+       已完成的片不会再调一次 LLM；
     2. `force` 永远是 False —— 续跑的意义就是接着上次，而不是清空重算。
 
     为什么不做「服务重启后自动续跑」：那等于无人值守地烧 LLM 费用；如果中断
-    是确定性的（某块必炸），会变成「重启→续跑→再崩」的循环，且用户毫不知情。
+    是确定性的（某片必炸），会变成「重启→续跑→再崩」的循环，且用户毫不知情。
     留痕（failed + interrupted 回执）+ 一键继续，既不丢结果也不失控。
     """
     proj = db.get(Project, project_id)
     if proj is None:
-        raise HTTPException(status_code=404, detail="project 不存在")
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
     if not (proj.reference_novel_ids or []):
         raise HTTPException(status_code=400, detail="项目未选参考语料，无法续跑")
 
@@ -329,10 +329,10 @@ def list_distill_jobs(
     """列出该项目最近的提炼任务（id 降序），供前端「回到页面续上进度」。
 
     前端进工作台时拉最近一条：若它还是 pending/running，就接着轮询，
-    用户于是看到「刚才那次提炼还在跑、跑到第几块」，而不是一条空白。
+    用户于是看到「刚才那次提炼还在跑、跑到第几片」，而不是一条空白。
     """
     if db.get(Project, project_id) is None:
-        raise HTTPException(status_code=404, detail="project 不存在")
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
     rows = (
         db.scalars(
             select(DistillRun)
@@ -478,7 +478,7 @@ def apply_style_distill(
     """
     proj = db.get(Project, project_id)
     if proj is None:
-        raise HTTPException(status_code=404, detail="project 不存在")
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
     entry = db.get(StyleDistill, body.distill_id)
     if entry is None or entry.status != "active":
         raise HTTPException(status_code=404, detail="文风档案库条目不存在或已归档")
@@ -567,7 +567,7 @@ def get_character_template(
 def get_project(project_id: int, db: Session = Depends(get_db)) -> Project:
     proj = db.get(Project, project_id)
     if proj is None:
-        raise HTTPException(status_code=404, detail="project 不存在")
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
     return proj
 
 
@@ -582,7 +582,7 @@ def get_style_profile_fingerprint(project_id: int, db: Session = Depends(get_db)
 
     proj = db.get(Project, project_id)
     if proj is None:
-        raise HTTPException(status_code=404, detail="project 不存在")
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
     return profile_fingerprint_state(
         db, proj, unit_chars=int(proj.generation_length or 4000)
     )
@@ -627,7 +627,7 @@ def _validate_reference_cutoffs(db: Session, proj: Project, updates: dict) -> No
     if cutoffs is None:
         return
     if not isinstance(cutoffs, list):
-        raise HTTPException(status_code=400, detail="reference_cutoffs 必须是列表")
+        raise HTTPException(status_code=400, detail="阅读边界必须是列表")
     scope = set(_normalize_novel_ids(
         updates.get("reference_novel_ids", proj.reference_novel_ids)))
     seen: set[int] = set()
@@ -635,26 +635,25 @@ def _validate_reference_cutoffs(db: Session, proj: Project, updates: dict) -> No
         if not isinstance(item, dict) or set(item) != {"novel_id", "chapter"}:
             raise HTTPException(
                 status_code=400,
-                detail="reference_cutoffs 每项必须恰好含 novel_id 与 chapter",
+                detail="每条阅读边界必须恰好包含「书」与「章」两项",
             )
         nid, ch = item.get("novel_id"), item.get("chapter")
         if type(nid) is not int or type(ch) is not int or ch < 1:
             raise HTTPException(
                 status_code=400,
-                detail="reference_cutoffs 的 novel_id/chapter 必须是正整数",
+                detail="阅读边界的书与章必须是正整数",
             )
         if nid in seen:
             raise HTTPException(
                 status_code=400,
-                detail=f"reference_cutoffs 同一本书只能有一条边界（#{nid}）",
+                detail="同一本书只能设一条阅读边界",
             )
         if db.get(RawNovel, nid) is None:
-            raise HTTPException(status_code=400, detail=f"边界指定的书 #{nid} 不存在")
+            raise HTTPException(status_code=400, detail="边界指定的书不存在（可能已被删除）")
         if nid not in scope:
             raise HTTPException(
                 status_code=400,
-                detail=(f"边界指定的书 #{nid} 不在本项目的参考语料内"
-                        f"（参考语料={sorted(scope) or '空'}）"),
+                detail="边界指定的书不在本项目的参考语料内",
             )
         exists = db.scalar(
             select(NovelChunk.id).where(
@@ -664,7 +663,7 @@ def _validate_reference_cutoffs(db: Session, proj: Project, updates: dict) -> No
         if exists is None:
             raise HTTPException(
                 status_code=400,
-                detail=f"边界指定的书 #{nid} 没有第 {ch} 章",
+                detail=f"边界指定的书没有第 {ch} 章",
             )
         seen.add(nid)
 
@@ -693,13 +692,14 @@ def _validate_book_fields(db: Session, proj: Project, updates: dict) -> None:
         if value is None:
             continue  # 清空
         if db.get(RawNovel, value) is None:
-            raise HTTPException(status_code=400,
-                                detail=f"{label}指定的书 #{value} 不存在")
+            raise HTTPException(
+                status_code=400,
+                detail=f"{label}指定的书不存在（可能已被删除）",
+            )
         if value not in scope:
             raise HTTPException(
                 status_code=400,
-                detail=(f"{label}指定的书 #{value} 不在本项目的可写范围内"
-                        f"（参考语料={sorted(scope) or '空'}）"),
+                detail=f"{label}指定的书不在本项目的可写范围内",
             )
 
 
@@ -723,14 +723,14 @@ def patch_project(
     """
     proj = db.get(Project, project_id)
     if proj is None:
-        raise HTTPException(status_code=404, detail="project 不存在")
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
     updates = body.model_dump(exclude_unset=True)
     if "work_type" in updates:
         value = str(updates["work_type"] or "").strip()
         if value not in ("serial", "short"):
             raise HTTPException(
                 status_code=400,
-                detail=f"work_type 只能是 serial 或 short，收到 {value!r}",
+                detail="作品形态只能是「连载」或「短篇」",
             )
         updates["work_type"] = value
     if "narrative_tier" in updates:
@@ -839,7 +839,7 @@ def apply_bible_revision(
     老项目无 revision 行（迁移不补历史）：首次 apply 记 rev_no=1。
     """
     if db.get(Project, project_id) is None:
-        raise HTTPException(status_code=404, detail="project 不存在")
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
     from app.kg.bible import apply_bible_revision as _apply
 
     try:
@@ -861,7 +861,7 @@ def rename_bible_character(
     参数非法、目标角色不存在、图谱撞名走 400。
     """
     if db.get(Project, project_id) is None:
-        raise HTTPException(status_code=404, detail="project 不存在")
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
     from app.kg.character_rename import rename_character
 
     try:
@@ -881,7 +881,7 @@ def add_bible_character(
     新角色没有正文出场（total=0），后续改名无条件允许。
     """
     if db.get(Project, project_id) is None:
-        raise HTTPException(status_code=404, detail="project 不存在")
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
     from app.kg.character_edit import add_character
 
     try:
@@ -896,7 +896,7 @@ def remove_bible_character(
 ) -> dict:
     """删角色：从清册移除；删到空时保留 `characters=[]`（B3 的空清册语义）。"""
     if db.get(Project, project_id) is None:
-        raise HTTPException(status_code=404, detail="project 不存在")
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
     from app.kg.character_edit import remove_character
 
     try:
@@ -911,7 +911,7 @@ def set_bible_character_realm(
 ) -> dict:
     """改境界：写 `characters[].境界`（或 `修炼.当前境界`），走 power 块注入。"""
     if db.get(Project, project_id) is None:
-        raise HTTPException(status_code=404, detail="project 不存在")
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
     from app.kg.character_edit import set_character_realm
 
     try:
@@ -934,7 +934,7 @@ def list_bible_revisions(
     的全量 bible 走 PATCH 后端点的 proj 响应，或后端新加的 detail 端点
     （本轮不做——审计先于回看）。"""
     if db.get(Project, project_id) is None:
-        raise HTTPException(status_code=404, detail="project 不存在")
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
     from app.kg.bible import list_bible_revisions as _list
 
     return {"revisions": _list(db, project_id, limit)}
@@ -948,7 +948,7 @@ def build_kg(
     db: Session = Depends(get_db),
 ) -> dict:
     if db.get(Project, project_id) is None:
-        raise HTTPException(status_code=404, detail="project 不存在")
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
     return build_graph(db, project_id, novel_id, all_corpora=all_corpora)
 
 
@@ -975,7 +975,7 @@ def build_narrative(
     """
     proj = db.get(Project, project_id)
     if proj is None:
-        raise HTTPException(status_code=404, detail="project 不存在")
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
     ids = [int(i) for i in (proj.reference_novel_ids or [])]
     if not ids:
         raise HTTPException(status_code=400, detail="项目未选参考语料，无法提炼叙事档案")
@@ -1021,14 +1021,14 @@ def kg(
     db: Session = Depends(get_db),
 ) -> dict:
     if db.get(Project, project_id) is None:
-        raise HTTPException(status_code=404, detail="project 不存在")
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
     return get_graph(db, project_id, type_, source=source)
 
 
 @router.get("/{project_id}/kg/character/{name}")
 def character(project_id: int, name: str, db: Session = Depends(get_db)) -> dict:
     if db.get(Project, project_id) is None:
-        raise HTTPException(status_code=404, detail="project 不存在")
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
     result = get_character(db, project_id, name)
     if result is None:
         raise HTTPException(status_code=404, detail="角色不存在")
@@ -1053,7 +1053,7 @@ def reminders(
     要查参考语料那一侧的提醒，显式传 `?source=novel:{id}`。
     """
     if db.get(Project, project_id) is None:
-        raise HTTPException(status_code=404, detail="project 不存在")
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
     # top_k=None：人工查阅的 API 要完整列出全部角色/伏笔；封顶只发生在生成路径
     # （app.kg.queries.get_reminders 的默认 REMINDER_TOP_K），避免每轮注入随账本膨胀。
     return get_reminders(db, project_id, source=source, top_k=None)
@@ -1090,7 +1090,7 @@ def export_txt(project_id: int, db: Session = Depends(get_db)) -> PlainTextRespo
     """
     proj = db.get(Project, project_id)
     if proj is None:
-        raise HTTPException(status_code=404, detail="project 不存在")
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
     gens = db.scalars(
         select(Generation)
         .where(Generation.project_id == project_id)
@@ -1156,14 +1156,14 @@ def start_character_template(
 ) -> dict:
     """提炼**人物塑造模板**：**立即返回** job_id，抽取在后台跑。
 
-    与叙事提炼分开的原因：叙事档案一次完整档要 42 分钟，而模板只要每块
+    与叙事提炼分开的原因：叙事档案一次完整档要 42 分钟，而模板只要每片
     一次调用（约 1/8 的量）。**抽模板不必重蒸整本档案** —— 旧档案照旧有效。
 
     库里已有同一档的模板产物时直接复用（`from_cache: True`），不重抽。
     """
     proj = db.get(Project, project_id)
     if proj is None:
-        raise HTTPException(status_code=404, detail="project 不存在")
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
     if not (proj.reference_novel_ids or []):
         raise HTTPException(status_code=409, detail="项目未选参考语料，无法提炼模板")
 
@@ -1217,7 +1217,7 @@ def apply_character_template(
     from app.style.character_template import apply_template
     proj = db.get(Project, project_id)
     if proj is None:
-        raise HTTPException(status_code=404, detail="project 不存在")
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
     row = db.get(CharacterTemplate, body.template_id)
     if row is None:
         raise HTTPException(status_code=404, detail="模板产物不存在")
@@ -1236,7 +1236,7 @@ def clear_character_template(
     """
     proj = db.get(Project, project_id)
     if proj is None:
-        raise HTTPException(status_code=404, detail="project 不存在")
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
     proj.character_template_id = None
     db.commit()
     db.refresh(proj)
@@ -1320,7 +1320,7 @@ def list_character_cards(project_id: int, db: Session = Depends(get_db)) -> dict
     """列出本项目所有角色的卡（含 persona，方便界面一次拿全）。"""
     proj = db.get(Project, project_id)
     if proj is None:
-        raise HTTPException(status_code=404, detail="project 不存在")
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
     bible = _bible_of(proj)
     out = []
     for c in (bible.get("characters") or []):
@@ -1351,10 +1351,10 @@ def save_character_card(
     """保存**用户编辑过**的角色卡（只动 card，不碰 name/role/motivation/persona）。"""
     proj = db.get(Project, project_id)
     if proj is None:
-        raise HTTPException(status_code=404, detail="project 不存在")
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
     name = (body.name or "").strip()
     if not name:
-        raise HTTPException(status_code=400, detail="name 不能为空")
+        raise HTTPException(status_code=400, detail="角色名不能为空")
 
     from app.generation.character_card import SOURCE_USER, normalize_card
 
@@ -1372,16 +1372,16 @@ def generate_character_card(
     """给**一个已有角色**补全卡（AI 只建议，不落库）。"""
     proj = db.get(Project, project_id)
     if proj is None:
-        raise HTTPException(status_code=404, detail="project 不存在")
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
     name = (body.name or "").strip()
     if not name:
-        raise HTTPException(status_code=400, detail="name 不能为空")
+        raise HTTPException(status_code=400, detail="角色名不能为空")
 
     from app.generation.character_card_gen import complete_card, style_reference
 
     provider = _provider_or_none()
     if provider is None:
-        raise HTTPException(status_code=503, detail="LLM 渠道未配置")
+        raise HTTPException(status_code=503, detail="还没有配置可用的模型渠道")
 
     bible = _bible_of(proj)
     char = {"name": name}
@@ -1422,16 +1422,16 @@ def generate_character_cards_batch(
     """
     proj = db.get(Project, project_id)
     if proj is None:
-        raise HTTPException(status_code=404, detail="project 不存在")
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
     wants = [str(w).strip() for w in (body.wants or []) if str(w).strip()]
     if not wants:
-        raise HTTPException(status_code=400, detail="wants 不能为空")
+        raise HTTPException(status_code=400, detail="至少写一个想要的角色")
 
     from app.generation.character_card_gen import generate_cards, style_reference
 
     provider = _provider_or_none()
     if provider is None:
-        raise HTTPException(status_code=503, detail="LLM 渠道未配置")
+        raise HTTPException(status_code=503, detail="还没有配置可用的模型渠道")
 
     bible = _bible_of(proj)
     result = _model_call(
@@ -1632,7 +1632,7 @@ def get_power_system(project_id: int, db: Session = Depends(get_db)) -> dict:
     """取本项目的修炼体系与档位分层。"""
     proj = db.get(Project, project_id)
     if proj is None:
-        raise HTTPException(status_code=404, detail="project 不存在")
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
     bible = _bible_of(proj)
     from app.generation.cultivation import normalize_tiers
     from app.generation.power_system import systems_of
@@ -1654,7 +1654,7 @@ def save_power_system(
     """
     proj = db.get(Project, project_id)
     if proj is None:
-        raise HTTPException(status_code=404, detail="project 不存在")
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
 
     from app.generation.cultivation import normalize_tiers
     from app.generation.power_system import normalize_power_system, systems_of
@@ -1692,10 +1692,10 @@ def generate_power_system(
     """AI 生成一套修炼体系（**只建议，不落库**）。"""
     proj = db.get(Project, project_id)
     if proj is None:
-        raise HTTPException(status_code=404, detail="project 不存在")
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
     provider = _provider_or_none()
     if provider is None:
-        raise HTTPException(status_code=503, detail="LLM 渠道未配置")
+        raise HTTPException(status_code=503, detail="还没有配置可用的模型渠道")
 
     from app.generation.power_system_gen import (
         _SYSTEM_PROMPT, build_system_prompt, parse_systems, retry_instructions,
@@ -1761,7 +1761,7 @@ def get_background(project_id: int, db: Session = Depends(get_db)) -> dict:
     """取本项目的世界背景与硬规则。"""
     proj = db.get(Project, project_id)
     if proj is None:
-        raise HTTPException(status_code=404, detail="project 不存在")
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
     from app.generation.background import background_of
 
     return {"background": background_of(_bible_of(proj))}
@@ -1780,7 +1780,7 @@ def save_background(
     """
     proj = db.get(Project, project_id)
     if proj is None:
-        raise HTTPException(status_code=404, detail="project 不存在")
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
 
     from app.generation.background import normalize_background
     from sqlalchemy.orm.attributes import flag_modified
@@ -1808,10 +1808,10 @@ def generate_background(
     """
     proj = db.get(Project, project_id)
     if proj is None:
-        raise HTTPException(status_code=404, detail="project 不存在")
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
     provider = _provider_or_none()
     if provider is None:
-        raise HTTPException(status_code=503, detail="LLM 渠道未配置")
+        raise HTTPException(status_code=503, detail="还没有配置可用的模型渠道")
 
     from app.generation.background import normalize_background
     from app.generation.persona import _safe_json
@@ -1862,10 +1862,10 @@ def generate_tiers(
     """AI 生成档位分层（群像用；**只建议，不落库**）。"""
     proj = db.get(Project, project_id)
     if proj is None:
-        raise HTTPException(status_code=404, detail="project 不存在")
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
     provider = _provider_or_none()
     if provider is None:
-        raise HTTPException(status_code=503, detail="LLM 渠道未配置")
+        raise HTTPException(status_code=503, detail="还没有配置可用的模型渠道")
 
     from app.generation.power_system import normalize_power_system, systems_of
     from app.generation.power_system_gen import (
@@ -1898,10 +1898,10 @@ def save_cultivation(
     """保存某个角色的**修炼档案**（当前境界/天赋/瓶颈/路线/代价）。"""
     proj = db.get(Project, project_id)
     if proj is None:
-        raise HTTPException(status_code=404, detail="project 不存在")
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
     name = (body.name or "").strip()
     if not name:
-        raise HTTPException(status_code=400, detail="name 不能为空")
+        raise HTTPException(status_code=400, detail="角色名不能为空")
 
     from app.generation.cultivation import attach_profile, normalize_profile
 
@@ -1917,10 +1917,10 @@ def plan_cultivation_route(
     """AI 规划某个角色的修炼路线（**只建议，不落库**）。"""
     proj = db.get(Project, project_id)
     if proj is None:
-        raise HTTPException(status_code=404, detail="project 不存在")
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
     provider = _provider_or_none()
     if provider is None:
-        raise HTTPException(status_code=503, detail="LLM 渠道未配置")
+        raise HTTPException(status_code=503, detail="还没有配置可用的模型渠道")
 
     from app.generation.cultivation import (
         derive_situation, normalize_profile, plan_route, profile_of,
@@ -1992,7 +1992,7 @@ def get_scales(project_id: int, db: Session = Depends(get_db)) -> dict:
     """列出本项目所有角色的量级。"""
     proj = db.get(Project, project_id)
     if proj is None:
-        raise HTTPException(status_code=404, detail="project 不存在")
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
     bible = _bible_of(proj)
     from app.generation.power_scale import resolve_scale
     from app.generation.power_system import systems_of
@@ -2018,10 +2018,10 @@ def save_scale(
     """保存某个角色的**量级**（存在角色卡的 `card.量级` 下）。"""
     proj = db.get(Project, project_id)
     if proj is None:
-        raise HTTPException(status_code=404, detail="project 不存在")
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
     name = (body.name or "").strip()
     if not name:
-        raise HTTPException(status_code=400, detail="name 不能为空")
+        raise HTTPException(status_code=400, detail="角色名不能为空")
 
     from app.generation.power_scale import normalize_scale
 
@@ -2040,10 +2040,10 @@ def generate_scale(
     """
     proj = db.get(Project, project_id)
     if proj is None:
-        raise HTTPException(status_code=404, detail="project 不存在")
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
     provider = _provider_or_none()
     if provider is None:
-        raise HTTPException(status_code=503, detail="LLM 渠道未配置")
+        raise HTTPException(status_code=503, detail="还没有配置可用的模型渠道")
 
     from app.generation.power_scale_gen import build_scale_prompt, parse_scale
 
@@ -2124,7 +2124,7 @@ def list_personas(project_id: int, db: Session = Depends(get_db)) -> dict:
     """
     proj = db.get(Project, project_id)
     if proj is None:
-        raise HTTPException(status_code=404, detail="project 不存在")
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
     bible = proj.plot_bible
     if isinstance(bible, str):
         try:
@@ -2162,7 +2162,7 @@ def save_persona(
 
     proj = db.get(Project, project_id)
     if proj is None:
-        raise HTTPException(status_code=404, detail="project 不存在")
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
     saved = _save(db, proj, body.name, body.persona or {})
     if not saved:
         raise HTTPException(status_code=404, detail="角色不存在，或没有可保存的内容")
@@ -2183,7 +2183,7 @@ def complete_persona(
 
     proj = db.get(Project, project_id)
     if proj is None:
-        raise HTTPException(status_code=404, detail="project 不存在")
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
     bible = proj.plot_bible
     if isinstance(bible, str):
         try:
@@ -2224,7 +2224,7 @@ def style_narrative_conflicts(project_id: int, db: Session = Depends(get_db)) ->
 
     proj = db.get(Project, project_id)
     if proj is None:
-        raise HTTPException(status_code=404, detail="project 不存在")
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
     narrative = proj.style_narrative
     if not isinstance(narrative, dict) or not narrative:
         return {
@@ -2296,16 +2296,18 @@ def repair_style_narrative(
     落库后**重跑一次体检**并把结果一起返回：修好了就没有 conflict 了，
     没修好看得出来。不想改只想看 ⇒ `preview=true`（不落库）。
     """
-    from app.style.forbidden_usage import REPAIR_MODES, plan_repair
+    from app.style.forbidden_usage import REPAIR_MODE_LABELS, REPAIR_MODES, plan_repair
 
     if body.mode not in REPAIR_MODES:
         raise HTTPException(
             status_code=400,
-            detail=f"mode 只能是 {' / '.join(REPAIR_MODES)}",
+            detail="修复方式只能是：" + " / ".join(
+                REPAIR_MODE_LABELS[m] for m in REPAIR_MODES
+            ),
         )
     proj = db.get(Project, project_id)
     if proj is None:
-        raise HTTPException(status_code=404, detail="project 不存在")
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
     narrative = proj.style_narrative
     if not isinstance(narrative, dict) or not narrative.get("rules"):
         raise HTTPException(
@@ -2330,7 +2332,7 @@ def repair_style_narrative(
 
     if body.preview:
         payload["preview"] = True
-        payload["message"] = f"将要改动 {plan.affected} 处（还没落库）"
+        payload["message"] = f"将要改动 {plan.affected} 处（还没保存）"
         return payload
 
     repaired = plan.narrative
@@ -2373,7 +2375,7 @@ def repair_style_narrative(
         }
     except Exception as exc:  # noqa: BLE001 —— 体检失败不该把已落库的修复说成失败
         payload["audit"] = {"issues": [], "errors": 0, "warnings": 0,
-                            "error": f"体检没跑成：{type(exc).__name__}"}
+                            "error": "体检没跑成，请稍后重试"}
     return payload
 
 
@@ -2400,7 +2402,7 @@ def get_workflow(project_id: int, db: Session = Depends(get_db)) -> dict:
     """
     proj = db.get(Project, project_id)
     if proj is None:
-        raise HTTPException(status_code=404, detail="project 不存在")
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
     from app.agents.workflow import get_or_create_run, state_to_dict
 
     run = get_or_create_run(db, proj)
@@ -2420,11 +2422,11 @@ def log_workflow(
     """
     proj = db.get(Project, project_id)
     if proj is None:
-        raise HTTPException(status_code=404, detail="project 不存在")
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
     from app.agents.workflow import STEP_BY_ID, record, state_to_dict
 
     if body.step_id not in STEP_BY_ID:
-        raise HTTPException(status_code=422, detail=f"未知工序：{body.step_id}")
+        raise HTTPException(status_code=422, detail="这一步不存在（可能已更新）")
     run = record(db, proj, step_id=body.step_id, action=body.action,
                  detail=body.detail, proposal_id=body.proposal_id)
     return state_to_dict(db, proj, run)

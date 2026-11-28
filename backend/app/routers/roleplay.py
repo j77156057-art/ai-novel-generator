@@ -150,7 +150,7 @@ def roleplay_chat(
     except ValueError as exc:
         raise HTTPException(400, detail={"message": str(exc)}) from exc
     except Exception as exc:  # noqa: BLE001 —— 对话失败不该 500 成一团浆糊
-        raise HTTPException(502, detail={"message": f"角色回答失败：{type(exc).__name__}"}) from exc
+        raise HTTPException(502, detail={"message": "角色回答失败，请稍后重试"}) from exc
 
     novel_ids = body.novel_ids
     if novel_ids is None:

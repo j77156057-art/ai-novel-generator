@@ -237,7 +237,7 @@ def test_distill_answer_starts_background_job(db, monkeypatch):
     out = wizard._advance(db, project, session, "distill", "fast", BackgroundTasks(), "好")
     assert calls == [(project.id, "fast")]
     assert project.narrative_tier == "fast"
-    assert "蒸馏已在后台开始" in (out.get("ack") or "")
+    assert "提炼已在后台开始" in (out.get("ack") or "")
 
 
 def test_distill_start_failure_does_not_fail_answer(db, monkeypatch):
@@ -312,6 +312,89 @@ def test_commit_reuses_generated_cards(db, monkeypatch):
     assert stats["reason"] == "reused"
     assert stats["generated"] == 1
     assert "沿用" in out["result"]["message"]
+
+
+# ── 短篇字数：整篇与单段预算同步 ─────────────────────────────────────
+
+
+def test_short_length_syncs_target_and_segment_budget(db, monkeypatch):
+    """向导选 8000 字：target_length 落 8000，单段预算也同步成实际宽度 8000。
+
+    只写 target_length 会让工作台还显示旧的 3000，篇幅判据也会按 3000 算。
+    """
+    project, session = _seed(db)
+    session.answers = {
+        "branch": flow.KIND_ORIGINAL,
+        "work_type": flow.WORK_TYPE_SHORT,
+        "genre": "都市",
+        "length": 8000,
+    }
+    db.commit()
+    monkeypatch.setattr(wizard, "_build_bible",
+                        lambda *a, **k: ({}, {"generated": 0, "names": []}))
+
+    out = wizard._commit(db, project, session, BackgroundTasks())
+    db.refresh(project)
+
+    assert project.target_length == 8000
+    assert project.generation_length == 8000
+    assert "target_length" in out["result"]["applied"]
+    assert "generation_length" in out["result"]["applied"]
+
+
+def test_short_long_target_keeps_single_call_under_cap(db, monkeypatch):
+    """4 万字短篇不能被同步成「一次调 4 万字」：单段预算仍按分段宽度算。"""
+    project, session = _seed(db)
+    session.answers = {
+        "branch": flow.KIND_ORIGINAL,
+        "work_type": flow.WORK_TYPE_SHORT,
+        "genre": "都市",
+        "length": 20000,
+    }
+    db.commit()
+    monkeypatch.setattr(wizard, "_build_bible",
+                        lambda *a, **k: ({}, {"generated": 0, "names": []}))
+
+    wizard._commit(db, project, session, BackgroundTasks())
+    db.refresh(project)
+
+    assert project.target_length == 20000
+    assert project.generation_length == 6667  # 20000 切成 3 段后的最大段
+
+
+# ── 情感基调 ─────────────────────────────────────────────────────────
+
+
+def test_tone_step_is_asked_and_validated():
+    """新增「情感基调」步骤：问题卡有默认值与选项，提交接受文本。"""
+    question = flow.build_question("tone", {"genre": "都市"}, _ctx())
+
+    assert question["step"] == "tone"
+    assert "基调" in question["title"]
+    assert question["card"]["field"] == "tone"
+    assert question["card"]["default"]
+    assert len(question["card"]["suggestions"]) >= 3
+    assert flow.validate("tone", "温情、克制", flow.KIND_ORIGINAL, {}, _ctx()) == "温情、克制"
+
+
+def test_tone_lands_in_premise_brief(db, monkeypatch):
+    """基调要进 premise 的创作问答，生成侧才识别得到。"""
+    project, session = _seed(db)
+    session.answers = {
+        "branch": flow.KIND_ORIGINAL,
+        "work_type": flow.WORK_TYPE_SHORT,
+        "genre": "都市",
+        "tone": "温情、克制",
+        "length": 3000,
+    }
+    db.commit()
+    monkeypatch.setattr(wizard, "_build_bible",
+                        lambda *a, **k: ({}, {"generated": 0, "names": []}))
+
+    wizard._commit(db, project, session, BackgroundTasks())
+    db.refresh(project)
+
+    assert "情感基调：温情、克制" in (project.premise or "")
 
 
 # ── 剧情圣经注入 ─────────────────────────────────────────────────────

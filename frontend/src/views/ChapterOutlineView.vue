@@ -13,6 +13,7 @@ import { useRoute, useRouter } from "vue-router";
 import { ApiError, api } from "@/api/client";
 import ProjectNav from "@/components/ProjectNav.vue";
 import type {
+  ChapterOutlineCheck,
   ChapterOutlineDraftResponse,
   ChapterOutlineEntry,
   ChapterOutlineIssue,
@@ -28,6 +29,8 @@ const projectId = computed(() => Number(route.params.id));
 
 const project = ref<ProjectOut | null>(null);
 const data = ref<ChapterOutlineListResponse | null>(null);
+/** 短篇按整篇一段写：没有章纲，起草与逐章编辑都不该出现。 */
+const isShort = computed(() => project.value?.work_type === "short");
 const loading = ref(false);
 const loadError = ref<string | null>(null);
 
@@ -84,7 +87,7 @@ function describeError(err: unknown): string {
   if (err instanceof ApiError) {
     if (err.status === 409) return `未写入：${err.message}`;
     if (err.status === 422 && extractValidation(err)) {
-      return "校验未通过：整批都没有写入，逐条原因见下方校验回执。";
+      return "校验未通过：整批都没有写入，逐条原因见下方校验结果。";
     }
     if (err.status === 503) return "未配置可用的模型渠道，无法起草。";
     if (
@@ -93,7 +96,7 @@ function describeError(err: unknown): string {
       typeof err.detail === "object" &&
       (err.detail as { error?: string }).error === "draft_failed"
     ) {
-      return "起草失败：模型连续几次返回都不合格式，未写库。稍后可重试或换方向。";
+      return "起草失败：模型连续几次返回都不合格式，这次没有写入。稍后可重试或换方向。";
     }
     return err.message;
   }
@@ -187,6 +190,48 @@ function checkLabel(status: string): string {
   return "未通过";
 }
 
+/** 只展示有说明的检查项：没有 detail/reason 的「已检查 —」对作者没有信息量。 */
+function visibleChecks(checks: ChapterOutlineCheck[]): ChapterOutlineCheck[] {
+  return checks.filter((c) => Boolean(c.detail || c.reason));
+}
+
+/** 被跳过的检查项 → 人话（后端给的是 `规则:原因` 内部串，不直接摆给作者）。 */
+const SKIPPED_CHECK_LABELS: Record<string, string> = {
+  "outline_coverage:short_work": "短篇不分章，跳过章纲覆盖检查",
+  "node_mapping:no_timeline": "还没有时间线，跳过节点映射检查",
+  "authority_terms:no_entry": "这一章没有章纲，跳过权威专名检查",
+  "time_window:no_entry": "这一章没有章纲，跳过时间窗检查",
+  "time_window_between_chapters:no_absolute_time_tokens_in_range":
+    "区间内没有绝对时间词，跳过章间时间窗检查",
+  "time_window_node:no_node_windows": "还没有节点区间，跳过节点时间窗检查",
+  "time_window_node:no_comparable_node_time_tokens":
+    "节点里没有可比对的时间词，跳过节点时间窗检查",
+  "authority_quoted:authority_empty_or_too_thin":
+    "权威文本为空或太少，跳过专名引用检查",
+  "authority_suffix:authority_empty_or_too_thin":
+    "权威文本为空或太少，跳过物件检查",
+};
+
+function skippedCheckLabel(raw: string): string {
+  return SKIPPED_CHECK_LABELS[raw] ?? "有一项检查因缺少前提被跳过";
+}
+
+/** 检查项的原因码 → 人话（`check.reason` 是内部枚举，不直接显示）。 */
+const CHECK_REASON_LABELS: Record<string, string> = {
+  no_absolute_time_tokens_in_range: "区间内没有绝对时间词",
+  no_node_windows: "还没有节点区间",
+  no_comparable_node_time_tokens: "节点里没有可比对的时间词",
+  authority_empty_or_too_thin: "权威文本为空或太少",
+  short_work: "短篇不分章",
+  no_timeline: "还没有时间线",
+  no_entry: "这一章没有章纲",
+};
+
+function checkReasonLabel(reason: string | null | undefined): string {
+  if (!reason) return "";
+  return CHECK_REASON_LABELS[reason] ?? "原因未知";
+}
+
 function issueExtra(item: ChapterOutlineIssue): string {
   const parts: string[] = [];
   if (item.term) parts.push(`命中词「${item.term}」`);
@@ -200,14 +245,14 @@ function writeSummary(res: ChapterOutlineWriteResponse, what: string): string {
   const parts: string[] = [what];
   parts.push(res.changed.length ? `改动第 ${fmtChapters(res.changed)} 章` : "内容未变");
   if (res.auto_filled_missing.length) {
-    parts.push(`自动补空第 ${fmtChapters(res.auto_filled_missing)} 章（已显式回执）`);
+    parts.push(`自动补空第 ${fmtChapters(res.auto_filled_missing)} 章（已明确记录）`);
   }
   const impact = res.timeline_impact;
   if (impact.reset_timeline) {
     parts.push("时间线已清空，下次生成会重新规划");
   } else {
     if (impact.chapter_ranges_recomputed) parts.push("节点章区间已按新长度重算");
-    if (impact.node_content_stale) parts.push("节点内容仍来自旧章纲（node_content_stale，未重建）");
+    if (impact.node_content_stale) parts.push("节点内容仍来自旧章纲，尚未重建");
   }
   return `${parts.join("；")}。`;
 }
@@ -230,7 +275,7 @@ function onChapterToggle(chapter: number, event: Event) {
 
 function chapterPreview(entry: ChapterOutlineEntry): string {
   const text = (entry.entry ?? "").replace(/\s+/g, " ").trim();
-  if (!text) return "（未填写章纲）";
+  if (!text) return "章纲还没写";
   return text.length > 46 ? text.slice(0, 46) + "…" : text;
 }
 
@@ -374,10 +419,10 @@ onActivated(() => {
     <div class="eyebrow">02 · 项目</div>
     <h1>
       章纲
-      <span v-if="project" class="hint">{{ project.title }} · #{{ project.id }}</span>
+      <span v-if="project" class="hint">{{ project.title }}</span>
     </h1>
     <p>
-      逐章可见：已确认、缺失、超出末章、正文已写但无章纲。写入必须勾选确认；校验未通过时整批不落库，
+      逐章可见：已确认、缺失、超出末章、正文已写但无章纲。写入必须勾选确认；校验未通过时整批都不会写入，
       错误会带命中词与原文位置。
     </p>
     <div class="head-actions">
@@ -421,8 +466,10 @@ onActivated(() => {
         </button>
       </div>
       <p class="hint">
-        章纲共 {{ data.outline_len }} 章；正文已写到第 {{ data.written_chapters }} 章。
-        设定指纹 <span class="mono">{{ data.source_fingerprint.slice(0, 12) }}…</span>
+        <template v-if="isShort">短篇按整篇一段写，不分章，也没有章纲。</template>
+        <template v-else>
+          章纲共 {{ data.outline_len }} 章；正文已写到第 {{ data.written_chapters }} 章。
+        </template>
       </p>
     </section>
 
@@ -443,23 +490,24 @@ onActivated(() => {
           第一章缺纲是第 {{ data.first_missing_chapter }} 章。
         </template>
       </p>
-      <p v-else class="note ok">区间内每一章都有章纲。</p>
+      <p v-else-if="data.entries.length" class="note ok">区间内每一章都有章纲。</p>
+      <p v-else class="note">短篇不分章，这里没有可列的章节。</p>
 
       <div class="checks">
         <div class="sub-title">区间校验</div>
-        <ul>
-          <li v-for="check in data.checks" :key="`${check.rule}-${check.status}`">
+        <ul v-if="visibleChecks(data.checks).length">
+          <li v-for="check in visibleChecks(data.checks)" :key="`${check.rule}-${check.status}`">
             <span class="tag" :class="checkClass(check.status)">{{ checkLabel(check.status) }}</span>
-            <span class="mono">{{ check.rule }}</span>
-            <span class="faint">{{ check.detail || check.reason || "—" }}</span>
+            <span class="faint">{{ check.detail || checkReasonLabel(check.reason) }}</span>
           </li>
         </ul>
+        <p v-else class="note ok">全部检查通过。</p>
         <p v-if="data.skipped_checks.length" class="note warn">
-          被跳过的检查：{{ data.skipped_checks.join("；") }}
+          被跳过的检查：{{ data.skipped_checks.map(skippedCheckLabel).join("；") }}
         </p>
         <ul v-if="data.warnings.length" class="issue-list">
           <li v-for="(item, index) in data.warnings" :key="`lw-${index}`">
-            <span class="tag warn">告警 · {{ item.code }}</span>
+            <span class="tag warn">告警</span>
             <span>{{ item.message }}</span>
             <span v-if="issueExtra(item)" class="mono faint">{{ issueExtra(item) }}</span>
           </li>
@@ -468,7 +516,7 @@ onActivated(() => {
     </section>
 
     <section class="card">
-      <div class="card-title">逐章章纲</div>
+      <div class="card-title">章纲明细</div>
       <div v-if="!data.entries.length" class="empty">这个区间没有章节。</div>
       <details
         v-for="entry in data.entries"
@@ -482,11 +530,12 @@ onActivated(() => {
             <strong>第 {{ entry.chapter }} 章</strong>
             <span class="tag" :class="statusClass(entry)">{{ statusLabel(entry) }}</span>
             <span v-if="entry.written" class="tag info">正文已写</span>
-            <span v-if="entry.node_id" class="faint mono">
-              节点 {{ entry.node_id }}
-              <template v-if="entry.node_range">
-                · 第 {{ entry.node_range[0] }}–{{ entry.node_range[1] }} 章
-              </template>
+            <span v-if="entry.node_range" class="faint mono">
+              所属节点：第
+              {{ entry.node_range[0] === entry.node_range[1]
+                ? entry.node_range[0]
+                : `${entry.node_range[0]}–${entry.node_range[1]}` }}
+              章
             </span>
             <span class="row-spacer"></span>
             <button type="button" class="btn ghost sm" @click.prevent.stop="startEdit(entry)">编辑</button>
@@ -532,7 +581,7 @@ onActivated(() => {
       </details>
     </section>
 
-    <section class="card">
+    <section v-if="!isShort" class="card">
       <div class="card-title">AI 起草（草稿态，必须人工确认）</div>
       <div class="range-row">
         <div class="field">
@@ -556,7 +605,7 @@ onActivated(() => {
           {{ drafting ? "起草中…" : "生成草稿" }}
         </button>
       </div>
-      <p class="hint">一次最多 20 章。起草只返回候选并预校验，不写库；应用时会重新校验。</p>
+      <p class="hint">一次最多 20 章。起草只返回候选并预校验，不会直接写入；应用时会重新校验。</p>
 
       <div v-if="draft" class="draft">
         <p class="note">
@@ -592,36 +641,36 @@ onActivated(() => {
     </section>
 
     <section v-if="shownReport" class="card" :class="{ 'invalid-report': !shownReport.ok }">
-      <div class="card-title">校验回执</div>
+      <div class="card-title">校验结果</div>
       <p v-if="shownReport.ok" class="note ok">校验通过。</p>
       <p v-else class="note err">
         校验未通过：{{ shownReport.errors.length }} 条错误，没有任何改动被写入。
       </p>
       <ul v-if="shownReport.errors.length" class="issue-list">
         <li v-for="(item, index) in shownReport.errors" :key="`e-${index}`">
-          <span class="tag err">错误 · {{ item.code }}</span>
+          <span class="tag err">错误</span>
           <span>{{ item.message }}</span>
           <span v-if="issueExtra(item)" class="mono faint">{{ issueExtra(item) }}</span>
         </li>
       </ul>
       <ul v-if="shownReport.warnings.length" class="issue-list">
         <li v-for="(item, index) in shownReport.warnings" :key="`w-${index}`">
-          <span class="tag warn">告警 · {{ item.code }}</span>
+          <span class="tag warn">告警</span>
           <span>{{ item.message }}</span>
           <span v-if="issueExtra(item)" class="mono faint">{{ issueExtra(item) }}</span>
         </li>
       </ul>
       <div class="checks">
         <div class="sub-title">检查项</div>
-        <ul>
-          <li v-for="check in shownReport.checks" :key="`${check.rule}-${check.status}`">
+        <ul v-if="visibleChecks(shownReport.checks).length">
+          <li v-for="check in visibleChecks(shownReport.checks)" :key="`${check.rule}-${check.status}`">
             <span class="tag" :class="checkClass(check.status)">{{ checkLabel(check.status) }}</span>
-            <span class="mono">{{ check.rule }}</span>
-            <span class="faint">{{ check.detail || check.reason || "—" }}</span>
+            <span class="faint">{{ check.detail || checkReasonLabel(check.reason) }}</span>
           </li>
         </ul>
+        <p v-else class="note ok">全部检查通过。</p>
         <p v-if="shownReport.skipped_checks.length" class="note warn">
-          被跳过的检查：{{ shownReport.skipped_checks.join("；") }}
+          被跳过的检查：{{ shownReport.skipped_checks.map(skippedCheckLabel).join("；") }}
         </p>
       </div>
     </section>

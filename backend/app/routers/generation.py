@@ -95,7 +95,7 @@ class UpdateGenerationTextBody(StrictRequest):
 def _require_project(db: Session, project_id: int) -> Project:
     proj = db.get(Project, project_id)
     if proj is None:
-        raise HTTPException(status_code=404, detail="project 不存在")
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
     return proj
 
 
@@ -105,7 +105,7 @@ def _foreshadow_mode(value: str | None) -> str:
     if mode not in ("off", "auto", "manual"):
         raise HTTPException(
             status_code=422,
-            detail="foreshadow_mode 必须是 off / auto / manual",
+            detail="伏笔节奏只接受「关闭 / 自动 / 手动」",
         )
     return mode
 
@@ -253,6 +253,10 @@ def generate(body: GenerateBody, db: Session = Depends(get_db)) -> dict:
         "repetition": result.get("repetition"),
         "length": result.get("length"),
         "summary_style": result.get("summary_style"),
+        "structure_check": result.get("structure_check"),
+        # 对白口语 / 叙述句式体检（只报告）：与流式 done 同键。
+        "dialogue_colloquial": result.get("dialogue_colloquial"),
+        "narrative_repetition": result.get("narrative_repetition"),
         "warnings": result.get("warnings") or [],
         # 本章实际收到的章纲：缺纲/校验跳过显式回执，blocking 恒为 False。
         # 短篇没有章纲，回执整个省略。
@@ -364,7 +368,7 @@ def regenerate_stream(body: RegenerateBody, db: Session = Depends(get_db)):
     foreshadow_mode = _foreshadow_mode(body.foreshadow_mode)
     target = _generation_by_no(db, proj.id, body.segment_no)
     if target is None:
-        raise HTTPException(status_code=404, detail="段不存在")
+        raise HTTPException(status_code=404, detail="这一段不存在（可能已被删除）")
     if body.chapter_range:
         plan = _chapter_plan(db, proj, body.chapter_range, allow_existing=True)
         label = plan["label"]
@@ -475,6 +479,8 @@ def generate_loop_endpoint(body: GenerateLoopBody, db: Session = Depends(get_db)
              "repetition": r.get("repetition"),
              "length": r.get("length"),
              "summary_style": r.get("summary_style"),
+             "dialogue_colloquial": r.get("dialogue_colloquial"),
+             "narrative_repetition": r.get("narrative_repetition"),
              "warnings": r.get("warnings") or [],
              "outline": outline_notices[index] if index < len(outline_notices) else None}
             for index, r in enumerate(results)
@@ -597,10 +603,10 @@ def _sentinel_digest(project: Project) -> dict:
         "realm_words": sum(len(g) for g in ladder),
         "realm_from_project": from_bible,
         "note": (
-            "境界阶梯取自 plot_bible.realm_order"
+            "境界阶梯取自项目设定里的「力量体系」"
             if from_bible else
-            "未配 plot_bible.realm_order，不做境界判定（不注入、不抽境界事件）；"
-            "要启用请在项目设定里给 realm_order"
+            "项目设定里还没有境界阶梯，不做境界判定（不注入、不抽境界事件）；"
+            "要启用请先在「力量体系」里配好阶梯"
         ),
     }
 
@@ -659,7 +665,7 @@ def list_alerts(project_id: int, db: Session = Depends(get_db)) -> dict:
 
     proj = db.get(Project, project_id)
     if proj is None:
-        raise HTTPException(status_code=404, detail="project 不存在")
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
     items = load_findings(db, project_id)
     return {
         "items": items,
@@ -678,7 +684,7 @@ def list_generations(
     project_id: int, preview: int | None = None, db: Session = Depends(get_db)
 ) -> list[dict]:
     if db.get(Project, project_id) is None:
-        raise HTTPException(status_code=404, detail="project 不存在")
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
     gens = db.scalars(
         select(Generation)
         .where(Generation.project_id == project_id)
@@ -694,7 +700,7 @@ def list_generation_sentences(
     """章节正文的句子区间：前端选句/改句用它，不自己复制切句规则。"""
     gen = db.get(Generation, generation_id)
     if gen is None or gen.project_id != project_id:
-        raise HTTPException(status_code=404, detail="generation 不存在")
+        raise HTTPException(status_code=404, detail="这一段正文不存在（可能已被删除）")
     from app.generation.patch import split_sentences
 
     spans = split_sentences(gen.text or "")
@@ -730,10 +736,10 @@ def update_generation_text(
     """
     project = db.get(Project, project_id)
     if project is None:
-        raise HTTPException(status_code=404, detail="project 不存在")
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
     gen = db.get(Generation, generation_id)
     if gen is None or gen.project_id != project_id:
-        raise HTTPException(status_code=404, detail="generation 不存在")
+        raise HTTPException(status_code=404, detail="这一段正文不存在（可能已被删除）")
     text = (body.text or "").replace("\r\n", "\n").replace("\r", "\n").strip()
     if not text:
         raise HTTPException(status_code=400, detail="正文不能为空")
@@ -802,7 +808,7 @@ def _resync_after_manual_edit(db: Session, project: Project, gen: Generation, te
             summary_text = (provider.summarize(summary_input) or "").strip()
         except Exception as exc:  # noqa: BLE001 —— 模型超时/限流：退回本地截断
             summary_text = (LLMProvider.summarize(provider, summary_input) or "").strip()
-            out["errors"].append(f"剧情总结模型调用失败，已用截断兜底：{str(exc)[:80]}")
+            out["errors"].append(f"剧情总结没调通，已改用截断原文：{str(exc)[:80]}")
             _logger.warning("手动改正文后摘要模型失败，改用截断兜底: %s", exc)
         if not summary_text:
             raise ValueError("模型返回了空摘要")
@@ -889,7 +895,7 @@ def generation_status(project_id: int, db: Session = Depends(get_db)) -> dict:
     「没在写」的判据。
     """
     if db.get(Project, project_id) is None:
-        raise HTTPException(status_code=404, detail="project 不存在")
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
 
     from app.generation.inflight import is_in_flight
 

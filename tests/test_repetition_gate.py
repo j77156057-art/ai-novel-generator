@@ -398,4 +398,22 @@ def test_parse_quality_null_maps_all_three_to_undetected():
     parsed = parse_quality(None)
     for key in ("repetition", "length", "summary_style"):
         assert parsed[key]["verdict"] == READ_VERDICT_UNDETECTED
+    # v24：对白口语 / 叙述句式体检没有结论时是 None，不伪装成「测过且正常」。
+    assert parsed["dialogue_colloquial"] is None
+    assert parsed["narrative_repetition"] is None
+
+
+def test_parse_quality_passes_through_colloquial_reports():
+    """v24：两份体检报告随 quality 读取侧透传，前端/诊断不必再读库。"""
+    payload = quality_payload(analyze_repetition(SEGMENTS[2]["text"]))
+    payload["dialogue_colloquial"] = {"verdict": "ok", "bookish_total": 0}
+    payload["narrative_repetition"] = {"subject_ba_max": 0, "wear_total": 1}
+    parsed = parse_quality(json.dumps(payload, ensure_ascii=False))
+    assert parsed["dialogue_colloquial"] == {"verdict": "ok", "bookish_total": 0}
+    assert parsed["narrative_repetition"]["subject_ba_max"] == 0
+    # 老行没有这两个键 → None。
+    legacy = quality_payload(analyze_repetition(SEGMENTS[2]["text"]))
+    assert parse_quality(json.dumps(legacy, ensure_ascii=False))[
+        "dialogue_colloquial"
+    ] is None
 

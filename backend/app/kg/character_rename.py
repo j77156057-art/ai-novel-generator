@@ -173,13 +173,13 @@ def _denial_receipt(old: str, new: str, scope: dict) -> tuple[str, list[str]]:
         )
     rewrite_where = f"第 {label} 段" if len(segs) >= 2 else f"第 {scope['last_segment']} 段"
     alternatives = [
-        "接受现状：保留旧名，只改 role / motivation 等其它字段"
+        "接受现状：保留旧名，只改身份定位、动机等其它字段"
         "（这些字段会进入系统提示词，改名不是唯一手段）。",
         f"重写{rewrite_where}：把这 {scope['total']} 处「{old}」改成「{new}」后再改名"
         "（本工具不会自动改正文，正文是历史事实）。",
-        f"把旧名登记为别名：v3 实体层支持 aliases（kg_entities.aliases），"
-        f"旧名仍能在图谱/检索里解析到同一个人；但 bible 角色卡没有 aliases 字段，"
-        f"系统提示词只读 bible 里的名字——所以这不是改名，不能替代上面两条。",
+        f"把旧名登记为别名：图谱支持别名，"
+        f"旧名仍能在图谱/检索里解析到同一个人；但剧情圣经的角色卡没有别名字段，"
+        f"系统提示词只读剧情圣经里的名字——所以这不是改名，不能替代上面两条。",
     ]
     return receipt, alternatives
 
@@ -208,25 +208,25 @@ def rename_character(
         raise ValueError("新旧名字相同，无需改名")
     proj = db.get(Project, project_id)
     if proj is None:
-        raise ValueError(f"project {project_id} 不存在")
+        raise ValueError("这个项目不存在（可能已被删除）")
 
     bible = proj.plot_bible if isinstance(proj.plot_bible, dict) else {}
     chars = bible.get("characters")
     if not isinstance(chars, list):
-        raise ValueError("bible 里没有 characters 数组，无法定位要改名的角色")
+        raise ValueError("剧情圣经里没有角色清册，无法定位要改名的角色")
     idxs = [
         i for i, c in enumerate(chars)
         if isinstance(c, dict) and str(c.get("name") or "").strip() == old
     ]
     if not idxs:
-        raise ValueError(f"bible 的角色里没有「{old}」（名字需要完全一致）")
+        raise ValueError(f"剧情圣经的角色里没有「{old}」（名字需要完全一致）")
     if len(idxs) > 1:
-        raise ValueError(f"bible 里有 {len(idxs)} 个「{old}」，先手动去重再改名")
+        raise ValueError(f"剧情圣经里有 {len(idxs)} 个「{old}」，先手动去重再改名")
     if any(
         isinstance(c, dict) and str(c.get("name") or "").strip() == new
         for c in chars
     ):
-        raise ValueError(f"bible 里已经有叫「{new}」的角色，换一个名字")
+        raise ValueError(f"剧情圣经里已经有叫「{new}」的角色，换一个名字")
 
     scope = scan_name_scope(db, project_id, old)
     if not scope["allowed"]:
@@ -300,17 +300,17 @@ def rename_character(
     else:
         parts.append(
             f"旧名只出现在最后一段（第 {scope['last_segment']} 段）"
-            f"{scope['total']} 次，在阈值 {MAX_LAST_SEGMENT_HITS} 次以内。"
+            f"{scope['total']} 次，在门槛 {MAX_LAST_SEGMENT_HITS} 次以内。"
         )
     if ent is not None:
         parts.append(
-            f"图谱实体 #{ent.id} 已同步改名，旧名登记为别名"
+            f"图谱里这个人物已同步改名，旧名登记为别名"
             "（检索 / 图谱里旧名仍指向同一个人）。"
         )
     else:
         parts.append("图谱里没有这个名字的实体（手动添加的角色），无需联动。")
     if rel_changed:
-        parts.append(f"bible 里以旧名为端点的关系同步更新了 {rel_changed} 处。")
+        parts.append(f"剧情圣经里以旧名为端点的关系同步更新了 {rel_changed} 处。")
     if scope["summary_occurrences"]:
         parts.append(
             f"注意：前情提要（摘要）里还有 {scope['summary_occurrences']} 处旧名；"

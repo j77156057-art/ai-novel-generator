@@ -75,8 +75,8 @@ def test_format_groups_reasons_and_has_next_steps():
         {"no_key": 2, "truncated": 1, "network": 1},
         LocalFallbackLLMProvider(),
     )
-    assert "4 个语料块全部未产出任何规则" in msg
-    assert "没有可用的模型 API key" in msg and "2 块" in msg
+    assert "4 片语料全部未产出任何规则" in msg
+    assert "没有可用的模型 API key" in msg and "2 片" in msg
     assert "被截断" in msg
     assert "网络不可达" in msg
     # 每类都带可执行的下一步

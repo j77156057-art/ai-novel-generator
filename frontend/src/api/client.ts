@@ -238,7 +238,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
       data && typeof data === "object" && "detail" in data
         ? (data as { detail: unknown }).detail
         : undefined;
-    const detail = raw !== undefined ? detailText(raw) : text || `HTTP ${res.status}`;
+    const detail = raw !== undefined ? detailText(raw) : text || `请求没成功（${res.status}）`;
     throw new ApiError(res.status, detail, raw === undefined ? text : raw);
   }
   if (isCacheableGet(path, init)) {
@@ -306,7 +306,7 @@ async function streamError(res: Response, fallback: string): Promise<ApiError> {
     raw = undefined;
   }
   const message =
-    raw === undefined ? `${fallback} HTTP ${res.status}` : detailText(raw);
+    raw === undefined ? `${fallback}（${res.status}）` : detailText(raw);
   return new ApiError(res.status, message, raw);
 }
 
@@ -327,7 +327,7 @@ async function streamSse(
 ): Promise<void> {
   const res = await fetch(url, init);
   if (!res.ok) throw await streamError(res, errorLabel);
-  if (!res.body) throw new ApiError(500, "响应流没有响应体");
+  if (!res.body) throw new ApiError(500, "这次没有收到内容，请重试");
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
   let buf = "";
@@ -380,14 +380,14 @@ function jsonInit(method: string, body?: unknown): RequestInit {
  */
 function assistantEndpointPath(endpoint: string): string {
   const raw = typeof endpoint === "string" ? endpoint.trim() : "";
-  if (!raw) throw new ApiError(400, "待确认卡片缺少 endpoint，拒绝盲发请求。");
+  if (!raw) throw new ApiError(400, "这张待确认卡片缺少执行地址，已拒绝发送。");
   if (/^[a-z][a-z0-9+.-]*:/i.test(raw) || raw.startsWith("//")) {
-    throw new ApiError(400, `待确认卡片的 endpoint 不是站内相对路径，拒绝发送：${raw}`);
+    throw new ApiError(400, "这张待确认卡片的执行地址不是站内路径，已拒绝发送。");
   }
   const path = raw.startsWith("/") ? raw : `/${raw}`;
   const stripped = path.startsWith(`${BASE}/`) ? path.slice(BASE.length) : path;
   if (!stripped.startsWith("/assistant/")) {
-    throw new ApiError(400, `待确认卡片的 endpoint 不在 /assistant/ 下，拒绝发送：${raw}`);
+    throw new ApiError(400, "这张待确认卡片的执行地址不在助手范围内，已拒绝发送。");
   }
   return stripped;
 }
@@ -513,7 +513,7 @@ export const api = {
   /**
    * 从断点继续一次被中断的蒸馏。
    *
-   * 与 `startDistill` 的差别只有两点：必定复用已完成块（resume=True）、
+   * 与 `startDistill` 的差别只有两点：必定复用已完成片（resume=True）、
    * 必定不清空断点（force=False）。**重启后不会自动续跑**——由用户在中断
    * 回执上点「继续蒸馏」触发，避免无人值守烧模型费用。
    */
@@ -527,7 +527,7 @@ export const api = {
    * 该项目最近的蒸馏任务（id 降序）。
    *
    * 进工作台时用它恢复：若最近一条还在 pending/running，就接着轮询，
-   * 用户于是看到「上次那锅还在熬、熬到第几块」，而不是一片空白。
+   * 用户于是看到「上次那锅还在熬、熬到第几片」，而不是一片空白。
    */
   listDistillJobs: (projectId: number, limit = 5) =>
     request<DistillJobListResponse>(
@@ -880,6 +880,91 @@ export const api = {
       jsonInit("POST", { keep_user_nodes: keepUserNodes }),
     ),
 
+  /**
+   * 补段契约：给「已写正文但缺契约」的段按当前时间线补一份，正文一个字不动。
+   * 幂等；返回补了哪些段、跳过了哪些。
+   */
+  backfillSegmentContracts: (projectId: number, segmentNos?: number[]) =>
+    request<{
+      filled: { segment_no: number; node_id: string }[];
+      skipped: number[];
+      failed: number[];
+      reason: string;
+      contracts: string[];
+    }>(
+      `/projects/${projectId}/timeline/backfill-contracts`,
+      jsonInit("POST", segmentNos?.length ? { segment_nos: segmentNos } : {}),
+    ),
+
+  // ---------- 作者草稿模式 ----------
+  getDraftContext: (projectId: number, segmentNo: number) =>
+    request<import("@/api/types").DraftContext>(
+      `/projects/${projectId}/draft-context/${segmentNo}`,
+    ),
+
+  getDraft: (projectId: number, segmentNo: number) =>
+    request<import("@/api/types").ChapterDraftState>(
+      `/projects/${projectId}/drafts/${segmentNo}`,
+    ),
+
+  saveDraft: (
+    projectId: number,
+    segmentNo: number,
+    body: { text: string; revision: number; provenance?: Record<string, unknown> },
+  ) =>
+    request<{ draft_id: number; revision: number; word_count: number; saved_at: string }>(
+      `/projects/${projectId}/drafts/${segmentNo}`,
+      jsonInit("PUT", body),
+    ),
+
+  liveCheckDraft: (
+    projectId: number,
+    segmentNo: number,
+    body: { text: string; cursor?: number | null },
+  ) =>
+    request<import("@/api/types").DraftLiveCheck>(
+      `/projects/${projectId}/drafts/${segmentNo}/live-check`,
+      jsonInit("POST", body),
+    ),
+
+  submitDraft: (
+    projectId: number,
+    segmentNo: number,
+    body: { text: string; revision: number },
+  ) =>
+    request<import("@/api/types").DraftSubmitResult>(
+      `/projects/${projectId}/drafts/${segmentNo}/submit`,
+      jsonInit("POST", body),
+    ),
+
+  getDraftReview: (projectId: number, reviewId: number) =>
+    request<import("@/api/types").DraftReview>(
+      `/projects/${projectId}/draft-reviews/${reviewId}`,
+    ),
+
+  /** 草稿续写建议（SSE）：只返回 ghost，不落库；`max_chars` 只能往小调。 */
+  ghostStream: (
+    projectId: number,
+    segmentNo: number,
+    body: { text: string; cursor?: number | null; mode: string; max_chars?: number },
+    onDelta: (text: string) => void,
+    onDone: (meta: {
+      ghost: string;
+      profile_used: Record<string, unknown>;
+      max_chars?: number;
+    }) => void,
+    signal?: AbortSignal,
+  ): Promise<void> =>
+    streamSse(
+      `${BASE}/projects/${projectId}/drafts/${segmentNo}/ghost-stream`,
+      { ...jsonInit("POST", body), signal },
+      (ev) => {
+        if (ev.type === "delta") onDelta(ev.text);
+        else if (ev.type === "done") onDone(ev);
+      },
+      "续写失败",
+    ),
+
   /** 生成进度（轻量）：段数 + 最新段/章 + 是否在生成。轮询用，不含正文。 */
   generationStatus: (projectId: number) =>
     request<GenerationStatus>(`/projects/${projectId}/generation-status`),
@@ -891,7 +976,7 @@ export const api = {
   // 导出为 txt：拿二进制流并触发浏览器下载
   exportTxt: async (projectId: number, filename: string) => {
     const res = await fetch(`${BASE}/projects/${projectId}/export-txt`);
-    if (!res.ok) throw new ApiError(res.status, `导出失败 HTTP ${res.status}`);
+    if (!res.ok) throw new ApiError(res.status, `导出失败（${res.status}）`);
     const blob = await res.blob();
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");

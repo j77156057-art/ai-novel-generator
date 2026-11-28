@@ -217,7 +217,7 @@ def _require_segment(db: Session, project_id: int, segment_no: int) -> Generatio
     ).first()
     if gen is None:
         raise HTTPException(
-            status_code=404, detail=f"段 {segment_no} 不存在，无法重新生成"
+            status_code=404, detail=f"第 {segment_no} 段不存在，无法重新生成"
         )
     return gen
 
@@ -764,7 +764,7 @@ def _run_clarification(
         run.note = f"助手发起的澄清失败：{str(exc)[:120]}"
         db.commit()
         raise HTTPException(
-            status_code=500, detail=f"候选澄清失败：{str(exc)[:200]}"
+            status_code=500, detail="这次澄清没跑通，请稍后重试"
         ) from exc
 
     snap = begin_clarification(
@@ -1189,7 +1189,7 @@ def assistant_invoke_generation(
         if isinstance(exc, HTTPException):
             raise
         raise HTTPException(
-            status_code=500, detail=f"助手调动生成失败：{str(exc)[:200]}"
+            status_code=500, detail="这次生成没跑通，请稍后重试"
         )
 
 

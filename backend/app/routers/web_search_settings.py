@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from app.db import get_db
 from app.models import AppSetting
 from app.schemas import StrictRequest
+from app.text_values import mask_secret
 from app.web_search import service
 
 router = APIRouter(prefix="/api/settings", tags=["web-search"])
@@ -59,7 +60,7 @@ _PROVIDERS = [
         "needs_key": False,
         "key_hint": (
             "不需要 key；填自建实例地址，如 http://127.0.0.1:8080。"
-            "注意：实例 settings.yml 的 search.formats 必须包含 json，否则 JSON API 会返回 403"
+            "注意：自建实例需在配置里开启 JSON 输出（search.formats 含 json），否则接口会返回 403"
         ),
         "default_base_url": "",
     },
@@ -68,11 +69,8 @@ _PROVIDER_VALUES = {p["value"] for p in _PROVIDERS}
 
 
 def _mask(value: str) -> str:
-    if not value:
-        return ""
-    if len(value) <= 8:
-        return "***"
-    return f"{value[:4]}***{value[-4:]}"
+    """密钥脱敏：统一走 `text_values.mask_secret`（全项目唯一实现）。"""
+    return mask_secret(value)
 
 
 def _set(db: Session, key: str, value: str) -> None:
@@ -127,7 +125,7 @@ def put_web_search_config(
     if body.provider is not None:
         provider = body.provider.strip().lower()
         if provider not in _PROVIDER_VALUES | {"", "none"}:
-            raise HTTPException(status_code=400, detail=f"暂不支持搜索渠道：{body.provider}")
+            raise HTTPException(status_code=400, detail="暂不支持这个搜索渠道")
         previous = service.load_config(db).provider
         _set(db, service.K_PROVIDER, "" if provider in {"", "none"} else provider)
         # 换渠道但没显式给端点：清掉旧渠道的地址，避免拿 Tavily 的 URL
@@ -140,11 +138,11 @@ def put_web_search_config(
         _set(db, service.K_BASE_URL, body.base_url.strip())
     if body.max_results is not None:
         if not 1 <= body.max_results <= 30:
-            raise HTTPException(status_code=400, detail="max_results 必须在 1..30 之间")
+            raise HTTPException(status_code=400, detail="单次结果条数必须在 1~30 之间")
         _set(db, service.K_MAX_RESULTS, str(body.max_results))
     if body.timeout is not None:
         if not 3 <= body.timeout <= 20:
-            raise HTTPException(status_code=400, detail="timeout 必须在 3..20 秒之间")
+            raise HTTPException(status_code=400, detail="超时时间必须在 3~20 秒之间")
         _set(db, service.K_TIMEOUT, str(body.timeout))
     if body.safe_search is not None:
         _set(db, service.K_SAFE, "on" if body.safe_search else "off")

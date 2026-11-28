@@ -42,7 +42,7 @@ def _load(db: Session, project_id: int) -> tuple[Project, dict, list]:
     if chars is None:
         chars = []
     if not isinstance(chars, list):
-        raise ValueError("bible 的 characters 不是数组，先修好结构再编辑")
+        raise ValueError("剧情圣经的角色清册不是数组，先修好结构再编辑")
     return proj, bible, chars
 
 
@@ -52,9 +52,9 @@ def _locate(chars: list, name: str) -> int:
         if isinstance(c, dict) and _card_name(c) == name
     ]
     if not idxs:
-        raise ValueError(f"bible 的角色里没有「{name}」（名字需要完全一致）")
+        raise ValueError(f"剧情圣经的角色里没有「{name}」（名字需要完全一致）")
     if len(idxs) > 1:
-        raise ValueError(f"bible 里有 {len(idxs)} 个「{name}」，先手动去重再编辑")
+        raise ValueError(f"剧情圣经里有 {len(idxs)} 个「{name}」，先手动去重再编辑")
     return idxs[0]
 
 
@@ -75,14 +75,14 @@ def add_character(
     新角色没有任何正文出场，后续改名按既有规则 `total=0` 无条件允许。
     """
     if not isinstance(card, dict) or not card:
-        raise ValueError("card 必须是一个非空对象")
+        raise ValueError("角色卡必须是一个非空对象")
     name = _card_name(card)
     if not name:
-        raise ValueError("角色卡必须有 name（或 名字）")
+        raise ValueError("角色卡必须有名字")
 
     _, bible, chars = _load(db, project_id)
     if any(isinstance(c, dict) and _card_name(c) == name for c in chars):
-        raise ValueError(f"bible 里已经有叫「{name}」的角色，不能重复添加")
+        raise ValueError(f"剧情圣经里已经有叫「{name}」的角色，不能重复添加")
 
     # 新写入必须过封闭表：未登记 / 已知不支持的键直接拒绝，而不是写进去静默失效。
     warnings = validate_bible_keys({"characters": [card]})
@@ -128,7 +128,7 @@ def remove_character(
     """
     name = (name or "").strip()
     if not name:
-        raise ValueError("name 不能为空")
+        raise ValueError("角色名不能为空")
 
     _, bible, chars = _load(db, project_id)
     idx = _locate(chars, name)
@@ -195,7 +195,7 @@ def set_character_realm(
     name = (name or "").strip()
     realm = (realm or "").strip()
     if not name:
-        raise ValueError("name 不能为空")
+        raise ValueError("角色名不能为空")
     if not realm:
         raise ValueError("境界不能为空")
 
@@ -208,7 +208,7 @@ def set_character_realm(
         known = [r for group in groups for r in group]
         if realm not in known:
             raise ValueError(
-                f"「{realm}」不在本项目的 realm_order 里；可选境界："
+                f"「{realm}」不在本项目的境界阶梯里；可选境界："
                 + "、".join(known)
             )
 
@@ -228,9 +228,13 @@ def set_character_realm(
         db, project_id, new_bible,
         note=(note or "").strip() or f"改境界：{name} → {realm}",
     )
-    receipt = f"已把「{name}」的境界改为「{realm}」（写入 {field}，量级块会立即使用）。"
+    receipt = (
+        f"已把「{name}」的境界改为「{realm}」"
+        f"（写进角色卡的「{'修炼 · 当前境界' if field == '修炼.当前境界' else field}」，"
+        "量级会立即按新境界算）。"
+    )
     if not configured:
-        receipt += " 项目没有配置 realm_order，无法校验这个境界名是否在阶梯里。"
+        receipt += " 项目没有配置境界阶梯，无法校验这个境界名是否在阶梯里。"
     return {
         "ok": True,
         "action": "set_realm",

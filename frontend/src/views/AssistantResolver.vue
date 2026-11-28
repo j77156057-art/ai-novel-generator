@@ -41,7 +41,7 @@ async function resolveAssistant() {
     await router.replace(`/projects/${target.id}/assistant`);
   } catch {
     loading.value = false;
-    error.value = "项目加载或页面跳转失败，暂时无法进入助手。请确认后端已启动后重试。";
+    error.value = "项目加载或页面跳转失败，暂时无法进入助手。请稍后重试。";
   }
 }
 

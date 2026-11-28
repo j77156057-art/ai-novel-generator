@@ -69,20 +69,20 @@ BIBLE_META_KEYS: frozenset[str] = frozenset({"note"})
 #: 顶层「已知没有承载概念」的键：写入仍然接受，但必须告警它不会被使用。
 KNOWN_UNSUPPORTED_BIBLE_KEYS: dict[str, str] = {
     "功法": "v3 里功法只归 power_system（可修炼体系）或 item（秘籍实物），"
-            "bible 没有承载它的键；写在这里不会被任何提示词读取。",
-    "等级": "bible 没有角色等级字段。境界请写 characters[].境界 或 "
+            "剧情圣经没有承载它的键；写在这里生成时用不上。",
+    "等级": "剧情圣经没有角色等级字段。境界请写 characters[].境界 或 "
             "characters[].修炼.当前境界；强弱请写量级字段。",
     "品阶": "角色没有品阶字段（品阶只存在于 v3 item 的 attrs.grade），"
-            "不会进入生成提示词。",
+            "生成时用不上。",
     "power_level": "未登记的量级写法。请改用 characters[].量级 / 量级细层 / 量级序号。",
     "level": "未登记的量级写法。请改用 characters[].量级 / 量级细层 / 量级序号。",
-    "gender": "顶层 gender 没有读取者。角色性别请写 characters[].gender（或 性别）。",
-    "first_chapter": "顶层 first_chapter 没有读取者。角色首次出场请写 "
+    "gender": "顶层 gender 用不上。角色性别请写 characters[].gender（或 性别）。",
+    "first_chapter": "顶层 first_chapter 用不上。角色首次出场请写 "
                      "characters[].first_chapter（或 首次出场章节）。",
-    "background": "顶层 background 没有读取者。角色背景请写 characters[].background"
+    "background": "顶层 background 用不上。角色背景请写 characters[].background"
                   "（或身世/来历）；世界基线请写 设定/背景 容器里的 baseline。",
-    "身世": "顶层 身世 没有读取者。请写 characters[].身世。",
-    "来历": "顶层 来历 没有读取者。请写 characters[].来历。",
+    "身世": "顶层 身世 用不上。请写 characters[].身世。",
+    "来历": "顶层 来历 用不上。请写 characters[].来历。",
 }
 
 #: 角色卡里**确实被渲染**的字段。
@@ -103,12 +103,12 @@ SUPPORTED_CHARACTER_KEYS: frozenset[str] = frozenset({
 #: 角色卡里「已知没有渲染器」的字段：写入接受，但告警。
 KNOWN_UNSUPPORTED_CHARACTER_KEYS: dict[str, str] = {
     "功法": "角色卡没有功法字段；功法只能作为 v3 的 power_system/item 存在。",
-    "等级": "角色卡不渲染等级。境界请用 境界/修炼.当前境界；强弱请用量级字段。",
-    "品阶": "角色卡不渲染品阶；品阶只用于 v3 item。",
-    "power_level": "不渲染。请用 量级 / 量级细层 / 量级序号。",
-    "level": "不渲染。请用 量级 / 量级细层 / 量级序号。",
-    "goal": "只用于 apply 时的 KG 冲突扫描，不进入生成提示词；请用 motivation。",
-    "current_goal": "只用于 apply 时的 KG 冲突扫描，不进入生成提示词；请用 motivation。",
+    "等级": "角色卡不用等级。境界请用 境界/修炼.当前境界；强弱请用量级字段。",
+    "品阶": "角色卡不用品阶；品阶只用于 v3 item。",
+    "power_level": "用不上。请用 量级 / 量级细层 / 量级序号。",
+    "level": "用不上。请用 量级 / 量级细层 / 量级序号。",
+    "goal": "只用于应用时的知识图谱冲突扫描，生成时用不上；请用 motivation。",
+    "current_goal": "只用于应用时的知识图谱冲突扫描，生成时用不上；请用 motivation。",
 }
 
 #: 角色卡 `修炼` 子字段里被 power_prompt 读取的键。
@@ -272,7 +272,7 @@ def validate_bible_keys(bible: Any) -> list[dict]:
             if key == "characters" and not isinstance(value, list):
                 out.append(_warning(
                     key, "shape",
-                    "characters 必须是数组；非数组时渲染器读不到任何角色。",
+                    "characters 必须是数组；不是数组时一个角色都读不到。",
                 ))
             if key in _WORLD_BASELINE_KEYS:
                 if isinstance(value, (dict, list)) or not str(value or "").strip():
@@ -288,16 +288,16 @@ def validate_bible_keys(bible: Any) -> list[dict]:
                 if not _world_container_ok(value):
                     out.append(_warning(
                         key, "shape",
-                        f"「{key}」只有作为包含 baseline/世界基线/时代背景… 的对象时"
-                        "才会被时代约束读取；当前形态不会被使用。",
+                        f"「{key}」只有写成包含 baseline/世界基线/时代背景… 的对象时"
+                        "才会被时代约束用上；现在这个写法不会被使用。",
                     ))
             continue
         reason = KNOWN_UNSUPPORTED_BIBLE_KEYS.get(key)
         out.append(_warning(
             key,
             "unsupported" if reason else "unknown",
-            reason or f"未登记的 bible 键「{key}」：生成链路不会读取它。"
-                       f"已登记的键：{supported_top}",
+            reason or f"未登记的剧情圣经键「{key}」：生成时不会用到它。"
+                       f"可用的键：{supported_top}",
         ))
 
     chars = bible.get("characters")
@@ -312,22 +312,22 @@ def validate_bible_keys(bible: Any) -> list[dict]:
                         out.append(_warning(
                             path, "shape",
                             "出手规模只在同时写了 量级/量级细层/量级序号 时才会"
-                            "进入量级块；只有出手规模不会被使用。",
+                            "用上；只写出手规模不会被使用。",
                         ))
                     if key == "修炼" and isinstance(value, dict):
                         for sub in value:
                             if sub not in SUPPORTED_CULTIVATION_KEYS:
                                 out.append(_warning(
                                     f"{path}.{sub}", "unsupported",
-                                    "修炼 里只有 当前境界 会被量级块读取；"
-                                    "其余子字段不会进入生成提示词。",
+                                    "修炼 里只有 当前境界 会被用上；"
+                                    "其余子字段生成时用不到。",
                                 ))
                     continue
                 reason = KNOWN_UNSUPPORTED_CHARACTER_KEYS.get(key)
                 out.append(_warning(
                     path,
                     "unsupported" if reason else "unknown",
-                    reason or f"未登记的角色字段「{key}」：生成链路不会读取它。",
+                    reason or f"未登记的角色字段「{key}」：生成时不会用到它。",
                 ))
     return out
 

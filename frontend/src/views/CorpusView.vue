@@ -91,11 +91,22 @@ async function onFile(e: Event) {
   }
 }
 
-/** 入库状态的人话说法；原始值并列显示，便于与后端 status 对账。 */
+/** 入库状态的人话说法。 */
 function uploadStatusLabel(status: string | null | undefined): string {
-  if (status === "imported_review") return "待人工复核 imported_review";
-  if (status === "imported") return "已导入 imported";
-  return status || "—";
+  if (status === "imported_review") return "待人工复核";
+  if (status === "imported") return "已导入";
+  return "状态未知";
+}
+
+/** 语料来源的中文名：内部 platform 键不直接展示。 */
+function platformLabel(platform: string | null | undefined): string {
+  const map: Record<string, string> = {
+    upload: "本地上传",
+    seed: "内置示例",
+    assistant_attachment: "助手附件",
+  };
+  if (!platform) return "来源未知";
+  return map[platform] ?? "来源未识别";
 }
 
 async function loadChunks(n: NovelOut) {
@@ -178,13 +189,32 @@ const cleanRuleCounts = computed(() => {
   const src = cleanResult.value?.tool_results.findings_by_rule ?? {};
   return Object.entries(src).sort((a, b) => b[1] - a[1]);
 });
+
+/** 判据命中总处数：只给汇总，不把内部规则名摊给作者。 */
+const cleanRuleTotal = computed(() =>
+  cleanRuleCounts.value.reduce((sum, [, n]) => sum + n, 0),
+);
+
+/** 模型复核状态 → 人话（后端给的是内部枚举，不直接显示）。 */
+const MODEL_NOTE_LABELS: Record<string, string> = {
+  ok: "模型已参与复核",
+  no_suggestions: "模型没有给出修改建议",
+  no_eligible_chunks: "没有需要模型判断的分片",
+  provider_unavailable: "模型渠道不可用",
+  model_output_unparseable: "模型输出无法解析",
+};
+const cleanModelNote = computed(() => {
+  const note = cleanResult.value?.model_note;
+  if (!note) return "没有备注";
+  return MODEL_NOTE_LABELS[note] ?? "原因未知";
+});
 </script>
 
 <template>
   <header class="page-head">
-    <div class="eyebrow">01 · Corpus</div>
+    <div class="eyebrow">01 · 语料</div>
     <h1>语料库</h1>
-    <p>上传 UTF-8 小说 .txt → 自动分章切分入库。选中一本可查看分片，并用 M2 混合检索（BM25 × 向量）召回相关片段。</p>
+    <p>上传 UTF-8 小说 .txt → 自动分章切分并保存。选中一本可查看分片，并用混合检索（关键词 × 语义）找出相关片段。</p>
   </header>
 
   <section class="card">
@@ -200,7 +230,7 @@ const cleanRuleCounts = computed(() => {
       />
       <label class="upload-drop">
         <input type="checkbox" v-model="dropForeignBlocks" :disabled="uploadState.loading" />
-        剔除检出的异书块（drop_foreign_blocks）
+        剔除检出的异书片段
       </label>
       <button
         type="button"
@@ -215,11 +245,11 @@ const cleanRuleCounts = computed(() => {
       </span>
     </div>
     <p class="faint upload-hint">
-      默认只检测、不删除；不勾选时若检出混入的其他书块，语料仍入库并标记为
-      <span class="mono">imported_review</span> 待人工复核。
+      默认只检测、不删除；不勾选时若检出混入的其他书片段，语料仍会保存并标记为
+      待人工复核。
     </p>
     <div v-if="uploadState.result" class="notice ok upload-notice" role="status">
-      已入库：{{ uploadState.result.title }} · {{ uploadState.result.chapters }} 章 / {{ uploadState.result.chunks }} 分片（novel_id={{ uploadState.result.novel_id }}）
+      已保存：{{ uploadState.result.title }} · {{ uploadState.result.chapters }} 章 / {{ uploadState.result.chunks }} 分片
       <span
         class="tag"
         :class="uploadState.result.status === 'imported_review' ? 'warn' : 'ok'"
@@ -232,8 +262,8 @@ const cleanRuleCounts = computed(() => {
       class="notice warn upload-notice"
       role="alert"
     >
-      检出疑似混入的其他书块，本次未剔除（开关未勾选），已按待复核状态入库。
-      如需剔除，请重新上传并勾选「剔除检出的异书块」。
+      检出疑似混入的其他书片段，本次未剔除（开关未勾选），已按待复核状态保存。
+      如需剔除，请重新上传并勾选「剔除检出的异书片段」。
     </div>
     <div v-if="uploadState.error" class="notice err upload-notice" role="alert">
       {{ uploadState.error }}
@@ -241,7 +271,9 @@ const cleanRuleCounts = computed(() => {
   </section>
 
   <section class="card">
-    <div class="card-title">已入库语料 <span class="hint">{{ novels?.length ?? 0 }} 本</span></div>
+    <div class="card-title">
+      已有语料 <span v-if="novels?.length" class="hint">{{ novels.length }} 本</span>
+    </div>
     <div
       v-if="novelsLoading"
       class="skeleton-stack novel-skeleton"
@@ -268,12 +300,11 @@ const cleanRuleCounts = computed(() => {
         @click="openChunks(n)"
       >
         <div class="novel-copy">
-          <strong class="novel-title" :title="n.title || '（无题）'">{{ n.title || "（无题）" }}</strong>
-          <span class="novel-id faint mono">#{{ n.id }}</span>
+          <strong class="novel-title" :title="n.title || '未命名语料'">{{ n.title || "未命名语料" }}</strong>
         </div>
         <div class="row tight novel-meta">
-          <span class="tag">{{ n.platform || "—" }}</span>
-          <span v-if="n.status === 'imported_review'" class="tag warn">待复核 imported_review</span>
+          <span class="tag">{{ platformLabel(n.platform) }}</span>
+          <span v-if="n.status === 'imported_review'" class="tag warn">待复核</span>
           <span class="faint novel-action">查看分片</span>
         </div>
       </button>
@@ -286,7 +317,7 @@ const cleanRuleCounts = computed(() => {
       语料清洗 <span class="hint">规则先行 · 模型复核</span>
     </div>
     <p class="hint clean-intro">
-      八条确定性判据先扫一遍；只有命中「可模型复核」判据的分片才送模型。
+      八条固定规则先扫一遍；只有命中「可模型复核」规则的分片才送模型。
       <strong>这一步不会直接改语料正文</strong>：命中的修正会落成待批准提案，
       要生效需再到项目页「待应用提案」批准并应用。
     </p>
@@ -297,7 +328,7 @@ const cleanRuleCounts = computed(() => {
         <select id="clean-novel" class="input" v-model.number="cleanNovelId" :disabled="cleanBusy">
           <option :value="null" disabled>请选择语料</option>
           <option v-for="n in novels" :key="n.id" :value="n.id">
-            {{ n.title || "（无题）" }} · #{{ n.id }}
+            {{ n.title || "未命名语料" }}
           </option>
         </select>
       </div>
@@ -317,7 +348,7 @@ const cleanRuleCounts = computed(() => {
       </div>
       <label class="clean-dry">
         <input type="checkbox" v-model="cleanDryRun" :disabled="cleanBusy" />
-        只检测、不创建提案（dry_run）
+        只检测、不创建提案
       </label>
       <button
         type="button"
@@ -332,7 +363,7 @@ const cleanRuleCounts = computed(() => {
 
     <div v-if="cleanError" class="notice err clean-result" role="alert">{{ cleanError }}</div>
 
-    <!-- 执行后回执：每一项都能与后端响应逐一核对 -->
+    <!-- 执行后结果：每一项都能与返回结果逐一核对 -->
     <div v-if="cleanResult" class="clean-result">
       <div class="clean-result-head">
         <strong>{{ cleanResult.dry_run ? "检测完成（未创建提案）" : "扫描并复核完成" }}</strong>
@@ -343,7 +374,6 @@ const cleanRuleCounts = computed(() => {
         <span class="tag" :class="cleanResult.model_participated ? 'ok' : 'warn'">
           {{ cleanResult.model_participated ? "模型已参与复核" : "模型未参与" }}
         </span>
-        <span class="tag info mono">run #{{ cleanResult.agent_run_id }}</span>
       </div>
 
       <div class="notice" :class="cleanResult.dry_run ? 'warn' : 'ok'">
@@ -352,30 +382,25 @@ const cleanRuleCounts = computed(() => {
 
       <div class="clean-facts">
         <span class="faint">范围</span>
-        <span class="mono">
-          novel_id={{ cleanResult.scope.novel_id ?? "—" }} · limit={{ cleanResult.scope.limit }} ·
-          chunks_scanned={{ cleanResult.scope.chunks_scanned }}
-        </span>
+        <span>最多 {{ cleanResult.scope.limit }} 片，实际扫描 {{ cleanResult.scope.chunks_scanned }} 片</span>
         <span class="faint">模型</span>
-        <span class="mono">{{ cleanResult.model_note || "（无备注）" }}</span>
+        <span>{{ cleanModelNote }}</span>
       </div>
 
       <div v-if="cleanRuleCounts.length" class="clean-block">
-        <div class="faint clean-label">确定性判据命中（chunks_scanned 内）</div>
+        <div class="faint clean-label">规则直接命中</div>
         <div class="row tight clean-tags">
-          <span v-for="[rule, n] in cleanRuleCounts" :key="rule" class="tag mono">
-            {{ rule }} × {{ n }}
-          </span>
+          <span class="tag">命中 {{ cleanRuleCounts.length }} 类 · 共 {{ cleanRuleTotal }} 处</span>
         </div>
       </div>
 
       <div v-if="cleanResult.proposals.length" class="clean-block">
         <div class="faint clean-label">
-          本次落成的 pending 提案（要生效需批准 → 应用）
+          本次生成的待批准提案（要生效需批准 → 应用）
         </div>
         <div class="row tight clean-tags">
-          <span v-for="p in cleanResult.proposals" :key="p.id" class="tag accent mono">
-            #{{ p.id }} · chunk {{ p.target_id }}
+          <span v-for="(p, i) in cleanResult.proposals" :key="p.id" class="tag accent">
+            提案 {{ i + 1 }}
           </span>
         </div>
       </div>
@@ -387,11 +412,9 @@ const cleanRuleCounts = computed(() => {
         <div class="list clean-edits">
           <div v-for="e in cleanResult.suggested_edits" :key="e.chunk_id + ':' + e.before" class="list-item edit-item">
             <div class="row tight edit-meta">
-              <span class="tag mono">chunk {{ e.chunk_id }}</span>
               <span class="tag info">{{ e.source === "model" ? "模型复核" : "确定性修正" }}</span>
-              <span class="tag mono">conf {{ e.confidence.toFixed(2) }}</span>
               <span class="tag" :class="e.proposed ? 'ok' : 'warn'">
-                {{ e.proposed ? "已落提案" : e.skip_reason ? "跳过：" + e.skip_reason : "仅建议" }}
+                {{ e.proposed ? "已生成提案" : e.skip_reason ? "跳过：" + e.skip_reason : "仅建议" }}
               </span>
             </div>
             <div class="edit-diff mono">
@@ -406,8 +429,8 @@ const cleanRuleCounts = computed(() => {
 
       <div v-if="cleanResult.model_rejected.length" class="notice warn">
         模型输出被护栏丢弃 {{ cleanResult.model_rejected.length }} 条：
-        <span v-for="r in cleanResult.model_rejected" :key="r.chunk_id" class="mono clean-reject">
-          chunk {{ r.chunk_id }}（{{ r.reason }}）
+        <span v-for="r in cleanResult.model_rejected" :key="r.chunk_id" class="clean-reject">
+          {{ r.reason }}
         </span>
       </div>
     </div>
@@ -419,14 +442,14 @@ const cleanRuleCounts = computed(() => {
   <template v-if="selected">
     <section class="card">
       <div class="card-title">
-        <span class="selection-title">分片 · 《{{ selected.title || "（无题）" }}》</span>
+        <span class="selection-title">分片 · 《{{ selected.title || "未命名语料" }}》</span>
         <span class="hint">
           {{ chunksLoading ? "加载中" : chunksError ? "加载失败" : chunks.length + " 片" }}
         </span>
       </div>
       <div class="row search-row">
         <div class="field search-field">
-          <label for="corpus-search">混合检索（M2）</label>
+          <label for="corpus-search">混合检索</label>
           <input
             id="corpus-search"
             v-model="q"
@@ -449,17 +472,14 @@ const cleanRuleCounts = computed(() => {
       </div>
       <div v-else-if="hits" class="search-results">
         <div class="card-title section-heading">
-          检索命中 <span class="hint">RRF 融合 · {{ hits.length }} 条</span>
+          检索命中 <span class="hint">混合检索 · {{ hits.length }} 条</span>
         </div>
         <div v-if="!hits.length" class="empty">未检索到相关片段，请调整关键词后重试。</div>
         <div v-else class="list">
           <div v-for="h in hits" :key="h.chunk_id" class="list-item hit-item">
             <div class="hit-content">
               <div class="row tight hit-meta">
-                <span class="tag info">第 {{ h.chapter_no ?? "?" }} 章</span>
-                <span class="tag">idx {{ h.idx }}</span>
-                <span class="tag accent mono">score {{ h.score.toFixed(4) }}</span>
-                <span class="faint mono hit-score">bm25 {{ h.bm25.toFixed(3) }} · vec {{ h.vector.toFixed(3) }}</span>
+                <span class="tag info">{{ h.chapter_no != null ? `第 ${h.chapter_no} 章` : "章号未知" }}</span>
               </div>
               <div class="prose hit-text">{{ h.text }}</div>
             </div>
@@ -482,12 +502,12 @@ const cleanRuleCounts = computed(() => {
         <span class="error-message">{{ chunksError }}</span>
         <button type="button" class="btn" @click="retryChunks">重新加载分片</button>
       </div>
-      <div v-else-if="!chunks.length" class="empty">该语料暂无分片。</div>
+      <div v-else-if="!chunks.length" class="empty">该语料还没有分片。</div>
       <div v-else class="list">
         <div v-for="c in chunks" :key="c.id" class="list-item chunk-item">
           <div class="row tight chunk-meta">
-            <span class="tag">第 {{ c.chapter_no ?? "?" }} 章</span>
-            <span class="faint mono chunk-index">#{{ c.idx }}</span>
+            <span class="tag">{{ c.chapter_no != null ? `第 ${c.chapter_no} 章` : "章号未知" }}</span>
+            <span class="faint chunk-index">第 {{ c.idx }} 片</span>
           </div>
           <div class="prose chunk-text">{{ c.text }}</div>
         </div>
@@ -500,31 +520,29 @@ const cleanRuleCounts = computed(() => {
     <div class="clean-modal" role="dialog" aria-modal="true" aria-labelledby="clean-confirm-title">
       <div id="clean-confirm-title" class="card-title">确认扫描并复核语料</div>
       <p class="clean-confirm-lead">
-        即将对《{{ cleanNovel?.title || "（无题）" }}》
-        <span class="mono">(novel_id={{ cleanNovelId }})</span> 发起清洗。
+        即将对《{{ cleanNovel?.title || "未命名语料" }}》发起清洗。
       </p>
 
       <ul class="clean-scope">
         <li>
-          <b>扫描范围</b>：最多 {{ cleanLimitSafe }} 个分片（按 idx 升序），
+          <b>扫描范围</b>：最多 {{ cleanLimitSafe }} 个分片（按顺序），
           本次只读这些分片。
         </li>
         <li>
-          <b>数据影响</b>：<span class="err-text">不写 novel_chunks，不改任何正文</span>；
+          <b>数据影响</b>：<span class="err-text">不写语料正文，不改任何正文</span>；
           最多创建 {{ Math.min(cleanLimitSafe, CLEAN_PROPOSAL_CAP) }} 条
-          <span class="mono">pending</span> 提案（每个命中分片最多 1 条）。
+          待批准提案（每个命中分片最多 1 条）。
           提案要生效，必须再到项目页「待应用提案」批准后应用。
         </li>
         <li>
-          <b>模型调用</b>：八条确定性判据先跑；只有命中可复核判据的分片才送模型。
-          模型不可用会降级为纯规则结果，并在回执里标注「模型未参与」。
+          <b>模型调用</b>：八条固定规则先跑；只有命中可复核规则的分片才送模型。
+          模型不可用会降级为纯规则结果，并在结果里标注「模型未参与」。
         </li>
         <li>
-          <b>留痕</b>：本次会写一条 AgentRun 审计记录（回执里的 run id）。
+          <b>留痕</b>：本次会写一条审计记录，可在结果里核对。
         </li>
         <li v-if="cleanDryRun" class="dry-line">
-          已勾选 <b>dry_run</b>：本次只检测与复核，<b>不会创建任何提案</b>
-          （proposal_count 将为 0）。
+          已勾选 <b>只检测</b>：本次只检测与复核，<b>不会创建任何提案</b>。
         </li>
       </ul>
 
@@ -612,10 +630,6 @@ const cleanRuleCounts = computed(() => {
 }
 .novel-title {
   overflow-wrap: anywhere;
-}
-.novel-id {
-  margin-left: 10px;
-  white-space: nowrap;
 }
 .novel-meta {
   flex: none;

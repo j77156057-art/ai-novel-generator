@@ -65,7 +65,7 @@ def confirm_ingest(body: IngestAttachmentRequest, db: Session = Depends(get_db))
     )
     if checked["status"] == "blocked":
         raise HTTPException(
-            422, detail={"message": "清洗检查阻止入库", "agent_check": checked}
+            422, detail={"message": "清洗检查没通过，这份附件没有投放", "agent_check": checked}
         )
     result = ingest_text(db, text, title=meta["filename"],
                          platform="assistant_attachment",

@@ -380,7 +380,7 @@ def rollback_batch(
         if later is not None:
             blockers.append({
                 "snapshot_id": snap.id, "segment_no": snap.segment_no,
-                "reason": f"该段在那批之后又被改过（快照 #{later.id}），先撤销后面的",
+                "reason": "该段在那批之后又被改过，先撤销后面的改动",
             })
             continue
         if text_hash(_current_text(gen)) != snap.after_hash:

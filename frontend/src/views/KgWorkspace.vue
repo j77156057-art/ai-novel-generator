@@ -17,26 +17,28 @@ import type {
   KgWorldviewEntity,
   KgWorldviewResponse,
   KgV3WorkerStatus,
+  KgV3WorkerRun,
   NovelOut,
   ProjectOut,
   StyleNarrativeConflictsResponse,
 } from "@/api/types";
 import { buildCorpusStatus } from "@/utils/corpusStatus.js";
 import { buildBookScopeStatus, chapterTag } from "@/utils/kgChapter.js";
+import { fmtDateTime } from "@/utils/datetime";
 
 const route = useRoute();
 const projectId = Number(route.params.id);
 
 // ---------- Tabs ----------
 const TABS = [
-  { key: "slice", label: "切片预览" },
+  { key: "slice", label: "片段预览" },
   { key: "intel", label: "人物情报" },
   { key: "events", label: "事件时间线" },
   { key: "story", label: "世界观与时间线" },
-  { key: "judge", label: "Judge 面板" },
+  { key: "judge", label: "一致性告警" },
   { key: "graph", label: "关系与节奏" },
-  { key: "worker", label: "Worker 状态" },
-  { key: "style", label: "Style 审计" },
+  { key: "worker", label: "抽取状态" },
+  { key: "style", label: "文风审计" },
 ] as const;
 type TabKey = (typeof TABS)[number]["key"];
 // vue-tsc 5.x 推断 ref<TabKey>(literal) 会把 T 缩到字面量类型，下方 v-if 改用 (activeTab as string) === "style" 绕过。
@@ -208,6 +210,102 @@ const EVENT_TYPES = [
   "", "incident", "revelation", "foreshadow_plant", "foreshadow_payoff",
   "death", "romance_milestone", "battle", "decision", "time_marker",
 ];
+
+/** 事件类型 / 因果链类型的中文名：内部键只用于筛选与配色。 */
+const EVENT_TYPE_LABELS: Record<string, string> = {
+  incident: "事件",
+  revelation: "揭示",
+  foreshadow_plant: "埋伏笔",
+  foreshadow_payoff: "回收伏笔",
+  death: "死亡",
+  romance_milestone: "感情节点",
+  battle: "冲突",
+  decision: "抉择",
+  time_marker: "时间标记",
+};
+
+const LINK_TYPE_LABELS: Record<string, string> = {
+  follows: "承接",
+  causes: "导致",
+  resolves: "回收",
+  precedes: "先于",
+  enables: "促成",
+  blocks: "阻碍",
+};
+
+function eventTypeLabel(type: string): string {
+  return EVENT_TYPE_LABELS[type] ?? "类型未知";
+}
+
+function linkTypeLabel(type: string): string {
+  return LINK_TYPE_LABELS[type] ?? "关联未知";
+}
+
+/** 关系类型 / 实体类型的中文名：内部键只用于配色与筛选。 */
+const REL_TYPE_LABELS: Record<string, string> = {
+  ally: "盟友",
+  enemy: "敌对",
+  romantic: "情感",
+  mentor: "导师",
+  subordinate: "从属",
+  belongs_to: "隶属",
+  family: "亲属",
+  friend: "朋友",
+  rival: "对手",
+  colleague: "同事",
+  located_at: "位于",
+  owns: "持有",
+};
+
+const ENTITY_KIND_LABELS: Record<string, string> = {
+  character: "人物",
+  person: "人物",
+  location: "地点",
+  place: "地点",
+  item: "物品",
+  object: "物品",
+  organization: "组织",
+  org: "组织",
+  faction: "势力",
+  event: "事件",
+  concept: "概念",
+};
+
+function relTypeLabel(type: string | null | undefined): string {
+  if (!type) return "";
+  return REL_TYPE_LABELS[type] ?? "关系未识别";
+}
+
+function entityKindLabel(kind: string): string {
+  return ENTITY_KIND_LABELS[kind] ?? "类型未知";
+}
+
+/** 角色状态类型 / 伏笔状态的中文名。 */
+const STATE_TYPE_LABELS: Record<string, string> = {
+  location: "位置",
+  injury: "伤势",
+  mood: "情绪",
+  goal: "目标",
+  inventory: "随身物品",
+  alive: "生死",
+};
+
+const FORESHADOW_STATUS_LABELS: Record<string, string> = {
+  planted: "已埋下",
+  developing: "推进中",
+  paid_off: "已回收",
+  expired: "已过期",
+  open: "未回收",
+  resolved: "已回收",
+};
+
+function stateTypeLabel(type: string): string {
+  return STATE_TYPE_LABELS[type] ?? "状态类型未知";
+}
+
+function foreshadowStatusLabel(status: string): string {
+  return FORESHADOW_STATUS_LABELS[status] ?? "状态未知";
+}
 const eventTypeFilter = ref("");
 const events = ref<KgV3EventsResponse | null>(null);
 const eventsLoading = ref(false);
@@ -432,7 +530,7 @@ async function requeueSelected() {
   requeueBusy.value = true;
   try {
     const r = await api.kgV3Requeue(projectId, [...selectedForRequeue.value]);
-    workerMsg.value = `已重捞 ${r.requeued} 条；${r.missing.length ? `缺失 ${r.missing.length} 条（段文本不存在）` : "无缺失"}`;
+    workerMsg.value = `已重新排队 ${r.requeued} 条；${r.missing.length ? `缺失 ${r.missing.length} 条（段文本不存在）` : "无缺失"}`;
     selectedForRequeue.value = new Set();
     await loadWorker();
   } catch (e) {
@@ -445,14 +543,14 @@ async function requeueSelected() {
 const backfillBusy = ref(false);
 const recoverBusy = ref(false);
 
-/** 为「一行入队记录都没有」的已生成段补建任务。 */
+/** 为「一行任务记录都没有」的已生成段补建任务。 */
 async function runBackfill() {
   backfillBusy.value = true;
   workerMsg.value = null;
   try {
     const r = await api.kgV3Backfill(projectId);
-    workerMsg.value = `补抽：入队 ${r.enqueued.length} 段；跳过 ${r.skipped.length} 段` +
-      (r.skipped.length ? `（${r.skipped.slice(0, 3).map((x) => `段 ${x.segment_no}:${x.reason}`).join("；")}…）` : "");
+    workerMsg.value = `补抽：已排队 ${r.enqueued.length} 段；跳过 ${r.skipped.length} 段` +
+      (r.skipped.length ? `（${r.skipped.slice(0, 3).map((x) => `段 ${x.segment_no}：${skipReasonLabel(x.reason)}`).join("；")}…）` : "");
     await loadWorker();
   } catch (e) {
     workerMsg.value = e instanceof Error ? e.message : String(e);
@@ -461,13 +559,13 @@ async function runBackfill() {
   }
 }
 
-/** 把停在 running 的超时行重新入队。 */
+/** 把停在 running 的超时行重新排队。 */
 async function runRecover() {
   recoverBusy.value = true;
   workerMsg.value = null;
   try {
     const r = await api.kgV3Recover(projectId, true);
-    workerMsg.value = `恢复：重入队 ${r.requeued} 段；缺失正文 ${r.missing.length} 段`;
+    workerMsg.value = `恢复：已重新排队 ${r.requeued} 段；缺失正文 ${r.missing.length} 段`;
     await loadWorker();
   } catch (e) {
     workerMsg.value = e instanceof Error ? e.message : String(e);
@@ -477,9 +575,9 @@ async function runRecover() {
 }
 
 function fmtDur(ms: number | null): string {
-  if (ms == null) return "—";
-  if (ms < 1000) return `${ms}ms`;
-  return `${(ms / 1000).toFixed(1)}s`;
+  if (ms == null) return "耗时未知";
+  if (ms < 1000) return `${ms} 毫秒`;
+  return `${(ms / 1000).toFixed(1)} 秒`;
 }
 
 // ---------- Tab 4 Judge 面板 ----------
@@ -513,16 +611,83 @@ function askExempt(f: KgV3JudgeFinding) {
   judgeMsg.value = null;
 }
 
+/** 一致性判据的中文名：内部规则名只用于豁免键，不直接摊给作者。 */
+const JUDGE_RULE_LABELS: Record<string, string> = {
+  teleportation: "位置瞬移",
+  unauthorized_knowledge: "角色知道了不该知道的事",
+  secret_leak: "秘密提前泄露",
+  impossible_sequences: "事件顺序不可能",
+  foreshadow_expiry: "伏笔过期未回收",
+  language_mix: "语言混用",
+};
+
+function judgeRuleLabel(rule: string | null | undefined): string {
+  if (!rule) return "规则未记录";
+  return JUDGE_RULE_LABELS[rule] ?? "未识别的规则";
+}
+
+function judgeSeverityLabel(severity: string): string {
+  if (severity === "err") return "错误";
+  if (severity === "warn") return "警告";
+  return "级别未知";
+}
+
+/** 批抽任务行的状态中文名；卡住单独标注，不混进状态枚举。 */
+function runStatusLabel(r: KgV3WorkerRun): string {
+  const map: Record<string, string> = {
+    success: "成功",
+    failed: "失败",
+    running: "运行中",
+    queued: "排队中",
+    empty: "空",
+  };
+  const base = map[r.status] ?? "状态未知";
+  return r.stuck ? `${base}（卡住）` : base;
+}
+
+/** 文风长度档的中文名（内部键仍用于配色）。 */
+function bucketLabel(bucket: string): string {
+  const map: Record<string, string> = {
+    short: "短篇档",
+    medium: "中篇档",
+    long: "长篇档",
+    v1: "通用档",
+  };
+  return map[bucket] ?? "档位未知";
+}
+
+/** 语料摄取失败窗口的归类 → 人话（内部枚举不直接展示）。 */
+function corpusFailureReasonLabel(reason: string): string {
+  const map: Record<string, string> = {
+    parse_failed: "解析失败",
+    channel_unavailable: "渠道不可用",
+    other: "其他错误",
+  };
+  return map[reason] ?? "其他错误";
+}
+
+/** 补抽 / 重新排队被跳过的原因 → 人话（后端返回的是内部枚举）。 */
+function skipReasonLabel(reason: string | null | undefined): string {
+  const raw = String(reason || "");
+  if (!raw) return "原因未知";
+  if (raw.startsWith("already_has_run")) return "已经有抽取任务";
+  if (raw.startsWith("status:")) return "状态不满足（未失败且没超时）";
+  if (raw.startsWith("enqueue_failed")) return "排队失败";
+  if (raw === "empty_text") return "正文为空";
+  if (raw === "not_found") return "找不到这条记录";
+  return "原因未知";
+}
+
 async function confirmExempt() {
   const t = exemptTarget.value;
   if (!t) return;
   exemptBusy.value = true;
   try {
     await api.kgV3Exempt(projectId, {
-      finding_id: null, rule: t.rule, entity: t.entity, note: exemptNote.value || "（无备注）",
+      finding_id: null, rule: t.rule, entity: t.entity, note: exemptNote.value || "没写备注",
     });
     exemptTarget.value = null;
-    judgeMsg.value = "已豁免，Judge 以后不再报同 (规则, 实体) 告警。";
+    judgeMsg.value = "已豁免，系统以后不再报同（规则, 实体）告警。";
     await loadFindings();
   } catch (e) {
     judgeMsg.value = e instanceof Error ? e.message : String(e);
@@ -535,7 +700,7 @@ async function revoke(rule: string | null, entity: string | null) {
   if (rule == null) return;
   try {
     await api.kgV3RevokeExemption(projectId, rule, entity ?? "");
-    judgeMsg.value = `已撤销豁免：${rule} / ${entity || "（无实体）"}，Judge 恢复报告。`;
+    judgeMsg.value = `已撤销豁免：${judgeRuleLabel(rule)} / ${entity || "实体未知"}，系统恢复报告。`;
     await loadFindings();
   } catch (e) {
     judgeMsg.value = e instanceof Error ? e.message : String(e);
@@ -718,19 +883,12 @@ async function loadStyleWarnings() {
   }
 }
 function fmtPct(p: number | null | undefined): string {
-  if (p === null || p === undefined) return "—";
-  return p.toFixed(1) + "th";
+  if (p === null || p === undefined) return "百分位未知";
+  return `百分位 ${p.toFixed(1)}`;
 }
 
-/** 后端是带时区的 ISO 串；这里只显示到分钟，避免一长串毫秒把列挤爆。 */
-function fmtTime(value: string | null | undefined): string {
-  if (!value) return "—";
-  const d = new Date(value);
-  if (Number.isNaN(d.getTime())) return value;
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} `
-    + `${pad(d.getHours())}:${pad(d.getMinutes())}`;
-}
+/** 后端是带时区的 ISO 串；统一走 `utils/datetime`，只显示到分钟。 */
+const fmtTime = fmtDateTime;
 
 /** v2.14 方案 B：bucket chip 颜色——让用户一眼看出本段走哪档。 */
 function bucketChipStyle(bucket: string): Record<string, string> {
@@ -755,7 +913,7 @@ function bucketChipStyle(bucket: string): Record<string, string> {
   <div class="kg-page">
   <ProjectNav :project-id="projectId" />
   <header class="page-head">
-    <div class="eyebrow">KG v3.0</div>
+    <div class="eyebrow">03 · 知识图谱</div>
     <h1>知识图谱工作台</h1>
     <p>查看人物、事件、伏笔与一致性告警；数据来自已写正文的自动抽取。</p>
   </header>
@@ -786,8 +944,8 @@ function bucketChipStyle(bucket: string): Record<string, string> {
       <summary>查看失败窗口与原始错误（{{ corpusWindows.failures.length }}）</summary>
       <ul>
         <li v-for="f in corpusWindows.failures" :key="f.window_key">
-          <code>{{ f.window_key }}</code>
-          <span class="tag err">{{ f.reason }}</span>
+          <code>第 {{ f.chapter_start }}–{{ f.chapter_end }} 章</code>
+          <span class="tag err">{{ corpusFailureReasonLabel(f.reason) }}</span>
           <span>{{ f.error }}</span>
         </li>
       </ul>
@@ -800,7 +958,7 @@ function bucketChipStyle(bucket: string): Record<string, string> {
     class="corpus-status corpus-status--error"
     role="status"
   >
-    <span class="corpus-status__label">书维度</span>
+    <span class="corpus-status__label">本书范围</span>
     <strong class="corpus-status__text">状态读取失败</strong>
     <span class="corpus-status__err">{{ bookScopeErr }}</span>
   </div>
@@ -810,7 +968,7 @@ function bucketChipStyle(bucket: string): Record<string, string> {
     :class="`corpus-status--${bookScopeView.tone}`"
     role="status"
   >
-    <span class="corpus-status__label">书维度</span>
+    <span class="corpus-status__label">本书范围</span>
     <span class="corpus-status__book">{{ bookScopeView.bookLabel }}</span>
     <span class="tag" :class="bookScopeView.unknown > 0 ? 'warn' : ''">
       {{ bookScopeView.unknownText }}
@@ -820,7 +978,7 @@ function bucketChipStyle(bucket: string): Record<string, string> {
     </span>
     <span v-if="bookScopeView.excludedText" class="hint">{{ bookScopeView.excludedText }}</span>
     <details v-if="bookScopeView.detail" class="scope-detail">
-      <summary>口径说明</summary>
+      <summary>统计说明</summary>
       <p>{{ bookScopeView.detail }}</p>
     </details>
   </div>
@@ -838,11 +996,11 @@ function bucketChipStyle(bucket: string): Record<string, string> {
   </nav>
 
   <div ref="kgBodyEl" class="kg-body">
-  <!-- ============ Tab 1：切片预览 ============ -->
+  <!-- ============ Tab 1：片段预览 ============ -->
   <section v-if="activeTab === 'slice'" class="card">
     <div class="card-title">
-      生成切片预览
-      <span class="hint">LLM 续写这一段时实际注入的 KG 事实</span>
+      生成片段预览
+      <span class="hint">模型续写这一段时实际注入的知识图谱事实</span>
     </div>
     <div class="row" style="margin-bottom: var(--gap)">
       <div class="field" style="width: 110px">
@@ -850,7 +1008,7 @@ function bucketChipStyle(bucket: string): Record<string, string> {
         <input class="input" type="number" min="1" v-model.number="sliceSeg" />
       </div>
       <div class="field" style="width: 110px">
-        <label>回溯窗口</label>
+        <label>回溯段数</label>
         <input class="input" type="number" min="1" max="50" v-model.number="sliceWindow" />
       </div>
       <div class="field" style="width: 130px">
@@ -858,11 +1016,11 @@ function bucketChipStyle(bucket: string): Record<string, string> {
         <input class="input" type="number" min="1" max="100" v-model.number="sliceMaxEnt" />
       </div>
       <div class="field" style="flex: 1; min-width: 200px">
-        <label>角色（逗号分隔，空 = 本段 mention）</label>
+        <label>角色（逗号分隔，空 = 本段出场角色）</label>
         <input class="input" v-model="sliceChars" placeholder="林悠然,顾辰逸" @keyup.enter="loadSlice" />
       </div>
       <button class="btn primary" :disabled="sliceLoading" @click="loadSlice">
-        {{ sliceLoading ? "加载中…" : "取切片" }}
+        {{ sliceLoading ? "加载中…" : "取片段" }}
       </button>
     </div>
     <div v-if="sliceErr" class="notice err">{{ sliceErr }}</div>
@@ -873,9 +1031,9 @@ function bucketChipStyle(bucket: string): Record<string, string> {
           <div class="card-title" style="font-size: var(--fs-md)">近期出场实体 <span class="hint">{{ slice.recent_entities.length }}</span></div>
           <div class="list">
             <div v-for="e in slice.recent_entities" :key="e.name" class="list-item">
-              <strong>{{ e.name }}</strong>
-              <span class="tag" style="margin-left: 8px">{{ e.kind }}</span>
-              <span class="faint mono" style="font-size: var(--fs-xs)">×{{ e.mention_count }}</span>
+              <strong class="slice-name">{{ e.name }}</strong>
+              <span class="tag slice-kind" style="margin-left: 8px">{{ entityKindLabel(e.kind) }}</span>
+              <span class="faint mono" style="font-size: var(--fs-xs)">提及 {{ e.mention_count }} 次</span>
               <div v-if="e.context" class="faint" style="font-size: var(--fs-xs); width: 100%">{{ e.context }}</div>
             </div>
             <div v-if="!slice.recent_entities.length" class="empty">窗口内无实体</div>
@@ -884,8 +1042,8 @@ function bucketChipStyle(bucket: string): Record<string, string> {
           <div class="card-title" style="font-size: var(--fs-md); margin-top: var(--gap)">角色当前状态</div>
           <div class="list">
             <div v-for="(s, i) in slice.character_states" :key="i" class="list-item">
-              <strong>{{ s.character }}</strong>
-              <span class="tag info" style="margin-left: 8px">{{ s.state_type }}</span>
+              <strong class="slice-name">{{ s.character }}</strong>
+              <span class="tag info slice-kind" style="margin-left: 8px">{{ stateTypeLabel(s.state_type) }}</span>
               <span style="font-size: var(--fs-sm)">{{ s.new_value }}</span>
             </div>
             <div v-if="!slice.character_states.length" class="empty">无状态记录</div>
@@ -896,9 +1054,9 @@ function bucketChipStyle(bucket: string): Record<string, string> {
           <div class="list">
             <div v-for="f in slice.active_foreshadows" :key="f.name" class="list-item">
               <div style="flex: 1">{{ f.name }}</div>
-              <span class="tag warn">{{ f.status }}</span>
-              <span class="faint mono" style="font-size: var(--fs-xs)">
-                埋@{{ f.planted_chapter ?? "?" }}<template v-if="f.planned_payoff_chapter"> → 计划{{ f.planned_payoff_chapter }}</template>
+              <span class="tag warn">{{ foreshadowStatusLabel(f.status) }}</span>
+              <span class="faint" style="font-size: var(--fs-xs)">
+                {{ f.planted_chapter != null ? `第 ${f.planted_chapter} 章埋下` : "埋下章节未知" }}<template v-if="f.planned_payoff_chapter"> → 计划第 {{ f.planned_payoff_chapter }} 章回收</template>
               </span>
             </div>
             <div v-if="!slice.active_foreshadows.length" class="empty">无未回收伏笔</div>
@@ -927,12 +1085,12 @@ function bucketChipStyle(bucket: string): Record<string, string> {
       </div>
 
       <div class="card-title" style="font-size: var(--fs-md); margin-top: var(--gap)">
-        注入的 prompt 文本
+        注入的提示词文本
         <button class="btn ghost" style="font-size: var(--fs-xs)" @click="copyPrompt">
           {{ sliceCopied ? "已复制 ✓" : "复制" }}
         </button>
       </div>
-      <pre class="promptbox" style="max-height: 300px; overflow: auto">{{ slicePrompt || "（空切片）" }}</pre>
+      <pre class="promptbox" style="max-height: 300px; overflow: auto">{{ slicePrompt || "没有可注入的内容" }}</pre>
     </template>
   </section>
 
@@ -940,7 +1098,7 @@ function bucketChipStyle(bucket: string): Record<string, string> {
   <section v-else-if="activeTab === 'intel'" class="card">
     <div class="card-title">
       人物情报追踪
-      <span class="hint">Novelium 卖点：每个角色此刻知道什么（entity / 事件 / 秘密 三类）</span>
+      <span class="hint">每个角色此刻知道什么（实体 / 事件 / 秘密 三类）</span>
     </div>
     <div class="grid-2">
       <div>
@@ -965,7 +1123,7 @@ function bucketChipStyle(bucket: string): Record<string, string> {
             <span class="faint mono" style="font-size: var(--fs-xs)">提及 {{ c.mention_count }}</span>
           </div>
           <div v-if="!characters.length" class="empty">
-            项目里还没有角色（先生成几段让批抽数据进来）
+            项目里还没有角色（先生成几段，系统会自动抽取）
             <template v-if="bookScopeView.excluded > 0">
               ；另有 {{ bookScopeView.excluded }} 个实体属于别书，读侧不显示
             </template>
@@ -986,13 +1144,13 @@ function bucketChipStyle(bucket: string): Record<string, string> {
               >{{ k.startsWith("秘密：") ? "秘密" : k.startsWith("事件：") ? "事件" : "实体" }}</span>
               <span style="font-size: var(--fs-sm)">{{ k }}</span>
             </div>
-            <div v-if="!charKnows.length" class="empty">该角色暂无情报记录</div>
+            <div v-if="!charKnows.length" class="empty">该角色还没有情报记录</div>
           </div>
           <button class="btn ghost" style="margin-top: var(--gap-md); font-size: var(--fs-xs)" @click="knowCharacter = selectedChar.name; knowFact = charKnows[0] ?? ''">
             带入下方查询
           </button>
         </template>
-        <div v-else class="empty">—</div>
+        <div v-else class="empty">先选一个角色</div>
 
         <div class="card-title" style="font-size: var(--fs-md); margin-top: var(--gap)">情报查询</div>
         <div class="row">
@@ -1024,27 +1182,27 @@ function bucketChipStyle(bucket: string): Record<string, string> {
       <div class="field" style="width: 200px; margin-left: auto">
         <select class="input" v-model="eventTypeFilter" @change="loadEvents">
           <option value="">全部类型</option>
-          <option v-for="t in EVENT_TYPES.slice(1)" :key="t" :value="t">{{ t }}</option>
+          <option v-for="t in EVENT_TYPES.slice(1)" :key="t" :value="t">{{ eventTypeLabel(t) }}</option>
         </select>
       </div>
       <button class="btn" @click="loadEvents">刷新</button>
     </div>
     <div v-if="eventsLoading" class="empty"><span class="spinner" /> 加载中…</div>
     <div v-else-if="eventsErr" class="notice err">{{ eventsErr }}</div>
-    <div v-else-if="!events?.events.length" class="empty">还没有事件（生成后批抽自动落库）</div>
+    <div v-else-if="!events?.events.length" class="empty">还没有事件（生成后系统会自动抽取）</div>
     <div v-else class="list">
       <div v-for="ev in events.events" :key="ev.sequence" class="list-item" style="align-items: flex-start">
         <div style="flex: 1">
           <div class="row tight" style="margin-bottom: 4px">
-            <span class="tag mono">seq{{ ev.sequence }}</span>
-            <span class="tag" :class="ev.event_type === 'foreshadow_payoff' ? 'ok' : ev.event_type === 'death' ? 'err' : 'info'">{{ ev.event_type }}</span>
+            <span class="tag mono">第 {{ ev.sequence }} 个事件</span>
+            <span class="tag" :class="ev.event_type === 'foreshadow_payoff' ? 'ok' : ev.event_type === 'death' ? 'err' : 'info'">{{ eventTypeLabel(ev.event_type) }}</span>
             <span v-if="ev.in_story_date" class="faint mono" style="font-size: var(--fs-xs)">故事内时间 {{ ev.in_story_date }}</span>
             <span v-if="ev.chapter" class="faint mono" style="font-size: var(--fs-xs)">第 {{ ev.chapter }} 章</span>
           </div>
           <div class="prose" style="font-size: var(--fs-sm)">{{ ev.summary }}</div>
           <div v-if="linksByTarget.get(ev.sequence)?.length" class="faint" style="font-size: var(--fs-xs); margin-top: 4px">
             <span v-for="(lk, i) in linksByTarget.get(ev.sequence)" :key="i" style="margin-right: 10px">
-              ← {{ lk.link_type }} seq{{ lk.from_seq }}
+              ← {{ linkTypeLabel(lk.link_type) }} · 来自第 {{ lk.from_seq }} 个事件
             </span>
           </div>
         </div>
@@ -1055,8 +1213,8 @@ function bucketChipStyle(bucket: string): Record<string, string> {
   <!-- ============ Tab 4：Judge 面板 ============ -->
   <section v-else-if="activeTab === 'judge'" class="card">
     <div class="card-title">
-      Judge 一致性告警
-      <span class="hint" v-if="findings">err {{ findings.by_severity.err }} · warn {{ findings.by_severity.warn }}</span>
+      一致性告警
+      <span class="hint" v-if="findings">错误 {{ findings.by_severity.err }} · 警告 {{ findings.by_severity.warn }}</span>
       <button class="btn" @click="loadFindings">刷新</button>
     </div>
     <div v-if="findingsLoading" class="empty"><span class="spinner" /> 加载中…</div>
@@ -1064,15 +1222,15 @@ function bucketChipStyle(bucket: string): Record<string, string> {
     <template v-else-if="findings">
       <div class="judge-toolbar">
         <div class="judge-stats">
-          <span class="judge-stat err"><b>{{ findings.by_severity.err }}</b> err</span>
-          <span class="judge-stat warn"><b>{{ findings.by_severity.warn }}</b> warn</span>
+          <span class="judge-stat err"><b>{{ findings.by_severity.err }}</b> 错误</span>
+          <span class="judge-stat warn"><b>{{ findings.by_severity.warn }}</b> 警告</span>
         </div>
         <details class="judge-rules">
           <summary>判定规则（{{ Object.keys(findings.rules).length }}）</summary>
           <div class="judge-rule-grid">
             <div v-for="(r, name) in findings.rules" :key="name" class="judge-rule">
-              <span class="tag" :class="r.severity === 'err' ? 'err' : 'warn'">{{ r.severity }}</span>
-              <code>{{ name }}</code>
+              <span class="tag" :class="r.severity === 'err' ? 'err' : 'warn'">{{ judgeSeverityLabel(r.severity) }}</span>
+              <span class="judge-rule-name">{{ judgeRuleLabel(name) }}</span>
               <span class="judge-rule-desc">{{ r.desc }}</span>
             </div>
           </div>
@@ -1081,7 +1239,7 @@ function bucketChipStyle(bucket: string): Record<string, string> {
       <div v-if="judgeMsg" class="notice info" style="margin-bottom: var(--gap)">{{ judgeMsg }}</div>
 
       <div v-if="!findings.items.length" class="empty">
-        没有落库告警。生成后 Judge 会自动判定并落库；没告警 ≠ 规则没跑。
+        还没有告警记录。生成后系统会自动检查并保存结果；没告警不等于没检查。
       </div>
       <div v-else class="judge-list">
         <article
@@ -1091,10 +1249,10 @@ function bucketChipStyle(bucket: string): Record<string, string> {
           :class="f.severity"
         >
           <header class="judge-head">
-            <span class="judge-sev" :class="f.severity">{{ f.severity }}</span>
-            <code class="judge-rule-name">{{ f.rule }}</code>
-            <strong class="judge-entity">{{ f.entity || "—" }}</strong>
-            <span class="judge-seg">段 {{ f.segment_no ?? "?" }}</span>
+            <span class="judge-sev" :class="f.severity">{{ judgeSeverityLabel(f.severity) }}</span>
+            <span class="judge-rule-name">{{ judgeRuleLabel(f.rule) }}</span>
+            <strong class="judge-entity">{{ f.entity || "实体未知" }}</strong>
+            <span class="judge-seg">{{ f.segment_no != null ? `第 ${f.segment_no} 段` : "段号未知" }}</span>
             <span v-if="f.exempted" class="tag">已豁免</span>
             <button
               v-if="!f.exempted"
@@ -1112,8 +1270,8 @@ function bucketChipStyle(bucket: string): Record<string, string> {
 
       <div v-if="exemptTarget" class="notice info" style="margin-top: var(--gap)">
         <div style="margin-bottom: 8px">
-          豁免 <strong>{{ exemptTarget.rule }}</strong> / <strong>{{ exemptTarget.entity }}</strong>（段 {{ exemptTarget.segment_no }}）？
-          Judge 以后不再报同 (规则, 实体)。
+          豁免 <strong>{{ judgeRuleLabel(exemptTarget.rule) }}</strong> / <strong>{{ exemptTarget.entity }}</strong>（第 {{ exemptTarget.segment_no }} 段）？
+          系统以后不再报同（规则, 实体）。
         </div>
         <div class="row">
           <input class="input" v-model="exemptNote" placeholder="备注：为什么这是故意的（留痕）" style="flex: 1" />
@@ -1127,7 +1285,7 @@ function bucketChipStyle(bucket: string): Record<string, string> {
         <div class="list">
           <div v-for="(x, i) in exemptions" :key="i" class="list-item">
             <div style="flex: 1">
-              <strong>{{ x.rule }}</strong> / {{ x.entity || "（无实体）" }}
+              <strong>{{ judgeRuleLabel(x.rule) }}</strong> / {{ x.entity || "实体未知" }}
               <div v-if="x.note" class="faint" style="font-size: var(--fs-xs)">{{ x.note }}</div>
             </div>
             <button class="btn ghost" style="font-size: var(--fs-xs)" @click="revoke(x.rule, x.entity)">撤销</button>
@@ -1148,7 +1306,7 @@ function bucketChipStyle(bucket: string): Record<string, string> {
     <div v-if="relLoading" class="empty"><span class="spinner" /> 加载中…</div>
     <div v-else-if="relErr" class="notice err">{{ relErr }}</div>
     <template v-else>
-      <div v-if="!ringNodes.length" class="empty">还没有关系数据（生成后批抽自动落库）</div>
+      <div v-if="!ringNodes.length" class="empty">还没有关系数据（生成后系统会自动抽取）</div>
       <div v-else class="grid-2">
         <div>
           <svg :viewBox="`0 0 480 340`" style="width: 100%; max-width: 520px">
@@ -1163,7 +1321,7 @@ function bucketChipStyle(bucket: string): Record<string, string> {
                 :x="(e.x1 + e.x2) / 2" :y="(e.y1 + e.y2) / 2 - 3"
                 text-anchor="middle"
                 style="font-size: var(--fs-3xs)" fill="var(--fg-faint)"
-              >{{ e.rel_type }}</text>
+              >{{ relTypeLabel(e.rel_type) }}</text>
             </g>
             <g v-for="n in ringNodes" :key="n.name">
               <circle :cx="n.x" :cy="n.y" r="16" fill="var(--accent-soft)" stroke="var(--accent)" stroke-width="1" />
@@ -1173,13 +1331,15 @@ function bucketChipStyle(bucket: string): Record<string, string> {
               <text :x="n.x" :y="n.y + 28" text-anchor="middle" style="font-size: var(--fs-3xs)" fill="var(--fg)">{{ n.name }}</text>
             </g>
           </svg>
-          <div class="faint" style="font-size: var(--fs-xs)">线宽 = 关系强度；颜色 = 关系类型（ally 绿 / enemy 红 / romantic 朱 / mentor 蓝 / subordinate 黄）</div>
+          <div class="faint" style="font-size: var(--fs-xs)">线宽 = 关系强度；颜色 = 关系类型（盟友 绿 / 敌对 红 / 情感 朱 / 导师 蓝 / 从属 黄）</div>
         </div>
         <div>
-          <div class="card-title" style="font-size: var(--fs-md)">节奏：最近 {{ rhythm?.segments.length ?? 0 }} 段谁在唱主角</div>
+          <div class="card-title" style="font-size: var(--fs-md)">
+            {{ rhythm?.segments.length ? `节奏：最近 ${rhythm.segments.length} 段谁在唱主角` : "节奏：还没有可统计的段落" }}
+          </div>
           <div v-for="t in communityTop" :key="t.name" style="margin-bottom: 8px">
             <div class="row tight" style="justify-content: space-between">
-              <span style="font-size: var(--fs-sm)">{{ t.name }} <span class="tag">{{ t.kind }}</span></span>
+              <span style="font-size: var(--fs-sm)">{{ t.name }} <span class="tag">{{ entityKindLabel(t.kind) }}</span></span>
               <span class="faint mono" style="font-size: var(--fs-xs)">{{ t.mentions }}</span>
             </div>
             <div style="background: var(--bg-sunken); border-radius: var(--radius-sm); height: 8px">
@@ -1189,7 +1349,7 @@ function bucketChipStyle(bucket: string): Record<string, string> {
               />
             </div>
           </div>
-          <div v-if="!communityTop.length" class="empty">无 mention 数据</div>
+          <div v-if="!communityTop.length" class="empty">无出场数据</div>
         </div>
       </div>
 
@@ -1217,19 +1377,19 @@ function bucketChipStyle(bucket: string): Record<string, string> {
           <g v-for="p in curvePts" :key="p.i">
             <circle :cx="p.x" :cy="p.y" r="4" fill="var(--accent-ink)" />
             <text :x="p.x" :y="p.y - 8" text-anchor="middle" style="font-size: var(--fs-3xs)" fill="var(--fg-muted)">{{ p.strength.toFixed(1) }}</text>
-            <text :x="p.x" :y="p.H - 6" text-anchor="middle" style="font-size: var(--fs-3xs)" fill="var(--fg-faint)">ch{{ p.chapter ?? "?" }}</text>
+            <text :x="p.x" :y="p.H - 6" text-anchor="middle" style="font-size: var(--fs-3xs)" fill="var(--fg-faint)">{{ p.chapter != null ? `第${p.chapter}章` : "章号未知" }}</text>
           </g>
         </svg>
         <div class="list" style="margin-top: 8px">
           <div v-for="(c, i) in curve" :key="i" class="list-item">
-            <span class="tag mono">ch{{ c.chapter ?? "?" }}</span>
-            <span class="tag">{{ c.rel_type }}</span>
-            <span class="tag mono">strength {{ c.strength }}</span>
+            <span class="tag mono">{{ c.chapter != null ? `第 ${c.chapter} 章` : "章号未知" }}</span>
+            <span class="tag">{{ relTypeLabel(c.rel_type) }}</span>
+            <span class="tag mono">强度 {{ c.strength }}</span>
             <span v-if="c.note" style="font-size: var(--fs-sm)">{{ c.note }}</span>
           </div>
         </div>
       </template>
-      <div v-else-if="curveFrom.trim() && curveTo.trim()" class="empty" style="margin-top: 12px">这两位之间暂无关系演变记录</div>
+      <div v-else-if="curveFrom.trim() && curveTo.trim()" class="empty" style="margin-top: 12px">这两位之间还没有关系演变记录</div>
     </template>
   </section>
 
@@ -1237,7 +1397,7 @@ function bucketChipStyle(bucket: string): Record<string, string> {
   <section v-else-if="activeTab === 'story'" class="card">
     <div class="card-title">
       世界观与剧情时间线
-      <span class="hint">纯读：默认「本书」的 KG（生成正文/续写书），可切换参考书对照</span>
+      <span class="hint">只读：默认看本书（生成正文 / 续写书）的图谱，可切换参考书对照</span>
       <button class="btn" :disabled="storyLoading" @click="refreshStory">刷新</button>
     </div>
     <div class="row" style="margin-bottom: var(--gap)">
@@ -1246,7 +1406,7 @@ function bucketChipStyle(bucket: string): Record<string, string> {
         <select class="input" :value="storySelectValue" @change="onStoryBookChange">
           <option value="book">{{ storyBookLabel }}</option>
           <option v-for="n in storyRefOptions" :key="n.id" :value="String(n.id)">
-            参考书 · {{ n.title || `语料 #${n.id}` }}
+            参考书 · {{ n.title || "未命名语料" }}
           </option>
         </select>
       </div>
@@ -1261,7 +1421,7 @@ function bucketChipStyle(bucket: string): Record<string, string> {
     <div v-else-if="storyErr" class="notice err">{{ storyErr }}</div>
     <template v-else>
       <div v-if="storyEmpty" class="notice">
-        本书还没有 KG 数据。正文生成后由 KG 抽取自动入库；也可以去「Worker 状态」点「补抽缺失段」。
+        本书还没有知识图谱数据。正文生成后由抽取任务自动补上；也可以去「抽取状态」点「补抽缺失段」。
       </div>
       <div class="world-groups">
         <div v-for="g in worldviewGroups" :key="g.key" class="world-group">
@@ -1269,7 +1429,7 @@ function bucketChipStyle(bucket: string): Record<string, string> {
             <b>{{ g.label }}</b>
             <span class="tag">{{ g.items.length }}</span>
           </div>
-          <div v-if="!g.items.length" class="faint">（空）</div>
+          <div v-if="!g.items.length" class="faint">这一类还没有内容</div>
           <div v-for="(it, i) in g.items.slice(0, 30)" :key="`${g.key}-${i}`" class="world-item">
             <div class="world-name">
               {{ it.name }}
@@ -1291,7 +1451,7 @@ function bucketChipStyle(bucket: string): Record<string, string> {
             </template>
             <div v-if="it.aliases?.length" class="faint">别名：{{ it.aliases.join("、") }}</div>
             <div v-if="it.evidence?.length" class="faint">
-              证据：{{ it.evidence[0].summary || it.evidence[0].event_type }}
+              证据：{{ it.evidence[0].summary || eventTypeLabel(it.evidence[0].event_type ?? "") }}
             </div>
           </div>
           <div v-if="g.items.length > 30" class="faint">… 共 {{ g.items.length }} 条，仅显示前 30</div>
@@ -1301,7 +1461,7 @@ function bucketChipStyle(bucket: string): Record<string, string> {
       <div class="timeline-head">
         <b>剧情时间线</b>
         <span class="faint">
-          共 {{ storyTimeline?.total ?? 0 }} 条
+          {{ storyTimeline?.total ? `共 ${storyTimeline.total} 条` : "还没有记录" }}
           <template v-if="storyTimeline?.total">
             · 当前 {{ storyOffset + 1 }}–{{ Math.min(storyOffset + STORY_LIMIT, storyTimeline?.total ?? 0) }}
           </template>
@@ -1315,7 +1475,7 @@ function bucketChipStyle(bucket: string): Record<string, string> {
       </div>
       <div v-if="!(storyTimeline?.events?.length)" class="empty">
         {{ storyIsBook
-          ? "本书在这个起点之后还没有事件（可调起始章，或先在 Worker 状态补抽 KG）。"
+          ? "本书在这个起点之后还没有事件（可调起始章，或先在「抽取状态」补抽知识图谱）。"
           : "这个起点之后还没有事件（换本书或调起始章）。" }}
       </div>
       <div v-else class="list">
@@ -1325,12 +1485,12 @@ function bucketChipStyle(bucket: string): Record<string, string> {
           class="list-item"
           style="align-items: flex-start"
         >
-          <span class="tag mono">第 {{ ev.chapter ?? "?" }} 章</span>
+          <span class="tag mono">{{ ev.chapter != null ? `第 ${ev.chapter} 章` : "章号未知" }}</span>
           <div style="flex: 1">
             <div class="prose" style="font-size: var(--fs-sm)">
               <span v-if="ev.who" class="tag">{{ ev.who }}</span>
-              <span v-if="ev.where" class="faint"> @ {{ ev.where }}</span>
-              {{ ev.what || ev.result || "（无描述）" }}
+              <span v-if="ev.where" class="faint"> · 地点：{{ ev.where }}</span>
+              {{ ev.what || ev.result || "没有描述" }}
             </div>
             <div v-if="ev.result && ev.what" class="faint" style="font-size: var(--fs-xs)">
               结果：{{ ev.result }}
@@ -1344,10 +1504,10 @@ function bucketChipStyle(bucket: string): Record<string, string> {
   <!-- ============ Tab 6：Worker 状态 ============ -->
   <section v-else-if="activeTab === 'worker'" class="card">
     <div class="card-title">
-      批抽 Worker 状态
+      后台抽取任务状态
       <span class="hint" v-if="worker">
-        success {{ worker.summary.success }} · failed {{ worker.summary.failed }}
-        · running {{ worker.summary.running }} · stuck {{ worker.summary.stuck }} · empty {{ worker.summary.empty }}
+        成功 {{ worker.summary.success }} · 失败 {{ worker.summary.failed }}
+        · 运行中 {{ worker.summary.running }} · 卡住 {{ worker.summary.stuck }} · 空 {{ worker.summary.empty }}
       </span>
       <button class="btn" @click="loadWorker">刷新</button>
     </div>
@@ -1355,25 +1515,25 @@ function bucketChipStyle(bucket: string): Record<string, string> {
     <div v-if="workerLoading" class="empty"><span class="spinner" /> 加载中…</div>
     <div v-else-if="workerErr" class="notice err">{{ workerErr }}</div>
     <template v-else-if="worker">
-      <!-- 三块状态卡：线程活没活 / 队列积压 / 失败计数 -->
+      <!-- 三块状态卡：抽取服务活没活 / 队列积压 / 失败计数 -->
       <div class="grid-2" style="margin-bottom: var(--gap)">
         <div>
-          <div class="card-title" style="font-size: var(--fs-md)">线程
+          <div class="card-title" style="font-size: var(--fs-md)">抽取服务
             <span class="tag" :class="worker.worker_alive ? 'ok' : 'err'" style="margin-left: 8px">
-              {{ worker.worker_alive ? "alive" : "dead" }}
+              {{ worker.worker_alive ? "运行中" : "未运行" }}
             </span>
           </div>
           <div class="faint" style="font-size: var(--fs-xs)">
-            dead ≠ 正常：worker 是 daemon 线程，进程重启后自动拉起；
-            显示 dead 通常意味着服务从未启动或进程刚退
+            「未运行」不等于异常：抽取服务随应用启动自动拉起；
+            显示未运行通常意味着服务刚启动或已退出
           </div>
         </div>
         <div>
           <div class="card-title" style="font-size: var(--fs-md)">
-            内存队列积压 <span class="hint">{{ worker.pending }} 段</span>
+            待抽取积压 <span class="hint">{{ worker.pending }} 段</span>
           </div>
           <div class="faint" style="font-size: var(--fs-xs)">
-            进程重启即清零——持久状态看下方 recent_runs
+            重启后清零——持久状态看下方最近任务
           </div>
         </div>
       </div>
@@ -1386,10 +1546,10 @@ function bucketChipStyle(bucket: string): Record<string, string> {
           :disabled="requeueBusy || selectedForRequeue.size === 0"
           @click="requeueSelected"
         >
-          {{ requeueBusy ? "重捞中…" : `重捞选中 (${selectedForRequeue.size})` }}
+          {{ requeueBusy ? "重新排队中…" : `重新排队选中 (${selectedForRequeue.size})` }}
         </button>
         <span class="faint" style="font-size: var(--fs-xs)">
-          仅 failed/stuck 行可重捞；自动重试只覆盖网络抖动
+          仅失败/卡住的行可重新排队；自动重试只覆盖网络抖动
         </span>
       </div>
 
@@ -1398,14 +1558,14 @@ function bucketChipStyle(bucket: string): Record<string, string> {
           {{ backfillBusy ? "补抽中…" : "补抽缺失段" }}
         </button>
         <button class="btn" :disabled="recoverBusy" @click="runRecover">
-          {{ recoverBusy ? "恢复中…" : "恢复卡住的 running 行" }}
+          {{ recoverBusy ? "恢复中…" : "恢复卡住的任务" }}
         </button>
         <span class="faint" style="font-size: var(--fs-xs)">
-          补抽 = 为「一行任务记录都没有」的已生成段补建入队；恢复 = 重捞超时的 running 行
+          补抽 = 为「一行任务记录都没有」的已生成段补建任务；恢复 = 重新排队超时的运行中任务
         </span>
       </div>
 
-      <div v-if="!worker.recent_runs.length" class="empty">还没有 AgentRun 记录（先生成几段让批抽落库）</div>
+      <div v-if="!worker.recent_runs.length" class="empty">还没有抽取任务记录（先生成几段，系统会自动抽取）</div>
       <div v-else class="list">
         <div
           v-for="r in worker.recent_runs"
@@ -1419,22 +1579,22 @@ function bucketChipStyle(bucket: string): Record<string, string> {
                 class="tag"
                 :class="r.status === 'failed' ? 'err' : r.status === 'running' ? 'warn' : r.stuck ? 'err' : 'ok'"
               >
-                {{ r.status }}{{ r.stuck ? " (stuck)" : "" }}
+                {{ runStatusLabel(r) }}
               </span>
-              <span class="tag mono">seg {{ r.segment_no ?? "?" }}</span>
-              <span v-if="r.empty" class="tag warn">empty</span>
+              <span class="tag mono">{{ r.segment_no != null ? `第 ${r.segment_no} 段` : "段号未知" }}</span>
+              <span v-if="r.empty" class="tag warn">空</span>
               <span class="faint mono" style="font-size: var(--fs-xs)">{{ fmtDur(r.duration_ms) }}</span>
               <span class="faint mono" style="font-size: var(--fs-xs)">
-                {{ r.started_at ? new Date(r.started_at).toLocaleString() : "" }}
+                {{ fmtTime(r.started_at) }}
               </span>
             </div>
             <div v-if="r.error" class="prose" style="font-size: var(--fs-sm); color: var(--danger)">
               {{ r.error }}
             </div>
             <div v-else-if="r.batch_stats" class="faint" style="font-size: var(--fs-xs)">
-              entities {{ r.batch_stats.entities_upserted ?? 0 }} ·
-              events {{ r.batch_stats.events_added ?? 0 }} ·
-              relations {{ r.batch_stats.relations_upserted ?? 0 }}
+              实体 {{ r.batch_stats.entities_upserted ?? 0 }} ·
+              事件 {{ r.batch_stats.events_added ?? 0 }} ·
+              关系 {{ r.batch_stats.relations_upserted ?? 0 }}
             </div>
           </div>
           <input
@@ -1453,7 +1613,7 @@ function bucketChipStyle(bucket: string): Record<string, string> {
   <section v-if="(activeTab as string) === 'style'" class="card style-audit">
     <header class="style-head">
       <div>
-        <div class="style-kicker">Style audit</div>
+        <div class="style-kicker">文风审计</div>
         <h2>文风告警</h2>
       </div>
       <div class="style-summary">
@@ -1467,10 +1627,10 @@ function bucketChipStyle(bucket: string): Record<string, string> {
     </header>
 
     <details class="style-note">
-      <summary>判定口径</summary>
+      <summary>判定说明</summary>
       <p>
-        percentile ≥ 99.5 视为偏离档案。percentile 是 UI 标尺；
-        bucket 与 scale 表示这一段按哪种长度档对齐，字数是判断
+        百分位 ≥ 99.5 视为偏离档案。百分位是界面标尺；
+        长度档与长度对齐倍数表示这一段按哪种长度档对齐，字数是判断
         「偏离是否只是篇幅差异」的依据。
       </p>
     </details>
@@ -1508,7 +1668,7 @@ function bucketChipStyle(bucket: string): Record<string, string> {
     <div v-if="styleLoading" class="empty"><span class="spinner" /> 加载中…</div>
     <div v-else-if="styleErr" class="notice err">{{ styleErr }}</div>
     <div v-else-if="styleWarnings.length === 0" class="empty">
-      暂无告警——所有生成段都在 99.5 分位以内。
+      没有告警——所有生成段都在 99.5 百分位以内。
     </div>
     <div v-else class="warn-list">
       <article
@@ -1520,8 +1680,8 @@ function bucketChipStyle(bucket: string): Record<string, string> {
           <span class="warn-seg">第 {{ w.segment_no }} 段</span>
           <time class="warn-time">{{ fmtTime(w.generated_at) }}</time>
           <span class="warn-pct">{{ fmtPct(w.percentile) }}</span>
-          <span v-if="w.bucket" class="chip" :style="bucketChipStyle(w.bucket)">{{ w.bucket }}</span>
-          <span v-if="w.scale_ratio != null" class="warn-meta">口径 {{ w.scale_ratio }}x</span>
+          <span v-if="w.bucket" class="chip" :style="bucketChipStyle(w.bucket)">{{ bucketLabel(w.bucket) }}</span>
+          <span v-if="w.scale_ratio != null" class="warn-meta">长度对齐 {{ w.scale_ratio }} 倍</span>
           <span v-if="w.chars != null" class="warn-meta">{{ w.chars }} 字</span>
         </header>
         <div v-if="w.worst_features?.length" class="warn-features">
@@ -1530,8 +1690,8 @@ function bucketChipStyle(bucket: string): Record<string, string> {
         <p class="warn-msg">{{ w.warn_message || "本段文风偏离档案，但没有附带说明。" }}</p>
         <details class="warn-raw">
           <summary>技术指标</summary>
-          <span>mean_abs_z {{ w.mean_abs_z?.toFixed(2) ?? "—" }}</span>
-          <span>percentile {{ fmtPct(w.percentile) }}</span>
+          <span>平均偏离 {{ w.mean_abs_z?.toFixed(2) ?? "偏离未知" }}</span>
+          <span>{{ fmtPct(w.percentile) }}</span>
         </details>
       </article>
     </div>
@@ -1793,6 +1953,10 @@ function bucketChipStyle(bucket: string): Record<string, string> {
   font-size: var(--fs-xs);
   cursor: pointer;
 }
+/* 实体 / 角色名不折行：窄列里「许七安」被拆成两行会读成两个人 */
+.slice-name { white-space: nowrap; }
+.slice-kind { flex: none; white-space: nowrap; }
+
 .judge-rule-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1809,10 +1973,9 @@ function bucketChipStyle(bucket: string): Record<string, string> {
   gap: 8px;
   font-size: var(--fs-xs);
 }
-.judge-rule code {
+.judge-rule .judge-rule-name {
   color: var(--fg);
-  font-family: var(--mono, monospace);
-  font-size: var(--fs-2xs);
+  font-size: var(--fs-xs);
 }
 .judge-rule-desc { color: var(--fg-muted); }
 .judge-list { display: flex; flex-direction: column; gap: 8px; }
@@ -1842,8 +2005,7 @@ function bucketChipStyle(bucket: string): Record<string, string> {
 .judge-sev.err { background: var(--danger-soft); color: var(--danger); }
 .judge-rule-name {
   color: var(--fg-muted);
-  font-family: var(--mono, monospace);
-  font-size: var(--fs-2xs);
+  font-size: var(--fs-xs);
 }
 .judge-entity { font-size: var(--fs-sm); }
 .judge-seg {

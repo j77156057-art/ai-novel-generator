@@ -54,14 +54,14 @@ ACTIVE_STATUSES = (STATUS_PENDING, STATUS_RUNNING)
 # 看护判据（全部是**具体分钟数**，不写「一段时间」）
 # ---------------------------------------------------------------------------
 #
-# 实测参照：文档里唯一一次计时是 764 块跑 42 分钟，约 3.3 秒/块。单块里包含
-# 该档维度的多次 LLM 调用，慢模型/限流下单块几十秒到几分钟都出现过。所以
-# 「无进度心跳」的阈值必须显著大于单块耗时，又不能长到用户干等一小时。
+# 实测参照：文档里唯一一次计时是 764 片跑 42 分钟，约 3.3 秒/片。单片里包含
+# 该档维度的多次 LLM 调用，慢模型/限流下单片几十秒到几分钟都出现过。所以
+# 「无进度心跳」的阈值必须显著大于单片耗时，又不能长到用户干等一小时。
 #
 # - 排队超过 5 分钟还没被后台线程接手：BackgroundTasks 线程池满/进程异常，
 #   正常提交几秒内就会进 running。
-# - 运行中 15 分钟没有任何进度更新：≈ 单块正常耗时的 20 倍以上，基本可以判定
-#   不是「这一块比较慢」，而是卡住了（LLM 挂死 / 数据库写锁 / 线程没了）。
+# - 运行中 15 分钟没有任何进度更新：≈ 单片正常耗时的 20 倍以上，基本可以判定
+#   不是「这一片比较慢」，而是卡住了（LLM 挂死 / 数据库写锁 / 线程没了）。
 # - 已用时超过 max(2.5 × 预计, 预计 + 30 分钟)：预计本身是外推值，2.5 倍还
 #   没跑完就不是「估少了」，而是任务真的异常。
 STALL_PENDING_MINUTES = 5
@@ -97,8 +97,8 @@ _MAX_ERROR_LEN = 4000
 #: 用户看到自己的蒸馏挂了，第一反应是「是不是我的语料有问题 / 模型配错了」；
 #: 真正的原因是进程没了，重跑一次即可。写错原因会让人去查根本不存在的配置问题。
 REAPED_ERROR = (
-    "服务重启中断：提炼跑在进程内的后台线程里，服务重启/重载后不会自动续跑。"
-    "任务本身没有失败，已完成的块已保留——点「继续提炼」从断点接着跑。"
+    "应用重启中断：提炼在应用内后台运行，重启后不会自动续跑。"
+    "任务本身没有失败，已完成的片已保留——点「继续提炼」从断点接着跑。"
 )
 
 
@@ -175,11 +175,11 @@ def distill_health(
         if waited >= STALL_PENDING_MINUTES:
             return (
                 HEALTH_STALLED,
-                f"已排队 {int(waited)} 分钟仍未被后台线程接手"
+                f"已排队 {int(waited)} 分钟仍未开始"
                 f"（阈值 {STALL_PENDING_MINUTES} 分钟）。正常提交几秒内就会开始，"
                 "建议重新提交一次。",
             )
-        return HEALTH_QUEUED, f"已排队 {int(waited)} 分钟，等待后台线程接手。"
+        return HEALTH_QUEUED, f"已排队 {int(waited)} 分钟，等待开始。"
 
     idle = _minutes_since(last_progress, now) or 0.0
     elapsed = _minutes_since(started, now) or 0.0
@@ -192,8 +192,8 @@ def distill_health(
             f"已跑 {int(elapsed)} 分钟；最后阶段：{run.stage or '未知'}。"
             # 不能建议「重新提交」：running 任务会被 start_distill 的
             # find_active_run 复用成同一个任务，重新提交等于没提交。
-            # 真正的出口是重启后端 → 该任务被 reap 成「中断」→ 回执上再续跑。
-            f"建议再等 {STALL_RUNNING_MINUTES} 分钟；仍不动就重启后端，"
+            # 真正的出口是重启应用 → 该任务被 reap 成「中断」→ 回执上再续跑。
+            f"建议再等 {STALL_RUNNING_MINUTES} 分钟；仍不动就重启应用，"
             "重启后点「中断」回执上的「继续提炼」接着跑。",
         )
 
@@ -204,17 +204,17 @@ def distill_health(
                 HEALTH_STALLED,
                 f"已跑 {int(elapsed)} 分钟，超过预计 {expected} 分钟的 "
                 f"{OVERRUN_FACTOR} 倍阈值（{int(limit)} 分钟）。"
-                "预计值本身是按字数外推、不是实测；建议再等一会，仍不动就重启后端，"
-                "在「中断」回执上点「继续提炼」续跑（已完成的块不会重跑）。",
+                "预计值本身是按字数外推、不是实测；建议再等一会，仍不动就重启应用，"
+                "在「中断」回执上点「继续提炼」续跑（已完成的片不会重跑）。",
             )
 
     note = "刚启动" if elapsed < 1 else f"已运行 {int(elapsed)} 分钟"
     if expected > 0:
         note += f"，预计约 {expected} 分钟（按字数外推，非实测）"
     if run.progress_total:
-        note += f"，已处理 {int(run.progress_current or 0)}/{int(run.progress_total)} 块"
+        note += f"，已处理 {int(run.progress_current or 0)}/{int(run.progress_total)} 片"
     else:
-        note += "，总块数还没探明"
+        note += "，总片数还没探明"
     return HEALTH_RUNNING, note
 
 
@@ -366,9 +366,9 @@ def _make_heartbeat_writer(
 ) -> Callable[[int, int, str], None]:
     """造一个心跳回调：刷新 `progress_at`，并按间隔更新一句人话 `stage`。
 
-    为什么需要它：叙事提炼是「一本语料的所有 prompt 一次性 gather」，块级进度
+    为什么需要它：叙事提炼是「一本语料的所有 prompt 一次性 gather」，片级进度
     要等整本书的请求都回来才写一次。一本大语料的 gather 可能十几二十分钟，
-    期间进度表一动不动——只看块级进度会把**正在正常干活**的任务误判成卡住。
+    期间进度表一动不动——只看片级进度会把**正在正常干活**的任务误判成卡住。
 
     回调入参是 `(本批已完成数, 本批总数, 阶段前缀)`：
 
@@ -378,8 +378,8 @@ def _make_heartbeat_writer(
       按 `HEARTBEAT_STAGE_MIN_SECONDS` 节流：一批几十条调用眨眼间回来时，
       没必要把同一列反复改几十遍。
     - 首条与 `done == total` 强制写 stage：首条让用户立刻看到「开始了」，
-      收尾保证不会停在「已完成 80/92」这种少一截的数字上（随后块级进度
-      写入会接着把 stage 改成「提炼第 n/n 块」，不会卡住）。
+      收尾保证不会停在「已完成 80/92」这种少一截的数字上（随后片级进度
+      写入会接着把 stage 改成「提炼第 n/n 片」，不会卡住）。
 
     心跳失败一律吞掉：它只是观测，绝不能因为写库失败中断一次已经跑了半小时的提炼。
     """
@@ -471,9 +471,9 @@ def _next_prompt(db: Session, project_id: int) -> str:
 
 
 def _resume_progress(db: Session, run: DistillRun) -> tuple[int, int]:
-    """中断任务「已保留多少块 / 一共多少块」，用于回执里的续跑提示。
+    """中断任务「已保留多少片 / 一共多少片」，用于回执里的续跑提示。
 
-    返回 `(已完成块数, 总块数)`。总块数取「心跳里估算的总数」与「已完成数」的
+    返回 `(已完成片数, 总片数)`。总片数取「心跳里估算的总数」与「已完成数」的
     较大者——估算偏小时也不能报出 `8/6` 这种自相矛盾的数字。
     任何一步算不出来都退化成 `(0, 心跳总数)`：回执里少一个数字可以接受，
     因为算不出来而发不出回执不行。
@@ -498,7 +498,7 @@ def _resume_progress(db: Session, run: DistillRun) -> tuple[int, int]:
             cfg = tier_with_sampling(cfg, int(cap))
         done = count_done_chunks(db, project.id, distill_resume_scope(ids, cfg))
         return done, max(int(run.progress_total or 0), done)
-    except Exception:  # noqa: BLE001 —— 回执不能因为算不出块数就发不出去
+    except Exception:  # noqa: BLE001 —— 回执不能因为算不出片数就发不出去
         logger.warning("续跑进度读取失败 job_id=%s", run.id)
         return 0, int(run.progress_total or 0)
 
@@ -512,7 +512,7 @@ def _terminal_payload(
     failed_chunks: int = 0,
     interrupted: bool = False,
 ) -> dict[str, Any]:
-    """终态回执：把用户要求的数字（章/规则/维度/失败块/实际耗时）逐项写全。"""
+    """终态回执：把用户要求的数字（章/规则/维度/失败片/实际耗时）逐项写全。"""
     started = _aware(run.started_at)
     finished = _aware(run.finished_at) or _utcnow()
     seconds = (finished - started).total_seconds() if started else 0
@@ -543,29 +543,29 @@ def _terminal_payload(
         bits.append(f"提炼 {run.rule_count or 0} 条规则")
         if run.rejected:
             bits.append(f"拒伪 {int(run.rejected)} 条")
-        bits.append(f"失败块 {int(failed_chunks)} 个")
+        bits.append(f"失败 {int(failed_chunks)} 片")
         bits.append(f"实际用时 {elapsed_text}")
-        head = "提炼完成" if not failed_chunks else "提炼完成（部分块失败）"
+        head = "提炼完成" if not failed_chunks else "提炼完成（部分片失败）"
         payload["message"] = f"{head}：" + "，".join(bits) + "。"
     elif interrupted:
         # 中断要**留痕**（用户必须知道这次没跑完），但留痕不等于作废：已完成的
-        # 块都在 `distill_chunks` 里。回执把「还能接着跑」说清楚，并带上可点
-        # 「继续蒸馏」的标记；不做自动续跑（无人值守烧 LLM 费用且可能崩溃循环）。
+        # 片都在 `distill_chunks` 里。回执把「还能接着跑」说清楚，并带上可点
+        # 「继续提炼」的标记；不做自动续跑（无人值守烧 LLM 费用且可能崩溃循环）。
         done, total = _resume_progress(db, run)
         payload["completed_chunks"] = done
         payload["total_chunks"] = total
         payload["resumable"] = done > 0
         if done and total:
             keep = (
-                f"已保留 {done}/{total} 块，可从这里继续——点「继续提炼」接着跑，"
-                "已完成的块不会重跑。"
+                f"已保留 {done}/{total} 片，可从这里继续——点「继续提炼」接着跑，"
+                "已完成的片不会重跑。"
             )
         elif done:
-            keep = f"已保留 {done} 块，可从这里继续——点「继续提炼」接着跑。"
+            keep = f"已保留 {done} 片，可从这里继续——点「继续提炼」接着跑。"
         else:
-            keep = "这次还没跑完任何块，重新提交一次即可。"
+            keep = "这次还没跑完任何一片，重新提交一次即可。"
         payload["message"] = (
-            "提炼被服务重启中断：后台线程随进程一起没了，任务没有跑完。"
+            "提炼被应用重启中断：后台任务随应用一起停了，任务没有跑完。"
             f"中断前已跑 {elapsed_text}。{keep}"
         )
     else:
@@ -728,8 +728,8 @@ def run_distill_job(
         content_hash: 调用方（`start_distill` 的缓存预测）已算好的
             `corpus_content_hash`。None 时由 `project_narrative` 自行计算——
             同一条提交链路里重复全量加载语料算哈希是纯浪费。
-        resume: 是否复用 `distill_chunks` 里已完成的块（断点续跑）。默认 True：
-            重新提交与「继续提炼」走同一条路，能复用就复用——同 scope 的块
+        resume: 是否复用 `distill_chunks` 里已完成的片（断点续跑）。默认 True：
+            重新提交与「继续提炼」走同一条路，能复用就复用——同 scope 的片
             是同一份计算的中间结果，复用它不会改变结论。`force=True` 时强制关闭。
 
     成功：写 `status=success` + 摘要字段（n_chapters / rule_count / rejected）。
@@ -747,7 +747,7 @@ def run_distill_job(
 
         run.status = STATUS_RUNNING
         run.started_at = _utcnow()
-        # 进入 running 也是一次心跳：否则「刚开工、还没探明块数」这段时间
+        # 进入 running 也是一次心跳：否则「刚开工、还没探明片数」这段时间
         # 会被当成「从 created_at 开始就没动」，白白多扣掉排队时长。
         run.progress_at = run.started_at
         run.stage = "已受理，正在准备语料"
@@ -768,7 +768,7 @@ def run_distill_job(
 
         progress = _make_progress_writer(job_id, db)
         if (run.kind or "narrative") == "character_template":
-            # 批 5 前置：人物塑造模板是独立产物（每块一次调用，约 1/8 的量），
+            # 批 5 前置：人物塑造模板是独立产物（每片一次调用，约 1/8 的量），
             # 抽它不必重蒸整本档案，旧档案照旧有效。
             from app.style.narrative import extract_character_template
 
@@ -794,18 +794,18 @@ def run_distill_job(
                 raise ValueError("提炼未产出档案（可能是档位不合法或语料为空）")
 
             rules = profile.get("rules") or {}
-            # 部分块失败（LLM 超时/限流被跳过）：任务算成功，但如实写进 stage——
-            # 「蒸馏完成」和「蒸馏完成（有块被跳过）」对用户是两件事。
+            # 部分片失败（LLM 超时/限流被跳过）：任务算成功，但如实写进 stage——
+            # 「蒸馏完成」和「蒸馏完成（有片被跳过）」对用户是两件事。
             failed_chunks = int(profile.get("failed_chunks") or 0)
             if failed_chunks:
                 logger.warning(
-                    "提炼任务部分块失败 job_id=%s project_id=%s failed_chunks=%s",
+                    "提炼任务部分片失败 job_id=%s project_id=%s failed_chunks=%s",
                     job_id, project_id, failed_chunks,
                 )
             run.status = STATUS_SUCCESS
             run.stage = (
                 "提炼完成" if not failed_chunks
-                else f"提炼完成（{failed_chunks} 个语料块调用失败，已跳过）"
+                else f"提炼完成（{failed_chunks} 片语料调用失败，已跳过）"
             )
             run.n_chapters = profile.get("n_chapters")
             run.rejected = profile.get("rejected")

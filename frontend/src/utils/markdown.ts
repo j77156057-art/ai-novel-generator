@@ -133,23 +133,31 @@ export function renderMarkdown(src: string): string {
           .replace(/^\||\|$/g, "")
           .split("|")
           .map((cell) => cell.trim());
-        // 分隔行（| --- | --- |）不产出单元格。
-        if (!cells.every((cell) => /^:?-{2,}:?$/.test(cell))) rows.push(cells);
+        // 分隔行（| --- | --- |）不产出单元格。允许只写一根连字符。
+        if (!cells.every((cell) => /^:?-+:?$/.test(cell))) rows.push(cells);
         i += 1;
       }
       i -= 1;
       if (rows.length) {
+        // 列数按表头对齐：模型偶尔少写/多写单元格，直接渲染会让整张表错位。
+        const width = rows[0].length;
+        const normalized = rows.map((cells) => {
+          if (cells.length === width) return cells;
+          const trimmed = cells.slice(0, width);
+          return [...trimmed, ...Array(width - trimmed.length).fill("")];
+        });
         let table =
           "<table><thead><tr>" +
-          rows[0].map((cell) => "<th>" + inline(cell) + "</th>").join("") +
+          normalized[0].map((cell) => "<th>" + inline(cell) + "</th>").join("") +
           "</tr></thead><tbody>";
-        for (let r = 1; r < rows.length; r += 1) {
+        for (let r = 1; r < normalized.length; r += 1) {
           table +=
             "<tr>" +
-            rows[r].map((cell) => "<td>" + inline(cell) + "</td>").join("") +
+            normalized[r].map((cell) => "<td>" + inline(cell) + "</td>").join("") +
             "</tr>";
         }
-        out.push(table + "</tbody></table>");
+        // 宽表在窄屏上横向滚动，而不是把每一列挤成一列字。
+        out.push('<div class="md-table-wrap">' + table + "</tbody></table></div>");
       }
       continue;
     }

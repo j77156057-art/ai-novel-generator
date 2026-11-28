@@ -29,7 +29,7 @@ def get_repair_plan(
 ) -> dict:
     project = db.get(Project, project_id)
     if project is None:
-        raise HTTPException(status_code=404, detail="项目不存在")
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
 
     generation = db.scalars(
         select(Generation).where(
@@ -38,7 +38,7 @@ def get_repair_plan(
         )
     ).first()
     if generation is None:
-        raise HTTPException(status_code=404, detail=f"段 {segment_no} 不存在")
+        raise HTTPException(status_code=404, detail=f"第 {segment_no} 段不存在")
 
     profile = project.style_profile if isinstance(project.style_profile, dict) else None
     narrative = project.style_narrative if isinstance(project.style_narrative, dict) else None

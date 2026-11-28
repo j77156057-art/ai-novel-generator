@@ -6,21 +6,42 @@
  * 助手页与写作面板里，同一个功能换个页面就找不到。现在收敛为一条固定导航：
  * 工作台（概览/设定/写作都在向导里）、章纲、知识图谱、项目资产、助手。
  */
-import { computed } from "vue";
+import { computed, ref, watch } from "vue";
 import { useRoute } from "vue-router";
+import { api } from "@/api/client";
 
 const props = defineProps<{ projectId: number }>();
 const route = useRoute();
 
 const base = computed(() => `/projects/${props.projectId}`);
-const items = computed(() => [
-  { key: "workspace", label: "工作台", to: base.value, hint: "概览、设定与生成" },
-  { key: "outline", label: "章纲", to: `${base.value}/outline`, hint: "逐章大纲与校验" },
-  { key: "kg", label: "知识图谱", to: `${base.value}/kg`, hint: "世界观、时间线与抽取状态" },
-  { key: "materials", label: "素材包", to: `${base.value}/materials`, hint: "本书专属素材、年份与用途" },
-  { key: "assets", label: "项目资产", to: `${base.value}/assets`, hint: "摘要、模板、角色卡、力量体系" },
-  { key: "assistant", label: "助手", to: `${base.value}/assistant`, hint: "对话式创作与续写" },
-]);
+/** 短篇是「整篇一段」，没有章：章纲入口不该出现在导航里。 */
+const isShort = ref(false);
+
+watch(
+  () => props.projectId,
+  async (id) => {
+    if (!id) return;
+    try {
+      const proj = await api.getProject(id);
+      isShort.value = proj.work_type === "short";
+    } catch {
+      // 取不到项目时保持默认（显示全部入口），导航不该因一次请求失败而缺项。
+      isShort.value = false;
+    }
+  },
+  { immediate: true },
+);
+
+const items = computed(() =>
+  [
+    { key: "workspace", label: "工作台", to: base.value, hint: "概览、设定与生成" },
+    { key: "outline", label: "章纲", to: `${base.value}/outline`, hint: "逐章大纲与校验" },
+    { key: "kg", label: "知识图谱", to: `${base.value}/kg`, hint: "世界观、时间线与抽取状态" },
+    { key: "materials", label: "素材包", to: `${base.value}/materials`, hint: "本书专属素材、年份与用途" },
+    { key: "assets", label: "项目资产", to: `${base.value}/assets`, hint: "摘要、模板、角色卡、力量体系" },
+    { key: "assistant", label: "助手", to: `${base.value}/assistant`, hint: "对话式创作与续写" },
+  ].filter((item) => !(isShort.value && item.key === "outline")),
+);
 
 const activeKey = computed(() => {
   const path = route.path;

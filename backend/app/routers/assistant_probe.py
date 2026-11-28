@@ -35,8 +35,36 @@ from sqlalchemy.orm import Session
 from app.agents.registry import _resolve_probe_target
 from app.db import get_db
 from app.llm.capability import probe_concurrency, probe_thinking
+from app.text_values import mask_secret
 
 router = APIRouter(prefix="/api/assistant", tags=["assistant"])
+
+
+def _public_target(target: dict[str, Any]) -> dict[str, Any]:
+    """探测目标对外形状：**密钥必须脱敏**。
+
+    这两个端点会把 `target` 原样回给前端，而 `_resolve_probe_target` 返回的是
+    真实 `api_key`。不脱敏等于把渠道密钥明文吐给任何能调接口的人——设置页
+    显示的是 `95ef***WNaP`，这里却是完整 key，属于同一份数据两套口径。
+    """
+    return {**target, "api_key": mask_secret(target.get("api_key"))}
+
+
+#: 探测目标来源 → 人话（内部枚举不直接摆给作者）。
+_PROBE_SOURCE_LABELS: dict[str, str] = {
+    "explicit": "你指定的渠道",
+    "distiller": "提炼角色的配置",
+    "writer": "生成角色的配置",
+}
+
+
+def _probe_missing_key_note(target: dict[str, Any]) -> str:
+    source = _PROBE_SOURCE_LABELS.get(str(target.get("source") or ""), "当前配置")
+    return (
+        f"渠道「{target.get('provider') or '未配置'}」没有填 API Key（来自{source}）。"
+        "先在「模型设置」里填好 Key，或显式指定渠道与模型。"
+    )
+
 
 
 # ====================================================================
@@ -103,14 +131,13 @@ def assistant_probe_thinking(
     if not target["api_key"]:
         return {
             "verdict": "not_configured",
-            "target": target,
-            "note": (f"渠道 {target['provider']!r} 没配 api_key（来源 {target['source']}）。"
-                     "先在「模型设置」里填好 key，或显式传 provider/model。"),
+            "target": _public_target(target),
+            "note": _probe_missing_key_note(target),
         }
     result = probe_thinking(
         target["base_url"], target["api_key"], target["model"],
         in_tokens=body.in_tokens, out_tokens=body.out_tokens)
-    result["target"] = target
+    result["target"] = _public_target(target)
     return result
 
 
@@ -133,14 +160,13 @@ def assistant_probe_concurrency(
     if not target["api_key"]:
         return {
             "verdict": "not_configured",
-            "target": target,
-            "note": (f"渠道 {target['provider']!r} 没配 api_key（来源 {target['source']}）。"
-                     "先在「模型设置」里填好 key，或显式传 provider/model。"),
+            "target": _public_target(target),
+            "note": _probe_missing_key_note(target),
         }
     result = probe_concurrency(
         target["base_url"], target["api_key"], target["model"],
         levels=body.levels, requests_per_level=body.requests_per_level,
         in_tokens=body.in_tokens, out_tokens=body.out_tokens,
         think_off=body.think_off)
-    result["target"] = target
+    result["target"] = _public_target(target)
     return result

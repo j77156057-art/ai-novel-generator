@@ -92,6 +92,32 @@ def test_list_marks_missing_and_beyond_end_explicitly(db):
                for c in result["checks"])
 
 
+def test_short_project_has_no_chapters(db):
+    """短篇按整篇一段写：读接口返回空区间，写接口 409，不凭空造第 1 章。"""
+    project = Project(title="短篇", outline=[], premise=PREMISE, work_type="short")
+    db.add(project)
+    db.commit()
+    db.refresh(project)
+    db.add(Generation(project_id=project.id, segment_no=1,
+                      chapter_range="段1", text="正文"))
+    db.commit()
+
+    result = list_chapter_outline(project.id, from_chapter=1, to_chapter=1, db=db)
+    assert result["entries"] == []
+    assert result["outline_len"] == 0
+    assert result["written_chapters"] == 0
+    assert result["missing_chapters"] == []
+    assert result["checks"] == [{"rule": "outline_coverage",
+                                 "status": "skipped", "reason": "short_work"}]
+
+    with pytest.raises(HTTPException) as exc:
+        put_chapter_outline(
+            project.id, 1,
+            _put(expected_fingerprint=source_fingerprint(project)), db=db,
+        )
+    assert exc.value.status_code == 409
+
+
 def test_list_maps_saved_node_windows(db):
     project = _seed(db)
     project.plot_timeline = {"nodes": {

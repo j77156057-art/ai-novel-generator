@@ -49,6 +49,25 @@ SEARCH_PROVIDERS: frozenset[str] = frozenset(
 #: 不需要 API key 的渠道（SearXNG 只需要实例地址）。
 KEYLESS_PROVIDERS: frozenset[str] = frozenset({"searxng"})
 
+#: 渠道键 → 面向用户的说法。渠道键是内部标识（`tavily` / `searxng`），
+#: 直接显示在「本轮读取的资料」里对作者没有意义。
+_PROVIDER_LABELS: dict[str, str] = {
+    "tavily": "Tavily",
+    "brave": "Brave",
+    "serper": "Serper",
+    "bocha": "博查",
+    "exa": "Exa",
+    "searxng": "SearXNG",
+}
+
+
+def provider_label(name: str | None) -> str:
+    """渠道键 → 可读名；未知渠道如实回显原值（不编造）。"""
+    key = str(name or "").strip()
+    if not key:
+        return "联网检索"
+    return _PROVIDER_LABELS.get(key, key)
+
 #: 作者在要求「联网/查外部资料」的信号。
 _SEARCH_INTENT = re.compile(
     r"(联网|上网|网络搜索|网页搜索|搜索引擎|网上搜|搜一下|帮我搜|去搜|查资料|最新资料|最新消息)"

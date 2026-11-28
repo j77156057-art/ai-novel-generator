@@ -134,6 +134,22 @@ PROPOSAL_STATUSES: tuple[str, ...] = (
     "rolled_back",
 )
 
+#: 状态 / 动作 → 人话（错误提示用；内部枚举不直接摆给作者）。
+STATUS_LABELS: dict[str, str] = {
+    "pending": "待批准",
+    "approved": "已批准",
+    "rejected": "已拒绝",
+    "applied": "已应用",
+    "stale": "目标已变、需重新生成",
+    "rolled_back": "已回滚",
+}
+
+ACTION_LABELS: dict[str, str] = {
+    "approve": "批准",
+    "reject": "拒绝",
+    "apply": "应用",
+}
+
 #: 状态转移表：`{当前状态: {允许的动作}}`。
 #:
 #: `restore` 不在这里 —— 它不是提案的动作，而是 Version 的动作，
@@ -232,13 +248,19 @@ class PatchRejected(ProposalError):
 class InvalidTransition(ProposalError):
     """状态机拒绝该转移 → router 转 409。"""
 
-    def __init__(self, current: str, action: str) -> None:
+    def __init__(self, current: str, action: str, reason: str = "") -> None:
         self.current = current
         self.action = action
-        super().__init__(
-            f"提案状态 {current!r} 不允许动作 {action!r}；"
-            f"合法转移：{sorted(ALLOWED_TRANSITIONS.get(current, frozenset()))}"
+        if reason:
+            super().__init__(reason)
+            return
+        status = STATUS_LABELS.get(current, "状态未知")
+        act = ACTION_LABELS.get(action, "这个操作")
+        allowed = sorted(
+            ACTION_LABELS.get(a, a) for a in ALLOWED_TRANSITIONS.get(current, frozenset())
         )
+        tail = f"现在只能：{'、'.join(allowed)}" if allowed else "这条提案已经不能再操作"
+        super().__init__(f"这条提案{status}，不能{act}；{tail}")
 
 
 class TargetDrifted(ProposalError):
@@ -252,8 +274,8 @@ class TargetDrifted(ProposalError):
         self.expected_hash = expected_hash
         self.current_hash = current_hash
         super().__init__(
-            "目标内容已变化，提案标记为 stale，需重新生成提案："
-            f"基线 {expected_hash[:12]}… ≠ 当前 {current_hash[:12]}…"
+            "目标内容已被改动，这条提案不能再应用，需要基于最新内容重新生成："
+            f"改动前 {expected_hash[:12]}… ≠ 现在 {current_hash[:12]}…"
         )
 
 
@@ -520,7 +542,7 @@ def read_target(db: Any, project_id: int, target_kind: str,
         gid = int(target_id)
         gen = db.get(Generation, gid)
         if gen is None or int(gen.project_id) != int(project_id):
-            raise TargetMissing(f"generations.id={target_id} 不存在或不属于本项目")
+            raise TargetMissing("要改的那段正文不存在，或不属于这个项目")
         content = canonical_text(gen.text or "")
         return TargetState(target_kind, target_id, content,
                            content_hash(content), True)
@@ -530,7 +552,7 @@ def read_target(db: Any, project_id: int, target_kind: str,
 
         proj = db.get(Project, project_id)
         if proj is None:
-            raise TargetMissing(f"project {project_id} 不存在")
+            raise TargetMissing("这个项目不存在（可能已被删除）")
         content = canonical_text(proj.plot_bible)
         return TargetState(target_kind, target_id or "plot_bible", content,
                            content_hash(content), True)
@@ -557,7 +579,7 @@ def read_target(db: Any, project_id: int, target_kind: str,
         # 里只是 AgentRun 的审计锚点，不是访问控制维度。
         chunk = db.get(NovelChunk, int(target_id))
         if chunk is None:
-            raise TargetMissing(f"novel_chunks.id={target_id} 不存在")
+            raise TargetMissing("要改的那段参考语料不存在")
         content = canonical_text(chunk.text or "")
         return TargetState(target_kind, str(target_id), content,
                            content_hash(content), True)
@@ -609,7 +631,7 @@ def write_target(db: Any, project_id: int, target_kind: str, target_id: str,
         gid = int(target_id)
         gen = db.get(Generation, gid)
         if gen is None or int(gen.project_id) != int(project_id):
-            raise TargetMissing(f"generations.id={target_id} 不存在或不属于本项目")
+            raise TargetMissing("要改的那段正文不存在，或不属于这个项目")
         gen.text = new_content
         gen.summary = None
         from app.models import Project
@@ -660,7 +682,7 @@ def write_target(db: Any, project_id: int, target_kind: str, target_id: str,
 
         proj = db.get(Project, project_id)
         if proj is None:
-            raise TargetMissing(f"project {project_id} 不存在")
+            raise TargetMissing("这个项目不存在（可能已被删除）")
         proj.plot_bible = json.loads(new_content) if new_content else None
         return
 
@@ -680,7 +702,7 @@ def write_target(db: Any, project_id: int, target_kind: str, target_id: str,
 
         chunk = db.get(NovelChunk, int(target_id))
         if chunk is None:
-            raise TargetMissing(f"novel_chunks.id={target_id} 不存在")
+            raise TargetMissing("要改的那段参考语料不存在")
         chunk.text = new_content
         # —— 唯一会碰第二列的一处，理由如下 ——
         # 分片的 embedding 是**旧文本**的向量。文本改了还留着旧向量，检索会
@@ -906,7 +928,7 @@ def _describe_impact(target_kind: str, target_id: str) -> str:
         "project_plot_bible": "改写剧情圣经（projects.plot_bible）；"
                               "后续生成的角色锁定 / 伏笔约束会随之变化",
         "prompt_override": f"改写提示词运行时覆写键 {target_id!r}；"
-                           f"只影响后续生成的 system/user 附加块，代码默认提示不变",
+                           f"只影响后续生成的 system/user 附加段，代码默认提示不变",
         "novel_chunk_text": f"仅改写参考语料分片 novel_chunks.id={target_id} 的正文；"
                             f"该分片旧向量失效（置空，检索退化为 BM25，补跑 embedding 后恢复）；"
                             f"不影响生成正文与其它分片",
@@ -1027,7 +1049,11 @@ def _apply_one_no_commit(
     repair_scope = proposal.scope_json or {}
     if (repair_scope.get("independent_verification_required")
             and repair_write_allowed(repair_scope) is None):
-        raise InvalidTransition(proposal.status, "repair_semantic_acceptance_required")
+        raise InvalidTransition(
+            proposal.status, "apply",
+            reason="这条定点修订还没通过独立验收，暂时不能应用；"
+                   "请先完成验收，再回来应用。",
+        )
     if prechecked is not None:
         current = prechecked
     else:
@@ -1046,9 +1072,8 @@ def _apply_one_no_commit(
     # （或被污染），此时正确的动作是拒绝应用并让人来查，而不是放行。
     if not expected_hash.strip():
         raise ProposalError(
-            f"提案 {getattr(proposal, 'id', '<unsaved>')} 缺少 "
-            "scope_json.base_content_hash（漂移检测基线缺失）；"
-            "拒绝应用——没有基线的补丁可能覆盖他人的并发修改。"
+            "这条提案缺少改动前的基线记录（漂移检测基线缺失）；"
+            "拒绝应用——没有基线的改动可能覆盖别处的并发修改。"
         )
     if current.hash != expected_hash:
         proposal.status = "stale"
@@ -1208,14 +1233,14 @@ def _preflight_selected(
         if p.status != "approved":
             blocked.append({
                 "proposal_id": pid, "status": p.status,
-                "reason": f"状态 {p.status!r} 不是 approved",
+                "reason": "这条提案还没批准，不能应用",
             })
             continue
         expected = _expected_base_hash(p)
         if not expected.strip():
             blocked.append({
                 "proposal_id": pid, "status": p.status,
-                "reason": "缺 scope_json.base_content_hash（漂移检测基线缺失）",
+                "reason": "这条提案缺少改动前的基线记录，无法判断目标是否已被改动",
             })
             continue
         try:
@@ -1230,6 +1255,7 @@ def _preflight_selected(
                 "proposal_id": pid,
                 "expected_hash": expected,
                 "current_hash": current.hash,
+                "reason": "这条提案要改的内容已经被改过了，请基于最新内容重新生成",
             })
     return stale, blocked
 
@@ -1280,7 +1306,7 @@ def apply_selected(
             "stale": stale,
             "blocked": blocked,
             "reason": (
-                f"{len(stale)} 条目标已漂移、{len(blocked)} 条状态不符；"
+                f"{len(stale)} 条要改的内容已被改动、{len(blocked)} 条状态不符；"
                 "整批未写入（请基于最新内容重新生成对应提案）"
             ),
         }
@@ -1300,7 +1326,7 @@ def apply_selected(
         if not cur_stale:
             cur_stale = [
                 {"proposal_id": getattr(p, "id", None),
-                 "reason": "写入期目标漂移（预检后被其它改动更新）"}
+                 "reason": "应用过程中目标又被改动了（预检之后）"}
                 for p in proposals
             ]
         for item in cur_stale:
@@ -1313,7 +1339,7 @@ def apply_selected(
             "applied": [],
             "stale": cur_stale,
             "blocked": cur_blocked,
-            "reason": "写入期检出目标漂移，整批已回滚（业务表零写入）",
+            "reason": "应用过程中目标又被改动了，整批已回滚（一条都没写入）",
         }
     except Exception:
         db.rollback()
@@ -1359,7 +1385,7 @@ def restore_version(
     after_content = canonical_text(snapshot.get("after"))
     if not target_kind or not target_id:
         raise ProposalError(
-            f"Version.id={version.id} 的 snapshot_json 缺少 target_kind / target_id，无法恢复"
+            "这个历史版本的快照缺少目标信息，无法恢复"
         )
 
     source_proposal_id = (

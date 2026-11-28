@@ -27,7 +27,7 @@ function synthFromLegacy(c: LlmConfig): LlmRoleConfig {
       mode: "none",
       field: null,
       levels: [],
-      note: "旧后端未返回角色配置，无法确认该模型的思考开关",
+      note: "还没读到这个角色的独立配置，无法确认该模型的思考开关",
       verification: "unverified",
       evidence: "",
     },

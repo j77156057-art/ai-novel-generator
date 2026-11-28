@@ -28,6 +28,9 @@ import { LLM_ROLES, roleMeta } from "@/utils/llmRoles";
 
 const { config, loading, error, rolesReady, missingRoles, load, roleConfig } = useLlmConfig();
 
+/** 缺失角色的中文短名：提示里不出现 writer / assistant 这类内部键。 */
+const missingRoleLabels = computed(() => missingRoles.value.map((r) => roleMeta(r).short));
+
 interface RoleNotice {
   kind: "ok" | "err" | "warn";
   text: string;
@@ -86,7 +89,7 @@ async function onSave(payload: LlmRoleSavePayload): Promise<void> {
     notices[role] = {
       kind: "err",
       text: roleUnsupported(err)
-        ? `保存失败：当前后端暂不支持分角色参数（HTTP 422：${text}）。`
+        ? `保存失败：当前版本还不支持分角色参数（${text}）。`
         : `保存失败：${text}`,
     };
   } finally {
@@ -110,7 +113,7 @@ async function onTest(payload: LlmRoleTestPayload): Promise<void> {
     testResults[role] = {
       ok: false,
       error: roleUnsupported(err)
-        ? `当前后端暂不支持分角色测试（HTTP 422：${text}）。`
+        ? `当前版本还不支持分角色测试（${text}）。`
         : text,
     };
   } finally {
@@ -211,7 +214,7 @@ async function testWebSearch(): Promise<void> {
       ? {
           kind: "ok",
           text:
-            `${label} 可用：${res.latency_ms ?? "—"} ms，返回 ${res.count ?? 0} 条` +
+            `${label} 可用：${res.latency_ms != null ? `${res.latency_ms} 毫秒` : "耗时未知"}，返回 ${res.count ?? 0} 条` +
             (dropped ? `（已过滤 ${dropped} 条低质结果）` : "") +
             "。",
         }
@@ -241,14 +244,14 @@ async function onSaveKgExtract(payload: LlmKgExtractSavePayload): Promise<void> 
     config.value = await api.saveLlmConfig({ kg_extract: payload });
     kgNotice.value = {
       kind: "ok",
-      text: "KG 抽取配置已保存并热生效；生成 / 助手 / 文风提炼与写正文的渠道、预算均未改动。",
+      text: "知识图谱抽取配置已保存并热生效；生成 / 助手 / 文风提炼与写正文的渠道、预算均未改动。",
     };
   } catch (err) {
     const text = err instanceof Error ? err.message : String(err);
     kgNotice.value = {
       kind: "err",
       text: roleUnsupported(err)
-        ? `保存失败：当前后端不支持 KG 抽取独立配置（HTTP 422：${text}）。`
+        ? `保存失败：当前版本还不支持知识图谱抽取独立配置（${text}）。`
         : `保存失败：${text}`,
     };
   } finally {
@@ -263,20 +266,19 @@ async function onSaveKgExtract(payload: LlmKgExtractSavePayload): Promise<void> 
     <h1>模型设置</h1>
     <p>
       三个角色分开配：生成模型写正文、助手模型做问答与诊断、提炼模型抽文风档案。
-      各自的渠道 / key / 模型互不影响，分别保存、分别测试。key 只存在本机数据库
-      （.gitignore 保护），页面不显示明文。
+      各自的渠道 / key / 模型互不影响，分别保存、分别测试。key 只存在本机数据库，
+      不进代码仓库、页面不显示明文。
       知识图谱抽取可以单独指定渠道与模型链（默认跟随生成渠道），不影响写正文。
     </p>
   </header>
 
-  <!-- 后端未就绪：如实标注「下面回显的是同一份单模型生效值」，不伪造三份配置 -->
+  <!-- 配置不完整：如实标注「下面回显的是同一份单模型生效值」，不伪造三份配置 -->
   <div v-if="!rolesReady && config" class="notice warn" style="margin-bottom: var(--gap-lg); line-height: 1.8">
-    <strong>后端未就绪：</strong>
-    GET /api/settings/llm 尚未返回全部 <span class="mono">writer</span> /
-    <span class="mono">assistant</span> / <span class="mono">distiller</span>
-    分角色配置（缺：{{ missingRoles.join("、") }}）。缺的那个面板回显的是
+    <strong>配置未齐全：</strong>
+    还没读到全部三个角色的独立配置（缺：{{ missingRoleLabels.join("、") }}）。
+    缺的那个面板回显的是
     <strong>当前同一份单模型生效值</strong>（不是该角色的真实配置）；
-    分别保存需要后端支持 <span class="mono">role</span> 参数——旧后端会以 422 拒绝。
+    要分别保存，需要服务端支持按角色保存。
   </div>
   <div v-if="error" class="notice err">配置加载失败：{{ error }}</div>
   <div v-if="loading" class="empty"><span class="spinner" /> 加载中…</div>
@@ -286,7 +288,7 @@ async function onSaveKgExtract(payload: LlmKgExtractSavePayload): Promise<void> 
     当前生成链路生效：<strong>{{ config.effective.label }}</strong> ·
     <span class="mono">{{ config.effective.model }}</span>
     <span v-if="config.effective.is_fallback" class="tag warn" style="margin-left: 8px">
-      本地兜底
+      本地模板
     </span>
   </div>
 
@@ -324,7 +326,7 @@ async function onSaveKgExtract(payload: LlmKgExtractSavePayload): Promise<void> 
   <section class="card web-search-card">
     <div class="card-title">
       联网搜索
-      <span class="hint">{{ searchProviderMeta?.label || "未选择渠道" }} · 只发检索词</span>
+      <span class="hint">{{ searchProviderMeta?.label || "还没选渠道" }} · 只发检索词</span>
     </div>
     <p class="hint web-search-intro">
       开启后，助手在明确要求联网 / 查外部资料时会检索公开网页，并在回答里用 [1][2]
@@ -372,7 +374,7 @@ async function onSaveKgExtract(payload: LlmKgExtractSavePayload): Promise<void> 
         </div>
         <div class="field web-search-base">
           <label for="web-search-base">
-            Base URL 端点
+            接口地址
             <span class="hint">{{ searchProviderMeta?.needs_key === false ? "（必填实例地址）" : "（留空用默认）" }}</span>
           </label>
           <input

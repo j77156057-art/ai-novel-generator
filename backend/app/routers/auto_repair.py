@@ -91,7 +91,7 @@ def auto_repair_segment(
     body = body or AutoRepairBody()
     project = db.get(Project, project_id)
     if project is None:
-        raise HTTPException(status_code=404, detail="项目不存在")
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
 
     target = db.scalars(
         select(Generation).where(
@@ -100,7 +100,7 @@ def auto_repair_segment(
         )
     ).first()
     if target is None:
-        raise HTTPException(status_code=404, detail=f"段 {segment_no} 不存在")
+        raise HTTPException(status_code=404, detail=f"第 {segment_no} 段不存在")
 
     max_chars = _max_chars(project)
     # 与生成链路同一套判罚带：有参考语料就现推，没有退回常量带。

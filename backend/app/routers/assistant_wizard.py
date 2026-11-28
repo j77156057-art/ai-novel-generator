@@ -123,7 +123,7 @@ class CharacterCardIn(StrictRequest):
 def _require_project(db: Session, project_id: int) -> Project:
     proj = db.get(Project, project_id)
     if proj is None:
-        raise HTTPException(status_code=404, detail="project 不存在")
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
     return proj
 
 
@@ -231,7 +231,7 @@ def _story_brief(answers: dict[str, Any]) -> dict[str, str]:
         if len(tags) > 1:
             extra = "（副标签：" + "、".join(str(t) for t in tags if t != answers["genre"]) + "）"
         out["题材"] = f"{answers['genre']}{extra}"
-    for key in ("pov", "premise", "protagonist", "world", "power", "scale"):
+    for key in ("pov", "premise", "protagonist", "world", "power", "tone", "scale"):
         value = answers.get(key)
         if value in (None, ""):
             continue
@@ -505,8 +505,8 @@ def _materialize_stalled(db: Session, run: DistillRun | None) -> None:
             # find_active_run 复用成同一个任务（等于没点）。真正的出口是重启后端：
             # 重启后 reap_stale_runs 把它转成「中断」回执，那条上才有按钮。
             "next": (
-                "建议：先按上面的分钟数再等一会。若仍无进度，重启后端——重启会把这条"
-                "任务转成「中断」回执，点那条回执上的「继续提炼」接着跑（已完成的块不会重跑）。"
+                "建议：先按上面的分钟数再等一会。若仍无进度，重启应用——重启会把这条"
+                "任务转成「中断」回执，点那条回执上的「继续提炼」接着跑（已完成的片不会重跑）。"
             ),
         },
     )
@@ -662,10 +662,10 @@ def append_message(
     """追加一条消息（幂等：同 `dedupe_key` 重复提交返回原行）。"""
     _require_project(db, project_id)
     if body.role not in ("user", "assistant"):
-        raise HTTPException(status_code=422, detail="role 只接受 user/assistant")
+        raise HTTPException(status_code=422, detail="消息角色只接受「用户」或「助手」")
     if body.kind not in ("plain", "chapter", "notice"):
         raise HTTPException(
-            status_code=422, detail="kind 只接受 plain/chapter/notice"
+            status_code=422, detail="消息类型不认识"
         )
     row = record_message(
         db,
@@ -677,7 +677,7 @@ def append_message(
         dedupe_key=body.dedupe_key,
     )
     if row is None:
-        raise HTTPException(status_code=500, detail="消息落库失败")
+        raise HTTPException(status_code=500, detail="消息没保存成功")
     return {
         "id": row.id,
         "session_id": row.session_id,
@@ -727,7 +727,7 @@ def ack_notice(
     """标记通知已消费（前端渲染完就 ack，避免下次进来重复弹）。"""
     row = db.get(WizardNotice, notice_id)
     if row is None or row.project_id != project_id:
-        raise HTTPException(status_code=404, detail="notice 不存在")
+        raise HTTPException(status_code=404, detail="这条通知不存在（可能已被清理）")
     if row.consumed_at is None:
         row.consumed_at = datetime.now(timezone.utc)
         db.commit()
@@ -780,22 +780,22 @@ def answer(
     project = _require_project(db, project_id)
     session = _active_session(db, project_id)
     if session is None:
-        raise HTTPException(status_code=409, detail="没有进行中的引导，请先调用 /start")
+        raise HTTPException(status_code=409, detail="没有进行中的引导，请先开始引导")
 
     answers = dict(session.answers or {})
     ctx = _context(db, project, session.history or [], session.overrides or {})
     # 先自愈再校验：旧会话可能停在「题材」而新的序列把语料放在前面。
     _heal_step(db, session, answers, ctx)
 
+    # 只为「用户气泡显示什么」重建一次当前题（纯内存，不查库）。
+    question = flow.build_question(session.step_key, answers, ctx)
+
     if body.step_key != session.step_key:
         # 页面停留在旧题（另一个标签页已经答过）：不覆盖，直接把当前题推回去。
         raise HTTPException(
             status_code=409,
-            detail=f"当前问题已变为「{session.step_key}」，请刷新后重答",
+            detail=f"当前问题已变为「{question.get('title') or '下一题'}」，请刷新后重答",
         )
-
-    # 只为「用户气泡显示什么」重建一次当前题（纯内存，不查库）。
-    question = flow.build_question(session.step_key, answers, ctx)
 
     if body.skip:
         if not question.get("can_skip"):
@@ -888,12 +888,39 @@ def _record_user(
 
 
 def _choice_label(question: dict | None, value: Any) -> str:
-    """把用户点的选项还原成人话（用于对话记录里的用户气泡）。"""
+    """把用户点的选项还原成人话（用于对话记录里的用户气泡）。
+
+    先按选项表反查文案：`value` 是内部枚举（original / serial / outline…），
+    直接回显会把英文键写进用户气泡。多选（语料）是列表，逐项反查后用顿号连；
+    查不到再看卡片按钮文案（角色卡 / 确认这类题没有选项表，只有一颗按钮），
+    再查已知枚举的中文名，最后才退回原值。
+    """
+    options = (question or {}).get("options") or []
+
+    def label_of(item: Any) -> str:
+        for opt in options:
+            if opt.get("value") == item:
+                return str(opt.get("label") or "")
+        return ""
+
+    if isinstance(value, (list, tuple)):
+        labels = [label_of(v) for v in value]
+        labels = [x for x in labels if x]
+        if labels:
+            return "、".join(labels)
+        return "不投喂语料（自由生成）" if not value else "（已选择）"
+
+    hit = label_of(value)
+    if hit:
+        return hit
+    card = (question or {}).get("card")
+    if isinstance(card, dict):
+        action = str(card.get("action_label") or "").strip()
+        if action:
+            return action
     if isinstance(value, str) and value:
-        return value
-    for opt in (question or {}).get("options") or []:
-        if opt.get("value") == value:
-            return str(opt.get("label") or "")
+        # 选项表里查不到（旧会话 / 卡片已改版）时，仍不能把英文键摊给作者。
+        return flow.KIND_LABELS.get(value) or flow.WORK_TYPE_LABELS.get(value) or value
     return "（已选择）"
 
 
@@ -998,13 +1025,13 @@ def _advance(
             try:
                 db.commit()
                 _start_distill(db, project, tier, background_tasks)
-                distill_note = "\n\n（蒸馏已在后台开始，继续答题即可。）"
+                distill_note = "\n\n（提炼已在后台开始，继续答题即可。）"
             except Exception as exc:  # noqa: BLE001 —— 蒸馏启动失败不阻断引导
                 logger.warning(
                     "引导内提前启动蒸馏失败 project=%s tier=%s: %s",
                     project.id, tier, exc,
                 )
-                distill_note = "\n\n（蒸馏没能立即启动，可稍后在工作台重新发起。）"
+                distill_note = "\n\n（提炼没能立即启动，可稍后在工作台重新发起。）"
 
     out = _state(db, project, session, ack=ack + distill_note)
     _record_question(db, project.id, session, out.get("question"))
@@ -1026,7 +1053,7 @@ def say(
     project = _require_project(db, project_id)
     session = _active_session(db, project_id)
     if session is None:
-        raise HTTPException(status_code=409, detail="没有进行中的引导，请先调用 /start")
+        raise HTTPException(status_code=409, detail="没有进行中的引导，请先开始引导")
 
     answers = dict(session.answers or {})
     ctx = _context(db, project, session.history or [], session.overrides or {})
@@ -1117,7 +1144,11 @@ def say(
             _build_bible(db, project, answers)
             db.refresh(project)
             db.refresh(session)
-        labels = "、".join(story.STORY_LABELS.get(k, k) for k in filled) or "后续参数"
+        # 两级中文名：故事步骤表没有的键（distill / book_scope / system…）
+        # 回落到动作层的步骤名，绝不把英文键回显给作者。
+        labels = "、".join(
+            story.STORY_LABELS.get(k) or actions._label(k) for k in filled
+        ) or "后续参数"
         ack = f"好，不逐题问了：{labels}按默认补齐，之后在确认页还能逐项改。"
         out = _state(db, project, session, ack=ack)
         _record_user(db, project.id, session, body.text)
@@ -1314,11 +1345,11 @@ def _require_continuation_corpus(db: Session, novel_id: int) -> None:
     ) or 0
     if chunks:
         return
-    title = (novel.title if novel is not None else "") or f"#{novel_id}"
+    title = (novel.title if novel is not None else "") or "未命名语料"
     raise HTTPException(
         status_code=409,
         detail=(
-            f"《{title}》还没有导入正文（novel_chunks 为空），无法生成文风档案，"
+            f"《{title}》还没有导入正文（语料库里没有分片），无法生成文风档案，"
             "续写也拿不到原文上下文。请先在语料库导入这本书的章节，再回来选续写。"
         ),
     )
@@ -1348,10 +1379,18 @@ def _commit(
         project.genre = answers.get("genre") or project.genre
         project.style = answers.get("style") or project.style
         if is_short:
-            # 短篇的 length 是**整篇总字数**；单次生成上限（generation_length）
-            # 沿用项目默认值，由引擎按它自动分段。
+            # 短篇的 length 是**整篇总字数**：先落到 target_length，再由分段
+            # 结果反推单段预算（见下），保证「工作台显示的单段字数」就是
+            # 实际单次调用的宽度。
             if answers.get("length"):
                 project.target_length = int(answers["length"])
+            # 同步「单段字数」：按上面落库的总字数重算实际分段宽度并写回，
+            # 否则工作台还显示旧默认值（3000），与实际单次调用（如 8000）不符。
+            from app.generation.engine import short_part_sizes
+
+            sizes = short_part_sizes(project)
+            if sizes:
+                project.generation_length = max(sizes)
         else:
             project.generation_length = int(
                 answers.get("length") or project.generation_length or 3000
@@ -1391,6 +1430,7 @@ def _commit(
         if is_short:
             if answers.get("length"):
                 result["applied"].append("target_length")
+            result["applied"].append("generation_length")
         else:
             result["applied"].append("generation_length")
         if block:
@@ -1501,7 +1541,7 @@ def _commit_message(
             parts.append("文风档案直接命中缓存，没有重新提炼。")
         else:
             parts.append(
-                f"提炼任务已提交（job #{distill.get('job_id')}），"
+                "提炼任务已提交，"
                 "后台跑完才能开始生成；可以在项目工作台看进度。"
             )
     if cards:
@@ -1872,7 +1912,7 @@ def _attach_character_cards(
         wants.append(f"{name}：{role}" if role else name)
 
     result: dict = {}
-    last_reason = "model_returned_no_cards"
+    last_reason = "模型没有返回可用角色卡"
     for p in providers:
         try:
             result = generate_cards(
@@ -1881,11 +1921,12 @@ def _attach_character_cards(
                 raise_errors=True,
             )
         except Exception as exc:  # noqa: BLE001
-            last_reason = f"generate_failed: {exc}"[:160]
+            logger.warning("角色卡生成调用失败：%s", exc)
+            last_reason = "模型渠道这次没调通，请稍后重试"
             continue
         if result.get("角色"):
             break
-        last_reason = "model_returned_no_cards"
+        last_reason = "模型没有返回可用角色卡"
 
     cards = result.get("角色") or {}
     if not cards:
@@ -1922,7 +1963,8 @@ def _attach_character_cards(
                     raise_errors=True,
                 )
             except Exception as exc:  # noqa: BLE001 —— 补建失败不改变首轮结果
-                last_reason = f"retry_failed: {exc}"[:160]
+                logger.warning("角色卡补建失败：%s", exc)
+                last_reason = "补建时模型渠道没调通"
                 continue
             retry_cards = retry.get("角色") or {}
             if not retry_cards:
@@ -1990,7 +2032,7 @@ def _attach_character_cards(
         "missing": missing,
         "retried": retried,
         "collisions": len(collisions),
-        "reason": "" if attached else "model_returned_no_cards",
+        "reason": "" if attached else "模型没有返回可用角色卡",
     }
 
 
@@ -2039,7 +2081,7 @@ def rebuild_cards_with_archive(
     """
     project = _require_project(db, project_id)
     if not isinstance(project.style_narrative, dict) or not project.style_narrative:
-        raise HTTPException(status_code=409, detail="文风档案还没就绪，等蒸馏完成后重试")
+        raise HTTPException(status_code=409, detail="文风档案还没就绪，等提炼完成后重试")
     bible = project.plot_bible if isinstance(project.plot_bible, dict) else {}
     if not (bible.get("characters") or []):
         raise HTTPException(status_code=409, detail="还没有剧情圣经，请先走完创作引导")
@@ -2312,6 +2354,17 @@ def run(project_id: int, db: Session = Depends(get_db)) -> dict:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except ValueError as exc:  # 未提炼等可操作错误：如实返回，不吞成 500
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        # 渠道侧失败（限流 429 / 5xx / 超时）在 engine 里是 RuntimeError。
+        # 原样抛就是 500「Internal Server Error」，用户只看到「开写失败」，
+        # 不知道是限流还是自己的问题。这里如实说清并给出下一步。
+        message = str(exc)
+        if "429" in message or "Too Many Requests" in message:
+            detail = ("模型渠道限流（429），这一篇还没开始写。"
+                      "等一两分钟再点「开始写」即可；已保存的配置不受影响。")
+        else:
+            detail = f"模型渠道暂时不可用，这一篇还没开始写：{message}"
+        raise HTTPException(status_code=503, detail=detail) from exc
     except HTTPException as exc:
         # 时间线规划闸门：引擎的 409 带内部 detail，引导页只需要「为什么不能开写
         # ＋下一步去哪」。保留状态码，不降级成 500，也不把内部结构原样漏出去。
@@ -2339,16 +2392,22 @@ def run(project_id: int, db: Session = Depends(get_db)) -> dict:
         raise
 
     produced = []
+    all_warnings: list[str] = []
     for row in rows:
         text = (row or {}).get("text") or ""
+        warnings = list((row or {}).get("warnings") or [])
+        for item in warnings:
+            if item not in all_warnings:
+                all_warnings.append(item)
         produced.append(
             {
                 "segment_no": (row or {}).get("segment_no"),
                 "chars": len(text),
                 "excerpt": text[:120],
+                "warnings": warnings,
             }
         )
-    result.update({"stage": "done", "segments": produced})
+    result.update({"stage": "done", "segments": produced, "warnings": all_warnings})
     session.result = result
     session.status = "committed"
     db.commit()
@@ -2404,7 +2463,7 @@ def role_chat(project_id: int, body: RoleChatIn, db: Session = Depends(get_db)) 
     try:
         reply = get_assistant_provider().chat(system, user)
     except Exception as exc:  # noqa: BLE001 —— 模型侧失败要如实告诉用户
-        raise HTTPException(status_code=502, detail=f"角色对话调用失败：{exc}") from exc
+        raise HTTPException(status_code=502, detail="角色这次没回上话，请稍后重试") from exc
 
     sid = getattr(session, "id", None)
     answer = (reply or "").strip() or "（角色沉默了一会儿）"

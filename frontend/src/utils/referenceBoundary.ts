@@ -76,7 +76,7 @@ export function buildBoundary(
   selectedIds: readonly number[],
   inputs: CutoffInputs,
   maxChapters: MaxChapterMap,
-  titleOf: (id: number) => string = (id) => `#${id}`,
+  titleOf: (id: number) => string = () => "未命名语料",
 ): BoundaryDraft {
   const ids = Array.from(new Set(selectedIds));
 
@@ -176,7 +176,7 @@ export function boundaryFromProject(project: {
 export function boundaryLabel(
   usage: ReferenceUsage,
   inputs: CutoffInputs,
-  titleOf: (id: number) => string = (id) => `#${id}`,
+  titleOf: (id: number) => string = () => "未命名语料",
 ): string {
   if (usage === "style") return "只学写法（全书可作写法材料）";
   const parts = Object.keys(inputs)

@@ -5,7 +5,9 @@ import { useRoute, useRouter } from "vue-router";
 import { api, ApiError, planGateStatus } from "@/api/client";
 import type { PlanGateStatus } from "@/api/client";
 import { errorText } from "@/utils/errors";
+import { actionRiskLabel, proposalTypeLabel } from "@/utils/workflowDisplay";
 import ProjectNav from "@/components/ProjectNav.vue";
+import WritingPanel from "@/components/WritingPanel.vue";
 import type {
   AlertsResponse,
   AssistantApplyResult,
@@ -49,7 +51,9 @@ import DistillProgress from "@/components/DistillProgress.vue";
 import RoleplayPanel from "@/components/RoleplayPanel.vue";
 import type { CutoffInputs } from "@/utils/referenceBoundary";
 import { buildStructureNotices } from "@/utils/structureStatus.js";
+import { plotholeText } from "@/utils/kgNode";
 import { useModalResize } from "@/utils/useModalResize";
+import { fmtDateTime as fmtDateTimeShared } from "@/utils/datetime";
 import type { StructureNotice } from "@/utils/structureStatus.js";
 
 const route = useRoute();
@@ -124,6 +128,54 @@ const STEPS = [
 const step = ref(1);
 const maxStep = ref(1);
 
+/**
+ * 写作面板（右侧抽屉）。
+ *
+ * 为什么工作台也要有它：改造后主区只留「书头 + 正文 + 待处理」，
+ * 真正的生成 / 就地修改都在面板里做——与助手页共用同一个组件，
+ * 不维护第二套写作 UI。
+ */
+const writingOpen = ref(false);
+const writingMode = ref<"view" | "continue" | "regenerate">("view");
+const writingSegmentNo = ref<number | null>(null);
+const writingRunKey = ref(0);
+
+/**
+ * 设定抽屉是否打开。
+ *
+ * 改造前 7 个步骤是「必须按顺序走」的向导；现在它们是抽屉里的分页，
+ * 默认关闭——打开页面先看到写作台，而不是「第 1 步：参考语料」。
+ */
+const settingsOpen = ref(false);
+
+/** 全部已写正文的字数（书头显示「12 段 · 3.6 万字」）。 */
+const totalChars = computed(() =>
+  generations.value.reduce((sum, g) => sum + (g.text ?? "").length, 0),
+);
+
+/** 从写作台的 chip 进抽屉，并直接定位到对应分页。 */
+function openSettings(target: number): void {
+  step.value = target;
+  settingsOpen.value = true;
+}
+
+/** 主按钮：先开面板，由作者确认参数后再生成（不直接烧 token）。 */
+function openWritingPanel(mode: "view" | "continue" = "view"): void {
+  writingMode.value = mode;
+  writingSegmentNo.value = null;
+  writingRunKey.value += 1;
+  writingOpen.value = true;
+}
+
+function closeWritingPanel(): void {
+  writingOpen.value = false;
+}
+
+/** 面板里生成完 / 改完正文：刷新段列表与看板，不重载整页。 */
+async function onWritingUpdated(): Promise<void> {
+  await Promise.all([loadGenerations(), loadPlan()]);
+}
+
 // 选择态
 const selectedRefs = ref<number[]>([]);
 // 书级事实（项目设置）：事实来源书 / 续写书。存成字符串以配合 <select> 的
@@ -136,6 +188,13 @@ const bookOptions = computed(() => {
   const ids = new Set(selectedRefs.value);
   return novels.value.filter((n) => ids.has(n.id));
 });
+
+/** 语料 id 列表 → 书名列表（id 是内部主键，不直接摆给用户看）。 */
+function novelTitlesOf(ids: number[] | null | undefined): string {
+  if (!ids?.length) return "未记录";
+  const titles = ids.map((id) => novels.value.find((n) => n.id === id)?.title || "未命名语料");
+  return titles.join("、");
+}
 
 // ===== 角色对话板块 =====
 // 不占向导步骤：它是与「写正文」并列的一件事，产物是对话记录。
@@ -540,8 +599,8 @@ const kgMsgLevel = ref<"" | "ok" | "warn" | "err">("");
 const genKgMsg = ref<string | null>(null);
 const genKgLevel = ref<"" | "ok" | "warn" | "err">("");
 
-const characters = ref<{ id: number; props: any }[]>([]);
-const plotholes = ref<{ id: number; props: any }[]>([]);
+const characters = ref<{ id: number; props: any; first_chapter?: number | null }[]>([]);
+const plotholes = ref<{ id: number; props: any; first_chapter?: number | null }[]>([]);
 
 async function patch(partial: Record<string, unknown>) {
   const updated = await api.patchProject(projectId, partial as any);
@@ -925,7 +984,7 @@ async function syncStoryCards(manual = true) {
 }
 
 function storyCardGroupLabel(kind: StoryCardKind): string {
-  return storyCardKinds.value.find((item) => item.kind === kind)?.label ?? kind;
+  return storyCardKinds.value.find((item) => item.kind === kind)?.label ?? "其它设定卡";
 }
 
 async function addStoryCard(kind: StoryCardKind) {
@@ -1124,7 +1183,7 @@ function foreshadowTierLabel(tier: string | null | undefined): string {
 /** 剧情圣经里的伏笔可能是字符串或分档对象；统一成可显示的一行。 */
 function bibleForeshadowLabel(item: string | BibleForeshadow): string {
   if (typeof item === "string") return item;
-  const name = item.name || item.title || "（未命名）";
+  const name = item.name || item.title || "未命名伏笔";
   return `[${foreshadowTierLabel(item.tier)}] ${name}`;
 }
 
@@ -1310,10 +1369,10 @@ async function importForeshadowsFromKg() {
     const res = await api.importForeshadowsFromKg(projectId);
     applyForeshadowList(res);
     foreshadowNotice.value = res.created
-      ? `已从 KG 登记 ${res.created} 条未填坑。`
-      : "KG 里的未填坑都已在台账中。";
+      ? `已从知识图谱登记 ${res.created} 条未填坑。`
+      : "知识图谱里的未填坑都已在台账中。";
   } catch (err) {
-    showActionError("从 KG 登记伏笔", err);
+    showActionError("从知识图谱登记伏笔", err);
   } finally {
     foreshadowImportingKg.value = false;
   }
@@ -1384,6 +1443,36 @@ const rollbackResult = ref<
   | null
 >(null);
 
+/**
+ * 回滚后「派生数据重建」的人话回执。
+ *
+ * 后端回的是 `{summary_tree, kg, kg_complete}` 这种内部结构，直接
+ * `JSON.stringify` 会把整棵摘要树和 KG 统计糊在界面上。这里只回答作者
+ * 真正关心的两件事：摘要树重建了没有、图谱重建完整不完整。
+ */
+function derivedLabel(derived: Record<string, unknown> | null | undefined): string {
+  if (!derived) return "";
+  const parts: string[] = [];
+  const tree = derived.summary_tree as Record<string, unknown> | undefined;
+  if (tree && typeof tree === "object") {
+    parts.push(tree.error ? `摘要树重建失败（${String(tree.error)}）` : "摘要树已重建");
+  }
+  const kg = derived.kg as Record<string, unknown> | undefined;
+  if (kg && typeof kg === "object") {
+    if (kg.rebuilt === false) {
+      parts.push(`图谱未重建（${String(kg.reason ?? "原因未知")}）`);
+    } else {
+      const failed = Array.isArray(kg.failed) ? kg.failed.length : 0;
+      parts.push(
+        derived.kg_complete === false || failed
+          ? `图谱重建有 ${failed} 段失败`
+          : "图谱已重建",
+      );
+    }
+  }
+  return parts.join("；");
+}
+
 async function loadSnapshots() {
   snapshotsLoading.value = true;
   snapshotsError.value = null;
@@ -1437,27 +1526,27 @@ const rollbackConfirm = computed(() => {
     const cur = generations.value.find((g) => g.id === s.generation_id);
     const curChars = cur?.text ? cur.text.length : null;
     return {
-      title: `确认回滚到快照 #${s.id}`,
-      lead: `第 ${s.segment_no} 段（正文 #${s.generation_id}）`,
+      title: "确认回滚到该段快照",
+      lead: `第 ${s.segment_no} 段`,
       lines: [
-        `覆盖：该段当前正文${curChars != null ? `（约 ${curChars} 字）` : ""}会被替换为快照 #${s.id} 记录的 before_text（${s.before_chars} 字）。`,
-        `定位：before_hash ${(s.before_hash || "—").slice(0, 12)} · 来源操作 ${s.operation} · 快照时间 ${s.created_at || "—"}。`,
+        `覆盖：该段当前正文${curChars != null ? `（约 ${curChars} 字）` : ""}会被替换为快照记录的旧正文（${s.before_chars} 字）。`,
+        `定位：来源操作 ${snapshotOperationLabel(s.operation)} · 快照时间 ${fmtDateTime(s.created_at)}。`,
         "不动：其它段与剧情圣经都不受影响；若设定自该快照后被改过，会先让你选「只退正文 / 先退设定再退正文 / 取消」。",
-        "可再撤销：本次回滚会生成一条新快照（回执里给出 id），核对不满意还可以再退。",
-        "拒绝条件：该段正文在快照之后又被改过时，后端会拒绝覆盖，整段保持不动。",
+        "可再撤销：本次回滚会生成一条新快照，核对不满意还可以再退。",
+        "拒绝条件：该段正文在快照之后又被改过时，会拒绝覆盖，整段保持不动。",
       ],
       button: "确认回滚本段",
     };
   }
   const g = t.group;
   return {
-    title: `确认整组回滚 ${g.batch_id.slice(0, 8)}`,
-    lead: `一次「${g.operation}」操作，共 ${g.segments.length} 段：第 ${g.segments.join("、")} 段`,
+    title: "确认整组回滚",
+    lead: `一次「${snapshotOperationLabel(g.operation)}」操作，共 ${g.segments.length} 段：第 ${g.segments.join("、")} 段`,
     lines: [
-      `覆盖：上述每一段的当前正文都会被回退到各自快照记录的 before_text（共 ${g.segments.length} 段）。`,
-      `组内状态：applied ${g.applied} · failed ${g.failed} · 已回滚过 ${g.rolled_back}。`,
+      `覆盖：上述每一段的当前正文都会被回退到各自快照记录的旧正文（共 ${g.segments.length} 段）。`,
+      `组内状态：已应用 ${g.applied} · 失败 ${g.failed} · 已回滚过 ${g.rolled_back}。`,
       "同成同败：任一段不自洽（在那批之后又被改过），整组零写入并列出是哪几段。",
-      "可再撤销：每段都会生成一条新快照，回执逐段列出 id。",
+      "可再撤销：每段都会生成一条新快照，结果逐段列出。",
     ],
     button: "确认整组回滚",
   };
@@ -1598,17 +1687,51 @@ async function loadProposals() {
   }
 }
 
-/** 提案目标的人话描述：正文提案尽量反查出段号，避免用户只看 id。 */
-function proposalTargetLabel(p: AssistantProposal): string {
+/** 快照来源操作 → 人话（界面不出现 rollback / regenerate 这类内部名）。 */
+function snapshotOperationLabel(operation: string): string {
+  const map: Record<string, string> = {
+    rollback: "回滚",
+    regenerate: "重新生成",
+    edit: "手动修改",
+    apply: "应用提案",
+    repair: "自动返修",
+    rewrite: "整段重写",
+    generate: "生成",
+  };
+  return map[operation] ?? "改动";
+}
+
+/** 圣经应用后的冲突类型中文名：内部枚举不直接展示。 */
+function bibleConflictKindLabel(kind: string): string {
+  const map: Record<string, string> = {
+    character_role: "角色定位",
+    character_goal: "角色目标",
+    relationship_type: "关系类型",
+    foreshadow_status: "伏笔状态",
+  };
+  return map[kind] ?? "设定冲突";
+}
+
+/** 圣经字段路径 → 人话：`characters[0].出手规模` → 「第 1 个角色 · 出手规模」。 */
+function biblePathLabel(path: string): string {
+  const m = /^characters\[(\d+)\]\.?(.*)$/.exec(path || "");
+  if (!m) return path;
+  const index = Number(m[1]) + 1;
+  const rest = m[2];
+  return rest ? `第 ${index} 个角色 · ${rest}` : `第 ${index} 个角色`;
+}
+
+/** 提案目标的人话描述：正文提案尽量反查出段号，避免用户只看 id。 */function proposalTargetLabel(p: AssistantProposal): string {
   const raw = p.target_id;
   if (p.target_kind === "generation_text") {
     const gen = generations.value.find((g) => g.id === Number(raw));
-    return gen ? `第 ${gen.segment_no} 段（正文 #${raw}）` : `正文 #${raw}`;
+    // 能反查到段号就只说「第 N 段」——正文行 id 是数据库主键，作者不需要。
+    return gen ? `第 ${gen.segment_no} 段` : "正文";
   }
-  if (p.target_kind === "novel_chunk_text") return `语料分片 #${raw}`;
+  if (p.target_kind === "novel_chunk_text") return "参考语料";
   if (p.target_kind === "project_plot_bible") return "剧情圣经";
-  if (p.target_kind === "prompt_override") return `提示词覆写 ${raw}`;
-  return `${p.target_kind} ${raw}`;
+  if (p.target_kind === "prompt_override") return "系统提示词";
+  return "内容";
 }
 
 function toggleProposal(p: AssistantProposal) {
@@ -1634,10 +1757,10 @@ async function approveOne(p: AssistantProposal) {
   actionNotice.value = null;
   try {
     await api.approveProposal(p.id);
-    actionNotice.value = { kind: "ok", text: `提案 #${p.id} 已批准；应用前不会改任何正文。` };
+    actionNotice.value = { kind: "ok", text: "提案已批准；应用前不会改任何正文。" };
     await loadProposals();
   } catch (err) {
-    showActionError(`批准提案 #${p.id} 失败`, err);
+    showActionError("批准提案失败", err);
   } finally {
     approveBusyId.value = null;
   }
@@ -1653,9 +1776,9 @@ const applyConfirm = computed(() => {
   return {
     title: `确认应用 ${items.length} 条已批准提案`,
     lines: [
-      `覆盖范围：下列 ${items.length} 个目标会被写入（正文/圣经/提示词/语料分片按 target_kind 区分）。`,
-      "同成同败：整批同一事务；任一条 stale（目标已变）或 blocked，则整批零写入。",
-      "可回退点：每条都会写一条 Version，应用后可按 version 逐条回滚。",
+      `覆盖范围：下列 ${items.length} 个目标会被写入（正文 / 剧情圣经 / 提示词 / 参考语料分片）。`,
+      "同成同败：整批一起提交；只要有一条的目标已被改动或状态不符，整批都不会写入。",
+      "可回退点：每条都会留一份历史版本，应用后可以逐条回滚。",
       `上限：单批最多 ${MAX_BULK_APPLY} 条。`,
     ],
     items,
@@ -1693,7 +1816,7 @@ async function submitApply() {
     selectedProposalIds.value = [];
     actionNotice.value = {
       kind: "ok",
-      text: `已应用 ${data.applied.length} 条提案，回执见「待应用提案」卡片。`,
+      text: `已应用 ${data.applied.length} 条提案，结果见「待应用提案」卡片。`,
     };
     await Promise.all([loadProposals(), loadGenerations()]);
   } catch (err) {
@@ -1747,7 +1870,7 @@ async function submitSingleApply() {
     singleApplyTarget.value = null;
     actionNotice.value = {
       kind: "ok",
-      text: `提案 #${p.id} 已应用（version #${data.version_id}），回执见「待应用提案」卡片。`,
+      text: "提案已应用，结果见「待应用提案」卡片。",
     };
     await Promise.all([loadProposals(), loadGenerations()]);
   } catch (err) {
@@ -1812,6 +1935,21 @@ const inactiveRules = computed(() => {
     .filter(([, r]) => !r.active)
     .map(([name, r]) => ({ name, ...r }));
 });
+
+/** 硬冲突规则的中文名：规则键是内部标识，不直接摆给用户看。 */
+const SENTINEL_RULE_LABELS: Record<string, string> = {
+  dead_speaks: "已死角色说话",
+  dead_acts: "已死角色出场",
+  item_owner_conflict: "物品归属冲突",
+  realm_regression: "境界倒退",
+  realm_jump: "境界跳级",
+  realm_collision: "境界自相矛盾",
+  alias_split: "疑似同一人",
+};
+
+function sentinelRuleLabel(name: string): string {
+  return SENTINEL_RULE_LABELS[name] ?? "未识别的规则";
+}
 
 // 按项目已有数据推断「上次走到哪一步」，进入工作台即续接，不再每次回到开头。
 // 优先级从高到低：已生成/已有剧情圣经 → 构思已完；依次回退到内容/风格/类型。
@@ -1955,6 +2093,18 @@ const styleDistillApplying = ref<number | null>(null);
 const styleDistillMsg = ref<string | null>(null);
 const styleDistillErr = ref<string | null>(null);
 
+/** 提炼档位 key → 中文名兜底（后端没给 tier_name 时也不回显 full / balanced）。 */
+const DISTILL_TIER_LABELS: Record<string, string> = {
+  full: "完整",
+  balanced: "平衡",
+  fast: "快速",
+};
+function distillTierLabel(d: { tier?: string | null; tier_name?: string | null }): string {
+  if (d.tier_name) return d.tier_name;
+  const key = String(d.tier || "").trim();
+  return DISTILL_TIER_LABELS[key] || "档位未知";
+}
+
 const POLL_MS = 1500;
 
 /**
@@ -1972,11 +2122,11 @@ const distillActive = computed(
     distillJob.value?.status === "running",
 );
 
-/** 任务档位的可读名（完整 / 平衡 / 快速）；查不到就退化成档位 key。 */
+/** 任务档位的可读名（完整 / 平衡 / 快速）；查不到就说「档位未知」。 */
 const distillTierName = computed(() => {
   const key = distillJob.value?.tier;
   if (!key) return null;
-  return tiers.value.find((t) => t.key === key)?.name ?? key;
+  return tiers.value.find((t) => t.key === key)?.name ?? "档位未知";
 });
 
 /**
@@ -2391,6 +2541,12 @@ async function runGenerate() {
           // 续写路径两个信号：已重写留痕（①）与文风偏离告警（③）。
           applyRewriteInfo(meta.rewrite_info, meta.segment_no);
           applyStyleWarning(meta.style_warning, meta.segment_no);
+          applyColloquialReport(
+            meta.dialogue_colloquial,
+            meta.narrative_repetition,
+            meta.segment_no,
+          );
+          applyGenerationWarnings(meta.warnings, meta.segment_no);
           applyOutlineNotice(meta.outline);
           applyStructureCheck(meta.structure_check, meta.segment_no);
           await loadGenerations();
@@ -2432,6 +2588,12 @@ async function runRegenerate(g: { id: number; segment_no: number }) {
         applyGenKg(meta.kg);
         // regen 只管 AI 腔告警（形态②）：它不重算文风距离，后端也不发 style_warning。
         applyRewriteInfo(meta.rewrite_info, meta.segment_no);
+        applyColloquialReport(
+          meta.dialogue_colloquial,
+          meta.narrative_repetition,
+          meta.segment_no,
+        );
+        applyGenerationWarnings(meta.warnings, meta.segment_no);
         applyOutlineNotice(meta.outline);
         // 重生成不重算结构检查（后端 regen 路径不发射 structure_check），
         // 这里不塞旧值、也不编造一行「跳过」。
@@ -2855,33 +3017,29 @@ interface PriorPart {
   head: string;
   body: string;
   chars: number;
-  /** 该块声明覆盖的段区间（主线/卷/近情都有；识别不出的块为 null）。 */
+  /** 该段声明覆盖的段区间（主线/卷/近情都有；识别不出的段为 null）。 */
   range: [number, number] | null;
 }
 
 const LAYER_META: Record<
   PriorLayer,
-  { name: string; tier: string; desc: string }
+  { name: string; desc: string }
 > = {
   spine: {
     name: "主线骨架",
-    tier: "L3",
     desc: "跨卷主线。优先级最高，永不被裁；只覆盖 ≤1 卷时故意不渲染（否则纯开销）。",
   },
   volume: {
     name: "卷情摘要",
-    tier: "L2",
     desc: "每 8 段一卷。预算不够时丢最老的卷（它已被主线粗覆盖，丢了不留洞）。",
   },
   recent: {
     name: "近情逐段",
-    tier: "L1",
     desc: "最近若干段的摘要，逐段保留。这是覆盖下限，不被裁。",
   },
   other: {
-    name: "未识别块",
-    tier: "??",
-    desc: "前缀格式不符合约定，前情拼装可能出问题了，建议检查后端。",
+    name: "未识别片段",
+    desc: "前缀格式不符合约定，前情拼装可能出问题了，建议检查一下。",
   },
 };
 
@@ -2927,15 +3085,18 @@ function parsePriorParts(blocks: string[]): PriorPart[] {
   });
 }
 
-/** 段区间显示：单段写「17」，跨段写「1-8」——近情是逐段块，写成 17-17 是噪音。 */
+/** 段区间显示：单段写「17」，跨段写「1-8」——近情是逐段摘要，写成 17-17 是噪音。 */
 function fmtRange(r: [number, number] | null): string {
-  if (!r) return "—";
+  if (!r) return "段号未知";
   return r[0] === r[1] ? String(r[0]) : `${r[0]}-${r[1]}`;
 }
 
+/** 时间统一按中文习惯显示，避免浏览器默认的 12 小时制 AM/PM。 */
+const fmtDateTime = fmtDateTimeShared;
+
 const priorParts = computed(() => parsePriorParts(plan.value?.prior_blocks || []));
 
-/** 按层归组，用于「构成」表。渲染顺序保持前情块的原序。 */
+/** 按层归组，用于「构成」表。渲染顺序保持前情片段的原序。 */
 const priorGroups = computed(() => {
   const g: Record<PriorLayer, PriorPart[]> = {
     spine: [],
@@ -2963,7 +3124,7 @@ const priorBar = computed(() => {
 });
 
 /**
- * 覆盖证明：**前端独立重算**，只读渲染出来的前情块文本。
+ * 覆盖证明：**前端独立重算**，只读渲染出来的前情片段文本。
  *
  * 后端 report.uncovered 是「自报」；这里把同一件事从文本再算一遍，两者必须一致。
  * 不一致 = 模块的对外承诺破了个口子，面板立刻能看见。
@@ -3029,25 +3190,25 @@ const priorIssues = computed(() => {
   if (proof && !proof.holes.length && !proof.agrees) {
     out.push({
       severity: "err",
-      text: `覆盖自证不一致：前端独立重算是「无洞」，后端却自报 [${(p.prior_report.uncovered || []).join(", ")}]。两边必须一致，否则前情的正确性失去可核性。`,
+      text: `覆盖自证不一致：本地独立重算是「无洞」，系统却自报 [${(p.prior_report.uncovered || []).join(", ")}]。两边必须一致，否则前情的正确性失去可核性。`,
     });
   }
   if (proof && proof.overlapTooDeep.length) {
     out.push({
       severity: "err",
-      text: `重叠过深：段 ${proof.overlapTooDeep.slice(0, 8).join("、")} 被 3 层以上同时覆盖。已知的唯一合法重叠是「跨界卷摘要 × 近情窗口」一条 seam，不该更深。`,
+      text: `重叠过深：段 ${proof.overlapTooDeep.slice(0, 8).join("、")} 被 3 层以上同时覆盖。已知的唯一合法重叠是「跨界卷摘要 × 近情窗口」这一处衔接，不该更深。`,
     });
   }
   if (proof && proof.overlap.length && !proof.overlapContiguous) {
     out.push({
       severity: "err",
-      text: `重叠区不连续（${proof.overlap.join("、")}）。合法重叠只能是紧贴窗口前沿的一段连续 seam，散开说明拼装逻辑出了问题。`,
+      text: `重叠区不连续（${proof.overlap.join("、")}）。合法重叠只能是紧贴窗口前沿的一段连续衔接，散开说明拼装逻辑出了问题。`,
     });
   }
   if (p.prior_report.degraded) {
     out.push({
       severity: "warn",
-      text: `已退化为「全量逐段拼接」（${p.prior_report.flat_segments} 段）——粗层（卷情/主线）缺失时的兜底，吃预算但不留洞。下次滚上补齐后会自动回到有界档。`,
+      text: `已退化为「全量逐段拼接」（${p.prior_report.flat_segments} 段）——粗层（卷情/主线）缺失时的保底做法，吃预算但不留洞。下次滚上补齐后会自动回到有界档。`,
     });
   }
   if (p.prior_report.over_budget) {
@@ -3078,7 +3239,7 @@ const priorIssues = computed(() => {
   if (sp && !sp.available && sp.reason?.includes("拟合失败")) {
     out.push({
       severity: "warn",
-      text: `文风档案不可用：${sp.reason}。本次 system 提示里没有文风块，生成只能靠【风格】的平台调性。`,
+      text: `文风档案不可用：${sp.reason}。本次系统提示里没有文风档案，生成只能靠【风格】的平台调性。`,
     });
   }
   if (sp?.available && !sp.cleaned && (sp.marks?.length || 0) > 0) {
@@ -3097,7 +3258,7 @@ const styleDigest = computed(() => {
   if (!sp || !sp.available) return null;
   return {
     sp,
-    scale: `${sp.n_train ?? 0} 训 / ${sp.n_holdout ?? 0} 留出（共 ${sp.n_units ?? 0} 单元）`,
+    scale: `训练 ${sp.n_train ?? 0} 段 / 留出 ${sp.n_holdout ?? 0} 段（共 ${sp.n_units ?? 0} 段）`,
     cleanedLine:
       (sp.removed_chars || 0) > 0
         ? `拟合前已清洗 ${(sp.removed_chars || 0).toLocaleString()} 字`
@@ -3138,7 +3299,7 @@ const writingBoard = computed(() => {
         : "自由生成",
     distillText: distillActive.value
       ? distillJob.value?.progress_total
-        ? `提炼中 ${distillJob.value.progress_current}/${distillJob.value.progress_total} 块`
+        ? `提炼中 ${distillJob.value.progress_current}/${distillJob.value.progress_total} 片`
         : "提炼中"
       : null,
   };
@@ -3170,13 +3331,13 @@ const writingRisks = computed<{ severity: "err" | "warn"; text: string }[]>(() =
   if (foreshadowKg.value.resolvable.length) {
     out.push({
       severity: "warn",
-      text: `${foreshadowKg.value.resolvable.length} 条伏笔在 KG 里已回收，台账还是「未回收」，会继续注入提示词。`,
+      text: `${foreshadowKg.value.resolvable.length} 条伏笔在知识图谱里已回收，台账还是「未回收」，会继续注入提示词。`,
     });
   }
   if (foreshadowKg.value.importable.length) {
     out.push({
       severity: "warn",
-      text: `KG 还有 ${foreshadowKg.value.importable.length} 个未填坑没登记台账，生成时不会作为伏笔推进。`,
+      text: `知识图谱还有 ${foreshadowKg.value.importable.length} 个未填坑没登记台账，生成时不会作为伏笔推进。`,
     });
   }
   if (!storyCards.value.length) {
@@ -3193,7 +3354,7 @@ const writingRisks = computed<{ severity: "err" | "warn"; text: string }[]>(() =
   ) {
     out.push({
       severity: "warn",
-      text: `文风档案不可用：${styleProfile.reason || "原因未知"}；本次 system 提示里没有文风块。`,
+      text: `文风档案不可用：${styleProfile.reason || "原因未知"}；本次系统提示里没有文风档案。`,
     });
   }
   return out;
@@ -3238,7 +3399,7 @@ async function loadPlan() {
   const timeout = window.setTimeout(() => {
     if (seq !== priorSeq) return;
     priorErr.value =
-      "前情预检超过 2 分钟仍未返回（后端可能正忙或数据库被占用）。稍后点「刷新」重试。";
+      "前情预检超过 2 分钟仍未返回（可能正忙）。稍后点「刷新」重试。";
     controller.abort();
   }, PRIOR_TIMEOUT_MS);
 
@@ -3285,7 +3446,7 @@ function buildSourceOptions(): { value: string; label: string }[] {
     const n = novels.value.find((x) => x.id === nid);
     opts.push({
       value: `novel:${nid}`,
-      label: `参考语料·${n?.title || nid}`,
+      label: `参考语料·${n?.title || "未命名语料"}`,
     });
   }
   return opts;
@@ -3303,22 +3464,22 @@ function buildSourceOptions(): { value: string; label: string }[] {
 // 优先级：`rebuilt === false` > `complete === false`，`merged === false` > `partial === true`。
 // 两种形状的键**互斥**（merge 无 rebuilt/complete，rebuild 无 merged/partial），
 // 故按字段判据读取即可；`complete !== false`（旧后端不返回该键）视为成功，绝不误报。
-const KG_WARN_TAIL = "未完成。请重试；若反复失败，请检查数据库是否需要迁移后重试。";
+const KG_WARN_TAIL = "未完成。请重试；若反复失败，请稍后再试一次。";
 function kgFailedNums(kg?: KgRebuildResult): string {
   return (kg?.failed ?? []).map((f) => f.segment_no).join("、");
 }
 function kgIncompleteText(kg?: KgRebuildResult): string {
-  return `簿记不全：${kg?.replayed ?? 0}/${kg?.segments ?? 0} 段成功，段 ${kgFailedNums(kg)} ${KG_WARN_TAIL}`;
+  return `图谱更新不全：${kg?.replayed ?? 0}/${kg?.segments ?? 0} 段成功，段 ${kgFailedNums(kg)} ${KG_WARN_TAIL}`;
 }
 function kgRebuildFailText(reason?: string | null): string {
-  return `簿记重建失败：本段正文已保存，但图谱/账本未更新${reason ? `（${reason}）` : ""}。请重试。`;
+  return `图谱重建失败：本段正文已保存，但图谱/事实记录未更新${reason ? `（${reason}）` : ""}。请重试。`;
 }
 function kgMergeFailText(reason?: string | null): string {
-  return `簿记失败：本段正文已保存，但图谱未更新${reason ? `（${reason}）` : ""}。请重试。`;
+  return `图谱更新失败：本段正文已保存，但图谱未更新${reason ? `（${reason}）` : ""}。请重试。`;
 }
 function kgPartialText(segmentNo?: number): string {
   const where = typeof segmentNo === "number" ? `段 ${segmentNo} 的` : "";
-  return `簿记不全：${where}图谱/账本/哨兵只完成了部分步骤。请重试。`;
+  return `图谱更新不全：${where}图谱/事实记录/检查只完成了部分步骤。请重试。`;
 }
 function applyKgOk(kg: KgRebuildResult) {
   kgMsg.value = `生成后图谱已重建：${kg.replayed ?? 0}/${kg.segments ?? 0} 段`;
@@ -3495,7 +3656,7 @@ function styleWorstToList(raw: Record<string, unknown>): string[] {
     if (typeof name !== "string" || name.trim() === "") continue;
     const num =
       typeof val === "number" && Number.isFinite(val) ? val.toFixed(2) : "";
-    out.push(num ? `${name} · z ${num}` : name);
+    out.push(num ? `${name} · 偏离 ${num}` : name);
   }
   return out;
 }
@@ -3531,7 +3692,7 @@ function applyRewriteInfo(
       key: `rw-${segmentNo}`,
       level: "info",
       title: "已自动重写",
-      body: "本段检出 AI 腔 / 反向禁忌写法，已自动改写后再入库 —— 上面展示的就是改写后的正文。",
+      body: "本段检出 AI 腔 / 反向禁忌写法，已自动改写后再保存 —— 上面展示的就是改写后的正文。",
       facts,
       detailLabel: "命中的改写依据",
       details: reasons,
@@ -3564,8 +3725,8 @@ function applyStyleWarning(
   const facts = [`第 ${segmentNo} 段`];
   const pct = pickNum(styleWarning, "percentile");
   const z = pickNum(styleWarning, "mean_abs_z");
-  if (pct !== null) facts.push(`percentile ${pct}`);
-  if (z !== null) facts.push(`mean|z| ${z.toFixed(2)}`);
+  if (pct !== null) facts.push(`百分位 ${pct}`);
+  if (z !== null) facts.push(`平均偏离 ${z.toFixed(2)}`);
   pushQuality({
     key: `sw-${segmentNo}`,
     level: "warn",
@@ -3579,6 +3740,96 @@ function applyStyleWarning(
     details: styleWorstToList(styleWarning),
   });
 }
+
+/**
+ * 对白口语 / 叙述句式体检（v24）：只报告，不改正文、不触发重写。
+ *
+ * 阈值与后端 `engine._attach_colloquial_report` 同一组：台词书面连接词 ≥1、
+ * 主语+把 ≥8、旧物磨损 ≥6、道具来历插叙 ≥5 才出卡片；没超阈就不打扰。
+ * 数据直接取 `done.dialogue_colloquial` / `done.narrative_repetition`，
+ * 与 `quality_json` 是同一份计算，前端不重新统计。
+ */
+function applyColloquialReport(
+  coll: Record<string, unknown> | null | undefined,
+  nar: Record<string, unknown> | null | undefined,
+  segmentNo: number,
+): void {
+  if (!coll && !nar) return; // 旧后端不返回 / 未生成 → 静默
+  const details: string[] = [];
+  let hit = false;
+
+  const bookish = pickNum(coll, "bookish_total");
+  if (bookish !== null && bookish > 0) {
+    const words = pickList(coll, "bookish_words").join("、");
+    details.push(`台词书面连接词 ${bookish} 处${words ? `（${words}）` : ""}`);
+    hit = true;
+  }
+  const oral = pickNum(coll, "oral_sentence_ratio");
+  if (oral !== null) details.push(`对白口语标记覆盖 ${(oral * 100).toFixed(1)}%`);
+  const longDlg = pickNum(coll, "long_dialogue_ratio");
+  if (longDlg !== null) details.push(`≥25 字对白句占 ${(longDlg * 100).toFixed(1)}%`);
+  const indirect = pickNum(coll, "indirect_speech_paragraphs");
+  if (indirect !== null && indirect > 0) {
+    details.push(`无引号转述体 ${indirect} 段（只记录，不告警）`);
+  }
+
+  const ba = pickNum(nar, "subject_ba_max");
+  if (ba !== null && ba >= 8) {
+    let name = "";
+    const top = nar?.["subject_ba_top"];
+    if (Array.isArray(top) && Array.isArray(top[0]) && typeof top[0][0] === "string") {
+      name = top[0][0];
+    }
+    details.push(`${name ? `「${name}把…」` : "主语+把"} 句式 ${ba} 次`);
+    hit = true;
+  }
+  const wear = pickNum(nar, "wear_total");
+  if (wear !== null && wear >= 6) {
+    details.push(`旧物磨损描写 ${wear} 处`);
+    hit = true;
+  }
+  const backstory = pickNum(nar, "backstory_total");
+  if (backstory !== null && backstory >= 5) {
+    details.push(`道具来历插叙 ${backstory} 处`);
+    hit = true;
+  }
+
+  if (!hit) return; // 超阈才提醒
+  pushQuality({
+    key: `coll-${segmentNo}`,
+    level: "warn",
+    title: "对白 / 叙述体检",
+    body: "本段有口语或叙述句式上的可改项，没有自动改写；按下面几条自行取舍即可。",
+    facts: [`第 ${segmentNo} 段`],
+    detailLabel: "检出项与参考值",
+    details,
+  });
+}
+
+/**
+ * 本段生成告警（后端 `done.warnings`）：文风硬指标、篇幅、语言残留等。
+ *
+ * 这些告警此前只在助手聊天里出现，工作台的「生成与校样」看不到；真机第 2 章
+ * `极短纯对白段占比 0.039` 判不过时，工作台仍显示「暂无风险」。这里把后端
+ * 已经算好的原文直接列出来，不合并、不改写、不猜。
+ */
+function applyGenerationWarnings(warnings: unknown, segmentNo: number): void {
+  if (!Array.isArray(warnings)) return; // 旧后端不返回 → 静默
+  const items = warnings.filter(
+    (w): w is string => typeof w === "string" && w.trim() !== "",
+  );
+  if (!items.length) return;
+  pushQuality({
+    key: `warn-${segmentNo}`,
+    level: "warn",
+    title: "生成告警",
+    body: "本段生成时命中了下面的检查项；正文已保存，是否处理由你决定。",
+    facts: [`第 ${segmentNo} 段`, `${items.length} 条`],
+    detailLabel: "告警明细",
+    details: items,
+  });
+}
+
 async function buildGeneratedKg() {
   buildingKg.value = true;
   kgMsg.value = null;
@@ -3680,7 +3931,6 @@ onUnmounted(() => {
   <div class="workspace-page">
   <ProjectNav :project-id="projectId" />
   <header class="page-head workspace-head">
-    <div class="eyebrow">Project workspace</div>
     <div class="title-block">
       <template v-if="editingTitle">
         <input
@@ -3694,7 +3944,7 @@ onUnmounted(() => {
       </template>
       <template v-else>
         <h1 class="title-click" @click="startEditTitle">
-          {{ project?.title ?? (projectLoading ? "正在加载项目" : "项目 #" + projectId) }}
+          {{ project?.title ?? (projectLoading ? "正在加载项目" : "未命名作品") }}
         </h1>
         <button v-if="project" class="link-btn" @click="startEditTitle">重命名</button>
       </template>
@@ -3710,17 +3960,13 @@ onUnmounted(() => {
         title="当前生效的生成模型，点击去设置"
         @click="router.push('/settings')"
       >
-        {{ llmConfig.effective.is_fallback ? "本地兜底" : llmConfig.effective.label }} ·
-        <span class="mono">{{ llmConfig.effective.model }}</span>
+        {{ llmConfig.effective.is_fallback ? "本地模板" : llmConfig.effective.label }}
       </button>
-    </div>
-    <p>按步骤完善参考语料、类型、风格与剧情设定，再生成正文并检查知识图谱。</p>
-    <div v-if="project" class="row workspace-actions">
-      <button class="btn" :class="completed ? '' : 'primary'" @click="toggleComplete">
-        {{ completed ? "重新开启创作" : "保存并标记完成" }}
+      <!-- 助手 / 项目资产已在 ProjectNav 里，这里不再重复；只留「标记完成」这个
+           工作台独有的状态操作。 -->
+      <button v-if="project" class="link-btn" @click="toggleComplete">
+        {{ completed ? "重新开启创作" : "标记完成" }}
       </button>
-      <button class="btn" @click="router.push(`/projects/${projectId}/assistant`)">打开助手工作台</button>
-      <button class="btn" @click="router.push(`/projects/${projectId}/assets`)">项目资产</button>
     </div>
   </header>
 
@@ -3748,31 +3994,137 @@ onUnmounted(() => {
     </div>
   </div>
   <template v-else>
-  <!-- 步骤指示器 -->
-  <div class="stepper">
-    <button
-      v-for="(s, i) in STEPS"
-      :key="s"
-      class="step"
-      :class="{ active: step === i + 1, done: i + 1 < step }"
-      :disabled="i + 1 > maxStep"
-      @click="goStep(i + 1)"
-    >
-      <span class="num">{{ i + 1 }}</span>{{ s }}
-      <!-- 步骤①上的蒸馏徽标：跨步骤常驻横幅之外，这里再冗余一份。
-           文字在前（"提炼中"），色点只做冗余强化 → 灰度/色弱下照样读得出。 -->
-      <span v-if="i === 0 && distillActive" class="step-distill">
-        <span class="step-dot" aria-hidden="true"></span>提炼中
-      </span>
-    </button>
-  </div>
+  <!-- ============ 写作台（默认视图） ============
+       改造前这里是 7 步向导，作者第 20 天打开还要点 5 次才到正文。
+       现在默认只回答三件事：我在写哪本、写到哪了、下一步做什么。
+       设定 / 章纲 / 图谱收进「设定与素材」抽屉，随时可进。 -->
+  <section v-if="!settingsOpen && !roleplayOpen" class="desk" aria-label="写作台">
+    <!-- 书名已在页头，这里只回答「写到哪了 / 下一步做什么」 -->
+    <div class="desk-head">
+      <div class="desk-book">
+        <p class="desk-meta">
+          <strong>{{ generations.length }} 段</strong> · {{ totalChars.toLocaleString() }} 字
+          <template v-if="project?.genre"> · {{ project.genre }}</template>
+          <template v-if="project?.style"> · {{ project.style }}</template>
+        </p>
+        <p class="desk-next">{{ writingNextStep }}</p>
+      </div>
+      <div class="desk-actions">
+        <button class="btn primary" @click="openWritingPanel('continue')">
+          {{ generations.length ? "继续写下一段" : "开始写第一段" }}
+        </button>
+        <button class="btn" @click="openWritingPanel('view')">打开写作面板</button>
+      </div>
+    </div>
 
-  <!-- 角色对话：与「写正文」并列的一件事，不占向导步骤，单独开关切换。 -->
-  <div class="row" style="margin-bottom: var(--gap)">
-    <button class="btn" :class="{ primary: roleplayOpen }" @click="roleplayOpen = !roleplayOpen">
-      {{ roleplayOpen ? "← 返回创作向导" : "角色对话" }}
+    <!-- 待处理：只列需要作者决策的，文案已是人话（writingRisks 复用前情预检的同一批事实） -->
+    <div v-if="writingRisks.length" class="desk-todo">
+      <div class="desk-todo-head">
+        <span>待处理</span>
+        <span class="tag accent">{{ writingRisks.length }}</span>
+      </div>
+      <ul>
+        <li
+          v-for="(risk, i) in writingRisks"
+          :key="i"
+          :class="risk.severity === 'err' ? 'err' : 'warn'"
+        >{{ risk.text }}</li>
+      </ul>
+    </div>
+
+    <!-- 最近正文：只给最新一段的开头，完整正文在写作面板里 -->
+    <div class="desk-latest">
+      <div class="desk-latest-head">
+        <span>{{ previewTitle }}</span>
+        <span class="faint">{{ previewText.length }} 字</span>
+        <button
+          v-if="previewText"
+          class="link-btn"
+          style="margin-left: auto"
+          @click="openWritingPanel('view')"
+        >在面板里读全文 →</button>
+      </div>
+      <p v-if="previewText" class="desk-latest-text">{{ previewText.slice(0, 400) }}<template v-if="previewText.length > 400">…</template></p>
+      <p v-else class="faint">还没有正文。点上面的「开始写第一段」。</p>
+    </div>
+
+    <!-- 设定与素材：分两组，避免 7 个 chip 平铺成一排看不出主次 -->
+    <div class="desk-shelf-group">
+      <div class="shelf-label">这本书的设定</div>
+      <div class="desk-shelf">
+        <button class="shelf-item" @click="openSettings(1)">
+          <span class="shelf-k">参考语料</span>
+          <span class="shelf-v">{{ selectedRefs.length ? `${selectedRefs.length} 本` : "自由生成" }}</span>
+        </button>
+        <button class="shelf-item" @click="openSettings(2)">
+          <span class="shelf-k">类型</span>
+          <span class="shelf-v">{{ project?.genre || "未选" }}</span>
+        </button>
+        <button class="shelf-item" @click="openSettings(3)">
+          <span class="shelf-k">风格</span>
+          <span class="shelf-v">{{ project?.style || "未选" }}</span>
+        </button>
+        <button class="shelf-item" @click="openSettings(5)">
+          <span class="shelf-k">剧情圣经</span>
+          <span class="shelf-v">{{ bible ? "已建" : "未建" }}</span>
+        </button>
+        <button class="shelf-item" @click="openSettings(6)">
+          <span class="shelf-k">设定卡</span>
+          <span class="shelf-v">{{ enabledStoryCardCount }} / {{ storyCards.length }}</span>
+        </button>
+        <button class="shelf-item" @click="openSettings(7)">
+          <span class="shelf-k">知识图谱</span>
+          <!-- 与「待处理」同口径：优先报 KG 里还没登记台账的坑，
+               否则会和台账里的 0 个未填坑互相矛盾。 -->
+          <span class="shelf-v">
+            {{ foreshadowKg.importable.length
+              ? `${foreshadowKg.importable.length} 个待登记`
+              : `${plotholes.length} 个未填坑` }}
+          </span>
+        </button>
+      </div>
+    </div>
+
+    <div class="desk-shelf-group">
+      <div class="shelf-label">更多</div>
+      <div class="desk-shelf">
+        <button class="shelf-item" @click="roleplayOpen = true">
+          <span class="shelf-k">角色对话</span>
+          <span class="shelf-v">和书里的人物聊</span>
+        </button>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ 设定与素材（抽屉） ============ -->
+  <template v-if="settingsOpen && !roleplayOpen">
+    <div class="drawer-bar">
+      <button class="btn ghost" @click="settingsOpen = false">← 返回写作台</button>
+      <span class="faint">设定与素材 · 改完随时回写作台</span>
+    </div>
+    <!-- 分页导航（不再是「必须按顺序走」的向导：任意页可直达） -->
+    <div class="stepper">
+      <button
+        v-for="(s, i) in STEPS"
+        :key="s"
+        class="step"
+        :class="{ active: step === i + 1 }"
+        @click="goStep(i + 1)"
+      >
+        {{ s }}
+        <span v-if="i === 0 && distillActive" class="step-distill">
+          <span class="step-dot" aria-hidden="true"></span>提炼中
+        </span>
+      </button>
+    </div>
+  </template>
+
+  <!-- 角色对话：与「写正文」并列的一件事，单独开关切换。 -->
+  <div v-if="roleplayOpen" class="row" style="margin-bottom: var(--gap)">
+    <button class="btn" :class="{ primary: roleplayOpen }" @click="roleplayOpen = false">
+      ← 返回写作台
     </button>
-    <span v-if="roleplayOpen" class="muted" style="font-size: var(--fs-sm)">
+    <span class="muted" style="font-size: var(--fs-sm)">
       和书里的角色聊几句：选书 → 选角色 → 设定「故事进行到第几章」→ 提问。
     </span>
   </div>
@@ -3796,8 +4148,8 @@ onUnmounted(() => {
   </div>
 
   <!-- ============ 步骤 1：参考语料 ============ -->
-  <section v-if="!roleplayOpen && step === 1" class="card">
-    <div class="card-title">① 参考语料（可选，可多选）</div>
+  <section v-if="settingsOpen && !roleplayOpen && step === 1" class="card">
+    <div class="card-title">参考语料（可选，可多选）</div>
     <p class="muted" style="font-size: var(--fs-sm); margin-bottom: var(--gap)">
       选中哪些，生成时<strong>只</strong>抽取这些语料的风格；不选则完全自由生成，不会混入任何语料。
       每本语料后续会建成<strong>各自独立</strong>的图谱。
@@ -3816,7 +4168,6 @@ onUnmounted(() => {
         @click="toggleRef(n.id)"
       >
         {{ n.title || "无题" }}
-        <span class="faint mono" style="font-size: var(--fs-xs)">#{{ n.id }}</span>
       </button>
     </div>
     <div class="row" style="margin-top: var(--gap)">
@@ -3830,6 +4181,7 @@ onUnmounted(() => {
       <button class="btn ghost" @click="goStep(2)">
         下一步 →<span v-if="distillActive">（提炼后台继续）</span>
       </button>
+      <button class="btn ghost" @click="settingsOpen = false">回写作台</button>
     </div>
 
     <!-- 提交结果必须**可见**：旧版 `saveRefs(); goStep(2)` 既不 await 也不 catch，
@@ -3865,7 +4217,7 @@ onUnmounted(() => {
           <select id="active-novel" class="input" v-model="activeNovelChoice">
             <option value="">不限（不按书过滤）</option>
             <option v-for="n in bookOptions" :key="n.id" :value="String(n.id)">
-              {{ n.title || "无题" }} #{{ n.id }}
+              {{ n.title || "无题" }}
             </option>
           </select>
         </div>
@@ -3874,7 +4226,7 @@ onUnmounted(() => {
           <select id="continuation-novel" class="input" v-model="continuationNovelChoice">
             <option value="">原创 / 不续写</option>
             <option v-for="n in bookOptions" :key="n.id" :value="String(n.id)">
-              {{ n.title || "无题" }} #{{ n.id }}
+              {{ n.title || "无题" }}
             </option>
           </select>
         </div>
@@ -3929,8 +4281,6 @@ onUnmounted(() => {
           </span>
 
           <span v-if="c.cost" class="tier-cost">{{ c.cost }}</span>
-
-          <span class="tier-key mono faint">{{ c.tier.key }}</span>
         </button>
       </div>
 
@@ -3971,10 +4321,13 @@ onUnmounted(() => {
       <ul v-else class="lib-list">
         <li v-for="d in styleDistills" :key="d.id" class="lib-item">
           <div class="lib-meta">
-            <span class="tag" :class="d.tier">{{ d.tier_name || d.tier }}</span>
-            <span class="faint mono">#{{ d.id }}</span>
-            <span class="faint">语料 {{ (d.source_ids || []).join("、") || "—" }}</span>
-            <span class="faint">提炼档位：{{ d.tier_name || d.tier }}档 · {{ d.n_chapters ?? 0 }} 章 · {{ d.rule_count ?? 0 }} 条规则</span>
+            <span class="tag" :class="d.tier">{{ distillTierLabel(d) }}</span>
+            <span class="faint">语料 {{ novelTitlesOf(d.source_ids) }}</span>
+            <span class="faint">
+              提炼档位：{{ distillTierLabel(d) }}档
+              <template v-if="d.n_chapters"> · {{ d.n_chapters }} 章</template>
+              <template v-if="d.rule_count"> · {{ d.rule_count }} 条规则</template>
+            </span>
           </div>
           <div class="lib-actions">
             <button
@@ -3998,8 +4351,8 @@ onUnmounted(() => {
   </section>
 
   <!-- ============ 步骤 2：类型 ============ -->
-  <section v-else-if="!roleplayOpen && step === 2" class="card">
-    <div class="card-title">② 类型</div>
+  <section v-else-if="settingsOpen && !roleplayOpen && step === 2" class="card">
+    <div class="card-title">类型</div>
     <div class="chips">
       <button
         v-for="g in GENRES"
@@ -4020,12 +4373,13 @@ onUnmounted(() => {
       >
         下一步 →
       </button>
+      <button class="btn ghost" @click="settingsOpen = false">回写作台</button>
     </div>
   </section>
 
   <!-- ============ 步骤 3：风格 ============ -->
-  <section v-else-if="!roleplayOpen && step === 3" class="card">
-    <div class="card-title">③ 风格平台调性</div>
+  <section v-else-if="settingsOpen && !roleplayOpen && step === 3" class="card">
+    <div class="card-title">风格平台调性</div>
     <div class="chips">
       <button
         v-for="s in STYLES"
@@ -4046,12 +4400,13 @@ onUnmounted(() => {
       >
         下一步 →
       </button>
+      <button class="btn ghost" @click="settingsOpen = false">回写作台</button>
     </div>
   </section>
 
   <!-- ============ 步骤 4：大概内容 ============ -->
-  <section v-else-if="!roleplayOpen && step === 4" class="card">
-    <div class="card-title">④ 小说大概内容（可选）</div>
+  <section v-else-if="settingsOpen && !roleplayOpen && step === 4" class="card">
+    <div class="card-title">小说大概内容（可选）</div>
     <p class="muted" style="font-size: var(--fs-sm); margin-bottom: var(--gap)">
       不写也没关系：点「让模型出方案」，会基于前面选的类型/风格给出几个设定供你挑选或改写。
     </p>
@@ -4080,12 +4435,13 @@ onUnmounted(() => {
         {{ proposing ? "生成中…" : "让模型出方案" }}
       </button>
       <button class="btn primary" @click="savePremise(); goStep(5)">保存并构思 →</button>
+      <button class="btn ghost" @click="settingsOpen = false">回写作台</button>
     </div>
   </section>
 
   <!-- ============ 步骤 5：构思剧情 ============ -->
-  <section v-else-if="!roleplayOpen && step === 5" class="card">
-    <div class="card-title">⑤ 构思剧情圣经</div>
+  <section v-else-if="settingsOpen && !roleplayOpen && step === 5" class="card">
+    <div class="card-title">构思剧情圣经</div>
     <div class="field" style="margin-bottom: var(--gap)">
       <label>构思方式</label>
       <div class="chips">
@@ -4208,7 +4564,7 @@ onUnmounted(() => {
 
       <div v-if="worldBgSuggestion" class="world-suggestion">
         <div class="world-suggestion-head">
-          <strong>AI 建议（未落库）</strong>
+          <strong>AI 建议（还没保存）</strong>
           <div class="row">
             <button class="btn sm primary" @click="adoptWorldSuggestion">采纳并保存</button>
             <button class="btn sm ghost" @click="worldBgSuggestion = null">放弃</button>
@@ -4255,9 +4611,9 @@ onUnmounted(() => {
             v-if="foreshadowKg.importable.length"
             class="btn sm ghost"
             :disabled="foreshadowImportingKg"
-            :title="`KG 里有 ${foreshadowKg.importable.length} 个未填坑还没进台账；登记后生成时会作为未回收伏笔注入`"
+            :title="`知识图谱里有 ${foreshadowKg.importable.length} 个未填坑还没进台账；登记后生成时会作为未回收伏笔注入`"
             @click="importForeshadowsFromKg"
-          >从 KG 登记未填坑 {{ foreshadowKg.importable.length }} 条</button>
+          >从知识图谱登记未填坑 {{ foreshadowKg.importable.length }} 条</button>
         </div>
       </header>
       <div v-if="foreshadowError" class="notice err">{{ foreshadowError }}</div>
@@ -4302,7 +4658,7 @@ onUnmounted(() => {
 
       <!-- 回收建议：KG 里同名坑已回收，台账还标着未回收。 -->
       <div v-if="foreshadowKg.resolvable.length" class="foreshadow-kg-suggest">
-        <p class="faint">KG 图谱里这些坑已经回收，台账还标着「未回收」：</p>
+        <p class="faint">知识图谱里这些坑已经回收，台账还标着「未回收」：</p>
         <div
           v-for="item in foreshadowKg.resolvable"
           :key="item.entry_id"
@@ -4437,9 +4793,9 @@ onUnmounted(() => {
 
     <div v-if="bible" class="bible">
       <div class="card-title" style="font-size: var(--fs-md)">
-        剧情圣经（已落库）
+        剧情圣经（已保存）
         <button class="btn ghost" style="font-size: var(--fs-xs)" @click="openBibleEditor">
-          编辑 (级联协议)
+          编辑（改动会留存版本）
         </button>
       </div>
       <div class="bible-row"><span class="k">梗概</span><span class="v prose">{{ bible.synopsis }}</span></div>
@@ -4456,7 +4812,7 @@ onUnmounted(() => {
             <button v-if="c.name" class="tag-rename" title="改名（只允许影响不大的改名）" @click="openRename(c.name)">
               改名
             </button>
-            <button v-if="c.name" class="tag-rename" title="改境界（走量级块）" @click="openRealm(c.name)">
+            <button v-if="c.name" class="tag-rename" title="改境界（写入角色卡）" @click="openRealm(c.name)">
               境界
             </button>
             <button v-if="c.name" class="tag-rename" title="从剧情圣经删除" @click="openCharDelete(c.name)">
@@ -4501,8 +4857,8 @@ onUnmounted(() => {
     <div v-if="bibleEditOpen" class="bible-modal-mask" @click.self="bibleEditOpen = false">
       <div class="bible-modal">
         <div class="card-title">
-          编辑剧情圣经（级联协议）
-          <span class="hint">revision 写盘 + KG 冲突扫描在 apply 时触发</span>
+          编辑剧情圣经
+          <span class="hint">应用时才会保存版本并扫描与知识图谱的冲突</span>
         </div>
         <div class="row" style="margin-bottom: 8px">
           <input class="input" v-model="bibleEditNote" placeholder="备注（可选）：为什么改？" style="flex: 1" />
@@ -4565,7 +4921,7 @@ onUnmounted(() => {
           style="font-size: var(--fs-xs); margin-top: 8px"
         >
           命中段：第 {{ renameResult.scope.segments.join("、") }} 段，共
-          {{ renameResult.scope.total }} 次（阈值 {{ renameResult.scope.threshold }} 次，且只能是最后一段）
+          {{ renameResult.scope.total }} 次（门槛 {{ renameResult.scope.threshold }} 次，且只能是最后一段）
         </div>
         <div class="row" style="margin-top: var(--gap); justify-content: flex-end">
           <button class="btn ghost" @click="renameOpen = false">关闭</button>
@@ -4619,12 +4975,12 @@ onUnmounted(() => {
       </div>
     </div>
 
-    <!-- ===== 改境界模态（走量级块）===== -->
+    <!-- ===== 改境界模态（写入角色卡）===== -->
     <div v-if="realmOpen" class="bible-modal-mask" @click.self="realmOpen = false">
       <div class="bible-modal" style="max-width: 480px">
         <div class="card-title">
           改境界
-          <span class="hint">写入角色卡，由量级块注入系统提示词</span>
+          <span class="hint">写入角色卡，生成时会注入系统提示词</span>
         </div>
         <div class="bible-row">
           <span class="k">角色</span>
@@ -4642,7 +4998,7 @@ onUnmounted(() => {
           <option v-for="r in realmOptions" :key="r" :value="r" />
         </datalist>
         <div v-if="!realmOptions.length" class="faint" style="font-size: var(--fs-xs); margin-top: 8px">
-          项目没有配置 realm_order，后端不会校验这个名字是否在阶梯里。
+          项目还没有配置境界阶梯，这个名字不会被校验是否在阶梯里。
         </div>
         <div v-if="realmErr" class="notice err" style="margin-top: 12px">{{ realmErr }}</div>
         <div class="row" style="margin-top: var(--gap); justify-content: flex-end">
@@ -4680,20 +5036,20 @@ onUnmounted(() => {
     <div v-if="bibleRevisionsOpen" class="bible-modal-mask" @click.self="bibleRevisionsOpen = false">
       <div class="bible-modal" style="max-width: 600px">
         <div class="card-title">
-          剧情圣经 revision 历史
-          <span class="hint">新→旧，最多 20</span>
+          剧情圣经修改历史
+          <span class="hint">新→旧，最多 20 条</span>
         </div>
-        <div v-if="!bibleRevisions.length" class="empty">还没有 revision（首次 apply 后会出现）</div>
+        <div v-if="!bibleRevisions.length" class="empty">还没有修改记录（首次应用后会出现）</div>
         <div v-else class="list">
           <div v-for="r in bibleRevisions" :key="r.revision_no" class="list-item">
             <div style="flex: 1">
               <div class="row tight">
-                <span class="tag mono">rev {{ r.revision_no }}</span>
+                <span class="tag mono">第 {{ r.revision_no }} 版</span>
                 <span v-if="r.conflicts_count > 0" class="tag warn">
-                  {{ r.conflicts_count }} conflicts
+                  {{ r.conflicts_count }} 处冲突
                 </span>
                 <span class="faint mono" style="font-size: var(--fs-xs)">
-                  {{ r.created_at ? new Date(r.created_at).toLocaleString() : "" }}
+                  {{ fmtDateTime(r.created_at) }}
                 </span>
               </div>
               <div v-if="r.note" class="faint" style="font-size: var(--fs-xs); margin-top: 2px">
@@ -4709,30 +5065,30 @@ onUnmounted(() => {
     <div v-if="bibleEditResult" class="bible-toast" @click.self="dismissBibleResult">
       <div class="bible-toast-card">
         <div class="card-title">
-          圣经已应用 → revision #{{ bibleEditResult.revision_no }}
+          剧情圣经已应用（第 {{ bibleEditResult.revision_no }} 版）
           <button class="btn ghost" style="font-size: var(--fs-xs)" @click="dismissBibleResult">关闭</button>
         </div>
         <div class="row tight" style="margin-bottom: 8px">
-          <span class="tag">+{{ bibleEditResult.diff_added }} added</span>
-          <span class="tag">~{{ bibleEditResult.diff_changed }} changed</span>
-          <span class="tag warn" v-if="bibleEditResult.diff_removed > 0">-{{ bibleEditResult.diff_removed }} removed</span>
+          <span class="tag">+{{ bibleEditResult.diff_added }} 新增</span>
+          <span class="tag">~{{ bibleEditResult.diff_changed }} 修改</span>
+          <span class="tag warn" v-if="bibleEditResult.diff_removed > 0">-{{ bibleEditResult.diff_removed }} 删除</span>
         </div>
         <div v-if="bibleEditResult.warnings.length" class="notice warn" style="margin-bottom: var(--gap)">
           <strong>{{ bibleEditResult.warnings.length }} 个键不会被生成使用</strong>——已保存，但模型看不到：
           <ul style="margin: 6px 0 0 18px">
             <li v-for="(w, i) in bibleEditResult.warnings" :key="i">
-              <code>{{ w.path }}</code>：{{ w.message }}
+              <code>{{ biblePathLabel(w.path) }}</code>：{{ w.message }}
             </li>
           </ul>
         </div>
         <div v-if="bibleEditResult.conflicts.length === 0" class="notice ok">
-          无 KG 冲突。下次生成会注入新 bible。
+          无知识图谱冲突。下次生成会注入新圣经。
         </div>
         <div v-else>
           <div class="notice warn" style="margin-bottom: var(--gap)">
-            <strong>{{ bibleEditResult.conflicts.length }} 条 KG 冲突</strong>——下面列出。
-            bible 改动已应用，KG 表里的旧 facts 不会被自动改（已写段是历史）。
-            可去 <router-link :to="`/projects/${projectId}/kg`">KG 工作台</router-link> 决定忽略/去豁免/撤回。
+            <strong>{{ bibleEditResult.conflicts.length }} 条知识图谱冲突</strong>——下面列出。
+            圣经改动已应用，知识图谱里的旧事实不会被自动改（已写段是历史）。
+            可去 <router-link :to="`/projects/${projectId}/kg`">知识图谱</router-link> 决定忽略/去豁免/撤回。
           </div>
           <div class="list">
             <div
@@ -4741,17 +5097,14 @@ onUnmounted(() => {
               class="list-item"
               style="align-items: flex-start"
             >
-              <span class="tag warn" style="margin-top: 2px">{{ c.kind }}</span>
+              <span class="tag warn" style="margin-top: 2px">{{ bibleConflictKindLabel(c.kind) }}</span>
               <div style="flex: 1; font-size: var(--fs-sm)">
                 <strong>{{ c.kg_key }}</strong>
                 <div class="faint">
-                  KG 现状: <span style="color: var(--fg-muted)">{{ c.kg_value }}</span>
+                  知识图谱现状: <span style="color: var(--fg-muted)">{{ c.kg_value }}</span>
                 </div>
                 <div class="faint">
-                  bible 新声明: <span style="color: var(--accent-ink)">{{ c.bible_value }}</span>
-                </div>
-                <div class="faint mono" style="font-size: var(--fs-xs)">
-                  字段：{{ c.bible_field }}
+                  圣经新声明: <span style="color: var(--accent-ink)">{{ c.bible_value }}</span>
                 </div>
               </div>
             </div>
@@ -4762,14 +5115,15 @@ onUnmounted(() => {
 
     <div class="row" style="margin-top: var(--gap)">
       <button class="btn ghost" @click="goStep(4)">← 上一步</button>
+      <button class="btn ghost" @click="settingsOpen = false">回写作台</button>
     </div>
   </section>
 
   <!-- ============ 步骤 6：生成控制台 ============ -->
-  <section v-else-if="!roleplayOpen && step === 6" class="generation-console">
+  <section v-else-if="settingsOpen && !roleplayOpen && step === 6" class="generation-console">
     <div class="generation-heading">
-      <div><span class="section-kicker">Production & proof</span><h2>生成与校样</h2></div>
-      <span class="edition-mark">已归档 {{ generations.length }} 段</span>
+      <div><h2>生成与校样</h2></div>
+      <span class="faint">{{ generations.length }} 段已归档</span>
     </div>
 
     <!-- 写作执行看板：进度 + 风险，一屏看完再决定要不要开下一段。
@@ -4779,13 +5133,13 @@ onUnmounted(() => {
         <div class="writing-kpi">
           <span class="k">正文进度</span>
           <strong>{{ writingBoard.segments }} 段</strong>
-          <span class="faint">下一段 #{{ writingBoard.nextSegment }}</span>
+          <span class="faint">下一段：第 {{ writingBoard.nextSegment }} 段</span>
         </div>
         <div class="writing-kpi">
           <span class="k">未回收伏笔</span>
           <strong>{{ writingBoard.openForeshadows }} 条</strong>
           <span class="faint">
-            KG 待登记 {{ writingBoard.kgImportable }}<template v-if="writingBoard.kgResolvable"> · 回收建议 {{ writingBoard.kgResolvable }}</template>
+            知识图谱待登记 {{ writingBoard.kgImportable }}<template v-if="writingBoard.kgResolvable"> · 回收建议 {{ writingBoard.kgResolvable }}</template>
           </span>
         </div>
         <div class="writing-kpi">
@@ -4796,7 +5150,7 @@ onUnmounted(() => {
         <div class="writing-kpi">
           <span class="k">文风档案</span>
           <strong>{{ writingBoard.styleText }}</strong>
-          <span class="faint">{{ writingBoard.distillText || "生成时注入 system 提示" }}</span>
+          <span class="faint">{{ writingBoard.distillText || "生成时注入系统提示" }}</span>
         </div>
       </div>
       <div class="writing-board-risks">
@@ -4812,7 +5166,7 @@ onUnmounted(() => {
             :class="risk.severity === 'err' ? 'err' : 'warn'"
           >{{ risk.text }}</li>
         </ul>
-        <p v-else class="faint">暂无风险。</p>
+        <p v-else class="faint">没有风险。</p>
         <p class="writing-board-next">{{ writingNextStep }}</p>
       </div>
     </section>
@@ -4822,7 +5176,6 @@ onUnmounted(() => {
     <section class="story-cards-panel" aria-labelledby="story-cards-title">
       <header class="story-cards-head">
         <div>
-          <span class="control-kicker">Continuity cards</span>
           <h3 id="story-cards-title">设定卡</h3>
           <p class="story-cards-hint">
             人物、势力、场景、道具、规则等设定会注入下一次生成；保存后立即生效，停用的卡片不参与生成。
@@ -4958,7 +5311,7 @@ onUnmounted(() => {
             </div>
             <div class="card-ref-preview">
               <span class="faint">内容预览</span>
-              <p>{{ refPreview || "（该字段为空）" }}</p>
+              <p>{{ refPreview || "这个字段还是空的" }}</p>
             </div>
             <div class="card-ref-actions">
               <button class="btn sm" :disabled="!canApplyRef" @click="applyCardRef()">
@@ -5034,7 +5387,7 @@ onUnmounted(() => {
 
     <div class="production-grid">
       <div class="production-controls">
-        <span class="control-kicker">印刷控制</span>
+        <span class="lbl">生成设置</span>
         <div class="generation-fields">
           <div class="field">
             <label for="generation-length">单段字数</label>
@@ -5069,7 +5422,7 @@ onUnmounted(() => {
           <div class="ref-summary">
             <span v-if="!selectedRefs.length" class="tag">自由生成（无参考）</span>
             <span v-for="nid in selectedRefs" :key="nid" class="tag accent">
-              {{ novels.find((x) => x.id === nid)?.title || nid }}
+              {{ novels.find((x) => x.id === nid)?.title || "未命名语料" }}
             </span>
           </div>
         </div>
@@ -5086,7 +5439,6 @@ onUnmounted(() => {
       <section class="manuscript-stage" :class="{ streaming }" aria-labelledby="proof-title">
         <header class="proof-head">
           <div>
-            <span class="proof-kicker">正文校样</span>
             <h3 id="proof-title">{{ previewTitle }}</h3>
           </div>
           <div class="proof-tools">
@@ -5183,14 +5535,14 @@ onUnmounted(() => {
               v-for="(issue, index) in item.notice.validation.errors"
               :key="`outline-err-${index}`"
             >
-              错误 {{ issue.code }}：{{ issue.message }}
+              错误：{{ issue.message }}
               <template v-if="outlineIssueExtra(issue)">（{{ outlineIssueExtra(issue) }}）</template>
             </li>
             <li
               v-for="(issue, index) in item.notice.validation.warnings"
               :key="`outline-warn-${index}`"
             >
-              告警 {{ issue.code }}：{{ issue.message }}
+              提醒：{{ issue.message }}
               <template v-if="outlineIssueExtra(issue)">（{{ outlineIssueExtra(issue) }}）</template>
             </li>
             <li v-if="!item.notice.validation.errors.length && !item.notice.validation.warnings.length">
@@ -5352,7 +5704,6 @@ onUnmounted(() => {
                   <td>
                     <span class="layer-dot" :class="'l-' + layer"></span>
                     <strong>{{ LAYER_META[layer].name }}</strong>
-                    <span class="faint mono" style="font-size: var(--fs-xs)">{{ LAYER_META[layer].tier }}</span>
                   </td>
                   <td class="mono">{{ priorGroups[layer].length }}</td>
                   <td class="mono">
@@ -5380,27 +5731,27 @@ onUnmounted(() => {
             </span>
           </div>
 
-          <!-- 独立算子：前端自己从渲染文本重算覆盖，跟后端自报互证 -->
+          <!-- 独立算子：前端自己从渲染文本重算覆盖，跟系统自报互证 -->
           <div v-if="coverageProof" class="proof">
-            <span class="faint" style="font-size: var(--fs-xs); font-weight: 700">覆盖自证（前端独立重算，非转述后端）</span>
+            <span class="faint" style="font-size: var(--fs-xs); font-weight: 700">覆盖自证（本地独立重算，不是转述系统结果）</span>
             <div class="proof-line">
               <span class="tag" :class="coverageProof.holes.length ? 'err' : 'ok'">
                 {{ coverageProof.holes.length ? `有洞 ${coverageProof.holes.length} 段` : "1–" + coverageProof.n + " 无洞" }}
               </span>
               <span class="tag" :class="coverageProof.agrees ? 'ok' : 'err'">
-                {{ coverageProof.agrees ? "与后端自报一致" : "与后端自报不一致" }}
+                {{ coverageProof.agrees ? "与系统自报一致" : "与系统自报不一致" }}
               </span>
               <span class="tag" :class="coverageProof.overlapTooDeep.length ? 'err' : 'info'">
                 重叠 {{ coverageProof.overlap.length }} 段
-                {{ coverageProof.overlap.length ? `（段 ${coverageProof.overlap[0]}–${coverageProof.overlap[coverageProof.overlap.length - 1]}，有意 seam）` : "" }}
+                {{ coverageProof.overlap.length ? `（段 ${coverageProof.overlap[0]}–${coverageProof.overlap[coverageProof.overlap.length - 1]}，有意衔接）` : "" }}
               </span>
             </div>
           </div>
 
-          <!-- 文风档案：system 里那份「照着数字写」的块从哪来、可不可信 -->
+          <!-- 文风档案：系统提示里那份「照着数字写」的内容从哪来、可不可信 -->
           <div class="style-block">
             <span class="faint" style="font-size: var(--fs-xs); font-weight: 700">
-              文风档案（从参考语料实测，整轮固定注入 system）
+              文风档案（从参考语料实测，整轮固定注入系统提示）
             </span>
             <template v-if="styleDigest">
               <div class="proof-line">
@@ -5412,9 +5763,9 @@ onUnmounted(() => {
                 <span
                   v-if="styleDigest.sp.holdout_p90 != null"
                   class="tag info"
-                  title="参考语料里人写的留出单元到档案的距离 p90。生成段报的分位以它为参照，不是随手定的阈值。"
+                  title="参考语料里人写的留出样本到档案的距离上限（第 90 百分位）。生成段报的百分位以它为参照，不是随手定的门槛。"
                 >
-                  留出 p90 {{ styleDigest.sp.holdout_p90.toFixed(3) }}
+                  人写样本偏离上限 {{ styleDigest.sp.holdout_p90.toFixed(3) }}
                 </span>
               </div>
               <div
@@ -5451,7 +5802,7 @@ onUnmounted(() => {
                 :class="r.active ? 'ok' : 'warn'"
                 :title="r.desc + (r.note ? '｜' + r.note : '')"
               >
-                {{ name }}
+                {{ sentinelRuleLabel(name) }}
               </span>
             </div>
             <div
@@ -5460,7 +5811,7 @@ onUnmounted(() => {
               :key="'n-' + name"
               class="notice warn"
             >
-              <b class="mono">{{ name }}</b> 当前不参与判定 —— {{ r.note }}
+              <b>{{ sentinelRuleLabel(name) }}</b> 当前不参与判定 —— {{ r.note }}
             </div>
             <div class="faint" style="font-size: var(--fs-xs); margin-top: 4px">
               境界阶梯：{{ plan.sentinel.realm_systems }} 套 /
@@ -5472,7 +5823,7 @@ onUnmounted(() => {
           <!-- prompts 原文 -->
           <div class="tabs" style="margin-bottom: 10px">
             <button :class="{ active: priorTab === 'blocks' }" @click="priorTab = 'blocks'">
-              注入的前情（{{ plan.prior_blocks.length }} 块）
+              注入的前情（{{ plan.prior_blocks.length }} 段）
             </button>
             <button :class="{ active: priorTab === 'system' }" @click="priorTab = 'system'">
               系统提示词（{{ plan.system_prompt.length }} 字）
@@ -5512,7 +5863,7 @@ onUnmounted(() => {
         <span class="tag" :class="alertView?.err ? 'err' : 'ok'">
           {{ alertView ? "需处理" : "通过" }}
         </span>
-        <span class="tag info">零 LLM 规则判定（只标红，不改正文）</span>
+        <span class="tag info">纯规则判定（只标红，不改正文）</span>
       </div>
 
       <div v-if="alertView" class="conflict-list">
@@ -5520,7 +5871,6 @@ onUnmounted(() => {
           <div class="conflict-head">
             <span class="conflict-seg">第 {{ a.segment_no }} 段</span>
             <span class="conflict-entity">{{ a.entity }}</span>
-            <span class="conflict-rule mono">{{ a.rule }}</span>
           </div>
           <p class="conflict-message">{{ a.message }}</p>
           <p v-if="a.proof" class="conflict-proof">依据：{{ a.proof }}</p>
@@ -5535,7 +5885,7 @@ onUnmounted(() => {
           <span class="faint">（别把「没告警」读成「没问题」）</span>
         </summary>
         <div v-for="r in inactiveRules" :key="r.name" class="conflict-inactive-row">
-          <b class="mono">{{ r.name }}</b> —— {{ r.note }}
+          <b>{{ sentinelRuleLabel(r.name) }}</b> —— {{ r.note }}
         </div>
       </details>
       <div v-else-if="alertsErr" class="faint" style="font-size: var(--fs-xs)">
@@ -5576,7 +5926,6 @@ onUnmounted(() => {
         >
           <div class="row tight" style="width: 100%">
             <span class="tag accent mono" style="flex: none">第 {{ g.segment_no }} 段</span>
-            <span class="faint mono" style="font-size: var(--fs-xs)">#{{ g.id }}</span>
             <span class="faint seg-meta">{{ (g.text || "").length }} 字</span>
             <span
               v-if="segmentSaved[g.id]"
@@ -5678,7 +6027,7 @@ onUnmounted(() => {
               {{ segmentEdits[g.id].error }}
             </p>
             <p class="faint seg-edit-hint">
-              保存会重算剧情总结、L1/L2/L3 摘要树并重建图谱，可能需要一会儿；
+              保存会重算剧情总结、分层摘要树并重建图谱，可能需要一会儿；
               复读 / 文风结论会标记为「未检测」。
             </p>
           </div>
@@ -5742,7 +6091,7 @@ onUnmounted(() => {
                 <span class="local-candidate-range">
                   第 {{ c.from_index }}<template v-if="c.to_index !== c.from_index">–{{ c.to_index }}</template> 句
                 </span>
-                <span class="local-candidate-reason">{{ c.reason || "（模型未给理由）" }}</span>
+                <span class="local-candidate-reason">{{ c.reason || "模型没给理由" }}</span>
                 <span class="local-candidate-preview">{{ c.preview }}</span>
               </button>
 
@@ -5842,10 +6191,10 @@ onUnmounted(() => {
     <!-- ===== 重写快照与回滚（档 3：前端显式入口，助手不代执行） ===== -->
     <div class="card" style="margin-top: var(--gap); box-shadow: none">
       <div class="card-title" style="font-size: var(--fs-md)">
-        重写快照与回滚 <span class="hint">只有 applied 的旧快照能退回去</span>
+        重写快照与回滚 <span class="hint">只有已应用的旧快照能退回去</span>
       </div>
       <p class="faint" style="font-size: var(--fs-xs); margin-bottom: 10px; line-height: 1.7">
-        每次重写都会留一条快照。回滚会把该段正文换回快照记录的 before_text；
+        每次重写都会留一条快照。回滚会把该段正文换回快照记录的旧正文；
         回滚本身也会生成新快照（可再核对、再撤销）。助手只能引导你到这里，不能代执行。
       </p>
 
@@ -5873,8 +6222,8 @@ onUnmounted(() => {
             style="align-items: center; gap: 8px; flex-wrap: wrap"
           >
             <span class="tag accent mono" style="flex: none">第 {{ s.segment_no }} 段</span>
-            <span class="faint mono" style="font-size: var(--fs-xs)">
-              快照 #{{ s.id }} · {{ s.operation }} · {{ s.created_at || "—" }}
+            <span class="faint" style="font-size: var(--fs-xs)">
+              {{ snapshotOperationLabel(s.operation) }} · {{ fmtDateTime(s.created_at) }}
             </span>
             <span class="faint mono" style="font-size: var(--fs-xs)">
               → 回到 {{ s.before_chars }} 字
@@ -5882,9 +6231,9 @@ onUnmounted(() => {
             <span
               v-if="!s.generation_exists"
               class="tag warn"
-              :title="`快照指向的正文行 #${s.generation_id} 已被删除`"
+              :title="`快照指向的正文已被删除`"
             >
-              正文行 #{{ s.generation_id }} 已不存在，不能回滚
+              对应正文已不存在，不能回滚
             </span>
             <span style="flex: 1"></span>
             <button
@@ -5911,12 +6260,12 @@ onUnmounted(() => {
             class="list-item"
             style="align-items: center; gap: 8px; flex-wrap: wrap"
           >
-            <span class="tag mono">{{ g.operation }}</span>
-            <span class="faint mono" style="font-size: var(--fs-xs)">
-              {{ g.batch_id.slice(0, 8) }} · 第 {{ g.segments.join("、") }} 段 ·
-              applied {{ g.applied }} / failed {{ g.failed }} / 已回滚 {{ g.rolled_back }}
+            <span class="tag">{{ snapshotOperationLabel(g.operation) }}</span>
+            <span class="faint" style="font-size: var(--fs-xs)">
+              第 {{ g.segments.join("、") }} 段 ·
+              已应用 {{ g.applied }} / 失败 {{ g.failed }} / 已回滚 {{ g.rolled_back }}
             </span>
-            <span class="faint mono" style="font-size: var(--fs-xs)">{{ g.created_at || "—" }}</span>
+            <span class="faint mono" style="font-size: var(--fs-xs)">{{ fmtDateTime(g.created_at) }}</span>
             <span style="flex: 1"></span>
             <span v-if="!g.undoable" class="tag warn">
               {{
@@ -5941,39 +6290,28 @@ onUnmounted(() => {
       <div v-if="rollbackResult" class="notice ok" style="margin-top: 12px">
         <template v-if="rollbackResult.kind === 'segment'">
           <div>
-            已回滚第 {{ rollbackResult.data.segment_no }} 段：恢复快照
-            <span class="mono">#{{ rollbackResult.data.restored_snapshot_id }}</span>，
-            新快照 <span class="mono">#{{ rollbackResult.data.rollback_snapshot_id }}</span>
-            （batch <span class="mono">{{ rollbackResult.data.rollback_batch_id.slice(0, 8) }}</span>），
-            当前 {{ rollbackResult.data.chars }} 字 · text_hash
-            <span class="mono">{{ rollbackResult.data.text_hash.slice(0, 12) }}</span>
+            已回滚第 {{ rollbackResult.data.segment_no }} 段，当前 {{ rollbackResult.data.chars }} 字。
           </div>
           <div v-if="rollbackResult.data.warnings.length" class="faint" style="margin-top: 6px">
             提示：{{ rollbackResult.data.warnings.join("；") }}
           </div>
           <div
-            v-if="Object.keys(rollbackResult.data.derived || {}).length"
-            class="faint mono"
+            v-if="derivedLabel(rollbackResult.data.derived)"
+            class="faint"
             style="margin-top: 6px; font-size: var(--fs-xs)"
           >
-            派生数据：{{ JSON.stringify(rollbackResult.data.derived) }}
+            派生数据：{{ derivedLabel(rollbackResult.data.derived) }}
           </div>
         </template>
         <template v-else>
-          <div>
-            已整组回滚 {{ rollbackResult.data.count }} 段（batch
-            <span class="mono">{{ rollbackResult.data.batch_id.slice(0, 8) }}</span> → 新 batch
-            <span class="mono">{{ rollbackResult.data.rollback_batch_id.slice(0, 8) }}</span>）：
-          </div>
+          <div>已整组回滚 {{ rollbackResult.data.count }} 段：</div>
           <ul style="margin: 6px 0 0; padding-left: 18px">
             <li
               v-for="seg in rollbackResult.data.segments"
               :key="seg.segment_no"
-              class="mono"
               style="font-size: var(--fs-xs)"
             >
-              第 {{ seg.segment_no }} 段：恢复快照 #{{ seg.restored_snapshot_id }} → 新快照
-              #{{ seg.rollback_snapshot_id }}（{{ seg.chars }} 字）
+              第 {{ seg.segment_no }} 段（{{ seg.chars }} 字）
             </li>
           </ul>
           <div v-if="rollbackResult.data.warnings.length" class="faint" style="margin-top: 6px">
@@ -6013,11 +6351,10 @@ onUnmounted(() => {
             style="align-items: flex-start; gap: 6px; flex-direction: column"
           >
             <div class="row tight" style="width: 100%; flex-wrap: wrap">
-              <span class="tag mono">#{{ p.id }}</span>
-              <span class="tag info">{{ p.type }}</span>
+              <span class="tag info">{{ proposalTypeLabel(p.type) }}</span>
               <span class="tag accent">{{ proposalTargetLabel(p) }}</span>
               <span class="tag" :class="p.risk_level === 'high' ? 'err' : 'warn'">
-                risk {{ p.risk_level }}
+                {{ actionRiskLabel(p.risk_level) }}
               </span>
               <span style="flex: 1"></span>
               <button
@@ -6056,11 +6393,10 @@ onUnmounted(() => {
             />
             <div style="flex: 1; min-width: 0">
               <div class="row tight" style="flex-wrap: wrap">
-                <span class="tag mono">#{{ p.id }}</span>
-                <span class="tag info">{{ p.type }}</span>
+                <span class="tag info">{{ proposalTypeLabel(p.type) }}</span>
                 <span class="tag accent">{{ proposalTargetLabel(p) }}</span>
                 <span class="tag" :class="p.risk_level === 'high' ? 'err' : 'warn'">
-                  risk {{ p.risk_level }}
+                  {{ actionRiskLabel(p.risk_level) }}
                 </span>
               </div>
               <div v-if="p.reason" class="faint" style="font-size: var(--fs-xs)">{{ p.reason }}</div>
@@ -6099,45 +6435,37 @@ onUnmounted(() => {
 
       <!-- 回执 / 冲突 -->
       <div v-if="singleApplyResult" class="notice ok" style="margin-top: 12px">
-        <div>
-          已应用提案 #{{ singleApplyResult.proposal_id }} → version #{{ singleApplyResult.version_id }}
-          （{{ singleApplyResult.kind }} · {{ singleApplyResult.target_kind }}
-          {{ singleApplyResult.target_id }}）
-        </div>
-        <div class="faint mono" style="font-size: var(--fs-xs); margin-top: 4px">
-          hash {{ (singleApplyResult.content_hash || "").slice(0, 12) }} ·
-          {{ singleApplyResult.applied_at || "—" }}
+        <div>已应用这条改动。</div>
+        <div class="faint" style="font-size: var(--fs-xs); margin-top: 4px">
+          {{ fmtDateTime(singleApplyResult.applied_at) }}
         </div>
       </div>
       <div v-if="applyResult" class="notice ok" style="margin-top: 12px">
-        <div>已应用 {{ applyResult.length }} 条，每条都写了一条 Version：</div>
+        <div>已应用 {{ applyResult.length }} 条改动：</div>
         <div class="list" style="margin-top: 6px">
           <div
             v-for="a in applyResult"
             :key="a.proposal_id"
-            class="list-item mono"
+            class="list-item"
             style="font-size: var(--fs-xs); flex-wrap: wrap; gap: 8px"
           >
-            <span>提案 #{{ a.proposal_id }}</span>
-            <span>→ version #{{ a.version_id }}</span>
-            <span>{{ a.kind }} · {{ a.target_kind }} {{ a.target_id }}</span>
-            <span>hash {{ (a.content_hash || "").slice(0, 12) }}</span>
-            <span>{{ a.applied_at || "—" }}</span>
+            <span>{{ proposalTypeLabel(a.kind) }}</span>
+            <span class="faint">{{ fmtDateTime(a.applied_at) }}</span>
           </div>
         </div>
       </div>
       <div v-if="applyConflict" class="notice err" style="margin-top: 12px">
         <div><b>整批已拒绝（零写入）</b>：{{ applyConflict.reason }}</div>
         <div v-if="applyConflict.stale.length" style="margin-top: 6px">
-          目标已变（stale）：
-          <span v-for="s in applyConflict.stale" :key="'s' + s.proposal_id" class="mono" style="margin-right: 10px">
-            #{{ s.proposal_id }}（{{ s.reason }}）
+          目标已变：
+          <span v-for="s in applyConflict.stale" :key="'s' + s.proposal_id" style="margin-right: 10px">
+            {{ s.reason }}
           </span>
         </div>
         <div v-if="applyConflict.blocked.length" style="margin-top: 6px">
-          被阻断（blocked）：
-          <span v-for="b in applyConflict.blocked" :key="'b' + b.proposal_id" class="mono" style="margin-right: 10px">
-            #{{ b.proposal_id }}（{{ b.reason }}）
+          被阻断：
+          <span v-for="b in applyConflict.blocked" :key="'b' + b.proposal_id" style="margin-right: 10px">
+            {{ b.reason }}
           </span>
         </div>
       </div>
@@ -6146,17 +6474,18 @@ onUnmounted(() => {
 
     <div class="row" style="margin-top: var(--gap)">
       <button class="btn" @click="goStep(7)">下一步：看知识图谱 →</button>
+      <button class="btn ghost" @click="settingsOpen = false">回写作台</button>
     </div>
   </section>
 
   <!-- ============ 步骤 7：知识图谱（生成后） ============ -->
-  <section v-else-if="!roleplayOpen" class="card">
+  <section v-else-if="settingsOpen && !roleplayOpen" class="card">
     <div class="card-title">
-      ⑦ 知识图谱（生成后才出现）
+      知识图谱（生成后才出现）
       <button class="btn" :disabled="buildingKg" @click="buildGeneratedKg">
         {{ buildingKg ? "建图中…" : "建/重建「我的小说」图谱" }}
       </button>
-      <router-link class="btn primary" :to="`/projects/${projectId}/kg`">KG v3 工作台 →</router-link>
+      <router-link class="btn primary" :to="`/projects/${projectId}/kg`">知识图谱工作台 →</router-link>
     </div>
     <div v-if="kgMsg" :class="['notice', kgMsgLevel || 'info']" style="margin-bottom: 12px">{{ kgMsg }}</div>
     <div class="row" style="margin-bottom: var(--gap)">
@@ -6173,17 +6502,21 @@ onUnmounted(() => {
     <template v-else>
       <div class="notice info" style="margin-bottom: 12px">
         角色清单与关系已收进
-        <router-link :to="`/projects/${projectId}/kg`">KG v3 工作台</router-link>
+        <router-link :to="`/projects/${projectId}/kg`">知识图谱工作台</router-link>
         （当前图谱 {{ characters.length }} 个角色节点）；本页只保留生成后要盯的未填坑。
       </div>
       <div class="card-title" style="font-size: var(--fs-md)">未填坑 <span class="hint">{{ plotholes.length }}</span></div>
       <div class="list">
         <div v-for="p in plotholes" :key="p.id" class="list-item" style="align-items: flex-start">
           <div style="flex: 1">
-            <div class="prose" style="font-size: var(--fs-sm)">{{ p.props?.question }}</div>
-            <span class="faint mono" style="font-size: var(--fs-xs)">首现第 {{ p.props?.first_chapter }} 章</span>
+            <div class="prose" style="font-size: var(--fs-sm)">{{ plotholeText(p) }}</div>
+            <span class="faint mono" style="font-size: var(--fs-xs)">
+              首现{{ p.first_chapter != null ? `第 ${p.first_chapter} 章` : "章号未知" }}
+            </span>
           </div>
-          <span class="tag" :class="p.props?.status === 'open' ? 'warn' : 'ok'">{{ p.props?.status }}</span>
+          <span class="tag" :class="p.props?.status === 'open' ? 'warn' : 'ok'">
+            {{ p.props?.status === "open" ? "未填" : "已填" }}
+          </span>
         </div>
         <div v-if="!plotholes.length" class="empty">无坑节点</div>
       </div>
@@ -6191,11 +6524,12 @@ onUnmounted(() => {
 
     <div class="row" style="margin-top: var(--gap)">
       <button class="btn ghost" @click="goStep(6)">← 返回生成</button>
+      <button class="btn ghost" @click="settingsOpen = false">回写作台</button>
     </div>
   </section>
 
   <!-- ============ 角色对话（不占向导步骤） ============ -->
-  <section v-else class="card">
+  <section v-else-if="roleplayOpen" class="card">
     <RoleplayPanel
       :project-id="projectId"
       :novel-ids="selectedRefs"
@@ -6206,6 +6540,17 @@ onUnmounted(() => {
   </section>
   </div>
   </template>
+
+  <!-- 写作面板：生成 / 查看 / 就地修改都在这里，工作台主区只留摘要。 -->
+  <WritingPanel
+    :open="writingOpen"
+    :project-id="projectId"
+    :initial-segment-no="writingSegmentNo"
+    :mode="writingMode"
+    :run-key="writingRunKey"
+    @close="closeWritingPanel"
+    @updated="onWritingUpdated"
+  />
 
   <!-- ===== 回滚二次确认（唯一的请求发起点；关掉就没有别的路径能回滚） ===== -->
   <div v-if="rollbackTarget" class="bible-modal-mask" @click.self="closeRollback">
@@ -6234,14 +6579,14 @@ onUnmounted(() => {
           </button>
         </div>
         <div v-if="!rollbackDrift.canRestoreBible" class="faint" style="margin-top: 6px">
-          后端查不到快照时点的设定版本，只能「只回滚正文」或取消。
+          查不到快照时点的设定版本，只能「只回滚正文」或取消。
         </div>
       </div>
 
       <div v-if="rollbackError" class="notice err" style="margin-top: 12px">{{ rollbackError }}</div>
       <ul v-if="rollbackBlockers.length" class="rollback-scope" style="margin-top: 8px">
         <li v-for="b in rollbackBlockers" :key="b.snapshot_id">
-          快照 #{{ b.snapshot_id }} · 第 {{ b.segment_no }} 段：{{ b.reason }}
+          第 {{ b.segment_no }} 段：{{ b.reason }}
         </li>
       </ul>
 
@@ -6274,11 +6619,10 @@ onUnmounted(() => {
           class="list-item"
           style="font-size: var(--fs-xs); flex-wrap: wrap; gap: 8px"
         >
-          <span class="tag mono">#{{ p.id }}</span>
-          <span class="tag info">{{ p.type }}</span>
+          <span class="tag info">{{ proposalTypeLabel(p.type) }}</span>
           <span class="tag accent">{{ proposalTargetLabel(p) }}</span>
           <span class="tag" :class="p.risk_level === 'high' ? 'err' : 'warn'">
-            risk {{ p.risk_level }}
+            {{ actionRiskLabel(p.risk_level) }}
           </span>
         </div>
       </div>
@@ -6297,15 +6641,12 @@ onUnmounted(() => {
   <!-- ===== 单条应用二次确认（单条专用端点，唯一发起点） ===== -->
   <div v-if="singleApplyTarget" class="bible-modal-mask" @click.self="closeSingleApply">
     <div class="bible-modal" role="dialog" aria-modal="true" aria-labelledby="single-apply-title">
-      <div id="single-apply-title" class="card-title">确认应用提案 #{{ singleApplyTarget.id }}</div>
+      <div id="single-apply-title" class="card-title">确认应用这条改动</div>
       <ul class="rollback-scope" style="margin-top: 10px">
-        <li>
-          覆盖目标：{{ proposalTargetLabel(singleApplyTarget) }}（{{ singleApplyTarget.target_kind }}
-          {{ singleApplyTarget.target_id }}）。
-        </li>
-        <li>写入内容：该提案的 after；目标当前内容会被替换。</li>
-        <li>可回退点：本次会写一条 Version，应用后可按 version 回滚。</li>
-        <li>拒绝条件：目标已被改动（stale）或提案不再处于 approved 时，整条零写入。</li>
+        <li>覆盖目标：{{ proposalTargetLabel(singleApplyTarget) }}。</li>
+        <li>写入内容：提案里的改后全文；目标当前内容会被替换。</li>
+        <li>可回退点：本次会写一条版本记录，应用后可按版本回滚。</li>
+        <li>拒绝条件：目标已被改动或提案不再处于「已批准」时，整条零写入。</li>
       </ul>
 
       <div class="list" style="margin-top: 8px">
@@ -6313,11 +6654,10 @@ onUnmounted(() => {
           class="list-item"
           style="font-size: var(--fs-xs); flex-wrap: wrap; gap: 8px"
         >
-          <span class="tag mono">#{{ singleApplyTarget.id }}</span>
-          <span class="tag info">{{ singleApplyTarget.type }}</span>
+          <span class="tag info">{{ proposalTypeLabel(singleApplyTarget.type) }}</span>
           <span class="tag accent">{{ proposalTargetLabel(singleApplyTarget) }}</span>
           <span class="tag" :class="singleApplyTarget.risk_level === 'high' ? 'err' : 'warn'">
-            risk {{ singleApplyTarget.risk_level }}
+            {{ actionRiskLabel(singleApplyTarget.risk_level) }}
           </span>
         </div>
       </div>
@@ -6333,7 +6673,7 @@ onUnmounted(() => {
       <div class="row" style="margin-top: var(--gap); justify-content: flex-end">
         <button class="btn ghost" :disabled="singleApplyBusy" @click="closeSingleApply">取消</button>
         <button class="btn primary" :disabled="singleApplyBusy" @click="submitSingleApply">
-          {{ singleApplyBusy ? "应用中…" : `确认应用 #${singleApplyTarget.id}` }}
+          {{ singleApplyBusy ? "应用中…" : "确认应用" }}
         </button>
       </div>
     </div>
@@ -6372,6 +6712,104 @@ onUnmounted(() => {
 .workspace-head { padding-bottom: 22px; border-bottom: 1px solid var(--border-strong); }
 .workspace-head .title-click { font-size: var(--fs-6xl); }
 .workspace-actions { align-items: center; margin-top: 14px; }
+
+/* ===== 写作台（默认视图） =====
+   改造前这里是 7 步向导；现在默认只回答「我在写哪本 / 写到哪了 / 下一步做什么」。
+   设定与素材收进抽屉，不再挡在正文前面。 */
+.desk { display: flex; flex-direction: column; gap: var(--gap); }
+.desk-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--gap);
+  flex-wrap: wrap;
+  padding-bottom: 18px;
+  border-bottom: 1px solid var(--border-strong);
+}
+.desk-book { min-width: 0; }
+.desk-meta { margin: 0 0 6px; color: var(--fg-muted); font-size: var(--fs-sm); }
+.desk-meta strong { color: var(--fg); font-weight: 650; }
+.desk-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+
+.desk-todo {
+  padding: 16px 18px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: var(--radius-md);
+  background: var(--bg-elev);
+}
+.desk-todo-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  margin-bottom: 8px;
+}
+.desk-todo ul { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 6px; font-size: var(--fs-sm); line-height: 1.6; }
+.desk-todo li.err { color: var(--danger, #b42318); }
+.desk-todo li.warn { color: var(--fg-muted); }
+.desk-next { margin: 0; font-size: var(--fs-xs); color: var(--fg-muted); }
+
+.desk-latest {
+  padding: 16px 18px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-elev);
+}
+.desk-latest-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  margin-bottom: 8px;
+}
+.desk-latest-text {
+  margin: 0;
+  font-size: var(--fs-md);
+  line-height: 1.85;
+  white-space: pre-wrap;
+  color: var(--fg);
+}
+
+.desk-shelf-group { display: flex; flex-direction: column; gap: 8px; }
+.shelf-label {
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  color: var(--fg-muted);
+  letter-spacing: 0.02em;
+}
+.desk-shelf {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: 8px;
+}
+.shelf-item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-elev);
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+.shelf-item:hover { border-color: var(--accent-line); background: var(--accent-soft); }
+.shelf-k { font-size: var(--fs-xs); color: var(--fg-muted); }
+.shelf-v { font-size: var(--fs-sm); font-weight: 550; color: var(--fg); }
+
+.drawer-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: var(--gap);
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border);
+}
 .action-notice { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 16px; }
 .action-notice .link-btn { flex: none; color: inherit; }
 .inline-retry { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
@@ -6400,51 +6838,42 @@ onUnmounted(() => {
 }
 .stepper {
   display: flex;
-  gap: 0;
+  gap: 4px;
   flex-wrap: nowrap;
   overflow-x: auto;
-  margin-bottom: 28px;
-  border-top: 1px solid var(--border-strong);
-  border-bottom: 1px solid var(--border-strong);
+  margin-bottom: 20px;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-elev);
+  scrollbar-width: thin;
 }
 .step {
-  min-width: 108px;
-  flex: 1;
+  min-width: 0;
+  flex: none;
   justify-content: center;
   font: inherit;
-  font-size: var(--fs-xs);
+  font-size: var(--fs-sm);
   font-weight: 600;
-  padding: 12px 8px 11px;
-  border: 0;
-  border-bottom: 2px solid transparent;
+  padding: 7px 13px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
   background: transparent;
   color: var(--fg-muted);
   cursor: pointer;
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   white-space: nowrap;
-  transition: color 160ms var(--ease-out-quart), border-color 160ms var(--ease-out-quart);
+  transition: color 160ms var(--ease-out-quart), background 160ms var(--ease-out-quart),
+    border-color 160ms var(--ease-out-quart);
 }
-.step:hover:not(:disabled) { color: var(--accent-ink); }
-.step:disabled { opacity: 0.42; cursor: not-allowed; }
-.step .num {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  font-family: Georgia, serif;
-  font-size: var(--fs-xl);
-  font-weight: 400;
-  line-height: 1;
-  flex: none;
-}
+.step:hover { background: var(--bg-sunken); color: var(--fg); }
 .step.active {
+  background: var(--accent-soft);
+  border-color: var(--accent-line);
   color: var(--accent-ink);
-  border-bottom-color: var(--accent);
-  margin-bottom: -1px;
 }
-.step.active .num { color: var(--accent); }
-.step.done .num { color: var(--fg); }
 /* ---------- 蒸馏进度（跨步骤常驻） ---------- */
 /* 步骤①上的小徽标：蒸馏在后台跑时，用户跳到别的步骤也能一眼看到
    「还在跑」。**文字在前**（"提炼中"），圆点只是冗余强化 —— 灰度/色弱下
@@ -6614,9 +7043,6 @@ onUnmounted(() => {
   font-size: var(--fs-xs);
   font-weight: 600;
   color: var(--fg-muted);
-}
-.tier-key {
-  font-size: var(--fs-xs);
 }
 .proposals {
   margin-top: 16px;
@@ -7006,13 +7432,6 @@ onUnmounted(() => {
 .conflict-entity {
   font-size: var(--fs-sm);
   font-weight: 600;
-}
-.conflict-rule {
-  padding: 1px 6px;
-  border-radius: var(--radius-sm);
-  background: var(--bg-sunken);
-  color: var(--fg-faint);
-  font-size: var(--fs-2xs);
 }
 .conflict-message {
   margin: 6px 0 0;
@@ -7457,7 +7876,7 @@ onUnmounted(() => {
   font-size: var(--fs-xs);
   word-break: break-all;
 }
-/* 下发正文用 pre：等宽 + 保留换行，一眼看出 system 里块的真实排版。
+/* 下发正文用 pre：等宽 + 保留换行，一眼看出系统提示里的真实排版。
    限高可滚，避免 20 行统计把面板撑爆。 */
 .style-text {
   margin: 0;
@@ -7541,17 +7960,21 @@ onUnmounted(() => {
 }
 
 /*
- * 宽屏一屏布局：抬头 + 步骤指示器 + 角色对话开关固定，步骤内容内部滚动。
- * 高度 = 视口 − 顶栏 60px − .main 上下内边距（默认 30 + 56）。
- * 窄屏不锁定高度，保持页面自然滚动。
+ * 整页滚动（2026-11-26 改）。
+ *
+ * 改造前：`.workspace-page` 锁死 `calc(100vh - 146px)`，`.workspace-scroll`
+ * 内部 `overflow-y: auto` —— 形成嵌套滚动。实测 960×632 视口下内层只剩
+ * 266px 高，抽屉里的长内容（设定卡、章纲、图谱）要在小框里滚，底部按钮
+ * 常常看不见，且滚轮到底后不会带动外层。
+ *
+ * 现在：不再锁高度，整页随文档自然滚动。抬头与分页导航仍 `flex: none`
+ * 保持不参与拉伸（窄屏下它们本来就在文档流里）。
  */
 @media (min-width: 881px) {
   .workspace-page {
     display: flex;
     flex-direction: column;
-    height: calc(100vh - 146px);
-    height: calc(100dvh - 146px);
-    min-height: 520px;
+    min-height: 0;
   }
   .workspace-page > .page-head,
   .workspace-page > .notice,
@@ -7564,7 +7987,7 @@ onUnmounted(() => {
   .workspace-page > .page-head {
     margin-bottom: 10px;
   }
-  /* 抬头与步骤条收紧：一屏里把高度尽量让给步骤内容 */
+  /* 抬头与分页导航收紧：把纵向空间让给内容 */
   .workspace-head {
     padding-bottom: 12px;
   }
@@ -7574,22 +7997,14 @@ onUnmounted(() => {
   .stepper {
     margin-bottom: 12px;
   }
+  /* 内容区不再自己滚：交给文档滚动，避免嵌套滚动 */
   .workspace-scroll {
     flex: 1;
     min-height: 0;
-    overflow-y: auto;
-    padding-right: 6px;
-    padding-bottom: 8px;
+    overflow: visible;
   }
 }
-@media (min-width: 881px) and (max-width: 1100px) {
-  /* .main 内边距变成 26 + 48 */
-  .workspace-page {
-    height: calc(100vh - 134px);
-    height: calc(100dvh - 134px);
-  }
-}
-/* 常规笔记本高度优先保步骤内容：抬头说明文字让位 */
+/* 常规笔记本高度优先保内容：抬头说明文字让位 */
 @media (min-width: 881px) and (max-height: 900px) {
   .workspace-head > p {
     display: none;

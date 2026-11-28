@@ -1341,7 +1341,7 @@ def build_progress_ledger(
     if structure_issues:
         flags.append({
             "code": "structure_issue",
-            "message": f"{len(structure_issues)} 章 structure_check 有告警（引用，不重算）",
+            "message": f"{len(structure_issues)} 章的结构检查有告警（直接引用已有结果，不重算）",
         })
 
     return {

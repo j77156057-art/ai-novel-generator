@@ -1,6 +1,8 @@
 import type {
   ActionProposalOut,
   WorkflowPendingProposal,
+  WorkflowStage,
+  WorkflowState,
   WorkflowStep,
 } from "@/api/types";
 
@@ -62,7 +64,7 @@ export interface WorkflowTrackView {
 export function stepStateLabel(step: WorkflowStep): string {
   const given = (step.state_label ?? "").trim();
   if (given) return given;
-  return DEFAULT_STATE_LABELS[step.state] ?? "未知";
+  return DEFAULT_STATE_LABELS[step.state] ?? "状态未知";
 }
 
 /** 一道工序的样式 class 后缀。 */
@@ -98,7 +100,7 @@ export function workflowTracks(
       // 出现了没登记的轨：不丢，但单开一轨，避免工序凭空消失。
       let lane = extra.find((t) => t.id === step.track);
       if (!lane) {
-        lane = { id: step.track, title: step.track, steps: [] };
+        lane = { id: step.track, title: "未归类的工序", steps: [] };
         extra.push(lane);
       }
       lane.steps.push(view);
@@ -107,8 +109,49 @@ export function workflowTracks(
   return [...known, ...extra].filter((t) => t.steps.length > 0);
 }
 
-/** 动作提案的种类 → 人话（界面不出现 kind 字符串）。 */
-const ACTION_KIND_LABELS: Record<string, string> = {
+/** 一张阶段卡的展示模型（含就绪判断）。 */
+export interface WorkflowStageView {
+  stage: WorkflowStage;
+  /** 状态词（服务端优先）。 */
+  label: string;
+  /** 样式 class 后缀。 */
+  tone: string;
+  /** 前置依赖是否都已完成（未就绪时禁用「和助理深化」）。 */
+  ready: boolean;
+  /** 还没完成的前置阶段 id（用于提示为什么不能点）。 */
+  blockers: string[];
+}
+
+/**
+ * 阶段卡归一化：按产物展示，不再算全局百分比。
+ *
+ * 旧后端没有 `stages` 时返回空数组，调用方回退到 `workflowTracks`，
+ * 避免一次后端未升级就把面板整块弄空。
+ */
+export function workflowStages(state: WorkflowState | null): WorkflowStageView[] {
+  const stages = state?.stages ?? [];
+  if (!stages.length) return [];
+  const byId = new Map(stages.map((s) => [s.id, s]));
+  return stages.map((stage) => {
+    const blockers = (stage.requires ?? []).filter((id) => {
+      const dep = byId.get(id);
+      if (!dep) return false;
+      return dep.state !== "done" && dep.state !== "skipped";
+    });
+    const label = (stage.state_label ?? "").trim()
+      || DEFAULT_STATE_LABELS[stage.state]
+      || "状态未知";
+    return {
+      stage,
+      label,
+      tone: STATE_TONE[stage.state] ?? "wf-skip",
+      ready: blockers.length === 0,
+      blockers,
+    };
+  });
+}
+
+/** 动作提案的种类 → 人话（界面不出现 kind 字符串）。 */const ACTION_KIND_LABELS: Record<string, string> = {
   start_distill: "启动文风提炼",
   plan_outline: "规划剧情大纲",
   extend_plan: "扩展规划",
@@ -158,6 +201,19 @@ export function pendingProposalTone(proposal: WorkflowPendingProposal): string {
   if (level === "high") return "err";
   if (level === "medium") return "warn";
   return "";
+}
+
+/** 文本提案的类型 → 人话（界面不出现 text_edit 这类内部名）。 */
+const PROPOSAL_TYPE_LABELS: Record<string, string> = {
+  text_edit: "改正文",
+  prompt_edit: "改系统提示词",
+  fact_resolution: "改故事设定",
+  corpus_text_edit: "改参考语料",
+};
+
+/** 文本提案类型的人话说法；未知类型退回「改动」。 */
+export function proposalTypeLabel(type: string): string {
+  return PROPOSAL_TYPE_LABELS[type] ?? "改动";
 }
 
 /** 文本提案改的是哪一类内容 → 人话（不出现 target_kind 这种内部名）。 */

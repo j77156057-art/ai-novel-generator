@@ -226,7 +226,7 @@ def test_all_chunks_failed_raises_instead_of_silent_success(db_session):
     proj = _make_project(db_session, nid, tier=TIER_FAST)
 
     # 30 章 ÷ 5 章/块 = 6 块（`MIN_CHAPTERS_PER_CHUNK` 现行契约，见 narrative.py）
-    with pytest.raises(ValueError, match="6 个语料块全部未产出任何规则") as exc:
+    with pytest.raises(ValueError, match="6 片语料全部未产出任何规则") as exc:
         extract_narrative_profile(
             db_session, proj, [nid], provider=BoomProvider(), tier=TIER_FAST
         )
@@ -242,7 +242,7 @@ def test_all_chunks_unparseable_also_raises(db_session):
         def chat(self, system: str, user: str, **kwargs) -> str:
             return "我不是 JSON，我是兜底文案"
 
-    with pytest.raises(ValueError, match="6 个语料块全部未产出任何规则") as exc:
+    with pytest.raises(ValueError, match="6 片语料全部未产出任何规则") as exc:
         extract_narrative_profile(
             db_session, proj, [nid], provider=GarbageProvider(), tier=TIER_FAST
         )
@@ -278,7 +278,7 @@ def test_partial_chunk_failure_recorded_not_raised(db_session):
 
 
 def test_run_distill_job_partial_failure_visible_in_stage(db_session, monkeypatch):
-    """端到端：部分块失败时 job 仍 success，但 stage 如实写「有块被跳过」。"""
+    """端到端：部分片失败时 job 仍 success，但 stage 如实写「有片被跳过」。"""
     import app.llm as llm_mod
     from app.style.jobs import STATUS_SUCCESS, create_distill_run, run_distill_job
 
@@ -294,7 +294,7 @@ def test_run_distill_job_partial_failure_visible_in_stage(db_session, monkeypatc
     db_session.expire_all()
     done = db_session.get(DistillRun, run.id)
     assert done.status == STATUS_SUCCESS
-    assert "5 个语料块调用失败" in (done.stage or ""), (
+    assert "5 片语料调用失败" in (done.stage or ""), (
         f"部分失败没写进 stage：{done.stage!r}"
     )
     assert done.rule_count > 0

@@ -463,7 +463,7 @@ def _msg_corpus(kind: str | None, answers: dict[str, Any], ctx: dict[str, Any]) 
 def _msg_book_scope(kind: str | None, answers: dict[str, Any], ctx: dict[str, Any]) -> str:
     ids = _corpus_ids(answers, ctx)
     titles = {int(n["id"]): _display_title(n) for n in (ctx.get("novels") or [])}
-    names = "、".join(f"《{titles.get(i) or f'#{i}'}》" for i in ids)
+    names = "、".join(f"《{titles.get(i) or '未命名语料'}》" for i in ids)
     if kind == KIND_CONTINUATION:
         return (
             f"你手上有 {len(ids)} 本可以接着写的语料：{names}。续写书决定我按哪本读"
@@ -529,8 +529,8 @@ def _msg_distill(kind: str | None, answers: dict[str, Any], ctx: dict[str, Any])
             "砍掉节拍序列、潜台词模式两个维度（13→11），角色名完全不清洗；"
             "只适合先验证管线通不通，不建议拿它出成品。",
         ),
-        "选哪一档，接下来都是同一条链：起后台提炼任务 → 项目工作台显示逐块进度 → "
-        "跑完才允许写正文（没跑完去生成会直接 409）。",
+        "选哪一档，接下来都是同一条链：起后台提炼任务 → 项目工作台显示逐片进度 → "
+        "跑完才允许写正文（没跑完就去生成会被拦下）。",
     ]
 
     if full:
@@ -784,18 +784,18 @@ def _short(value: Any, limit: int = 40) -> str:
 def ack_for(step: str, value: Any, answers: dict[str, Any], ctx: dict[str, Any]) -> str:
     """把「刚答的这一题」说成一句人话，作为下一条回复的开头。"""
     if step == "branch":
-        return f"好，{KIND_LABELS.get(value, value)}。"
+        return f"好，{KIND_LABELS.get(value, '这个方向')}。"
     if step == "corpus":
         if not value:
             return "好，不投喂语料，接下来的文风全靠题材和平台调性。"
         titles = {int(n["id"]): _display_title(n) for n in (ctx.get("novels") or [])}
-        names = [titles.get(int(v)) or f"#{v}" for v in value]
+        names = [titles.get(int(v)) or "未命名语料" for v in value]
         return "好，参考" + "、".join("《" + n + "》" for n in names) + "。"
     if step == "book_scope":
         if not value:
             return "好，不指定——按所有在场语料合并读，同名物品会标成「无法确定」。"
         titles = {int(n["id"]): _display_title(n) for n in (ctx.get("novels") or [])}
-        name = titles.get(int(value)) or f"#{value}"
+        name = titles.get(int(value)) or "未命名语料"
         if answers.get("branch") == KIND_CONTINUATION:
             return f"好，续写书定为《{name}》，物品和实体事实按它读。"
         return f"好，事实来源书定为《{name}》，物品持有按它读。"
@@ -945,7 +945,7 @@ def _q_book_scope(kind: str | None, answers: dict[str, Any], ctx: dict[str, Any]
     options = [
         {
             "value": nid,
-            "label": f"《{titles.get(nid) or f'#{nid}'}》",
+            "label": f"《{titles.get(nid) or '未命名语料'}》",
             "desc": "物品组 / 持有 / 实体事实只按这本读，不和另一本混",
         }
         for nid in ids
@@ -1419,7 +1419,7 @@ def validate(
             raise AnswerError("未知题材")
         return value
 
-    if step in {"pov", "premise", "protagonist", "world", "power", "scale"}:
+    if step in {"pov", "premise", "protagonist", "world", "power", "tone", "scale"}:
         value = str(raw or "").strip()
         limits = {
             "pov": 200,
@@ -1427,6 +1427,7 @@ def validate(
             "protagonist": 300,
             "world": 500,
             "power": 500,
+            "tone": 200,
             "scale": 200,
         }
         if not value:
@@ -1520,21 +1521,21 @@ def echo_label(step: str, value: Any, kind: str | None, ctx: dict[str, Any]) -> 
     if step == "corpus":
         if not value:
             return "不投喂语料（自由生成）"
-        titles = {int(n["id"]): n.get("title") or f"#{n['id']}" for n in (ctx.get("novels") or [])}
-        return "参考语料：" + "、".join(titles.get(int(v), f"#{v}") for v in value)
+        titles = {int(n["id"]): n.get("title") or "未命名语料" for n in (ctx.get("novels") or [])}
+        return "参考语料：" + "、".join(titles.get(int(v), "未命名语料") for v in value)
     if step == "book_scope":
         if not value:
             return "书级事实：不指定（合并读）"
-        titles = {int(n["id"]): n.get("title") or f"#{n['id']}" for n in (ctx.get("novels") or [])}
+        titles = {int(n["id"]): n.get("title") or "未命名语料" for n in (ctx.get("novels") or [])}
         label = "续写书" if kind == KIND_CONTINUATION else "事实来源书"
-        return f"{label}：{titles.get(int(value), f'#{value}')}"
+        return f"{label}：{titles.get(int(value), '未命名语料')}"
     if step == "distill":
         if value == DISTILL_REUSE:
             return "提炼：沿用现有档案"
         for t in ctx.get("tiers") or []:
             if t["key"] == value:
                 return f"提炼：{t['name']}档"
-        return f"提炼：{value}"
+        return "提炼：按所选档位"
     if step == "length":
         return f"{value} 字"
     if step == "chapters":
@@ -1579,7 +1580,7 @@ def summary_rows(kind: str | None, answers: dict[str, Any], ctx: dict[str, Any])
             value = answers.get(step)
             if value in (None, ""):
                 continue
-            add(step, story.STORY_LABELS.get(step, step), value)
+            add(step, story.STORY_LABELS.get(step) or "其它设置", value)
         if (answers.get("genre") or "") in POWER_GENRES and "system" in step_order(kind, answers, ctx):
             add("system", "力量体系", answers.get("system", True))
         add("style", "风格", answers.get("style") or "未选")

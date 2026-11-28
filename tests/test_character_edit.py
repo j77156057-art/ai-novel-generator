@@ -205,7 +205,7 @@ def test_set_realm_rejects_value_outside_realm_order():
     r = _post(client, "realm", {"name": "林夜", "realm": "元婴"})
     assert r.status_code == 400
     detail = r.json()["detail"]
-    assert "不在本项目的 realm_order" in detail
+    assert "不在本项目的境界阶梯里" in detail
     assert "炼气、筑基、金丹" in detail
     assert "元婴" not in [c.get("境界") for c in _bible(factory)["characters"]]
 

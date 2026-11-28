@@ -15,7 +15,7 @@
  * 由用户点确认，写操作的闸门只有那一个。
  */
 import { computed, reactive, watch } from "vue";
-import type { AssistantEvidence, AssistantIssue, AssistantSeverity } from "@/api/types";
+import type { AssistantIssue, AssistantSeverity } from "@/api/types";
 import { severityMeta, sourceLabel } from "@/utils/assistantDisplay";
 
 const props = defineProps<{
@@ -25,10 +25,7 @@ const props = defineProps<{
    */
   answer?: string;
   issues: AssistantIssue[];
-  evidence: AssistantEvidence[];
-  confidence: number;
   rulesEvaluated: string[];
-  agentRunId: number;
 }>();
 
 // 组件内展开态（issue id 唯一）；换一次响应清一次，避免旧展开态串场。
@@ -68,9 +65,7 @@ const issuesBySeverity = computed(() => {
 <template>
   <div class="issues-out">
     <div class="row tight" style="align-items: center">
-      <span class="tag info mono">AgentRun #{{ agentRunId }}</span>
       <span class="tag mono">命中 {{ issues.length }} 个问题</span>
-      <span class="tag mono">置信度 {{ confidence.toFixed(2) }}</span>
     </div>
 
     <!-- 结论只在调用方没自己渲染时出现，避免同一段话显示两遍 -->
@@ -85,8 +80,7 @@ const issuesBySeverity = computed(() => {
     </div>
 
     <div v-if="rulesEvaluated.length" class="rules-line">
-      <span class="blk-head">已执行规则：</span>
-      <span v-for="r in rulesEvaluated" :key="r" class="tag mono">{{ r }}</span>
+      <span class="faint">已跑 {{ rulesEvaluated.length }} 条检查规则</span>
     </div>
 
     <div v-if="!issuesBySeverity.length" class="empty">
@@ -108,12 +102,10 @@ const issuesBySeverity = computed(() => {
               {{ severityMeta(issue.severity).label }}
             </span>
             <strong>{{ issue.title }}</strong>
-            <span class="tag mono">rule={{ issue.rule }}</span>
-            <span class="tag mono">{{ issue.type }}</span>
           </div>
 
           <div class="blk">
-            <span class="blk-head">判定 claim（库里是什么）</span>
+            <span class="blk-head">库里现在是什么</span>
             <div
               class="prose snippet"
               :class="{ expanded: isOpen(`issue-claim-${issue.id}`) }"
@@ -124,7 +116,7 @@ const issuesBySeverity = computed(() => {
           </div>
 
           <div class="blk">
-            <span class="blk-head">建议 suggestion（人该怎么处理）</span>
+            <span class="blk-head">建议怎么处理</span>
             <div
               class="prose snippet"
               :class="{ expanded: isOpen(`issue-sug-${issue.id}`) }"
@@ -136,14 +128,11 @@ const issuesBySeverity = computed(() => {
 
           <div class="blk">
             <span class="blk-head">证据原文（{{ issue.evidence.length }} 条）</span>
-            <div v-if="!issue.evidence.length" class="faint">该 issue 未附证据。</div>
+            <div v-if="!issue.evidence.length" class="faint">该问题未附证据。</div>
             <div v-else class="ev-list">
               <div v-for="(ev, i) in issue.evidence" :key="`is-ev-${issue.id}-${i}`" class="ev">
                 <div class="row tight" style="align-items: center">
                   <span class="tag accent">{{ sourceLabel(ev.source) }}</span>
-                  <span class="tag mono">source={{ ev.source }}</span>
-                  <span class="tag mono">kind={{ ev.kind }}</span>
-                  <span class="tag mono">score={{ Number(ev.score).toFixed(3) }}</span>
                 </div>
                 <div
                   class="prose snippet"
@@ -154,10 +143,6 @@ const issuesBySeverity = computed(() => {
                 </button>
               </div>
             </div>
-          </div>
-
-          <div class="faint mono" style="font-size: var(--fs-xs)">
-            issue.id = {{ issue.id }}
           </div>
         </div>
       </div>

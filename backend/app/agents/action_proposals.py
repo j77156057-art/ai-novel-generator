@@ -387,8 +387,8 @@ def _exec_plan_outline(db: Any, project: Any, proposal: Any, *,
     return {
         'outline_written': True,
         'outline_items': len(outline) if hasattr(outline, '__len__') else 1,
-        'note': ('大纲已写入。下一步写正文时，引擎会据此规划剧情节点并冻结段契约'
-                 '（段契约是正文审查的判据基准）。'),
+        'note': ('大纲已写入。下一步写正文时，引擎会据此规划剧情节点并冻结段落基准'
+                 '（段落基准是正文审查的判据）。'),
     }
 
 
@@ -579,18 +579,19 @@ def _exec_derived_rebuild(db: Any, project: Any, proposal: Any, *,
 
     **不解锁生成** —— 解锁是另一个显式动作（`unlock_generation`）。
     """
-    from app.agents.derived_rebuild import rebuild_derived
+    from app.agents.derived_rebuild import failure_message, rebuild_derived
     body = proposal.body_json if isinstance(proposal.body_json, dict) else {}
     base = str(body.get('base_fingerprint') or '')
     try:
         result = rebuild_derived(db, int(project.id), base_fingerprint=base)
     except PermissionError as exc:
-        raise ActionProposalError('rebuild_forbidden', str(exc))
+        raise ActionProposalError('rebuild_forbidden', failure_message(str(exc)))
     except ValueError as exc:
-        raise ActionProposalError('rebuild_failed', str(exc))
+        raise ActionProposalError('rebuild_failed', failure_message(str(exc)))
     if result.get('status') == 'stale':
-        raise ActionProposalError('rebuild_failed',
-                                  str(result.get('error_category') or '派生重建失败。'))
+        raise ActionProposalError(
+            'rebuild_failed',
+            failure_message(str(result.get('error_category') or '')))
     return {
         'kg_status': result.get('kg_status'),
         'fact_status': result.get('fact_status'),
@@ -602,15 +603,15 @@ def _exec_unlock_generation(db: Any, project: Any, proposal: Any, *,
                             actor: str | None = None,
                             background_tasks: Any = None) -> dict[str, Any]:
     """解除生成守卫：只在重建完成且验收已通过时放行。"""
-    from app.agents.derived_rebuild import unlock_generation
+    from app.agents.derived_rebuild import failure_message, unlock_generation
     body = proposal.body_json if isinstance(proposal.body_json, dict) else {}
     base = str(body.get('base_fingerprint') or '')
     try:
         result = unlock_generation(db, int(project.id), base_fingerprint=base)
     except PermissionError as exc:
-        raise ActionProposalError('unlock_forbidden', str(exc))
+        raise ActionProposalError('unlock_forbidden', failure_message(str(exc)))
     except ValueError as exc:
-        raise ActionProposalError('unlock_failed', str(exc))
+        raise ActionProposalError('unlock_failed', failure_message(str(exc)))
     return {
         'generation_unlocked': bool(result.get('generation_unlocked')),
         'note': '生成守卫已解除，可以继续写正文了。',

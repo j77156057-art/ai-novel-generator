@@ -96,7 +96,9 @@ test("缺项 / 未知状态不会被当成通过", () => {
   const rows = buildStructureNotices({ beat: { status: "weird" } });
   assert.equal(rows[0].code, "unknown_status");
   assert.equal(rows[0].tone, "warn");
-  assert.ok(rows[0].text.includes("weird"), rows[0].text);
+  // 内部状态枚举不摊给作者：只说「未识别」，不回显 weird。
+  assert.ok(!rows[0].text.includes("weird"), rows[0].text);
+  assert.ok(rows[0].text.includes("未识别"), rows[0].text);
   assert.equal(rows[1].code, "missing_result");
   assert.equal(rows[1].tone, "warn");
 });

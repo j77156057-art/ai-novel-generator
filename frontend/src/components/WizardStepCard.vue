@@ -107,6 +107,22 @@ const answerLabel = computed(() => {
 const confirmSummary = computed(() =>
   type.value === "confirm" && !card.value.options ? card.value.summary || [] : [],
 );
+
+/**
+ * 已答文案：旧存档里可能存的是原始枚举（original / serial），
+ * 这里按当前卡片的选项表反查中文标签；角色卡 / 确认这类没有选项表的题，
+ * 退回按钮文案；仍查不到才说「已确认」，不把占位符摊给作者。
+ */
+const answeredText = computed(() => {
+  const raw = props.answeredLabel;
+  if (!raw) return "";
+  const hit = (card.value.options || []).find((o) => String(o.value) === raw);
+  if (hit?.label) return hit.label;
+  if (raw === "（已选择）") {
+    return String(card.value.action_label || "").trim() || "已确认";
+  }
+  return raw;
+});
 </script>
 
 <template>
@@ -120,7 +136,7 @@ const confirmSummary = computed(() =>
 
     <!-- 已答：把卡片收成一行，避免历史里堆满按钮 -->
     <div v-if="answeredLabel" class="wz-answered">
-      已选：<strong>{{ answeredLabel }}</strong>
+      已选：<strong>{{ answeredText }}</strong>
     </div>
 
     <template v-else>

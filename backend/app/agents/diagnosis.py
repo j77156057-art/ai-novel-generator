@@ -99,6 +99,18 @@ def _clamp_score(value: Any) -> float:
     return round(min(1.0, max(0.0, num)), 6)
 
 
+#: 事实类型 → 人话；未登记的类型说「其它记录」，不回显英文枚举。
+_FACT_TYPE_LABELS = {
+    "character": "人物",
+    "plothole": "伏笔",
+    "relationship": "人物关系",
+}
+
+
+def _fact_type_label(raw: str | None) -> str:
+    return _FACT_TYPE_LABELS.get((raw or "").strip(), "其它记录")
+
+
 def _source_label(raw: str | None) -> str:
     """来源标签归一：`generated` 或 `novel:{id}`。
 
@@ -451,13 +463,13 @@ def rule_open_plothole_accumulation(snap: DiagnosticSnapshot, taken: set[str]) -
             severity=severity,
             title=f"{count} 条伏笔未回收",
             claim=(
-                f"当前有 {count} 条伏笔处于 open 状态（{span}），"
+                f"当前有 {count} 条伏笔还没回收（{span}），"
                 f"其中前 {len(evidence)} 条："
                 + "；".join(e.snippet[:60] for e in evidence)
             ),
             suggestion=(
                 "先收敛已开坑再展开新伏笔：逐条确认是「计划回收」还是「已废弃」，"
-                "计划回收的挂到具体章节，废弃的从 plot_bible 撤下。"
+                "计划回收的挂到具体章节，废弃的从剧情圣经撤下。"
             ),
             rule="open_plothole_accumulation",
             evidence=evidence,
@@ -498,7 +510,7 @@ def rule_low_confidence_facts_overflow(snap: DiagnosticSnapshot, taken: set[str]
     )
     if not evidence:
         return []
-    kinds = sorted({(f.get("type") or "unknown") for f in low})
+    kinds = sorted({_fact_type_label(f.get("type")) for f in low})
     return [
         DiagnosticIssue(
             id=_make_id("low_confidence_facts_overflow", f"low{len(low)}", taken),
@@ -506,13 +518,13 @@ def rule_low_confidence_facts_overflow(snap: DiagnosticSnapshot, taken: set[str]
             severity="warn",
             title=f"{len(low)} 条低置信事实待裁决",
             claim=(
-                f"事实账本里有 {len(low)} 条 confidence=low 的记录（类型：{'/'.join(kinds)}），"
-                f"已超过阈值 {LOW_CONFIDENCE_FACT_LIMIT}。示例："
+                f"事实记录里有 {len(low)} 条低置信度的记录（类型：{'/'.join(kinds)}），"
+                f"已超过上限 {LOW_CONFIDENCE_FACT_LIMIT}。示例："
                 + "、".join(e.snippet[:40] for e in evidence)
             ),
             suggestion=(
                 "低置信记录来自别名自动归并之外的待裁决提案，逐条人工核对后"
-                "升为 high 或丢弃；长期堆积会让同一角色以多个名字进入角色锁定清单。"
+                "升为高置信度或丢弃；长期堆积会让同一角色以多个名字进入角色锁定清单。"
             ),
             rule="low_confidence_facts_overflow",
             evidence=evidence,
@@ -584,11 +596,11 @@ def rule_name_conflict(snap: DiagnosticSnapshot, taken: set[str]) -> list[Diagno
                 severity="warn",
                 title=f"「{canon}」的别名已独立成图谱节点",
                 claim=(
-                    f"事实账本把 {'、'.join(leaked)} 登记为「{canon}」的别名，"
-                    f"但生成图谱里它们仍各自是独立的 character 节点。"
+                    f"事实记录把 {'、'.join(leaked)} 登记为「{canon}」的别名，"
+                    f"但生成图谱里它们仍各自是独立的人物节点。"
                 ),
                 suggestion=(
-                    f"确认这几个名字是否同一人；若是，按 ledger 的裁决结果改写图谱"
+                    f"确认这几个名字是否同一人；若是，按事实记录的裁决结果改写图谱"
                     f"（重指向边、去重、删被吸收节点），否则角色锁定清单会注入两份矛盾约束。"
                 ),
                 rule="name_conflict",
@@ -611,12 +623,12 @@ def rule_name_conflict(snap: DiagnosticSnapshot, taken: set[str]) -> list[Diagno
                     severity="error",
                     title=f"「{alias}」同时是别名与独立角色",
                     claim=(
-                        f"「{canon}」的 aliases 含「{alias}」，而「{alias}」自己"
-                        f"也是一条 character 事实的规范名：合并与独立两种解释互斥。"
+                        f"「{canon}」的别名里含「{alias}」，而「{alias}」自己"
+                        f"也是一条人物事实的规范名：合并与独立两种解释互斥。"
                     ),
                     suggestion=(
                         f"人工判定「{alias}」归属：若是别名则合并到「{canon}」，"
-                        f"若是独立角色则从「{canon}」的 aliases 移除。规则不自动合并。"
+                        f"若是独立角色则从「{canon}」的别名里移除。规则不自动合并。"
                     ),
                     rule="name_conflict",
                     evidence=(
@@ -723,7 +735,9 @@ def rule_dead_character_reappearance(snap: DiagnosticSnapshot, taken: set[str]) 
         parts = []
         if later:
             seg_nos = sorted({s.get("segment_no") for s, _ in later})
-            parts.append(f"第 {seg_nos} 段正文再次出现「{entity}」")
+            parts.append(
+                f"第 {'、'.join(str(s) for s in seg_nos)} 段正文再次出现「{entity}」"
+            )
         if hooked:
             parts.append(f"{len(hooked)} 条未回收伏笔仍以「{entity}」为主角")
         where = f"（死亡记录在第 {since} 段）" if since is not None else ""
@@ -735,9 +749,9 @@ def rule_dead_character_reappearance(snap: DiagnosticSnapshot, taken: set[str]) 
                 title=f"已死亡角色「{entity}」再次出现",
                 claim="；".join(parts) + where,
                 suggestion=(
-                    f"核对第 {since} 段之后的出现：若为回忆/幻象/他人转述则无需改动；"
+                    f"核对死亡记录{where}之后的出现：若为回忆/幻象/他人转述则无需改动；"
                     f"若剧情上确已复活，请在正文补一处明确的复活描写，"
-                    f"否则后续段落的角色锁定与哨兵都会按「已死」处理。"
+                    f"否则后续段落的角色锁定与检查都会按「已死」处理。"
                 ),
                 rule="dead_character_reappearance",
                 evidence=tuple(evidence),

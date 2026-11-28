@@ -156,7 +156,7 @@ def test_provider_failure_is_reported_not_raised() -> None:
         provider=FakeProvider(boom=True),
     )
     assert stats["generated"] == 0
-    assert stats["reason"].startswith("generate_failed")
+    assert stats["reason"].startswith("模型渠道这次没调通")
 
 
 def test_missing_characters_are_reported() -> None:
@@ -411,6 +411,17 @@ def test_generate_cards_includes_style_reference() -> None:
                    style_ref="【对白风格】\n- 短句为主，话后接动作")
     assert "参考语料" in provider.first_user
     assert "短句为主" in provider.first_user
+
+
+def test_generate_cards_drops_placeholder_names() -> None:
+    """模型把「主角」当姓名返回时，不落标签卡；同批的真实角色照常保留。"""
+    provider = FakeProvider({"characters": [
+        _card("主角", band="短", ending="直陈收尾", tic="差多少，报个数"),
+        _card("林汐", band="短", ending="直陈收尾", tic="记录不会骗人"),
+    ]})
+    res = generate_cards(provider, {"title": "雾港观测者"}, ["主角", "林汐"])
+    assert "林汐" in res["角色"]
+    assert "主角" not in res["角色"]
 
 
 def test_attach_cards_uses_project_style_narrative() -> None:

@@ -45,6 +45,7 @@ from app.generation.character_card import (
     GENERIC_SELF_REFERENCES,
     IDENTITY_FIELDS,
     LENGTH_BANDS,
+    PLACEHOLDER_NAMES,
     VOICE_FIELDS,
     normalize_card,
     strict_voice_collisions,
@@ -749,7 +750,7 @@ def generate_cards(provider: Any, story: dict, wants: list[str],
             if not isinstance(item, dict):
                 continue
             name = str(item.get("name") or "").strip()
-            if not name:
+            if not name or name in PLACEHOLDER_NAMES:
                 continue
             card = normalize_card(item)
             if card:
