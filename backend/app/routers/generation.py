@@ -7,6 +7,7 @@
 - POST /api/generate-plan       仅组装上下文与提示词（不调 LLM），供生成前漂移预检
 - GET  /api/generations/{pid}   列出某项目已生成的全部段落
 - PATCH /api/generations/{pid}/{generation_id}  手动改一段正文并重算总结/图谱
+- POST /api/generations/{pid}/{gid}/coherence-ack  确认一条一致性 finding
 - GET  /api/projects/{pid}/generation-status  轻量进度（段数/最新段·章/是否在生成）
 - GET  /api/projects/{pid}/segments/{no}/snapshot  取某段生成时的提示词/权威快照
 """
@@ -90,6 +91,17 @@ class UpdateGenerationTextBody(StrictRequest):
     """手动改正文：只收 text，段号/章身份不允许经这里改。"""
 
     text: str
+
+
+class CoherenceAckBody(StrictRequest):
+    """确认一条一致性 finding（`review_required` 的「确认后放行」）。
+
+    `key` 是 finding 的稳定标识（`check@段落`，见 `coherence.Finding.key`）。
+    `acknowledged=False` 可撤销确认。
+    """
+
+    key: str
+    acknowledged: bool = True
 
 
 def _require_project(db: Session, project_id: int) -> Project:
@@ -766,6 +778,70 @@ def update_generation_text(
 
     cascade = _resync_after_manual_edit(db, project, gen, text)
     return {**_to_generation_out(gen), "cascade": cascade}
+
+
+@router.post("/generations/{project_id}/{generation_id}/coherence-ack")
+def acknowledge_coherence_finding(
+    project_id: int,
+    generation_id: int,
+    body: CoherenceAckBody,
+    db: Session = Depends(get_db),
+) -> dict:
+    """确认（或撤销确认）一条一致性 finding。
+
+    `review_required` 档的语义是「需要作者看一眼再放行」。此前这一档既不拦、
+    也没有放行入口，只存在于数据里。本端点把「已确认」记进
+    `quality_json.coherence.acknowledged`（finding 稳定键的数组），界面据此
+    把该条置灰、不再提醒。
+
+    **只记录，不改正文、不改任何生成行为**：确认是作者的判断，不是系统的
+    自动放行。正文改了（`quality_json` 被清空）确认记录随之失效——这是对的，
+    新正文需要重新看。
+    """
+    project = db.get(Project, project_id)
+    if project is None:
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
+    gen = db.get(Generation, generation_id)
+    if gen is None or gen.project_id != project_id:
+        raise HTTPException(status_code=404, detail="这一段正文不存在（可能已被删除）")
+    key = str(body.key or "").strip()
+    if not key:
+        raise HTTPException(status_code=422, detail="key 不能为空")
+
+    quality = _json.loads(gen.quality_json or "{}")
+    if not isinstance(quality, dict):
+        quality = {}
+    coherence = quality.get("coherence")
+    if not isinstance(coherence, dict):
+        raise HTTPException(
+            status_code=409,
+            detail="这一段没有一致性报告（未检测或已因改字清空），无法确认",
+        )
+    known = {
+        str(f.get("key") or "")
+        for f in (coherence.get("findings") or [])
+        if isinstance(f, dict)
+    }
+    if key not in known:
+        raise HTTPException(
+            status_code=404,
+            detail=f"这一段没有这条一致性记录：{key}",
+        )
+
+    acked = [
+        str(k) for k in (coherence.get("acknowledged") or []) if str(k).strip()
+    ]
+    if body.acknowledged:
+        if key not in acked:
+            acked.append(key)
+    else:
+        acked = [k for k in acked if k != key]
+    coherence["acknowledged"] = acked
+    quality["coherence"] = coherence
+    gen.quality_json = _json.dumps(quality, ensure_ascii=False)
+    db.commit()
+    db.refresh(gen)
+    return _to_generation_out(gen)
 
 
 def _resync_after_manual_edit(db: Session, project: Project, gen: Generation, text: str) -> dict:

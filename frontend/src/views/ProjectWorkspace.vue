@@ -2561,7 +2561,7 @@ async function runGenerate() {
             meta.segment_no,
           );
           applyGenerationWarnings(meta.warnings, meta.segment_no);
-          applyCoherenceReport(meta.coherence, meta.segment_no);
+          applyCoherenceReport(meta.coherence, meta.segment_no, meta.id);
           applyOutlineNotice(meta.outline);
           applyStructureCheck(meta.structure_check, meta.segment_no);
           await loadGenerations();
@@ -2609,7 +2609,7 @@ async function runRegenerate(g: { id: number; segment_no: number }) {
           meta.segment_no,
         );
         applyGenerationWarnings(meta.warnings, meta.segment_no);
-        applyCoherenceReport(meta.coherence, meta.segment_no);
+        applyCoherenceReport(meta.coherence, meta.segment_no, meta.id);
         applyOutlineNotice(meta.outline);
         // 重生成不重算结构检查（后端 regen 路径不发射 structure_check），
         // 这里不塞旧值、也不编造一行「跳过」。
@@ -3560,6 +3560,23 @@ interface QualityNotice {
   /** 折叠区标题；details 为空时不渲染详情区（不摆空抽屉）。 */
   detailLabel: string;
   details: string[];
+  /**
+   * 可逐条确认的明细（目前只有一致性 `review_required` 用）。
+   * 有它时详情区渲染成带「确认无误」按钮的列表，而不是纯文本。
+   */
+  ackItems?: CoherenceAckItem[];
+}
+
+/** 一条可确认的一致性 finding。 */
+interface CoherenceAckItem {
+  /** 稳定标识（`check@段落`），确认接口按它定位。 */
+  key: string;
+  /** 展示文本（段落号 + 说明 + 原文片段）。 */
+  text: string;
+  /** 已确认：置灰、按钮变「撤销确认」。 */
+  acknowledged: boolean;
+  /** 所属段落（确认接口需要 generation id，由调用方补）。 */
+  generationId: number;
 }
 
 /** 本轮生成 / 重生成落下的质量回执；每轮开头清空，只反映这一轮的结果。 */
@@ -3887,20 +3904,39 @@ function coherenceFindingLine(finding: Record<string, unknown>): string {
 function applyCoherenceReport(
   coherence: Record<string, unknown> | null | undefined,
   segmentNo: number,
+  generationId?: number,
 ): void {
   if (!coherence) return; // 旧后端不返回 / 未检测 → 静默
   const findings = coherence["findings"];
   if (!Array.isArray(findings) || !findings.length) return; // 查过且零问题：不打扰
 
+  // 已确认的 finding 键（作者点过「确认无误」的）。
+  const ackedRaw = coherence["acknowledged"];
+  const acked = new Set<string>(
+    Array.isArray(ackedRaw)
+      ? ackedRaw.filter((k): k is string => typeof k === "string")
+      : [],
+  );
+
   // 按严重度分桶：同一档合成一张卡，避免一条一个卡片刷屏。
-  const buckets: Record<string, string[]> = { blocking: [], review_required: [], advisory: [] };
+  const buckets: Record<string, CoherenceAckItem[]> = {
+    blocking: [],
+    review_required: [],
+    advisory: [],
+  };
   for (const raw of findings) {
     if (!raw || typeof raw !== "object") continue;
     const finding = raw as Record<string, unknown>;
     const severity = pickText(finding, "severity") || "advisory";
     const line = coherenceFindingLine(finding);
     if (!line) continue;
-    (buckets[severity] ?? buckets.advisory).push(line);
+    const key = pickText(finding, "key");
+    (buckets[severity] ?? buckets.advisory).push({
+      key,
+      text: line,
+      acknowledged: key !== "" && acked.has(key),
+      generationId: generationId ?? 0,
+    });
   }
 
   const order: Array<[string, string]> = [
@@ -3909,8 +3945,11 @@ function applyCoherenceReport(
     ["advisory", "一致性提示"],
   ];
   for (const [severity, title] of order) {
-    const lines = buckets[severity];
-    if (!lines.length) continue;
+    const items = buckets[severity];
+    if (!items.length) continue;
+    // 只有 review_required 提供逐条确认：blocking 必须处理，advisory 只是提示。
+    const canAck = severity === "review_required" && (generationId ?? 0) > 0;
+    const pending = items.filter((x) => !x.acknowledged).length;
     pushQuality({
       key: `coh-${severity}-${segmentNo}`,
       level: coherenceLevel(severity),
@@ -3919,12 +3958,47 @@ function applyCoherenceReport(
         severity === "blocking"
           ? "本段有一致性硬伤（结构/完整性缺陷），建议先处理再继续。"
           : severity === "review_required"
-            ? "本段有几处需要你确认的地方；确认无误可以继续。"
+            ? pending > 0
+              ? `本段有 ${pending} 处需要你确认；确认无误后点「确认无误」，该条不再提醒。`
+              : "本段的待复核项都已确认。"
             : "本段有几处提示，只供参考，不影响保存。",
-      facts: [`第 ${segmentNo} 段`, `${lines.length} 条`, COHERENCE_SEVERITY_LABEL[severity] ?? severity],
+      facts: [
+        `第 ${segmentNo} 段`,
+        `${items.length} 条`,
+        COHERENCE_SEVERITY_LABEL[severity] ?? severity,
+      ],
       detailLabel: "逐条明细",
-      details: lines,
+      details: items.map((x) => x.text),
+      ackItems: canAck ? items : undefined,
     });
+  }
+}
+
+/** 确认 / 撤销确认一条一致性 finding；成功后就地更新卡片，不重拉整页。 */
+async function toggleCoherenceAck(item: CoherenceAckItem): Promise<void> {
+  if (!item.generationId) return;
+  const next = !item.acknowledged;
+  try {
+    await api.acknowledgeCoherence(
+      projectId,
+      item.generationId,
+      item.key,
+      next,
+    );
+    item.acknowledged = next;
+    // 卡片正文里的「还有 N 处待确认」要跟着变：就地重算一次。
+    const notice = genQuality.value.find((q) =>
+      q.ackItems?.some((x) => x.key === item.key),
+    );
+    if (notice?.ackItems) {
+      const pending = notice.ackItems.filter((x) => !x.acknowledged).length;
+      notice.body =
+        pending > 0
+          ? `本段有 ${pending} 处需要你确认；确认无误后点「确认无误」，该条不再提醒。`
+          : "本段的待复核项都已确认。";
+    }
+  } catch (err) {
+    showActionError("确认失败", err);
   }
 }
 
@@ -5614,7 +5688,27 @@ onUnmounted(() => {
           <span v-for="f in q.facts" :key="f" class="quality-fact mono">{{ f }}</span>
         </div>
         <div class="quality-body">{{ q.body }}</div>
-        <details v-if="q.details.length" class="quality-detail">
+        <details v-if="q.ackItems?.length" class="quality-detail">
+          <summary>{{ q.detailLabel }}（{{ q.ackItems.length }}）</summary>
+          <ul>
+            <li
+              v-for="item in q.ackItems"
+              :key="item.key"
+              class="ack-row"
+              :class="{ acked: item.acknowledged }"
+            >
+              <span class="ack-text mono">{{ item.text }}</span>
+              <button
+                type="button"
+                class="link-btn ack-btn"
+                @click="toggleCoherenceAck(item)"
+              >
+                {{ item.acknowledged ? "撤销确认" : "确认无误" }}
+              </button>
+            </li>
+          </ul>
+        </details>
+        <details v-else-if="q.details.length" class="quality-detail">
           <summary>{{ q.detailLabel }}（{{ q.details.length }}）</summary>
           <ul>
             <li v-for="d in q.details" :key="d" class="mono">{{ d }}</li>
@@ -8084,6 +8178,28 @@ onUnmounted(() => {
   font-size: var(--fs-xs);
   line-height: 1.7;
   color: inherit;
+}
+
+/* 一致性待复核：每条右侧一个「确认无误」按钮；确认后整行置灰。 */
+.ack-row {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--gap-sm);
+  justify-content: space-between;
+}
+.ack-row.acked {
+  opacity: 0.55;
+}
+.ack-row.acked .ack-text {
+  text-decoration: line-through;
+}
+.ack-text {
+  flex: 1 1 auto;
+  overflow-wrap: anywhere;
+}
+.ack-btn {
+  flex: 0 0 auto;
+  white-space: nowrap;
 }
 
 @media (max-width: 720px) {

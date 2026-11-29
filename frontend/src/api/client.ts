@@ -852,6 +852,23 @@ export const api = {
     return request<GenerationOut[]>(`/generations/${projectId}${query}`);
   },
 
+  /**
+   * 确认（或撤销确认）一条一致性 finding。
+   *
+   * `review_required` 档的「确认后放行」：只记录作者的判断，不改正文、
+   * 不改生成行为。`key` 是 finding 的稳定标识（`check@段落`）。
+   */
+  acknowledgeCoherence: (
+    projectId: number,
+    generationId: number,
+    key: string,
+    acknowledged = true,
+  ) =>
+    request<GenerationOut>(
+      `/generations/${projectId}/${generationId}/coherence-ack`,
+      jsonInit("POST", { key, acknowledged }),
+    ),
+
   /** 定向返修计划（只读诊断，不调模型）。 */
   styleRepairPlan: (projectId: number, segmentNo: number) =>
     request<StyleRepairPlan>(

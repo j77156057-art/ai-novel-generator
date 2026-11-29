@@ -266,9 +266,19 @@ class Finding:
     def severity(self) -> str:
         return severity_of(self.check)
 
+    @property
+    def key(self) -> str:
+        """稳定标识：`check@段落`。作者确认某条后，重算时仍能对上同一条。
+
+        不用 message 或 quote 做键——它们会随正文微调变化，确认记录就失效了。
+        `check + paragraph` 在正文不变时是稳定的；正文改了本来也该重新确认。
+        """
+        return f"{self.check}@{self.paragraph}"
+
     def to_dict(self) -> dict:
         data = asdict(self)
         data["severity"] = self.severity
+        data["key"] = self.key
         return data
 
 
