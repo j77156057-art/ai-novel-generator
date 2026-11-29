@@ -125,6 +125,8 @@ def auto_repair_segment(
         target.text = det_text
         # 旧质量结论是对旧正文算的，先清空；下面会按最终正文重写。
         target.quality_json = None
+        # 正文已被机械改写：上一版的素材脚注不再描述这段正文。
+        target.materials_json = None
         db.commit()
         db.refresh(target)
         deterministic_applied = True

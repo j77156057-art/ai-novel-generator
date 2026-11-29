@@ -226,7 +226,21 @@ def _to_generation_out(gen: Generation, preview: int | None = None) -> dict:
         "summary": gen.summary,
         # 复读闸门结论。`NULL` → verdict="undetected"（未检测），**不是**「正常」。
         "quality": parse_quality(gen.quality_json),
+        # 本章素材脚注（真正拼进 prompt 的具体素材快照）。NULL / 坏 JSON →
+        # 空数组：本列落地前的历史行与「本章没用素材」同形，界面都不显示脚注。
+        "materials": _load_materials(gen.materials_json),
     }
+
+
+def _load_materials(raw: str | None) -> list[dict]:
+    """读回 `materials_json`；NULL / 坏 JSON 一律返回空数组（不编造脚注）。"""
+    if not raw:
+        return []
+    try:
+        value = _json.loads(raw)
+    except (TypeError, ValueError):
+        return []
+    return [v for v in value if isinstance(v, dict)] if isinstance(value, list) else []
 
 
 @router.post("/generate")
@@ -773,6 +787,9 @@ def update_generation_text(
         }
     gen.text = text
     gen.quality_json = None
+    # 素材脚注描述的是「生成这段时注入了哪些素材」。作者手改后正文已不是
+    # 模型那版，脚注继续挂着会指向「这段其实没照它写」的素材，一并清空。
+    gen.materials_json = None
     db.commit()
     db.refresh(gen)
 

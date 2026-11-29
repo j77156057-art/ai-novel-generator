@@ -678,6 +678,7 @@ def finalize_snapshot(
     scope_mismatch: dict | None = None,
     length_drop: dict | None = None,
     quality_json: str | None = None,
+    materials_json: str | None = None,
 ) -> None:
     """CAS 写正文 + 置 applied。**不 commit**，由调用方那次事务一起落。
 
@@ -689,6 +690,9 @@ def finalize_snapshot(
             scope_mismatch 分开记账，避免两类模型不服从混在一起。
         quality_json: 复读闸门的检测结论（JSON 文本，NULL = 未检测）。
             与正文写进**同一条 UPDATE**，不可能出现「正文换了、标记没跟上」。
+        materials_json: 本次重写实际注入的素材脚注快照（JSON 数组）。
+            与正文同一条 UPDATE：重写换了正文，脚注必须跟着换，不能留着
+            上一版正文的素材清单。
 
     Raises:
         ConcurrentEdit: 正文已被别的入口改过（rowcount != 1）。
@@ -706,6 +710,7 @@ def finalize_snapshot(
             summary=new_summary,
             chapter_range=f"段{segment_no}",
             quality_json=quality_json,
+            materials_json=materials_json,
         )
         .execution_options(synchronize_session=False)
     )

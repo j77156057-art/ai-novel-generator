@@ -32,10 +32,15 @@ def collect(
     brief_blocks: list[str] | None = None,
     allow_tool_round: bool = True,
     settings: MaterialSettings | None = None,
+    used_ids: list[int] | None = None,
 ) -> list[str]:
     """返回应拼进初稿 user prompt 的素材块列表（含原有 brief 块）。
 
     顺序：先保留 brief 的块，再追加本书素材包块；没有素材时原样返回。
+
+    `used_ids`：可选的出参。传入列表时，把**真正拼进 prompt** 的素材 id
+    追加进去（目录块不算，只有具体条目算）。调用方据此落「本章参考素材」
+    脚注；不传时行为与改动前逐字节相同。
     """
     cfg = settings or load_settings()
     blocks = list(brief_blocks or [])
@@ -48,6 +53,7 @@ def collect(
         if block:
             blocks.append(block)
             _mark_used(project.id, ids)
+            _extend_ids(used_ids, ids)
     except Exception as exc:  # noqa: BLE001 —— 注入失败按无素材继续
         logger.warning("素材包注入失败（已忽略）：%s", exc)
 
@@ -76,13 +82,26 @@ def collect(
                 )
             except Exception as exc:  # noqa: BLE001 —— 工具轮失败按无素材继续
                 logger.warning("素材包工具轮失败（已忽略）：%s", exc)
-        if not extra:
+        if extra:
+            # 工具轮返回的是渲染文本：按行首 `[#id]` 认回真正拼进 prompt 的条目。
+            _extend_ids(used_ids, tool.rendered_ids("\n".join(extra)))
+        else:
             # 模型没在工具轮里取到具体素材（不支持 function calling / 直接回了
             # 正文），或本轮根本没开工具（fast_mode）→ 确定性直注 Top-N，
             # 别让本章只剩一份目录。
-            extra = _fallback_rows(db, project, chapter, cfg)
+            extra, ids = _fallback_rows(db, project, chapter, cfg)
+            _extend_ids(used_ids, ids)
         blocks.extend(extra)
     return blocks
+
+
+def _extend_ids(target: list[int] | None, ids: list[int] | None) -> None:
+    """把 id 追加进出参列表（去重、保序）；`target` 为 None 时什么都不做。"""
+    if target is None:
+        return
+    for i in ids or []:
+        if i not in target:
+            target.append(i)
 
 
 def _tool_round_hints(db: Session, project: Project, limit: int = 6) -> list[str]:
@@ -155,14 +174,17 @@ def _mark_used(project_id: int, ids: list[int]) -> None:
 
 def _fallback_rows(
     db: Session, project: Project, chapter: int, cfg: MaterialSettings
-) -> list[str]:
-    """目录模式的兜底：不看阈值直注 Top-N，并计入使用次数。"""
+) -> tuple[list[str], list[int]]:
+    """目录模式的兜底：不看阈值直注 Top-N，并计入使用次数。
+
+    返回 (块列表, 素材 id)：id 供调用方落「本章参考素材」脚注。
+    """
     try:
         block, ids = pack.build_rows_block(db, project, chapter, settings=cfg)
     except Exception as exc:  # noqa: BLE001 —— 兜底失败按无素材继续
         logger.warning("素材包兜底注入失败（已忽略）：%s", exc)
-        return []
+        return [], []
     if not block:
-        return []
+        return [], []
     _mark_used(project.id, ids)
-    return [block]
+    return [block], list(ids)

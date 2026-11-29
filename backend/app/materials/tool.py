@@ -255,6 +255,20 @@ _RENDERED_ID_RE = re.compile(r"\[#(\d+)\]")
 _ENTRY_SPLIT_RE = re.compile(r"(?m)^(?=\[#\d+\])")
 
 
+def rendered_ids(text: str) -> list[int]:
+    """渲染文本里出现的素材 id（去重、保序）。
+
+    生成链路用它把「工具轮真正拼进 prompt 的条目」记成章节脚注；
+    与 `dispatch(count_hits=True)` 的计数口径同源，不另立一套正则。
+    """
+    out: list[int] = []
+    for raw in _RENDERED_ID_RE.findall(text or ""):
+        mid = int(raw)
+        if mid not in out:
+            out.append(mid)
+    return out
+
+
 def filter_duplicate_entries(text: str, seen: set[int]) -> str:
     """去掉 `seen` 里已出现过的素材条目，并把保留下来的 id 记进 `seen`。
 

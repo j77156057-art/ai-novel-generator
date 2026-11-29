@@ -594,6 +594,8 @@ def submit_draft(
         gen.summary = summary
         gen.quality_json = None
         gen.review_json = None
+        # 作者手写提交：正文不是模型按素材写的，上一版的素材脚注不再成立。
+        gen.materials_json = None
         gen.source = "user"
         gen.draft_id = draft.id if draft is not None else None
         gen.chapter_range = label

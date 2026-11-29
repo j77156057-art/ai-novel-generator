@@ -2736,6 +2736,38 @@ def _sha_text(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+def _materials_snapshot(db, project: Project, ids: list[int] | None) -> str | None:
+    """本章素材脚注快照（JSON 文本），写进 `generations.materials_json`。
+
+    只记**真正拼进 prompt 的具体素材**（目录块不算）。没有素材时返回 None，
+    与「本列落地前生成的历史行」同形——读侧一律按「没有脚注」处理。
+    快照标题与来源链接：素材之后被改/删，历史章节的脚注仍是当时那份。
+    """
+    if not ids:
+        return None
+    try:
+        from app.materials import store
+
+        rows = store.footnote_rows(db, project.id, ids)
+    except Exception:  # noqa: BLE001 —— 脚注是旁路，取不到就不写
+        logging.getLogger(__name__).warning("素材脚注快照失败（已忽略）", exc_info=True)
+        return None
+    if not rows:
+        return None
+    return json.dumps(rows, ensure_ascii=False)
+
+
+def _load_materials(raw: str | None) -> list[dict]:
+    """读回 `materials_json`；NULL / 坏 JSON 一律返回空数组（不编造脚注）。"""
+    if not raw:
+        return []
+    try:
+        value = json.loads(raw)
+    except (TypeError, ValueError):
+        return []
+    return [v for v in value if isinstance(v, dict)] if isinstance(value, list) else []
+
+
 def _prompt_snapshot(system: str, user: str) -> str:
     """初稿实际提示词快照（JSON 文本），写进 `generations.prompt_json`。"""
     full = system + "\n\n" + user
@@ -2916,7 +2948,8 @@ def _commit_segment(db, project: Project, text: str, summary: str,
                     quality: dict | None = None,
                     chapter_range: str | None = None,
                     prompt_json: str | None = None,
-                    authority_json: str | None = None) -> tuple[Generation, int]:
+                    authority_json: str | None = None,
+                    materials_json: str | None = None) -> tuple[Generation, int]:
     """落库一段：写 Generation + 追加 L1 到摘要树 + 同步扁平归档。
 
     `project.summary` **继续维护**，但它已从「注入源」退为「L1 无损归档」：
@@ -3011,6 +3044,7 @@ def _commit_segment(db, project: Project, text: str, summary: str,
         quality_json=_quality_json(quality),
         prompt_json=prompt_json,
         authority_json=authority_json,
+        materials_json=materials_json,
     )
     db.add(gen)
     # flush 拿 generation_id 写段契约；契约失败不能拖垮已完成的正文落库。
@@ -7100,6 +7134,8 @@ def _generate_next_segment_once(
     # 外部素材只走「本书素材包」（materials/hook）；旧 brief 工具轮已删除
     # （2026-11-23：它会在慢模型上撞 960s 总时长，且与素材包功能重叠）。
     brief_blocks: list[str] = []
+    # 本章实际注入的具体素材 id（目录块不算）：落「章节素材脚注」用。
+    material_ids: list[int] = []
     # 本书素材包：注入已整理素材 + 排队后台调研；包太大时追加一轮按需工具调用。
     # 全部失败都只降级为「无素材」，不阻断正文。
     try:
@@ -7109,6 +7145,7 @@ def _generate_next_segment_once(
             db, project, written + 1,
             provider=provider, brief_blocks=brief_blocks,
             allow_tool_round=not fast_mode,
+            used_ids=material_ids,
         )
     except Exception:  # noqa: BLE001 —— 素材是增强项
         logging.getLogger(__name__).warning(
@@ -7224,6 +7261,7 @@ def _generate_next_segment_once(
         chapter_range=chapter_range,
         prompt_json=_prompt_snapshot(system, draft_user),
         authority_json=_authority_snapshot(project, ctx, chapter_range),
+        materials_json=_materials_snapshot(db, project, material_ids),
     )
 
     # 落库后的簿记（同步 / 流式共用，见 _after_commit）。
@@ -7279,6 +7317,9 @@ def _generate_next_segment_once(
         # 一致性层（说话人/时间线/指代/伏笔/视角）：此前只写进 quality_json，
         # 前端拿不到，作者一条都看不见。这里与落库同源回传，界面直接渲染。
         "coherence": (quality or {}).get("coherence"),
+        # 本章素材脚注：真正拼进 prompt 的具体素材（标题/年份/来源链接）。
+        # 与落库同源；没有素材时为空数组（不是「用了但没记」）。
+        "materials": _load_materials(gen.materials_json),
         "warnings": warnings,
     }
 
@@ -7391,6 +7432,8 @@ def _generate_next_segment_stream_once(
     # v2.6：节点粒度根治——流式版同步传 per-request stop token
     # 外部素材只走「本书素材包」（materials/hook）；旧 brief 工具轮已删除。
     brief_blocks: list[str] = []
+    # 本章实际注入的具体素材 id（目录块不算）：落「章节素材脚注」用。
+    material_ids: list[int] = []
     # 本书素材包：与同步版同口径；包太大时追加一轮按需工具调用。
     try:
         from app.materials.hook import collect as _collect_material_pack
@@ -7399,6 +7442,7 @@ def _generate_next_segment_stream_once(
             db, project, written + 1,
             provider=provider, brief_blocks=brief_blocks,
             allow_tool_round=True,
+            used_ids=material_ids,
         )
     except Exception:  # noqa: BLE001 —— 素材是增强项
         logging.getLogger(__name__).warning(
@@ -7518,6 +7562,7 @@ def _generate_next_segment_stream_once(
         chapter_range=chapter_range,
         prompt_json=_prompt_snapshot(system, draft_user),
         authority_json=_authority_snapshot(project, ctx, chapter_range),
+        materials_json=_materials_snapshot(db, project, material_ids),
     )
 
     # 落库后的簿记（与同步版共用；流式必须吞掉簿记异常，正文已落库）。
@@ -7565,6 +7610,8 @@ def _generate_next_segment_stream_once(
         "narrative_repetition": (quality or {}).get("narrative_repetition"),
         # 一致性层：与同步路径同键，界面直接渲染（此前只落库、不回传）。
         "coherence": (quality or {}).get("coherence"),
+        # 本章素材脚注：与落库同源；没有素材时为空数组。
+        "materials": _load_materials(gen.materials_json),
         "warnings": warnings,
     }
 
@@ -8127,6 +8174,9 @@ def regenerate_segment_stream(
             quality = {**quality, "chapter_meta": regen_meta}
         # 与正文同一次 commit：正文与标记不可能分叉。
         target.quality_json = _quality_json(quality)
+        # 重生成不注入素材包（`_build_generation_prompts` 不带 materials hook），
+        # 新正文没有素材脚注；留着上一版的清单会指向「这段其实没用过的素材」。
+        target.materials_json = None
 
         # —— 重生成的 KG 簿记（清空 + 全量 replay）——
         # ⚠️ 顺序陷阱：rebuild_generated_kg 从 Generation 表读各段正文，新文本必须先
@@ -8154,6 +8204,8 @@ def regenerate_segment_stream(
                 length_drop=length_drop,
                 # 复读标记进同一条 SQL UPDATE（防「正文换了、标记没跟上」）。
                 quality_json=_quality_json(quality),
+                # 重生成不注入素材包：脚注随正文一起清空，不留上一版的清单。
+                materials_json=None,
             )
             # 与上面旧路径同一个提交点：正文与快照一起落，中间崩了都不会出现
             # 「正文变了但快照还是 pending」。
@@ -8249,6 +8301,8 @@ def regenerate_segment_stream(
         "narrative_repetition": (quality or {}).get("narrative_repetition"),
         # 一致性层：重生成同样回传，界面不必再单独请求 generations。
         "coherence": (quality or {}).get("coherence"),
+        # 重生成不注入素材包：脚注恒为空数组（与落库的清空同源）。
+        "materials": [],
         "warnings": warnings,
     }
 

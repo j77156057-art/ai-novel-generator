@@ -27,6 +27,7 @@ import type {
   ForeshadowPlanResponse,
   GeneratePlan,
   GenerationEditCascade,
+  GenerationMaterialFootnote,
   GenerationOutlineChapter,
   GenerationOutlineNotice,
   Graph,
@@ -534,7 +535,15 @@ function saveForeshadowMode(): void {
 const streaming = ref(false);
 const streamedText = ref("");
 const liveBox = ref<HTMLElement | null>(null);
-const generations = ref<{ id: number; segment_no: number; text: string | null }[]>([]);
+const generations = ref<
+  {
+    id: number;
+    segment_no: number;
+    text: string | null;
+    /** 本章素材脚注（真正拼进提示词的具体素材）；空数组 = 本章没用素材。 */
+    materials: GenerationMaterialFootnote[];
+  }[]
+>([]);
 const generationsLoading = ref(false);
 const generationsError = ref<string | null>(null);
 const lastText = ref<string | null>(null);
@@ -554,6 +563,22 @@ const expandLive = ref(false);
 const expandedSegs = reactive<Record<number, boolean>>({});
 function toggleSeg(id: number) {
   expandedSegs[id] = !expandedSegs[id];
+}
+
+// —— 章节素材脚注 ——
+// 生成这段时真正拼进提示词的具体素材（后端 `generations.materials_json` 快照）。
+// 只做「可追溯」：正文一个字不改，作者能点回来源核对。空数组 = 本章没用素材，
+// 不渲染空抽屉（与「用了但没记」区分开）。
+const expandedFootnotes = reactive<Record<number, boolean>>({});
+function toggleFootnote(id: number) {
+  expandedFootnotes[id] = !expandedFootnotes[id];
+}
+function footnoteYear(year: number | null): string {
+  return year ? `${year} 年` : "年份未知";
+}
+/** 脚注来源行：渠道 + 分类；两样都没有就返回空串（不摆空标签）。 */
+function footnoteSource(item: GenerationMaterialFootnote): string {
+  return [item.provider, item.category].filter(Boolean).join(" · ");
 }
 
 // 一次生成段数（#22）
@@ -650,6 +675,7 @@ async function loadGenerations() {
       id: g.id,
       segment_no: g.segment_no,
       text: g.text,
+      materials: g.materials ?? [],
     }));
     if (page.value > totalPages.value) page.value = totalPages.value;
   } catch (err) {
@@ -6265,6 +6291,32 @@ onUnmounted(() => {
             {{ segmentSaved[g.id].text }}
           </p>
 
+          <!-- 章节素材脚注：这段正文参考了哪些素材（标题 / 年份 / 来源链接）。
+               只做可追溯，正文一个字不改；没有素材就不渲染，不摆空抽屉。 -->
+          <div v-if="g.materials.length" class="seg-footnote">
+            <button
+              type="button"
+              class="link-btn seg-footnote-toggle"
+              @click="toggleFootnote(g.id)"
+            >
+              {{ expandedFootnotes[g.id] ? "收起参考素材" : `参考素材 ${g.materials.length} 条` }}
+            </button>
+            <ul v-if="expandedFootnotes[g.id]" class="seg-footnote-list">
+              <li v-for="m in g.materials" :key="m.id" class="seg-footnote-item">
+                <span class="seg-footnote-title">{{ m.title }}</span>
+                <span class="seg-footnote-meta mono">{{ footnoteYear(m.published_year) }}</span>
+                <span v-if="footnoteSource(m)" class="seg-footnote-meta">{{ footnoteSource(m) }}</span>
+                <a
+                  v-if="m.url"
+                  class="seg-footnote-link"
+                  :href="m.url"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >来源</a>
+              </li>
+            </ul>
+          </div>
+
           <!-- 局部改写：含糊指令 → 202 候选 → 用户点选 / 都不对 -->
           <div
             v-if="localRewrites[g.id]?.open"
@@ -7638,6 +7690,57 @@ onUnmounted(() => {
 }
 .seg-save-note.bad {
   color: var(--warn);
+}
+
+/* ---------- 章节素材脚注：默认只一行入口，展开才列来源 ---------- */
+.seg-footnote {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.seg-footnote-toggle {
+  align-self: flex-start;
+  font-size: var(--fs-xs);
+  color: var(--fg-muted);
+}
+.seg-footnote-toggle:hover {
+  color: var(--accent);
+}
+.seg-footnote-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.seg-footnote-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+  padding: 6px 10px;
+  border: var(--border-w) solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elev);
+  font-size: var(--fs-xs);
+  line-height: 1.6;
+}
+.seg-footnote-title {
+  color: var(--fg);
+}
+.seg-footnote-meta {
+  color: var(--fg-muted);
+  font-size: var(--fs-3xs);
+}
+.seg-footnote-link {
+  color: var(--accent);
+  font-size: var(--fs-3xs);
+  text-decoration: none;
+}
+.seg-footnote-link:hover {
+  text-decoration: underline;
 }
 
 /* ---------- 硬冲突检查：左侧色条 + 一行摘要，不用整块红底压字 ---------- */

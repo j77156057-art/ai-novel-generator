@@ -378,6 +378,27 @@ def get_by_ids(db: Session, project_id: int, ids: Iterable[int]) -> list[Project
     return [by_id[i] for i in wanted if i in by_id]
 
 
+def footnote_rows(db: Session, project_id: int, ids: Iterable[int]) -> list[dict[str, Any]]:
+    """把素材 id 转成章节脚注快照（标题 / 年份 / 来源链接）。
+
+    只取「认得出出处」的最小字段，**不复制摘要正文**：脚注是给作者追溯用的，
+    不是第二份素材库。素材之后被改标题或删除，历史章节的脚注仍是当时那份。
+    """
+    out: list[dict[str, Any]] = []
+    for row in get_by_ids(db, project_id, ids):
+        out.append(
+            {
+                "id": row.id,
+                "title": row.title or "",
+                "published_year": row.published_year,
+                "url": row.url or "",
+                "provider": row.provider or "",
+                "category": row.category or "",
+            }
+        )
+    return out
+
+
 def usable_rows(db: Session, project_id: int, limit: int = 500) -> list[ProjectMaterial]:
     """确定性注入的候选池：按最近入库排序取一批，再由 pack 打分。"""
     return list(

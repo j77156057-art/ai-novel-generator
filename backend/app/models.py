@@ -703,6 +703,11 @@ class Generation(Base):
     draft_id = Column(Integer, nullable=True)
     #: 作者手写提交后的机器+模型联合校验报告（JSON 文本）；NULL = 未校验。
     review_json = Column(Text, nullable=True)
+    #: 本章实际注入的素材脚注（JSON 数组）：`[{id,title,published_year,url,
+    #: provider,category}]`。落库时**快照**标题与来源，素材之后被改/删也不影响
+    #: 历史章节的脚注。NULL = 本列落地前生成的行，或本章没有注入具体素材
+    #: （只有目录块 / 素材包关闭）——不是「用了素材但没记」。
+    materials_json = Column(Text, nullable=True)
 
 
 class ChapterDraft(Base):

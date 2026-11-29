@@ -225,6 +225,10 @@ def _migrate_sqlite_columns(target_engine=None) -> None:  # noqa: ANN001
         ("generations", "source", "VARCHAR(16) NOT NULL DEFAULT 'ai'"),
         ("generations", "draft_id", "INTEGER"),
         ("generations", "review_json", "TEXT"),
+        # —— 2026-11-30 章节素材脚注 ——
+        # 本章实际注入的素材快照（JSON 数组）。只加列不回填：NULL = 本列落地前
+        # 生成的行，或本章没有注入具体素材（只有目录块 / 素材包关闭）。
+        ("generations", "materials_json", "TEXT"),
         ("kg_nodes", "source", "VARCHAR(64)"),
         # —— v3.0 KG 书维度：实体/提及归属哪本书 ——
         # NULL = 项目级通配（归不出书的行 / 老数据），读侧与加列前完全一致。

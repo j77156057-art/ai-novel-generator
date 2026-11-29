@@ -416,6 +416,25 @@ export interface GenerationOut {
    * 旧后端不返回整个 `quality` → undefined。
    */
   quality?: GenerationQuality | null;
+  /**
+   * 本章素材脚注：生成这段时**真正拼进提示词**的具体素材快照。
+   *
+   * 空数组 = 本章没有注入具体素材（只有目录块 / 素材包关闭 / 本列落地前的
+   * 历史行）。标题与来源链接是落库时的快照，素材之后被改/删不影响这里。
+   */
+  materials?: GenerationMaterialFootnote[];
+}
+
+/** 一条章节素材脚注（后端 `generations.materials_json` 的元素）。 */
+export interface GenerationMaterialFootnote {
+  id: number;
+  title: string;
+  published_year: number | null;
+  /** 来源链接；空串 = 没有可点的出处（手动素材 / 渠道未给 URL）。 */
+  url: string;
+  /** 来源渠道（tavily / brave / 手动…）；空串 = 未知。 */
+  provider: string;
+  category: string;
 }
 
 /** `GET /generations/{id}` 的 `quality` 字段（与后端 `parse_quality` 同形）。 */
@@ -1171,6 +1190,8 @@ export interface GenerateStreamDoneMeta {
    * 与 `quality_json.coherence` 同一份计算；旧后端不返回 → undefined。
    */
   coherence?: Record<string, unknown> | null;
+  /** 本章素材脚注（真正拼进提示词的具体素材）；旧后端不返回 → undefined。 */
+  materials?: GenerationMaterialFootnote[];
   /** 本段生成告警（文风硬指标 / 篇幅 / 语言残留等）；旧后端不返回 → undefined。 */
   warnings?: string[];
 }
@@ -1206,6 +1227,10 @@ export interface RegenerateStreamDoneMeta {
   narrative_repetition?: Record<string, unknown> | null;
   /** 一致性层（说话人 / 时间线 / 指代 / 伏笔 / 视角）；旧后端不返回 → undefined。 */
   coherence?: Record<string, unknown> | null;
+  /**
+   * 本章素材脚注。重生成不注入素材包，后端恒回空数组；旧后端不返回 → undefined。
+   */
+  materials?: GenerationMaterialFootnote[];
   /** 本段生成告警（文风硬指标 / 篇幅 / 语言残留等）；旧后端不返回 → undefined。 */
   warnings?: string[];
 }
