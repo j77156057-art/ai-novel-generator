@@ -68,6 +68,43 @@ function focusCreate() {
   titleInput.value?.focus();
 }
 
+// ===== 删除书稿（二次确认）=====
+// 服务端没有回收站：正文、草稿、图谱、素材、助手会话会一并清掉。
+// 所以这里不做「点一下就删」，必须走确认弹层，且弹层里写明不可撤销。
+const deleteTarget = ref<ProjectOut | null>(null);
+const deleteBusy = ref(false);
+const deleteErr = ref<string | null>(null);
+const deleteReceipt = ref<string | null>(null);
+
+function openDelete(p: ProjectOut) {
+  deleteTarget.value = p;
+  deleteErr.value = null;
+}
+
+function closeDelete() {
+  if (deleteBusy.value) return;
+  deleteTarget.value = null;
+  deleteErr.value = null;
+}
+
+async function submitDelete() {
+  const target = deleteTarget.value;
+  if (!target || deleteBusy.value) return;
+  deleteBusy.value = true;
+  deleteErr.value = null;
+  try {
+    const r = await api.deleteProject(target.id);
+    deleteTarget.value = null;
+    const tableCount = Object.keys(r.tables || {}).length;
+    deleteReceipt.value = `已删除《${r.title}》${tableCount ? `，清理 ${tableCount} 张表` : ""}。`;
+    await refresh();
+  } catch (err) {
+    deleteErr.value = `删除失败：${errorText(err)}`;
+  } finally {
+    deleteBusy.value = false;
+  }
+}
+
 function resetFilters() {
   query.value = "";
   statusFilter.value = "all";
@@ -100,6 +137,11 @@ function formatIndex(index: number) {
           <h2 id="project-list-title">全部创作</h2>
         </div>
         <span class="section-count">{{ filteredProjects.length }} / {{ projects.length }} 部</span>
+      </div>
+
+      <div v-if="deleteReceipt" class="notice ok delete-receipt" role="status">
+        {{ deleteReceipt }}
+        <button class="delete-receipt-close" type="button" aria-label="关闭提示" @click="deleteReceipt = null">×</button>
       </div>
 
       <div v-if="projects.length" class="list-tools">
@@ -162,7 +204,15 @@ function formatIndex(index: number) {
           </router-link>
           <div class="project-card-foot">
             <span class="project-mode">{{ p.mode === "expert" ? "专家构思" : "快速构思" }}</span>
-            <router-link class="assistant-link" :to="`/projects/${p.id}/assistant`">进入助手</router-link>
+            <div class="project-card-actions">
+              <router-link class="assistant-link" :to="`/projects/${p.id}/assistant`">进入助手</router-link>
+              <button
+                class="project-delete"
+                type="button"
+                :aria-label="`删除书稿 ${p.title}`"
+                @click="openDelete(p)"
+              >删除</button>
+            </div>
           </div>
         </article>
       </div>
@@ -202,6 +252,27 @@ function formatIndex(index: number) {
         <div><span>已生成段落</span><strong>{{ loading && !projects.length ? "统计中" : segmentCount }}</strong></div>
       </section>
     </aside>
+  </div>
+
+  <!-- ===== 删除书稿确认弹层 ===== -->
+  <div v-if="deleteTarget" class="delete-mask" @click.self="closeDelete">
+    <div class="delete-modal" role="dialog" aria-modal="true" aria-labelledby="delete-title">
+      <div class="card-title" id="delete-title">删除书稿</div>
+      <p>
+        确定删除 <strong>《{{ deleteTarget.title }}》</strong>？
+      </p>
+      <p class="hint delete-hint">
+        正文、草稿、知识图谱、素材与助手会话会一并删除，且没有回收站，删除后无法恢复。
+        文风档案库与人物模板库里的公共产物会保留。
+      </p>
+      <div v-if="deleteErr" class="notice err" style="margin-top: 12px">{{ deleteErr }}</div>
+      <div class="row delete-actions">
+        <button class="btn ghost" :disabled="deleteBusy" @click="closeDelete">取消</button>
+        <button class="btn danger" :disabled="deleteBusy" @click="submitDelete">
+          {{ deleteBusy ? "删除中…" : "确认删除" }}
+        </button>
+      </div>
+    </div>
   </div>
 </template>
 
@@ -246,6 +317,32 @@ function formatIndex(index: number) {
 .project-mode { color: var(--fg-faint); }
 .assistant-link { color: var(--accent-ink); font-weight: 650; }
 .assistant-link:hover { text-decoration: underline; text-underline-offset: 3px; }
+.project-card-actions { display: flex; align-items: center; gap: 14px; }
+.project-delete {
+  margin: -4px -6px;
+  padding: 4px 6px;
+  border: 0;
+  background: none;
+  color: var(--fg-faint);
+  font: inherit;
+  font-size: var(--fs-xs);
+  cursor: pointer;
+  transition: color .15s ease;
+}
+.project-delete:hover { color: var(--danger); text-decoration: underline; text-underline-offset: 3px; }
+.project-delete:focus-visible { outline: 2px solid var(--accent-line); outline-offset: 3px; border-radius: 2px; }
+.featured .project-delete { color: var(--paper-muted); }
+.featured .project-delete:hover { color: var(--paper); }
+.delete-receipt { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 16px 0 0; }
+.delete-receipt-close { border: 0; background: none; color: inherit; font-size: var(--fs-lg); line-height: 1; cursor: pointer; opacity: .6; }
+.delete-receipt-close:hover { opacity: 1; }
+.delete-mask { position: fixed; inset: 0; z-index: 100; display: flex; align-items: flex-start; justify-content: center; padding: 12vh 20px 20px; background: rgba(28, 26, 23, .5); }
+.delete-modal { width: 100%; max-width: 480px; padding: 24px; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--bg-elev); box-shadow: var(--shadow-md); }
+.delete-modal p { margin: 10px 0 0; font-size: var(--fs-sm); line-height: 1.75; }
+.delete-hint { color: var(--fg-muted); }
+.delete-actions { justify-content: flex-end; margin-top: var(--gap); }
+.btn.danger { border-color: var(--danger); color: var(--danger); }
+.btn.danger:hover:not(:disabled) { background: var(--danger-soft); border-color: var(--danger); color: var(--danger); }
 .project-card.featured { margin: 18px 0; padding: 0; border: 0; border-left: 3px solid var(--accent); border-radius: var(--radius-lg); background: linear-gradient(145deg, var(--ink) 0%, color-mix(in srgb, var(--ink) 82%, var(--accent) 18%) 100%); color: var(--paper); box-shadow: var(--shadow-md); overflow: hidden; }
 .project-card.featured .project-card-link { grid-template-columns: 58px minmax(0, 1fr) 76px; padding: 26px 24px 14px 20px; }
 .featured .project-number { color: var(--paper-muted); font-size: var(--fs-5xl); }

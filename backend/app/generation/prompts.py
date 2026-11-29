@@ -299,6 +299,68 @@ def _narrative_block(style_narrative: dict | None,
     return body + "\n"
 
 
+def _author_habit_section(block: str) -> str:
+    """作者本人写作习惯 → system 提示块。
+
+    与【文风档案】的分工：【文风档案】是**参考书**的实测数字，教「像那本书」；
+    这里是**作者自己写过的正文**统计出来的习惯，教「像你自己」。
+    两者可以同时存在：先贴近参考书，再收敛到作者本人的手感。
+
+    为空时输出空串，与旧版逐字节相同。
+    """
+    body = (block or "").strip()
+    if not body:
+        return ""
+    return (
+        "\n【作者本人写作习惯：从你写过的正文统计，优先贴近】\n"
+        "以下是作者自己写出来的客观特征，不是修辞建议。"
+        "与上面的参考书档案冲突时，以这里为准——这是作者本人的手感。\n"
+        f"{body}\n"
+    )
+
+
+def _dungeon_block(plot_bible: dict | None, chapter: int | None) -> str:
+    """副本块（L4）：无限流 / 规则怪谈的结构骨架。
+
+    副本存在 `plot_bible["dungeons"]`（数组，零迁移）。给了 `chapter` 时只渲染
+    覆盖本章的副本，避免把全书副本表都塞进提示词。没有副本时返回空串，
+    与旧版逐字节相同。
+    """
+    try:
+        from app.generation.dungeons import render_block
+
+        body = render_block(plot_bible, chapter=chapter)
+    except Exception:  # noqa: BLE001 —— 副本块是增强，取不到就不注入
+        return ""
+    if not body:
+        return ""
+    return (
+        "\n【副本结构（作者设定；本章须与之一致）】\n"
+        "每个副本是一个独立闭环：背景、准入、规则、通路、结算、代价继承。\n"
+        "本章只写覆盖本章的副本；不要提前使用后续副本的规则、道具或真相。\n"
+        f"{body}\n"
+    )
+
+
+def _method_pack_block(text: str | None) -> str:
+    """题材方法包块（L2）：按「时刻」注入该题材该读的方法。
+
+    与【文风档案】的分工：文风档案是**参考书**的实测数字，教「像那本书」；
+    方法包是**题材**的结构方法，教「这类故事该怎么搭」。两者互不替代。
+
+    为空时输出空串，与旧版逐字节相同。
+    """
+    body = (text or "").strip()
+    if not body:
+        return ""
+    return (
+        "\n【题材方法（这类故事的结构方法，不是剧情）】\n"
+        "以下是这个题材的通用写法，用来决定「怎么搭」；"
+        "具体人物、地名、情节仍按本书设定，不要照搬方法里的例子。\n"
+        f"{body}\n"
+    )
+
+
 def _catalog_skeleton_block(text: str | None) -> str:
     """目录骨架常驻块（设计稿 §5.12.1）：只给路径名 + 条数，不塞规则正文。
 
@@ -390,7 +452,8 @@ def _gate_block() -> str:
     """
     from app.style.consistency import (
         ARCHIVE_CHAPTER_PERCENTILES, GEN_GATE_LIMITS, active_dialogue_mix_reference,
-        active_full_limits, active_gate_limits, active_rhythm_reference,
+        active_dialogue_optional, active_full_limits, active_gate_limits,
+        active_rhythm_reference,
     )
 
     cp = ARCHIVE_CHAPTER_PERCENTILES
@@ -413,8 +476,13 @@ def _gate_block() -> str:
     long_mid = GEN_GATE_LIMITS.get("长句31_39占比") or {}
     # v23：对白字占比进单章硬判，下限由 engine 按参考线 p25 注入；
     # 提示必须读**当前生效**的判罚带，否则会印出常量表里的旧下限（6%）。
-    dlg = (active_gate_limits().get("对白字占比")
-           or GEN_GATE_LIMITS.get("对白字占比") or {})
+    # 对白豁免的题材整块不写对白硬指标（见下方 `dialogue_optional`）。
+    dialogue_optional = active_dialogue_optional()
+    _active = active_gate_limits()
+    dlg = (
+        _active["对白字占比"] if "对白字占比" in _active
+        else (GEN_GATE_LIMITS.get("对白字占比") or {})
+    )
     # 极短纯对白段上限读**当前闸门**（v10 起为参考书非零章 p90），不写死 0：
     # 常量表里该项是退回值 0，直接读它会让提示要求「必须为 0」而闸门实际允许 3.2%。
     jit = active_gate_limits().get("极短纯对白段占比") or {}
@@ -450,13 +518,19 @@ def _gate_block() -> str:
     jit_max = float(jit.get("max") or 0.0)
     jit_rule = f"≤{jit_max:.1%}" if jit_max > 0 else "0 段（当前闸门上限为 0）"
     # 对白现在只判下限（≥22%），没有上限带；不能再拼成「22%–0%」。
+    # 对白豁免的题材（荒野求生/硬科幻/纯心理）两项都是 None：此时不写数字，
+    # 改成「不设对白占比要求」，否则 `f"≤{None:.0%}"` 会直接抛 TypeError。
     dlg_lo, dlg_hi = dlg.get("min"), dlg.get("max")
-    if dlg_lo is not None and dlg_hi is not None:
+    if dialogue_optional:
+        dlg_band = ""
+    elif dlg_lo is not None and dlg_hi is not None:
         dlg_band = f"{dlg_lo:.0%}–{dlg_hi:.0%}"
     elif dlg_lo is not None:
         dlg_band = f"≥{dlg_lo:.0%}"
-    else:
+    elif dlg_hi is not None:
         dlg_band = f"≤{dlg_hi:.0%}"
+    else:
+        dlg_band = ""
     # v14：对白句类配比不再手写「5/2/2/2」，改为参考书**章级**分位折算到每 10 句。
     # 指标：对白陈述句占比 p50、对白问句占比 p25/p90、对白感叹句占比首个非零分位、
     # 对白叹词起头占比首个非零分位；无活动参考时退成不带数字的定性句（不写死）。
@@ -490,34 +564,44 @@ def _gate_block() -> str:
         "长句要展开成分句递进，不是加逗号凑长度；长短必须在同一段内交替。\n"
         f"- 段均 {_target('段长均值', ' 字')}；段均句数 {spc_band} 句，"
         "不要把一句话拆成一段，也不要把多句硬并成一段。\n"
-        f"- 对白字占比 {dlg_band}（**低于下限即判不合格，会触发重写**）；"
-        f"问号 {_target('问号每千字', ' 个/千字')}。"
+        + (
+            f"- 对白字占比 {dlg_band}（**低于下限即判不合格，会触发重写**）；"
+            if dlg_band
+            else "- 对白字占比不设要求（这类故事靠叙述推进，对白多少都行）；"
+        )
+        + f"问号 {_target('问号每千字', ' 个/千字')}。"
         f"{mix_line}\n"
-        "【对白校准（2026-11-13 档案实测，与闸门同一把尺；碎与平都要治）】\n"
-        f"- 不碎：极短纯对白段（整段只有引号、且 ≤4 字）{jit_rule}；"
-        f"消息/对白段字数中位 ≥{_p('消息段字数中位', 'p10'):g} 字（目标 "
-        f"{_p('消息段字数中位'):g} 字）——每条消息都要落出「谁说的、什么神态、"
-        "旁人怎么反应」，禁止把 3–10 字的消息一条一段排成竖列。\n"
-        "  纯对白段/纯消息段的总占比只做软档参考（一条 40 字的消息独立成段不算碎），"
-        "不设硬上限；但任何短句独立成段都必须带动作、神态或旁人反应。\n"
-        "  群聊/消息场景：两三条消息之间必须有一次群体反应、旁人动作或人物评价；"
-        "消息本身要带称呼、反问、追问或语气词，不能只有干巴巴的事实。\n"
-        "  电话/语音场景与群聊同一把尺：不得一条一句排成竖列，两三条消息之间要有"
-        "停顿、动作、环境声或对方的反应；通话要写出一来一回的打断、听错、抢话，"
-        "而不是把对白抄成记录稿。\n"
-        f"- 不平：对白语气按档案章级配比——陈述约 {_p('对白陈述句占比'):.0%}、"
-        f"问句 {_p('对白问句占比', 'p25'):.0%}–{_p('对白问句占比', 'p90'):.0%}"
-        f"（中位 {_p('对白问句占比'):.0%}）、感叹句 ≥"
-        f"{float(exc.get('min') or 0):.1%}（低于即判不合格）、叹词起头（哎/嘿/哟/"
-        f"诶/嗯）≥{float(tan.get('min') or 0):.1%}（低于即判不合格）。"
-        "同一场对话连续 3 条平铺陈述算不合格，改成反问、追问、感叹或叹词起头。\n"
-        f"  语气词/句末助词（吧 吗 啊 呢 嘛 哦 呀 哈 啦 呗）密度 ≥"
-        f"{_p('语气词密度千字', 'p25'):g}/千字（目标 {_p('语气词密度千字'):g}）；"
-        f"含助词对白句 ≥{_p('含助词对白句占比', 'p25'):.1%}"
-        f"（目标 {_p('含助词对白句占比'):.1%}）——助词是人物标签，不是点缀。\n"
-        f"- 长对白：≥20 字对白句 ≥{_p('对白≥20占比', 'p10'):.1%}"
-        f"（目标 {_p('对白≥20占比'):.1%}）；短问短答可以有，但不能整场只有短句。\n"
-        "以上是可事后统计核对的数字，不是修辞建议；未达标会被判不合格并重写。\n\n"
+        # 对白豁免的题材不写「对白校准」整块：那里全是「对白要够多、够碎、够不平」
+        # 的硬要求，与「这类故事靠叙述推进」直接冲突，会把模型往加对白的方向推。
+        + (
+            "【对白校准（2026-11-13 档案实测，与闸门同一把尺；碎与平都要治）】\n"
+            f"- 不碎：极短纯对白段（整段只有引号、且 ≤4 字）{jit_rule}；"
+            f"消息/对白段字数中位 ≥{_p('消息段字数中位', 'p10'):g} 字（目标 "
+            f"{_p('消息段字数中位'):g} 字）——每条消息都要落出「谁说的、什么神态、"
+            "旁人怎么反应」，禁止把 3–10 字的消息一条一段排成竖列。\n"
+            "  纯对白段/纯消息段的总占比只做软档参考（一条 40 字的消息独立成段不算碎），"
+            "不设硬上限；但任何短句独立成段都必须带动作、神态或旁人反应。\n"
+            "  群聊/消息场景：两三条消息之间必须有一次群体反应、旁人动作或人物评价；"
+            "消息本身要带称呼、反问、追问或语气词，不能只有干巴巴的事实。\n"
+            "  电话/语音场景与群聊同一把尺：不得一条一句排成竖列，两三条消息之间要有"
+            "停顿、动作、环境声或对方的反应；通话要写出一来一回的打断、听错、抢话，"
+            "而不是把对白抄成记录稿。\n"
+            f"- 不平：对白语气按档案章级配比——陈述约 {_p('对白陈述句占比'):.0%}、"
+            f"问句 {_p('对白问句占比', 'p25'):.0%}–{_p('对白问句占比', 'p90'):.0%}"
+            f"（中位 {_p('对白问句占比'):.0%}）、感叹句 ≥"
+            f"{float(exc.get('min') or 0):.1%}（低于即判不合格）、叹词起头（哎/嘿/哟/"
+            f"诶/嗯）≥{float(tan.get('min') or 0):.1%}（低于即判不合格）。"
+            "同一场对话连续 3 条平铺陈述算不合格，改成反问、追问、感叹或叹词起头。\n"
+            f"  语气词/句末助词（吧 吗 啊 呢 嘛 哦 呀 哈 啦 呗）密度 ≥"
+            f"{_p('语气词密度千字', 'p25'):g}/千字（目标 {_p('语气词密度千字'):g}）；"
+            f"含助词对白句 ≥{_p('含助词对白句占比', 'p25'):.1%}"
+            f"（目标 {_p('含助词对白句占比'):.1%}）——助词是人物标签，不是点缀。\n"
+            f"- 长对白：≥20 字对白句 ≥{_p('对白≥20占比', 'p10'):.1%}"
+            f"（目标 {_p('对白≥20占比'):.1%}）；短问短答可以有，但不能整场只有短句。\n"
+            "以上是可事后统计核对的数字，不是修辞建议；未达标会被判不合格并重写。\n\n"
+            if dlg_band
+            else ""
+        )
     )
 
 
@@ -800,16 +884,71 @@ def tone_directive(premise: str | None) -> str:
     )
 
 
-def pov_directive(premise: str | None) -> str:
+#: 多视角写法的关键词。`pov_directive` 与 `wizard._wants_pov` 共用这一份，
+#: 避免「提示里认多视角、圣经里不认」两套口径。
+_MULTI_POV_WORDS: tuple[str, ...] = (
+    "多视角", "群像", "双视角", "双线叙事", "多线叙事", "POV",
+)
+
+
+def _is_multi_pov_text(text: str | None) -> bool:
+    """文本里是否写了多视角写法（供 `pov_directive` 与圣经提示共用）。"""
+    blob = str(text or "")
+    return any(word in blob for word in _MULTI_POV_WORDS)
+
+
+def pov_directive(premise: str | None, chapter_pov: str | None = None) -> str:
     """从 premise 的「写法」里识别人称，返回硬约束；识别不到返回空串。
 
     真机实测（项目 24）：premise 明写「写法：第一人称 / 沉浸 / 心理流」，
     成稿仍是第三人称（「他」35 次 / 「我」4 次）。一行描述压不过模型的默认
     叙事习惯，必须单独提成硬约束；第二轮 A 组恢复第一人称也说明这属于运气。
+
+    覆盖四种：第一人称 / 第三人称 / 多视角（群像）/ 第二人称。
+    向导的「多视角 · 群像」选项此前没有任何约束，模型会退回默认第三人称，
+    群像线因此塌成单主角——这里补上。
+
+    `chapter_pov`（可选）：本章章纲标注的视角人物。多视角项目里它决定
+    「这一章用谁的视角」，比「全文多视角」更具体，优先级最高。
     """
     text = str(premise or "")
     first = "第一人称" in text
     third = "第三人称" in text
+    multi = _is_multi_pov_text(text)
+    second = "第二人称" in text
+    # 本章指定了视角人物：这是最具体的约束，直接给出，不再让模型自己挑。
+    if chapter_pov:
+        name = str(chapter_pov).strip()
+        return (
+            f"【本章视角：{name}（硬约束）】\n"
+            f"- 本章**只用「{name}」的视角**叙述：他/她看不到、听不到、"
+            "不知道的事，本章不能写；\n"
+            f"- 其他人物只能通过「{name}」的观察、对话与推测出现，"
+            "不能直接进入他们的内心；\n"
+            "- 不要写成全知旁白，也不要在本章中途切到别人的视角；\n"
+            f"- 章末可以留一个「{name}」尚未理解的细节，但不要替读者解释。"
+        )
+    # 互斥优先级：第二人称 > 多视角 > 第一人称 > 第三人称。
+    # 多视角优先于单人称：用户同时写「多视角」和「第三人称」时，
+    # 他要的是「每个视角内部用第三人称」，不是退回单主角。
+    if second:
+        return (
+            "【叙述人称：第二人称（硬约束）】\n"
+            "- 全文用「你」称呼主角：主角的所见、所想、所做都写成「你……」，"
+            "读者被直接放进主角的位置；\n"
+            "- 其他人物用姓名或称谓指代，不要也用「你」；\n"
+            "- 不要中途切回「他/我」来讲主角，也不要写成「你（主角）」这种混合视角。"
+        )
+    if multi:
+        return (
+            "【叙述人称：多视角（硬约束）】\n"
+            "- 全文在**多个视角人物**之间切换，每个视角内部用第三人称（姓名指代）；\n"
+            "- 每次切换视角必须**另起一段**，并在段首用姓名或动作明确「现在是谁在看」，"
+            "不要让读者猜；\n"
+            "- 同一场景内不要来回跳视角；一个视角至少写完整一个动作单元再切；\n"
+            "- 每个视角人物都要有自己的目标与信息盲区，不能只是「换个镜头看主角」；\n"
+            "- 不要写成全知旁白：任何视角里都不能出现该视角人物不可能知道的信息。"
+        )
     if first and not third:
         return (
             "【叙述人称：第一人称（硬约束）】\n"
@@ -1037,6 +1176,15 @@ def _char_line(card: dict, *, opening: bool = False) -> str:
     if gender:
         pronoun = _card_pronoun(card)
         bits.append(f"性别：{gender}" + (f"（用「{pronoun}」指代）" if pronoun else ""))
+    # 视角人物标记：多视角项目里，模型需要知道「谁可以当本章的眼睛」。
+    # 没有这个键时输出与旧版逐字节相同。
+    try:
+        from app.generation.pov import character_is_pov
+
+        if character_is_pov(card):
+            bits.append("视角人物（可作为本章叙述视角）")
+    except Exception:  # noqa: BLE001 —— 标记失败不影响角色行
+        pass
     if motivation:
         bits.append("动机：" + str(motivation))
     if background:
@@ -1088,6 +1236,8 @@ def build_system_prompt(
     appeared_names: set[str] | None = None,
     character_template_block: str = "",
     narrative_entity_names: set[str] | None = None,
+    author_habit_block: str = "",
+    method_pack_block: str = "",
     work_type: str = WORK_TYPE_SERIAL,
     short_part: tuple[int, int] | None = None,
     is_final: bool = False,
@@ -1264,6 +1414,9 @@ def build_system_prompt(
         "（以上维度是倾向参考，不要直接翻译成类型套路或标签化文风。）\n"
         f"{_profile_block(style_profile)}\n"
         f"{_narrative_block(style_narrative, style_source_ids, opening=is_opening, mode=narrative_mode, timeline=narrative_timeline, entity_names=narrative_entity_names)}"
+        f"{_author_habit_section(author_habit_block)}"
+        f"{_dungeon_block(plot_bible, chapter)}"
+        f"{_method_pack_block(method_pack_block)}"
         f"{_character_profile_block(style_narrative, profile=narrative_mode, character_names=sorted(appeared_names) if appeared_names else None)}"
         f"{_override_section(_OVERRIDE_STYLE_HEADER, style_suffix)}"
         "【文风要求：真人小说感，忌 AI 腔】\n"
@@ -1691,7 +1844,18 @@ def build_user_prompt(
     # 人称与命名是**全篇硬约束**，serial 有时间线 node_prompt 时也要给：
     # 它们约束的是叙述方式，不与章节走向重复。
     # ⚠️ 循环变量不能叫 `directive`：下面是【写作指令】正文，同名会把它覆盖成空串。
-    for setup_block in (pov_directive(premise), protagonist_directive(premise)):
+    # 本章视角（章纲标注）优先于全文人称：多视角项目里它决定这一章用谁的眼睛。
+    _chapter_pov = ""
+    if chapter_outline:
+        try:
+            from app.generation.pov import parse_outline_pov
+
+            _chapter_pov, _ = parse_outline_pov(chapter_outline)
+        except Exception:  # noqa: BLE001 —— 视角解析失败不影响提示
+            _chapter_pov = ""
+    for setup_block in (
+        pov_directive(premise, _chapter_pov), protagonist_directive(premise)
+    ):
         if setup_block:
             blocks += ["", setup_block]
     rag_header = "【检索上下文（参考风格素材，可化用不可照抄）】"
@@ -1713,7 +1877,15 @@ def build_user_prompt(
         for i, ex in enumerate(style_exemplars, 1):
             title = str(ex.get("novel_title") or "").strip()
             label = f"（来自《{title}》）" if title else ""
-            exemplar_lines.append(f"—— 样例 {i}{label}——\n{ex.get('text', '')}")
+            # 段落类型：让模型知道这条样例该学「对话怎么接」还是「叙述怎么铺」。
+            # 不标的话，模型会把对白样例当叙述模仿，学成「整段都是引号」。
+            kind = str(ex.get("para_kind") or "").strip()
+            kind_label = {
+                "dialogue": "（对白为主）",
+                "narrative": "（叙述为主）",
+                "mixed": "（对白与叙述交织）",
+            }.get(kind, "")
+            exemplar_lines.append(f"—— 样例 {i}{label}{kind_label}——\n{ex.get('text', '')}")
         blocks += [
             "",
             "【风格样例（参考语料原文，学习其语气/节奏/段落编排/人物口吻，不要复用其内容）】",

@@ -425,6 +425,20 @@ export const api = {
     request<ProjectOut>(`/projects/${projectId}`, jsonInit("PATCH", body)),
 
   /**
+   * 删除项目及其全部归属数据（正文、草稿、图谱、素材、助手会话）。
+   *
+   * 服务端没有回收站，调用前必须由 UI 做二次确认。返回各表清理行数，
+   * 便于在确认后给一句「已清理 N 张表」的回执。
+   */
+  deleteProject: (projectId: number) =>
+    request<{
+      deleted: boolean;
+      project_id: number;
+      title: string;
+      tables: Record<string, number>;
+    }>(`/projects/${projectId}`, { method: "DELETE" }),
+
+  /**
    * plot_bible 级联协议新路径：写 revision + 算 diff + 扫 KG 冲突 + 覆盖。
    * 返回的 conflicts 在前端 toast 一次性展开——不需要新 tab。
    */

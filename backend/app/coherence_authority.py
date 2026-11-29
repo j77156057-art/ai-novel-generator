@@ -107,10 +107,15 @@ def _sentences(para: str) -> list[str]:
 
 def _finding(check: str, level: str, paragraph: int, message: str,
              quote: str = "", evidence: list[dict] | None = None) -> dict:
+    # severity 与 coherence.Finding 同口径：权威类默认只提示，不拦。
+    # 需要拦的检查在 `coherence.SEVERITY_OF_CHECK` 里登记，这里不重复判断。
+    from app.coherence import severity_of
+
     return {
         "category": "authority",
         "check": check,
         "level": level,
+        "severity": severity_of(check),
         "paragraph": paragraph,
         "message": message,
         "quote": quote[:120],
@@ -503,6 +508,7 @@ def run_authority_checks(db, project, text: str, chapter: int | None) -> dict:
             "version": CHECK_VERSION,
             "findings": [],
             "counts": {"definite": 0, "suspected": 0},
+            "severity_counts": {"blocking": 0, "review_required": 0, "advisory": 0},
             "notes": [{"check": "authority", "reason": f"error: {exc}"}],
         }
 
@@ -512,6 +518,10 @@ def run_authority_checks(db, project, text: str, chapter: int | None) -> dict:
         "counts": {
             "definite": sum(1 for f in findings if f["level"] == "definite"),
             "suspected": sum(1 for f in findings if f["level"] == "suspected"),
+        },
+        "severity_counts": {
+            s: sum(1 for f in findings if f.get("severity") == s)
+            for s in ("blocking", "review_required", "advisory")
         },
         "notes": notes,
     }

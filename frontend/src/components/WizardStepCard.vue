@@ -26,6 +26,7 @@ const picked = ref<WizardValue | null>(null);
 const multi = ref<WizardValue[]>([]);
 const numberValue = ref<number | string>("");
 const textValue = ref("");
+const customValue = ref("");
 
 function reset() {
   const d = card.value.default;
@@ -33,6 +34,7 @@ function reset() {
   multi.value = Array.isArray(d) ? [...(d as WizardValue[])] : [];
   numberValue.value = typeof d === "number" ? d : "";
   textValue.value = typeof d === "string" ? d : "";
+  customValue.value = "";
 }
 
 watch(
@@ -98,6 +100,14 @@ function pickSuggestion(s: string) {
   textValue.value = s;
 }
 
+/** 开放集合（题材）：把自定义输入当成一个选项提交。 */
+function submitCustom() {
+  if (locked.value) return;
+  const text = customValue.value.trim();
+  if (!text) return;
+  emit("answer", text, text);
+}
+
 const answerLabel = computed(() => {
   if (!picked.value) return "";
   const opt = (card.value.options || []).find((o) => o.value === picked.value);
@@ -154,6 +164,25 @@ const answeredText = computed(() => {
           <span class="wz-opt-label">{{ opt.label }}</span>
           <span v-if="opt.desc" class="wz-opt-desc">{{ opt.desc }}</span>
         </button>
+        <!-- 开放集合（题材）：选项只是快捷入口，也可以直接输入别的 -->
+        <div v-if="card.allow_custom" class="wz-custom">
+          <input
+            v-model="customValue"
+            class="input"
+            type="text"
+            :placeholder="card.custom_placeholder || '也可以直接输入'"
+            :disabled="locked"
+            @keydown.enter.exact.prevent="submitCustom"
+          />
+          <button
+            type="button"
+            class="btn primary sm"
+            :disabled="locked || !customValue.trim()"
+            @click="submitCustom"
+          >
+            用这个
+          </button>
+        </div>
       </div>
 
       <!-- 多选 -->
@@ -398,6 +427,19 @@ const answeredText = computed(() => {
   display: flex;
   flex-direction: column;
   gap: 6px;
+}
+
+/* 开放集合（题材）：选项下方的自定义输入行 */
+.wz-custom {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.wz-custom .input {
+  flex: 1;
+  min-width: 0;
 }
 
 .wz-opt {

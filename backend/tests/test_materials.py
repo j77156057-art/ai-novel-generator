@@ -1014,3 +1014,125 @@ def test_worker_enqueue_dedupes_and_runs(db, monkeypatch):
     assert job.status == "done"
     assert job.usable_count >= 1
     assert store.count_usable(db, project.id) >= 1
+
+
+# --------------------------------------------------------------------------- #
+# 素材四道闸：来源谱系 / 副本对齐 / 副本粘性 / use_case 质量
+# --------------------------------------------------------------------------- #
+
+_DUNGEON_BIBLE = {
+    "dungeons": [
+        {
+            "seq": 1, "title": "夜班车库", "background": "旧停车场",
+            "entry": "零点交班", "rules": ["零点后只留在有光区域"],
+            "routes": "白线可走", "settle": "实车与登记一致", "cost": "手电电量",
+            "chapter_from": 1, "chapter_to": 6,
+        },
+        {
+            "seq": 2, "title": "雾夜酒店", "background": "废弃酒店",
+            "rules": ["不要回应后窗敲门"], "chapter_from": 7, "chapter_to": 12,
+        },
+    ]
+}
+
+
+def test_infinite_flow_queries_cover_source_lineages():
+    """来源闸：无限流的检索词必须覆盖案件/民俗/都市传说三类现实原型。
+
+    只查「生存决策」会漏掉副本真正的素材底座（方法包「副本来源谱系」）。
+    """
+    queries = " ".join(research._SUBGENRE_QUERIES["无限流"])
+    for keyword in ("刑侦", "法医", "民俗", "都市传说", "建筑"):
+        assert keyword in queries, f"无限流检索词缺少「{keyword}」类原型"
+
+
+def test_chapter_brief_includes_covering_dungeon(db):
+    """对齐闸：本章所属副本要进调研简报，且按章过滤。"""
+    project = _project(db, plot_bible=_DUNGEON_BIBLE)
+    brief = research.chapter_brief(project, 3)
+    assert "夜班车库" in brief["dungeon"]
+    assert "雾夜酒店" not in brief["dungeon"]
+
+    brief9 = research.chapter_brief(project, 9)
+    assert "雾夜酒店" in brief9["dungeon"]
+    assert "夜班车库" not in brief9["dungeon"]
+
+
+def test_chapter_brief_dungeon_empty_without_structure(db):
+    """没有副本结构时简报与旧版一致（空串，不报错）。"""
+    assert research.chapter_brief(_project(db), 1)["dungeon"] == ""
+
+
+def test_topic_prompt_receives_dungeon(db):
+    """对齐闸：副本描述要真的进到推断提示词里。"""
+    project = _project(db, plot_bible=_DUNGEON_BIBLE)
+    seen: list[str] = []
+
+    class _Capture:
+        def chat(self, system: str, user: str) -> str:
+            seen.append(user)
+            return json.dumps({"theme": "无限流", "queries": {}}, ensure_ascii=False)
+
+    research.infer_topics(db, project, 3, provider=_Capture())
+    assert seen and "夜班车库" in seen[0]
+
+
+def test_pack_scoring_prefers_dungeon_material(db):
+    """粘性闸：副本内章节的素材打分要带上副本词，同副本素材优先。"""
+    from app.materials.pack import _chapter_text
+
+    project = _project(db, plot_bible=_DUNGEON_BIBLE)
+    text = _chapter_text(project, 3)
+    assert "夜班车库" in text
+    assert "雾夜酒店" not in text
+
+
+def test_use_case_specificity_gate():
+    """质量闸：空话 use_case 判为不具体，能指到场景的判为具体。"""
+    assert not research.use_case_is_specific("补充背景细节")
+    assert not research.use_case_is_specific("可用于写作")
+    assert not research.use_case_is_specific("")
+    assert research.use_case_is_specific("二楼婚礼副本的证词矛盾")
+    assert research.use_case_is_specific("第 3 章法医判断死亡时间")
+
+
+def test_consolidate_tags_generic_use_case(db):
+    """质量闸：模型给出空话 use_case 时打「泛用素材」标记，仍保留可用。"""
+    project = _project(db)
+    rows = store.add_many(
+        db, project.id,
+        [{"title": "某条素材", "snippet": "可核实的事实。"}],
+        status="raw",
+    )
+
+    class _GenericProvider:
+        def chat(self, system: str, user: str) -> str:
+            return (
+                '[{"index":1,"summary":"事实摘要。","use_case":"补充背景细节",'
+                '"category":"综合素材","published_year":null,"tags":["背景"]}]'
+            )
+
+    research.consolidate(db, rows, provider=_GenericProvider())
+    db.refresh(rows[0])
+    assert rows[0].status == "usable"
+    assert research.GENERIC_TAG in (rows[0].tags or [])
+
+
+def test_generic_material_scores_lower(db):
+    """质量闸：泛用素材在注入打分里降权，不挤掉具体素材。"""
+    from app.materials.pack import score_material
+
+    project = _project(db)
+    rows = store.add_many(
+        db, project.id,
+        [
+            {"title": "拆迁谈判流程", "summary": "评估公示签约。",
+             "use_case": "第 1 章拆迁谈判"},
+            {"title": "拆迁谈判流程二", "summary": "评估公示签约。",
+             "use_case": "补充背景细节", "tags": [research.GENERIC_TAG]},
+        ],
+        status="usable",
+    )
+    grams = {"拆迁", "迁谈", "谈判"}
+    specific, generic = rows[0], rows[1]
+    assert score_material(specific, grams) > score_material(generic, grams)

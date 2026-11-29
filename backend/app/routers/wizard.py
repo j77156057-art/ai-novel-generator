@@ -201,6 +201,7 @@ def _bible_user_prompt(
     answers: dict,
     sample: str,
     digest: str,
+    method_pack: str = "",
 ) -> str:
     """剧情圣经的 user prompt（纯函数，便于测试注入顺序）。"""
     user_p = _genre_style_text(proj)
@@ -209,6 +210,13 @@ def _bible_user_prompt(
     if answers:
         qa = "\n".join(f"Q：{k}\nA：{v}" for k, v in answers.items())
         user_p += f"\n—— 创作者问答 ——\n{qa}"
+    if method_pack:
+        # 题材方法包：教「这类故事怎么搭」，不提供具体剧情。
+        user_p += (
+            "\n—— 题材方法（这类故事的结构方法，不是剧情；"
+            "人物、地名、情节仍按本书设定） ——\n"
+            f"{method_pack}"
+        )
     if digest:
         user_p += (
             "\n—— 蒸馏文风档案（参考语料的叙事节奏与对白手法，"
@@ -250,8 +258,12 @@ def build_bible(
         bible = _offline_bible(proj, answers)
     else:
         try:
-            sys_p = _bible_system_prompt(_is_short_project(proj))
-            user_p = _bible_user_prompt(proj, answers, sample, digest)
+            sys_p = _bible_system_prompt(
+                _is_short_project(proj), _wants_dungeons(proj), _wants_pov(proj)
+            )
+            user_p = _bible_user_prompt(
+                proj, answers, sample, digest, _method_pack(proj, "concept")
+            )
             txt = get_llm_provider().chat(sys_p, user_p)
             bible = _safe_parse(txt, _offline_bible(proj, answers))
         except Exception:  # noqa: BLE001 - 限流等异常：降级本地圣经，保证向导闭环
@@ -259,6 +271,18 @@ def build_bible(
             bible["note"] = (
                 "模型调用受限（如免费档限流），已使用本地模板剧情圣经；可稍后重试获取模型版。"
             )
+
+    # 副本结构归一：模型给的 dungeons 常带脏形状（缺字段、seq 乱序、字段是对象），
+    # 这里统一成「六项齐全的字符串 + 有序 seq」，读侧（prompts / 章纲）才拿得到。
+    if _wants_dungeons(proj):
+        try:
+            from app.generation.dungeons import normalize as _normalize_dungeons
+
+            bible["dungeons"] = _normalize_dungeons(
+                bible.get("dungeons") or bible.get("副本")
+            )
+        except Exception:  # noqa: BLE001 —— 归一失败不阻断构思
+            bible.setdefault("dungeons", [])
 
     # 落库：剧情圣经存进 project.plot_bible
     proj.plot_bible = bible
@@ -272,8 +296,72 @@ def _is_short_project(proj: Project) -> bool:
     return str(getattr(proj, "work_type", None) or "serial").strip().lower() == "short"
 
 
-def _bible_system_prompt(short: bool) -> str:
-    """剧情圣经的 system 提示。短篇不设 main 主线伏笔，只保留小节级暗示。"""
+def _method_pack(proj: Project, moment: str) -> str:
+    """题材方法包（按时刻）；没有命中题材包时返回空串。"""
+    try:
+        from app.methods.loader import load_method_pack
+        from app.wizard_story import family_of_genre
+
+        genre = str(getattr(proj, "genre", "") or "")
+        return load_method_pack(genre, moment, family=family_of_genre(genre)) or ""
+    except Exception:  # noqa: BLE001 —— 方法包是增强，取不到就不注入
+        return ""
+
+
+def _wants_dungeons(proj: Project) -> bool:
+    """这个项目要不要产出副本结构（无限流 / 规则怪谈这类）。
+
+    判据是「命中了带 dungeons 时刻的题材包」，而不是题材名白名单——
+    新增副本类题材只需加方法包，不改这里。
+    """
+    try:
+        from app.methods.loader import match_packs
+        from app.wizard_story import family_of_genre
+
+        genre = str(getattr(proj, "genre", "") or "")
+        for pack in match_packs(genre, family_of_genre(genre)):
+            if "dungeons" in (pack.get("moments") or {}):
+                return True
+    except Exception:  # noqa: BLE001
+        return False
+    return False
+
+
+def _wants_pov(proj: Project) -> bool:
+    """这个项目是不是多视角（决定要不要让模型标出视角人物）。
+
+    判据是「premise 里写了多视角/群像/双视角」——与 `pov_directive` 同一套
+    关键词，不另立白名单。认不出返回 False（按单视角处理，行为与旧版一致）。
+    """
+    try:
+        from app.generation.prompts import _is_multi_pov_text
+
+        return _is_multi_pov_text(str(getattr(proj, "premise", "") or ""))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _bible_system_prompt(
+    short: bool, with_dungeons: bool = False, with_pov: bool = False
+) -> str:
+    """剧情圣经的 system 提示。短篇不设 main 主线伏笔，只保留小节级暗示。
+
+    `with_dungeons=True`（无限流 / 规则怪谈这类副本结构题材）时，额外要求
+    输出 `dungeons` 数组——副本是这类故事的结构骨架，不写进圣经就无从排纲。
+
+    `with_pov=True`（多视角项目）时，要求角色卡标出 `pov` 字段——没有这个
+    标记，模型只能猜谁是视角人物，群像容易塌成单主角。
+    """
+    pov_spec = (
+        ", \"pov\": true（仅视角人物写 true，其余省略）"
+        if with_pov else ""
+    )
+    pov_rule = (
+        "\n4. **多视角**：这是多视角小说。characters 里至少 2 个角色要写 "
+        "\"pov\": true，标出「谁可以当叙述视角」；"
+        "视角人物必须有各自独立的目标与信息盲区，不能只是「换个镜头看主角」。"
+        if with_pov else ""
+    )
     if short:
         return (
             "你是短篇小说编辑。综合用户给的类型、风格平台调性、大概内容（与可选的追问答案）、"
@@ -281,7 +369,8 @@ def _bible_system_prompt(short: bool) -> str:
             "若提供了蒸馏文风档案，优先遵循其中的叙事节奏与对白规则。\n"
             "严格输出 JSON：\n"
             "{\"synopsis\": 完整剧情梗概(200字内，含结局落点), "
-            "\"characters\": [{\"name\":角色名,\"role\":身份设定,\"motivation\":核心动机}], "
+            "\"characters\": [{\"name\":角色名,\"role\":身份设定,\"motivation\":核心动机"
+            f"{pov_spec}}}], "
             "\"relationships\": [{\"a\":角色,\"b\":角色,\"relation\":关系描述}], "
             "\"direction\": 故事如何走向结局, "
             "\"conflicts\": [冲突1, 冲突2], "
@@ -292,21 +381,42 @@ def _bible_system_prompt(short: bool) -> str:
             "2. 伏笔最多 2 条、只能是 chapter 小节级，并且要在本篇内自然出现、自然回收；"
             "没有合适落点就给空数组；\n"
             "3. 不要把普通对话或反问写成伏笔；synopsis 与 direction 必须能落到一个完整结局。"
+            f"{pov_rule}"
         )
+    dungeon_spec = (
+        ", \"dungeons\": [{\"seq\": 序号, \"title\": 副本名, "
+        "\"background\": 这个地方原来做什么、为什么变成现在这样, "
+        "\"entry\": 玩家怎么进来、进来时知道多少, "
+        "\"rules\": [规则1, 规则2]（每条可判定，写清范围与后果）, "
+        "\"routes\": 哪条路能走通、哪条是陷阱, "
+        "\"settle\": 什么算通关、什么算失败, "
+        "\"cost\": 通关后哪些东西会带到下一个副本, "
+        "\"chapter_from\": 起始章, \"chapter_to\": 结束章}]"
+        if with_dungeons else ""
+    )
+    dungeon_rule = (
+        "\n4. **dungeons 3–5 个**：这是副本结构题材，副本是骨架。"
+        "每个副本必须是一个独立闭环（背景/准入/规则/通路/结算/代价继承六项齐全），"
+        "规则要能互相冲突，代价要能跨副本继承；"
+        "第一个副本从第 1 章开始，副本之间不要无缝衔接（留 1 章日常）。"
+        if with_dungeons else ""
+    )
     return (
         "你是网文主编。综合用户给的类型、风格平台调性、大概内容（与可选的追问答案）、"
         "以及参考语料的风格样本，为这部小说构思一份「剧情圣经」。\n"
         "若提供了蒸馏文风档案，优先遵循其中的叙事节奏与对白规则。\n"
         "严格输出 JSON：\n"
         "{\"synopsis\": 完整剧情梗概(300字内), "
-        "\"characters\": [{\"name\":角色名,\"role\":身份设定,\"motivation\":核心动机}], "
+        "\"characters\": [{\"name\":角色名,\"role\":身份设定,\"motivation\":核心动机"
+        f"{pov_spec}}}], "
         "\"relationships\": [{\"a\":角色,\"b\":角色,\"relation\":关系描述}], "
         "\"direction\": 后续走向概述, "
         "\"conflicts\": [冲突1, 冲突2], "
         "\"foreshadowing\": [{\"name\": 伏笔短名, \"tier\": \"main|arc|chapter\", "
         "\"truth\": 真相（仅 main 必填，其余留空）, \"hints\": [暗示点1, 暗示点2], "
         "\"reveal_ratio\": 揭晓起点占全书比例（仅 main，0–1，建议 0.85）, "
-        "\"reveal_span_ratio\": 揭晓跨度占全书比例（仅 main，0–1，建议 0.15）}]}\n"
+        "\"reveal_span_ratio\": 揭晓跨度占全书比例（仅 main，0–1，建议 0.15）}]"
+        f"{dungeon_spec}}}\n"
         "要求：角色名用中文；关系要具体。伏笔必须分级，不要把所有悬念都写成伏笔：\n"
         "1. **main 恰好 1 条**：贯穿全书的终极伏笔，开头或前几章埋下、临近结局才揭晓。"
         "truth 写真正的答案（例如轮回/系统的真面目、前世或未来自己的布局、反派或天道的收割计划），"
@@ -318,6 +428,7 @@ def _bible_system_prompt(short: bool) -> str:
         "2. **arc 1–2 条**：卷/篇级伏笔，几十章内回收。\n"
         "3. **chapter 2–3 条**：小节级伏笔，几章内埋下并回收；"
         "必须有具体载体（物件/身份/预言/异常），**不要把普通对话或反问写成伏笔**。"
+        f"{dungeon_rule}{pov_rule}"
     )
 
 

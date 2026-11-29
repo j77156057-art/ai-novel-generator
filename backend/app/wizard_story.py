@@ -23,17 +23,53 @@ from typing import Any
 #: 故事塑造阶段会问的步骤。genre 由原流程保留，其余由本模块按题材动态插入。
 STORY_STEPS = ("genre", "pov", "premise", "protagonist", "world", "power", "tone", "scale")
 
-#: 题材 → 题材族。族只决定「问什么、先问什么」，不决定具体剧情。
-FAMILY_OF_GENRE = {
-    "科幻": "speculative",
-    "悬疑": "mystery",
-    "奇幻": "fantasy",
-    "仙侠": "fantasy",
-    "言情": "romance",
-    "历史": "history",
-    "都市": "urban",
-    "游戏": "game",
+#: 题材族的关键词打分表。族只决定「问什么、先问什么」，不决定具体剧情。
+#:
+#: 为什么是打分而不是精确查表：题材名是开放集合（无限流、规则怪谈、克苏鲁、
+#: 种田、赛博朋克……），穷举不完。这里只认「这个词像哪一族」，命中就加分，
+#: 取最高分族；一个都不中就走 `generic` 通用集合——**不拦任何题材**。
+#: 长词权重更高（`无限流` 3 分 > `系统` 2 分），避免短词把长词盖掉。
+_FAMILY_KEYWORDS: dict[str, tuple[str, ...]] = {
+    "mystery": (
+        "悬疑", "推理", "探案", "刑侦", "犯罪", "惊悚", "怪谈", "密室",
+        "诡", "谜", "凶案", "侦探",
+    ),
+    "speculative": (
+        "科幻", "末世", "赛博", "机甲", "星际", "废土", "未来", "太空",
+        "时间循环", "末日", "异星",
+    ),
+    "fantasy": (
+        "奇幻", "玄幻", "仙侠", "修真", "修仙", "武侠", "魔法", "异世界",
+        "飞升", "门派", "克苏鲁", "神话", "史诗", "灵异",
+    ),
+    "game": (
+        "游戏", "网游", "副本", "系统", "升级", "闯关", "关卡", "无限流",
+        "规则怪谈", "主神",
+    ),
+    "romance": (
+        "言情", "爱情", "恋爱", "甜宠", "虐恋", "感情线", "婚恋", "宫斗",
+    ),
+    "history": (
+        "历史", "古代", "权谋", "王朝", "架空历史", "穿越", "宫廷", "种田",
+    ),
+    "urban": (
+        "都市", "职场", "校园", "现实", "现代", "当代", "市井", "商战",
+    ),
 }
+
+#: 需要「力量体系」这一步的关键词。与题材族分开算：族决定追问顺序，
+#: 这一项决定要不要多问一步「境界/代价/上限」。
+_POWER_KEYWORDS: tuple[str, ...] = (
+    "仙侠", "修真", "修仙", "奇幻", "玄幻", "游戏", "系统", "副本",
+    "异能", "功法", "境界", "升级", "无限流", "克苏鲁", "魔法", "神话",
+    "灵异", "规则怪谈",
+)
+
+#: 现代背景关键词。只用于「要不要剔除老夫/本座这类古风自称」，
+#: 认不出就不剔除（少一层约束，不会误伤）。
+_MODERN_KEYWORDS: tuple[str, ...] = (
+    "都市", "职场", "校园", "现实", "现代", "当代", "市井", "商战", "言情",
+)
 
 #: 每个族的追问顺序。`scale`（篇幅/更新）统一放最后。
 #: 顺序即理由：先问这个题材里最容易写崩的那一项。
@@ -141,19 +177,155 @@ def _cn_int(raw: str) -> int | None:
     return None
 
 
+def family_scores(*texts: str | None) -> dict[str, int]:
+    """按关键词给每个题材族打分（长词权重更高）。
+
+    输入可以是题材名、副标签、书名、简介——任何一段文本都行。
+    返回只含得分 > 0 的族；全空表示「认不出」，调用方走 generic。
+    """
+    blob = " ".join(str(t or "") for t in texts)
+    if not blob.strip():
+        return {}
+    scores: dict[str, int] = {}
+    for family, words in _FAMILY_KEYWORDS.items():
+        total = 0
+        for word in words:
+            if word in blob:
+                # 长词更具体：`无限流`(3) 应压过 `系统`(2)，`规则怪谈`(4) 更该压过 `怪谈`(2)。
+                total += max(1, len(word) - 1)
+        if total:
+            scores[family] = total
+    return scores
+
+
+def _earliest_hit(family: str, blob: str) -> int:
+    """该族关键词在文本里最早出现的位置；没出现返回一个很大的数。"""
+    positions = [blob.find(w) for w in _FAMILY_KEYWORDS.get(family, ()) if w in blob]
+    return min(positions) if positions else 10**6
+
+
+def best_family(*texts: str | None) -> str:
+    """得分最高的族；同分时取「关键词出现更靠前」的那个。
+
+    同分取靠前，是为了让「科幻悬疑」判成科幻（用户先说的那个），
+    而不是被字典顺序决定。
+    """
+    blob = " ".join(str(t or "") for t in texts)
+    scores = family_scores(*texts)
+    if not scores:
+        return "generic"
+    return max(
+        scores.items(),
+        key=lambda kv: (kv[1], -_earliest_hit(kv[0], blob)),
+    )[0]
+
+
 def family_of_genre(genre: str | None) -> str:
-    return FAMILY_OF_GENRE.get(str(genre or ""), "generic")
+    """题材名 → 题材族；认不出返回 generic（不拦题材）。"""
+    return best_family(genre)
 
 
 def family_of(answers: dict[str, Any], genre_keys: tuple[str, ...] = ()) -> str:
     tags = answers.get("genre_tags") or []
     if not tags and answers.get("genre"):
         tags = [answers.get("genre")]
-    for tag in tags:
-        fam = FAMILY_OF_GENRE.get(str(tag))
-        if fam:
-            return fam
-    return "generic"
+    return best_family(*[str(t) for t in tags])
+
+
+def needs_power(*texts: str | None) -> bool:
+    """要不要问「力量体系」：看内容关键词，不看题材名是否在白名单里。"""
+    blob = " ".join(str(t or "") for t in texts)
+    return any(word in blob for word in _POWER_KEYWORDS)
+
+
+def is_modern(*texts: str | None) -> bool:
+    """是不是现代背景（决定要不要剔除古风自称）。认不出返回 False。"""
+    blob = " ".join(str(t or "") for t in texts)
+    return any(word in blob for word in _MODERN_KEYWORDS)
+
+
+#: 「对白不是主要载体」的题材关键词。命中即认为这类故事靠叙述/独白推进，
+#: 不该被「对白字占比下限」判不合格。
+#:
+#: 为什么用关键词而不是题材白名单：题材是开放集合（荒野求生、硬科幻、
+#: 纯心理、散文体、诗歌体……），穷举不完。这里只认「这个词说明对白少」，
+#: 认不出就按常规处理（不豁免），不会误伤对白密集的题材。
+_LOW_DIALOGUE_KEYWORDS: tuple[str, ...] = (
+    # 生存 / 冒险 / 探索
+    "荒野", "求生", "生存", "孤岛", "漂流", "探险", "登山", "极地", "深海",
+    # 硬科幻 / 设定驱动
+    "硬科幻", "太空", "星际", "废土", "末世", "末日", "赛博", "机甲",
+    # 心理 / 意识流 / 文学
+    "心理", "意识流", "独白", "散文", "随笔", "日记体", "书信体", "诗歌",
+    # 动物 / 非人视角
+    "动物", "非人", "异种",
+    # 说明性 / 记录性
+    "编年", "纪事", "档案体", "说明书",
+)
+
+#: 「对白是主要载体」的题材关键词。与上面互斥：命中这里就不豁免，
+#: 即使同时命中 `_LOW_DIALOGUE_KEYWORDS`（如「心理悬疑」仍以对白推进）。
+_DIALOGUE_HEAVY_KEYWORDS: tuple[str, ...] = (
+    "言情", "爱情", "甜宠", "虐恋", "婚恋", "宫斗", "宅斗", "职场", "校园",
+    "对话", "群像", "剧本", "相声", "脱口秀",
+    # 推理类靠「问话—回答—试探」推进，对白是主要载体，不能因为带「心理」就豁免。
+    "悬疑", "推理", "探案", "刑侦", "法庭", "谍战",
+)
+
+
+def dialogue_is_optional(*texts: str | None) -> bool:
+    """这类故事是否「不靠对白推进」（决定要不要豁免对白字占比下限）。
+
+    判据是关键词打分，不是题材白名单：命中低对白词且没命中高对白词才算。
+    认不出返回 False（按常规判，不豁免）——漏豁免只是多一次改写，
+    误豁免会让对白密集的题材失去约束。
+    """
+    blob = " ".join(str(t or "") for t in texts)
+    if not blob.strip():
+        return False
+    if any(word in blob for word in _DIALOGUE_HEAVY_KEYWORDS):
+        return False
+    return any(word in blob for word in _LOW_DIALOGUE_KEYWORDS)
+
+
+#: 题材句的「包装词」：只剥开头和结尾，不动中间——否则「都市异能」的「能」、
+#: 「未来」的「来」会被误删。
+_GENRE_LEAD = re.compile(
+    r"^(?:我)?(?:想|要|准备|打算|能不能|可不可以|可以|能|帮我|请|麻烦)?"
+    r"(?:创作|写|做|开|来|搞|整)?"
+    r"(?:一篇|一本|一部|一个|一段|个|本|篇|部|段)?"
+)
+_GENRE_TAIL = re.compile(
+    r"(?:小说|故事|书|作品|题材|类型|方向)?[吧呢吗啊呀的了嘛哦哈。！？!?～~，,；;：:]*$"
+)
+
+#: 剥出来的词里带这些，说明它是一句问话/操作，不是题材名。
+_GENRE_REJECT = re.compile(
+    r"(哪|什么|怎么|为什么|如何|吗|呢|多少|区别|差别|对话|聊天|扮演|"
+    r"续写|接着写|往下写|继续写|上一步|下一步|默认)"
+)
+
+#: 短句上限：超过这个长度多半是梗概/设定，不再从中剥题材名。
+_GENRE_NAME_MAX_TEXT = 24
+
+
+def extract_genre_name(text: str) -> str:
+    """从一句短话里剥出题材名；剥不出像样的词就返回空串。
+
+    题材是开放集合（无限流 / 规则怪谈 / 克苏鲁 / 种田 / 赛博朋克…），
+    这里不做白名单校验，只做「去掉开头意图词 + 结尾体裁词」的清洗。
+    带问句词或操作词的（「这次想做哪一种」「写一段对话」）一律返回空，
+    交给上层按追问/其它意图处理。
+    """
+    t = _norm(text).strip("。！？!?～~，,；;：:")
+    if not t or len(t) > _GENRE_NAME_MAX_TEXT:
+        return ""
+    name = _GENRE_TAIL.sub("", _GENRE_LEAD.sub("", t)).strip("。！？!?～~，,；;：:")
+    if len(name) < 2 or len(name) > 32:
+        return ""
+    if _GENRE_REJECT.search(name):
+        return ""
+    return name
 
 
 # ---------------------------------------------------------------------------
@@ -480,9 +652,15 @@ def plan_steps(
     tags = answers.get("genre_tags") or []
     if not tags and answers.get("genre"):
         tags = [answers.get("genre")]
-    families: list[str] = []
+    # 每个标签各自打分，按得分从高到低排族：主标签的族排在最前，
+    # 副标签的族只用来补它没覆盖到的步骤。
+    scored: list[tuple[int, str]] = []
     for tag in tags:
-        fam = FAMILY_OF_GENRE.get(str(tag), "generic")
+        for fam, score in family_scores(str(tag)).items():
+            scored.append((score, fam))
+    scored.sort(key=lambda kv: kv[0], reverse=True)
+    families: list[str] = []
+    for _, fam in scored:
         if fam not in families:
             families.append(fam)
     if not families:
@@ -685,6 +863,9 @@ def question(
                 "type": "single",
                 "field": "genre",
                 "default": answers.get("genre") or "",
+                # 选项只是常见题材的快捷入口；题材是开放集合，可直接输入别的。
+                "allow_custom": True,
+                "custom_placeholder": "也可以直接输入题材，例如：无限流、规则怪谈、克苏鲁",
                 "options": options,
             },
         }

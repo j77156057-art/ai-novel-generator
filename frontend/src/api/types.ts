@@ -2404,6 +2404,10 @@ export interface WizardCard {
   /** 多选里的互斥项（例如「不投喂」= 0）。 */
   exclusive_value?: WizardValue;
   empty_hint?: string;
+  /** 单选卡是否允许在选项之外直接输入（题材是开放集合）。 */
+  allow_custom?: boolean;
+  /** 自定义输入的占位提示。 */
+  custom_placeholder?: string;
   summary?: WizardSummaryRow[];
   action_label?: string;
   /** 仅 type="cards"：剧情圣经里的角色清单（角色卡步骤）。 */
@@ -3199,6 +3203,12 @@ export interface CharacterCard {
   /** 修炼档案（当前境界/天赋/瓶颈/路线…），由力量体系页维护。 */
   修炼?: CultivationProfile;
   关系?: Record<string, string>;
+  /**
+   * 视角人物标记（多视角项目）。
+   * true = 这个角色可以当叙述视角；不写 = 不是视角人物。
+   * 生成侧据此决定「本章能用谁的眼睛」，章纲的 `【视角：X】` 只能从这些人里选。
+   */
+  pov?: boolean;
   来源?: string;
 }
 

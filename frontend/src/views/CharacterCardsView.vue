@@ -61,6 +61,8 @@ interface CardDraft {
   scaleAction: string;
   suppression: string;
   relations: string;
+  /** 视角人物（多视角项目）：勾上表示这个角色可以当叙述视角。 */
+  pov: boolean;
 }
 
 function blankDraft(): CardDraft {
@@ -71,6 +73,7 @@ function blankDraft(): CardDraft {
     catchphrases: "", banned: "", tone: "",
     scale: "", scaleAction: "", suppression: "",
     relations: "",
+    pov: false,
   };
 }
 
@@ -140,6 +143,7 @@ function draftFromCard(card: CharacterCard): CardDraft {
   d.scaleAction = scale.出手规模 ?? "";
   d.suppression = scale.压制 ?? "";
   d.relations = relationsToLines(card.关系);
+  d.pov = card.pov === true;
   return d;
 }
 
@@ -171,6 +175,8 @@ function cardFromDraft(d: CardDraft): CharacterCard {
   if (Object.values(scale).some(Boolean)) card.量级 = scale;
   const relations = linesToRelations(d.relations);
   if (Object.keys(relations).length) card.关系 = relations;
+  // 视角人物：只在勾上时写 true，不勾就不写键（保持老数据形状不变）。
+  if (d.pov) card.pov = true;
   return card;
 }
 
@@ -523,6 +529,16 @@ onMounted(load);
           <label class="field"><span>身份职业</span><input v-model="draft.job" class="input" /></label>
           <label class="field"><span>出身背景</span><input v-model="draft.background" class="input" /></label>
         </div>
+        <label class="field pov-field">
+          <span class="pov-check">
+            <input v-model="draft.pov" type="checkbox" />
+            视角人物
+          </span>
+          <span class="faint">
+            多视角小说里，勾上的角色可以当叙述视角；章纲的「视角」只能从这些人里选。
+            单视角小说不用勾。
+          </span>
+        </label>
 
         <h3>能力</h3>
         <p class="faint hint">每行一条：名称 | 说明</p>
@@ -586,6 +602,7 @@ onMounted(load);
               <span v-if="c.card_source" class="tag" :class="c.card_source === 'user' ? 'ok' : ''">
                 {{ cardSourceLabel(c.card_source) }}
               </span>
+              <span v-if="c.card?.pov" class="tag pov-tag">视角人物</span>
             </div>
             <div class="tpl-card-actions">
               <button class="link-btn" type="button" @click="openEditor(c)">编辑</button>
@@ -644,6 +661,11 @@ onMounted(load);
 .items { margin: 2px 0 4px 8px; }
 .items p { margin: 1px 0; font-size: var(--fs-2xs); }
 .tag.ok { color: var(--ok); border-color: var(--ok); }
+/* 视角人物：多视角项目里最需要一眼看出的标记，用强调色区分于普通标签。 */
+.tag.pov-tag { color: var(--accent, #6b8afd); border-color: var(--accent, #6b8afd); }
+.pov-field { margin-top: var(--gap); }
+.pov-check { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; }
+.pov-field .faint { margin-top: 2px; line-height: 1.6; }
 @media (max-width: 900px) {
   .grid2, .grid3 { grid-template-columns: 1fr; }
 }

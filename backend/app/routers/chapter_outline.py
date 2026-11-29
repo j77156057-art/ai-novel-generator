@@ -112,6 +112,18 @@ def _project_or_404(db: Session, project_id: int) -> Project:
     return proj
 
 
+def _method_pack(project: Project, moment: str) -> str:
+    """题材方法包（按时刻）；没有命中题材包时返回空串。"""
+    try:
+        from app.methods.loader import load_method_pack
+        from app.wizard_story import family_of_genre
+
+        genre = str(getattr(project, "genre", "") or "")
+        return load_method_pack(genre, moment, family=family_of_genre(genre)) or ""
+    except Exception:  # noqa: BLE001 —— 方法包是增强，取不到就不注入
+        return ""
+
+
 # 读取辅助（已写章数 / 节点区间 / KG 名 / 校验上下文）统一在
 # app.generation.outline_notice，生成侧回执与本模块共用同一份口径。
 
@@ -383,6 +395,14 @@ _DRAFT_SYSTEM = """你是小说章纲编辑。为指定章节区间各写一条�
 不写结局，不提前使用后续章节的材料。
 严格只输出 JSON：{"entries": ["第N章《标题》：…", …]}，条数必须等于要求。"""
 
+#: 多视角项目追加的章纲要求：每条必须标出本章视角人物。
+_DRAFT_POV_RULE = """
+这是**多视角**小说。每条章纲必须在标题后标注本章视角人物，格式：
+「第N章《标题》【视角：人物名】：事件」。
+- 视角人物只能从给定的视角人物名单里选，不要新造；
+- 相邻章不要连续用同一个视角超过 3 章，让不同人物线交替推进；
+- 事件必须写成「该视角人物能看到、能推断到」的内容，不要写他不可能知道的事。"""
+
 
 def _parse_draft(raw: str, count: int) -> list[str]:
     data = json.loads(raw)
@@ -451,6 +471,12 @@ def draft_chapter_outline(
         f"作品前提：{project.premise or '（未填写）'}",
         f"剧情圣经：{bible_text}",
     ]
+    method_pack = _method_pack(project, "outline")
+    if method_pack:
+        parts.append(
+            "—— 题材方法（这类故事怎么排纲，不是剧情；"
+            "人物、地名、情节仍按本书设定） ——\n" + method_pack
+        )
     if digest:
         parts.append(
             "—— 蒸馏文风档案（学叙事节奏与对白手法，不要照搬情节、人名、专名） ——\n"
@@ -462,10 +488,24 @@ def draft_chapter_outline(
         f"请写第{body.from_chapter}–{body.to_chapter}章，共 {count} 条。",
         f"方向：{body.direction.strip()}" if body.direction and body.direction.strip() else "方向：顺承前文。",
     ])
+    # 多视角项目：把视角人物名单交给模型，并要求每条章纲标注视角。
+    draft_system = _DRAFT_SYSTEM
+    try:
+        from app.generation.pov import pov_characters
+
+        pov_names = pov_characters(project.plot_bible)
+    except Exception:  # noqa: BLE001 —— 视角名单取不到就按单视角起草
+        pov_names = []
+    if pov_names:
+        draft_system = _DRAFT_SYSTEM + _DRAFT_POV_RULE
+        parts.insert(
+            2,
+            "视角人物名单（章纲只能从这些人里选视角）：" + "、".join(pov_names),
+        )
     user = "\n".join(parts)
 
     def call():
-        return model_json(provider, _DRAFT_SYSTEM, user,
+        return model_json(provider, draft_system, user,
                           lambda raw: _parse_draft(raw, count), attempts=3)
 
     entries, failures = _model_call("起草章纲", call)

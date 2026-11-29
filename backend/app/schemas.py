@@ -166,6 +166,9 @@ class PlotBibleOut(BaseModel):
     # 未声明的字段会被 model_dump() 静默丢弃 —— 模型给了 background 也会
     # 在落库前消失，而且不报错（与 StrictRequest 那条同源的坑）。
     background: Optional[dict] = None
+    # 副本单元（无限流 / 规则怪谈这类）。同样**必须显式声明**：不声明的话
+    # 模型产出的 dungeons 会在响应序列化时被静默丢掉，前端与落库都拿不到。
+    dungeons: list[dict] = []
     note: Optional[str] = None  # 降级提示（如模型限流时返回本地模板并说明）
 
 

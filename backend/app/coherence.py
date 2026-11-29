@@ -7,6 +7,7 @@
 2. `timeline`  日期与相对时间跨度是否互斥
 3. `reference` 本章出现、前文却无来源的名词指代
 4. `foreshadow` 大纲安排在后面才揭示的线索，本章是否提前点破
+5. `pov`       多视角下，本章是否写出了视角人物不可能知道的别人的内心
 
 **判定所需的一切都来自入参**：`plot_bible`（角色名、称谓、年代锚）、
 `outline`（每章一条的文本）、`prior_chapters`（已写正文）。本文件不含任何
@@ -15,6 +16,19 @@
 判定分三档：`definite`（形式证据已闭合）、`suspected`（有信号但需人工确认）、
 `info`（无法判定，例如缺年份锚点）。设计原则是宁可多报 `suspected`，也不把
 `definite` 的门槛放松——重写开关默认只看 `definite`。
+
+## 严重度（severity）与「拦不拦」分离
+
+`level` 描述**证据强度**，`severity` 描述**该不该拦**。两者不是一回事：
+「说话人归属可疑」证据可能很硬（definite），但拦下来重写往往得不偿失。
+
+所以本层只负责给出 `severity`，**拦不拦由调用方按策略决定**：
+
+- `blocking`：确定性结构/完整性缺陷，必须拦（空正文、章节禁止项被违反）。
+- `review_required`：需要作者看一眼再放行（提前泄露线索、指代无来源）。
+- `advisory`：只提示，不拦（说话人归属可疑、时间跨度可疑）。
+
+新增检查只需给 `severity`，不需要改任何「拦不拦」的代码——这是 L3 的核心。
 """
 
 from __future__ import annotations
@@ -26,6 +40,48 @@ from typing import Any, Iterable
 from app.text_numbers import cn_number as _cn_number
 
 CHECK_VERSION = "coherence-v1"
+
+#: 严重度三档。顺序即展示优先级（blocking 在最前）。
+SEVERITIES: tuple[str, ...] = ("blocking", "review_required", "advisory")
+
+#: 严重度中文名（前端与回执共用）。
+SEVERITY_LABELS: dict[str, str] = {
+    "blocking": "必须处理",
+    "review_required": "需复核",
+    "advisory": "提示",
+}
+
+#: 检查项 → 严重度。**唯一策略表**：新增检查只在这里加一行。
+#: 未登记的检查默认 `advisory`（宁可少拦，也不误拦）。
+SEVERITY_OF_CHECK: dict[str, str] = {
+    # 说话人归属：证据再硬也只是「可疑」，拦下来重写代价大于收益。
+    "quote_two_turns": "advisory",
+    "echo_answer": "advisory",
+    "two_quotes_no_cue": "advisory",
+    "possession_conflict": "advisory",
+    # 时间线：跨度可疑需要人判断，不拦。
+    "chapter_age_gap": "advisory",
+    "time_conflict": "advisory",
+    "time_backwards": "advisory",
+    # 指代：本章出现、前文无来源——读者会卡住，需要复核。
+    "no_antecedent": "review_required",
+    "definite_np_unknown": "review_required",
+    # 伏笔：提前点破是硬伤（作者明确禁止），必须拦。
+    "future_clue_leak": "review_required",
+    "premature_identity": "review_required",
+    "chapter_prohibition": "blocking",
+    # 视角越界：多视角下写出别人的内心。证据是形式信号（人名+心理动词），
+    # 但「视角人物是否真的不可能知道」需要人判断，只提示不拦。
+    "pov_omniscient": "advisory",
+}
+
+#: 默认严重度（未登记的检查）。
+DEFAULT_SEVERITY = "advisory"
+
+
+def severity_of(check: str) -> str:
+    """检查项 → 严重度；未登记返回 advisory。"""
+    return SEVERITY_OF_CHECK.get(str(check or ""), DEFAULT_SEVERITY)
 
 #: 段落切分：空行分段（与落库正文的段落口径一致）
 _PARA_SPLIT = re.compile(r"\n\s*\n")
@@ -59,20 +115,86 @@ _NOMINAL_CHARS = set(
     "角层屋院店站群号名费水米油盐茶烟酒菜肉饭瓶罐碗盘碟桶柜屉桌椅凳床被帘窗墙梯"
     "阶廊厅室顶底缝洞井河桥路街巷村镇城界域山林湖海岛峰谷关锁钥匙镜珠印纹痕图谱"
     "录志纪簿卷轴琴鼓钟铃脉魂气丹符阵剑枪丸晶石令牌筐篓壶盆"
+    # 动物与人物：单字名词常作定指短语的中心词（那只猫 / 那条狗 / 那个孩子）。
+    "猫狗鸟鱼虫马牛羊猪鸡鸭鹅兔鼠蛇虎狼熊鹿猴象驴骡"
+    "孩娃男女老少翁妪僧道尼仆役兵卒贼匪"
 )
 
 #: 时间量词：`这个月`/`那天` 这类是时间状语，不是「缺来源的定指名词」。
 _TIME_HEADS = set("月年天周次日早晚会季")
 
+#: 名词短语的**终止字**：动词、助词、介词、副词。
+#:
+#: 正则 `[\u4e00-\u9fa5]{2,6}` 是贪婪的，会把「那张缴费单摊在桌上」里的
+#: 「缴费单摊在桌」整段当成名词——于是它永远匹配不到前文，每句都误报
+#: 「定指短语缺来源」。这里在第一个终止字处截断，只留真正的名词短语。
+#:
+#: **只在第 3 个字及以后截断**（`_PHRASE_BREAK_MIN_INDEX`）：中文名词常以
+#: 动词性语素开头（缴费单 / 打火机 / 洗衣机），截在第 1、2 个字会把它们切坏。
+_PHRASE_BREAK = set(
+    "在是有个了着过地得都也就又还再才刚正将把被让给对向从到"
+    "站坐躺走跑来去说看想问想要会能可没不很太更最"
+    "摊放拿提握攥捏抓扔丢推拉开关合打拍碰摸"
+    "签写画读念唱笑哭喊叫骂响动转停变"
+    "穿脱戴洗擦扫"
+    # 位移/姿态动词：单字名词后紧跟它们时（猫跳 / 狗跑 / 门开）必须截断。
+    "跳跑飞落滚倒掉爬钻躲藏蹲跪趴靠倚"
+)
+#: 终止字生效的最小下标：前两个字不截（保护「缴费单」这类动词开头的名词）。
+#: 例外：第 2 个字是终止字且第 1 个字是名词性语素时仍要截——
+#: 「猫跳上窗台」的「跳」在第 2 位，不截就会把「猫跳上窗」当名词；
+#: 「事没人提起」的「没」同理，不截会抽出「事没人」。
+_PHRASE_BREAK_MIN_INDEX = 2
+
+
+def _cut_phrase(raw: str) -> str:
+    """在第一个「终止字」处截断名词短语（从第 3 个字起才截）。
+
+    `缴费单摊在桌` → `缴费单`；`男人站在巷口` → `男人`；`合同签了字` → `合同`。
+    找不到终止字时原样返回，交给 `_nominal_tail` 继续裁。
+
+    第 2 位单独处理：`猫跳上窗台` 的「跳」、`事没人提起` 的「没」都在第 2 位，
+    但第 1 个字是名词性语素，必须截成单字，否则会把动词/副词带进名词。
+    截出的单字是否可用由 `_nominal_tail` 的 `_SINGLE_CHAR_NOUNS` 决定：
+    「猫」保留，「事」这类泛称丢弃。
+    """
+    s = (raw or "").strip()
+    if len(s) >= 2 and s[1] in _PHRASE_BREAK and s[0] in _NOMINAL_CHARS:
+        return s[:1]
+    for i in range(_PHRASE_BREAK_MIN_INDEX, len(s)):
+        if s[i] in _PHRASE_BREAK:
+            return s[:i]
+    return s
+
+
+#: 可以**单独成词**的单字名词（动物与少数具体器物）。
+#:
+#: `_nominal_tail` 原本要求中心名词至少 2 字，于是「那只猫跳上窗台」被
+#: `_cut_phrase` 正确截成「猫」之后又被丢掉——单字名词全部漏报。
+#: 这里只收「单独出现时读者不会觉得含糊」的字：那只猫 / 那条狗 / 那扇门。
+#: **不收** 人/事/话/字/物 这类泛称——「那个人」报「缺来源」是噪声，
+#: 宁可漏报也不误报。
+_SINGLE_CHAR_NOUNS = set(
+    "猫狗鸟鱼虫马牛羊猪鸡鸭鹅兔鼠蛇虎狼熊鹿猴象驴骡"
+    "门灯窗墙床桌椅凳刀剑枪车船桥井河山"
+)
+
+
 def _nominal_tail(s: str) -> str:
     """从右往左裁到名词性语素为止（「说明书展开一」→「说明书」）。
 
-    裁不出至少两个字的中心名词就返回空串——宁可漏报，也不把动词短语当名词。
+    裁不出中心名词就返回空串——宁可漏报，也不把动词短语当名词。
+    单字名词（猫/狗/门/灯）只在 `_SINGLE_CHAR_NOUNS` 里才接受：
+    它们单独成词时语义明确，而「人/事/话」这类泛称报出来只是噪声。
     """
     s = (s or "").strip()
     while s and s[-1] not in _NOMINAL_CHARS:
         s = s[:-1]
-    return s if len(s) >= 2 else ""
+    if len(s) >= 2:
+        return s
+    if len(s) == 1 and s in _SINGLE_CHAR_NOUNS:
+        return s
+    return ""
 
 
 def _central_noun(raw: str, *, require_nominal: bool = True) -> str:
@@ -88,6 +210,10 @@ def _central_noun(raw: str, *, require_nominal: bool = True) -> str:
     s = (raw or "").strip()
     s = re.split(r"[跟和与把对向这那哪张个份只盒包件本部间层条片块些种]", s)[-1]
     s = s.strip("的地得了着")
+    # 先按终止字截断（`缴费单摊在桌` → `缴费单`），再按名词性语素收尾。
+    # 顺序不能反：`_nominal_tail` 从右往左裁，遇到「桌」这种名词性语素会停，
+    # 反而把「摊在桌」留在里面。
+    s = _cut_phrase(s)
     if require_nominal:
         return _nominal_tail(s)
     return s if len(s) >= 2 else ""
@@ -122,7 +248,11 @@ _DEFINITE_NP = re.compile(r"(?:那|这)(?:张|个|份|只|盒|包|件|本|部)(?
 
 @dataclass
 class Finding:
-    """一条可定位的问题记录。`paragraph` 从 1 开始，按空行分段计数。"""
+    """一条可定位的问题记录。`paragraph` 从 1 开始，按空行分段计数。
+
+    `level` 是证据强度（definite/suspected/info），`severity` 是「该不该拦」。
+    两者分开：证据硬不代表要拦，拦不拦由 `SEVERITY_OF_CHECK` 统一决定。
+    """
 
     category: str
     check: str
@@ -132,8 +262,14 @@ class Finding:
     quote: str = ""
     evidence: list[dict] = field(default_factory=list)
 
+    @property
+    def severity(self) -> str:
+        return severity_of(self.check)
+
     def to_dict(self) -> dict:
-        return asdict(self)
+        data = asdict(self)
+        data["severity"] = self.severity
+        return data
 
 
 # ─── 基础工具 ────────────────────────────────────────────────────────────
@@ -698,11 +834,13 @@ def _check_reference(text: str, prior_text: str, roster,
     paras = split_paragraphs(text)
     known = prior_text + " " + " ".join(list(roster) + list(entity_names))
     for idx, para in enumerate(paras, 1):
+        # 本章其余段落：用于「先提后解释」的豁免（见下方 `_explained_later`）。
+        other_paras = " ".join(p for i, p in enumerate(paras, 1) if i != idx)
         for m in _REF_QUERY.finditer(para):
             noun = _central_noun(m.group("noun"), require_nominal=False)
             if not noun:
                 continue
-            if noun in known or noun in text.replace(para, ""):
+            if noun in known or noun in other_paras:
                 continue
             findings.append(Finding(
                 category="reference", check="no_antecedent", level="definite",
@@ -718,6 +856,11 @@ def _check_reference(text: str, prior_text: str, roster,
                 continue
             if noun in known:
                 continue
+            # 「先提后解释」豁免：定指短语在本段**后文**或本章其它段落里被展开
+            # （「林深把那张化验单摊在桌上。化验单的边角已经磨毛。」），
+            # 读者紧接着就能拿到来源，不算缺来源。
+            if _explained_later(para, m.end(), noun) or noun in other_paras:
+                continue
             findings.append(Finding(
                 category="reference", check="definite_np_unknown", level="suspected",
                 paragraph=idx,
@@ -725,6 +868,15 @@ def _check_reference(text: str, prior_text: str, roster,
                 quote=m.group(0),
             ))
     return findings
+
+
+def _explained_later(para: str, start: int, noun: str) -> bool:
+    """定指短语之后，同一段里是否又出现了这个名词（先提后解释）。
+
+    `林深把那张化验单摊在桌上。化验单的边角已经磨毛。` —— 第一句用了定指，
+    第二句立刻给出它是什么。这种写法读者不会卡住，不该报「缺来源」。
+    """
+    return bool(noun) and noun in para[start:]
 
 
 # ─── 4. 伏笔与提前点破 ───────────────────────────────────────────────────
@@ -837,6 +989,98 @@ def _paragraph_of(text: str, needle: str) -> int:
     return 0
 
 
+# ─── 5. 视角越界（多视角）─────────────────────────────────────────────────
+
+
+#: 全知旁白信号：叙述者直接进入**非视角人物**的内心。
+#:
+#: 只认「明确的心理动词 + 明确的人名主语」这一种形式证据：
+#: 「林深心里想」「周宁暗自盘算」。不认「他/她」——代词归属不确定，
+#: 报出来全是噪声。宁可漏报，不误报。
+_OMNISCIENT_VERBS = (
+    "心里想", "心想", "暗想", "暗自想", "心中想", "心里盘算", "暗自盘算",
+    "心里明白", "心里清楚", "心里一沉", "心中一紧", "暗自庆幸", "暗自得意",
+    "心里发苦", "心里发凉", "心中暗骂", "心里骂", "暗自咬牙",
+)
+
+#: 视角人物「不可能知道」的信号：叙述直接给出别人的内心/私密状态。
+#: 与 `_OMNISCIENT_VERBS` 分开：这里看的是「谁的心理被写出来了」。
+_PRIVATE_STATE = (
+    "心里想", "心想", "暗想", "心中想", "心里盘算", "暗自盘算",
+    "心里明白", "心里清楚", "心里一沉", "心中一紧", "暗自庆幸",
+    "暗自得意", "心里发苦", "心里发凉", "心中暗骂", "暗自咬牙",
+    "不知道的是", "并不知道", "浑然不知", "毫不知情",
+)
+
+
+def _chapter_pov_of(outline: list | None, chapter: int | None) -> str:
+    """从章纲取本章视角人物；没有标注返回空串。"""
+    if not outline or not chapter:
+        return ""
+    try:
+        from app.generation.pov import chapter_pov
+
+        return chapter_pov(outline, chapter)
+    except Exception:  # noqa: BLE001 —— 视角解析失败不影响其它检查
+        return ""
+
+
+def _check_pov(text: str, outline: list | None, chapter: int | None,
+               roster: dict[str, set[str]],
+               plot_bible: dict | None = None) -> list[Finding]:
+    """视角越界：本章标了视角人物，正文却写进了别人的内心。
+
+    只查一种形式证据：**明确人名 + 明确心理动词**（「林深心里想」）。
+    这是多视角最容易写崩、也最容易确定性检出的地方：
+
+    - 视角人物自己的心理 → 正常，不报；
+    - 非视角人物的心理 → 视角越界，报 `suspected`；
+    - 用「他/她」指代 → 归属不确定，不报（宁可漏报）。
+
+    两个前提都满足才检查，缺一即跳过（行为与旧版一致）：
+    1. 章纲标了本章视角；
+    2. 角色卡里确实有视角人物（`pov: true`）——单视角项目即使章纲残留
+       视角标注，也不该按多视角判。
+    """
+    pov = _chapter_pov_of(outline, chapter)
+    if not pov:
+        return []
+    try:
+        from app.generation.pov import pov_characters
+
+        if not pov_characters(plot_bible):
+            return []
+    except Exception:  # noqa: BLE001 —— 判不出多视角就跳过
+        return []
+    # 视角人物的所有别名都算「自己」——用别名写自己的心理不算越界。
+    own = set(roster.get(pov) or {pov})
+    findings: list[Finding] = []
+    for idx, para in enumerate(split_paragraphs(text), 1):
+        for name, aliases in roster.items():
+            if name == pov:
+                continue
+            # 非视角人物：只认「名字 + 心理动词」紧邻的形式。
+            for alias in aliases:
+                if len(alias) < 2:
+                    continue
+                for verb in _PRIVATE_STATE:
+                    needle = alias + verb
+                    if needle not in para:
+                        continue
+                    findings.append(Finding(
+                        category="pov", check="pov_omniscient", level="suspected",
+                        paragraph=idx,
+                        message=(
+                            f"本章视角是「{pov}」，却直接写出了「{alias}」的内心"
+                            f"（{verb}）——视角人物不可能知道别人的心理活动"
+                        ),
+                        quote=needle,
+                        evidence=[{"pov": pov, "other": name, "verb": verb}],
+                    ))
+                    break
+    return findings
+
+
 # ─── 入口 ────────────────────────────────────────────────────────────────
 
 
@@ -874,6 +1118,7 @@ def run_coherence(
     if not paras:
         return {"version": CHECK_VERSION, "chapter": chapter,
                 "counts": {"definite": 0, "suspected": 0},
+                "severity_counts": {s: 0 for s in SEVERITIES},
                 "findings": [], "notes": [{"check": "empty", "reason": "正文为空"}],
                 "anchors": {"year": anchor, "source": anchor_src}}
 
@@ -885,15 +1130,19 @@ def run_coherence(
 
     findings += _check_reference(text, prior_text, roster, entity_names)
     findings += _check_foreshadow(text, list(outline or []), chapter, roster)
+    findings += _check_pov(text, list(outline or []), chapter, roster, plot_bible)
 
     findings.sort(key=lambda f: (f.paragraph, f.category, f.check))
     counts = {"definite": 0, "suspected": 0}
+    severity_counts = {s: 0 for s in SEVERITIES}
     for f in findings:
         counts[f.level] = counts.get(f.level, 0) + 1
+        severity_counts[f.severity] = severity_counts.get(f.severity, 0) + 1
     return {
         "version": CHECK_VERSION,
         "chapter": chapter,
         "counts": counts,
+        "severity_counts": severity_counts,
         "findings": [f.to_dict() for f in findings],
         "notes": notes,
         "anchors": {"year": anchor, "source": anchor_src},

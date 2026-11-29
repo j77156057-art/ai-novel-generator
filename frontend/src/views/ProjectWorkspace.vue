@@ -1953,6 +1953,11 @@ function sentinelRuleLabel(name: string): string {
 
 // 按项目已有数据推断「上次走到哪一步」，进入工作台即续接，不再每次回到开头。
 // 优先级从高到低：已生成/已有剧情圣经 → 构思已完；依次回退到内容/风格/类型。
+//
+// 注意：这个值只决定**抽屉打开时落在哪一页**与 `maxStep`（导航解锁范围），
+// 不影响首屏（首屏永远是写作台）。「没选参考语料」不在这里回退到第 1 步——
+// 那会把已填了类型/风格的项目锁在第一步，用户反而看不到后续步骤。
+// 语料未选的提示由写作台的 chip 承担（见 `refsHint`）。
 function inferStep(): number {
   const p = project.value;
   if (!p) return 1;
@@ -2444,6 +2449,15 @@ async function nextFromGenre() {
   if (!project.value?.genre) return;
   await patch({ genre: project.value.genre });
   goStep(3);
+}
+
+/** 题材是开放集合：把自定义输入写进 project.genre（不校验是否在常见列表里）。 */
+const genreCustom = ref("");
+function applyCustomGenre() {
+  const text = genreCustom.value.trim();
+  if (!text || !project.value) return;
+  project.value.genre = text;
+  genreCustom.value = "";
 }
 async function nextFromStyle() {
   if (!project.value?.style) return;
@@ -4052,9 +4066,15 @@ onUnmounted(() => {
     <div class="desk-shelf-group">
       <div class="shelf-label">这本书的设定</div>
       <div class="desk-shelf">
-        <button class="shelf-item" @click="openSettings(1)">
+        <button
+          class="shelf-item"
+          :class="{ 'shelf-hint': !selectedRefs.length && novels.length }"
+          @click="openSettings(1)"
+        >
           <span class="shelf-k">参考语料</span>
-          <span class="shelf-v">{{ selectedRefs.length ? `${selectedRefs.length} 本` : "自由生成" }}</span>
+          <span class="shelf-v">
+            {{ selectedRefs.length ? `${selectedRefs.length} 本` : (novels.length ? "未选 · 建议先选" : "自由生成") }}
+          </span>
         </button>
         <button class="shelf-item" @click="openSettings(2)">
           <span class="shelf-k">类型</span>
@@ -4354,6 +4374,15 @@ onUnmounted(() => {
   <section v-else-if="settingsOpen && !roleplayOpen && step === 2" class="card">
     <div class="card-title">类型</div>
     <div class="chips">
+      <!-- 自定义题材不在常见列表里：单独显示当前值，否则用户看不出选了什么 -->
+      <button
+        v-if="project?.genre && !GENRES.includes(project.genre)"
+        class="chip on"
+        @click="project && (project.genre = '')"
+        :title="`当前题材：${project.genre}（点击清除）`"
+      >
+        {{ project.genre }}
+      </button>
       <button
         v-for="g in GENRES"
         :key="g"
@@ -4362,6 +4391,20 @@ onUnmounted(() => {
         @click="project && (project.genre = g)"
       >
         {{ g }}
+      </button>
+    </div>
+    <!-- 题材是开放集合：上面只是常见项，也可以直接输入别的（无限流 / 规则怪谈…） -->
+    <div class="genre-custom">
+      <input
+        v-model="genreCustom"
+        class="input"
+        type="text"
+        maxlength="32"
+        placeholder="也可以直接输入题材，例如：无限流、规则怪谈、克苏鲁"
+        @keydown.enter.exact.prevent="applyCustomGenre"
+      />
+      <button class="btn sm" :disabled="!genreCustom.trim()" @click="applyCustomGenre">
+        用这个
       </button>
     </div>
     <div class="row" style="margin-top: var(--gap)">
@@ -6799,6 +6842,9 @@ onUnmounted(() => {
   transition: border-color 0.14s ease, background 0.14s ease;
 }
 .shelf-item:hover { border-color: var(--accent-line); background: var(--accent-soft); }
+/* 未选参考语料：边框提示，不靠颜色单独承载信息（文案已写「未选 · 建议先选」）。 */
+.shelf-item.shelf-hint { border-color: var(--accent-line); }
+.shelf-item.shelf-hint .shelf-v { color: var(--accent-ink); }
 .shelf-k { font-size: var(--fs-xs); color: var(--fg-muted); }
 .shelf-v { font-size: var(--fs-sm); font-weight: 550; color: var(--fg); }
 
@@ -6974,6 +7020,17 @@ onUnmounted(() => {
   display: flex;
   gap: var(--gap-sm);
   flex-wrap: wrap;
+}
+/* 题材自定义输入：常见题材 chips 只是快捷入口，题材本身是开放集合。 */
+.genre-custom {
+  display: flex;
+  align-items: center;
+  gap: var(--gap-sm);
+  margin-top: var(--gap-sm);
+}
+.genre-custom .input {
+  flex: 1;
+  min-width: 0;
 }
 /* .chip / .chip:hover / .chip.on 统一走全局 style/base.css
    （本文件原先那份与 RoleModelPanel 逐字相同的副本已删除）。

@@ -61,6 +61,8 @@ SUPPORTED_BIBLE_KEYS: frozenset[str] = frozenset({
     "baseline", "world_baseline", "世界基线", "时代基线", "时代背景", "era",
     # era_check.py 的世界观容器（容器内再读 baseline 等同组键）
     "world", "world_setting", "worldview", "世界观", "设定", "setting", "settings", "背景",
+    # dungeons.py（副本单元：无限流 / 规则怪谈的结构骨架，进 system 提示）
+    "dungeons", "副本",
 })
 
 #: 不进生成、但由向导写入的元数据（降级说明等），不算无效键。
@@ -96,6 +98,8 @@ SUPPORTED_CHARACTER_KEYS: frozenset[str] = frozenset({
     "gender", "性别",
     # prompts.py：按章过滤「本章可用角色」（first_chapter/首次出场章节）
     "first_chapter", "首次出场章节", "首次出场",
+    # pov.py：多视角标记（谁是视角人物 / 本章用谁的视角）
+    "pov", "视角", "is_pov", "视角人物",
     # power_prompt.py：量级与体系块
     "境界", "修炼", "量级", "量级细层", "量级序号", "出手规模",
 })

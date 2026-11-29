@@ -324,6 +324,47 @@ def _character_lines(project: Project) -> list[str]:
     return out[:6]
 
 
+def _dungeon_brief(project: Project, chapter: int) -> str:
+    """本章所属副本的压缩描述（无限流 / 规则怪谈这类）。
+
+    调研必须知道「这一章在哪个副本里」，否则检索词只能跟着章纲泛词走，
+    拿不到副本真正需要的现实原型（案件流程 / 民俗禁忌 / 都市传说）。
+    没有副本结构时返回空串，行为与旧版一致。
+    """
+    bible = project.plot_bible if isinstance(project.plot_bible, dict) else {}
+    try:
+        from app.generation.dungeons import dungeons_of
+
+        items = dungeons_of(bible)
+    except Exception:  # noqa: BLE001 —— 副本结构不可用不影响调研
+        return ""
+    if not items:
+        return ""
+    covering = [
+        d for d in items
+        if (d.get("chapter_from") or 0) <= chapter
+        and (chapter <= (d.get("chapter_to") or 10**6))
+    ]
+    if not covering:
+        # 本章不在任何副本区间内（副本之间的日常章）：不硬塞一个副本，
+        # 否则调研会按错误的副本去查原型。
+        return ""
+    target = covering
+    parts: list[str] = []
+    for item in target[:2]:
+        head = f"副本{item.get('seq') or '?'}·{item.get('title') or '未命名'}"
+        detail = "；".join(
+            f"{label}：{item[key]}"
+            for key, label in (
+                ("background", "背景"), ("entry", "准入"), ("rules", "规则"),
+                ("routes", "通路"), ("settle", "结算"), ("cost", "代价"),
+            )
+            if item.get(key)
+        )
+        parts.append(f"{head}（{detail}）" if detail else head)
+    return "；".join(parts)[:900]
+
+
 def chapter_brief(project: Project, chapter: int) -> dict[str, Any]:
     bible = project.plot_bible if isinstance(project.plot_bible, dict) else {}
     return {
@@ -338,6 +379,7 @@ def chapter_brief(project: Project, chapter: int) -> dict[str, Any]:
         "outline": _outline_text(project, chapter),
         "node": _timeline_node(project, chapter),
         "characters": _character_lines(project),
+        "dungeon": _dungeon_brief(project, chapter),
     }
 
 
@@ -359,6 +401,7 @@ _TOPIC_USER = """正在写的小说：{title}
 
 本章章纲：{outline}
 时间线节点：{node}
+本章所属副本：{dungeon}
 
 先判断（不要被表层设定带偏）：
 - theme：这本书真正的题材内核（一句话，如「都市修仙 / 民间怪谈 / 行业商战」）；
@@ -381,6 +424,10 @@ _TOPIC_USER = """正在写的小说：{title}
 - 若题材含「系统 / 无敌 / 穿越 / 诡异 / 无限流」等网文流派，needs 要覆盖该流派的现实原型：
   系统→游戏化任务/奖励/面板机制；无敌→战力体系与爽点节奏；穿越→目标时代的制度与生活；
   诡异→民俗禁忌/心理恐惧/都市传说。
+- **若给了「本章所属副本」**：queries 必须围绕这个副本的现实原型展开，而不是泛泛的题材词。
+  副本背景是旧案→查刑侦卷宗/法医鉴定/证据链；是民俗场所→查地方禁忌/丧葬婚俗/祭祀流程；
+  是都市空间→查建筑安全设计/都市传说/事故案例；是温情故事改编→查对应的真实情感事件与
+  它被扭曲的可能。副本的「规则」要能落到可查的现实知识上，否则规则会写成空话。
 - 优先结合剧情圣经里的超凡设定、核心冲突与人物动机，而不是只查载体流程；
 - 每条 6–20 字，关键词式短句，不要问句/长句；
 - theme/event/character/texture/surface 中禁止出现「小说 / 设定 / 世界观 / 桥段 / 同人 / 章节 / 全文阅读」等词；
@@ -536,7 +583,10 @@ _SUBGENRE_QUERIES: dict[str, tuple[str, ...]] = {
     "修真": ("道教 内丹 修炼 体系", "古代 炼丹 术 与 器具", "民间 修行 传说"),
     "玄幻": ("神话 史诗 权力 结构", "古代 战争 战术", "血脉 遗传 科学"),
     "都市": ("城市 行业 职业 生态", "现代 城市 社区 治理", "都市 生活 细节"),
-    "规则怪谈": ("规则 设计 心理学 实验", "密闭空间 恐惧 心理学", "都市传说 传播 机制"),
+    "规则怪谈": (
+        "规则 设计 心理学 实验", "密闭空间 恐惧 心理学", "都市传说 传播 机制",
+        "民间 禁忌 与 违禁 后果", "建筑 安全 设计 规范",
+    ),
     "诡异": ("民俗 禁忌 都市传说", "民间 驱邪 仪式", "心理 恐惧 触发 机制"),
     "悬疑": ("刑侦 调查 流程", "犯罪 心理 画像", "法医 鉴定 常识"),
     "灵异": ("民间 灵异 传说", "民俗 禁忌", "心理 暗示 机制"),
@@ -545,7 +595,22 @@ _SUBGENRE_QUERIES: dict[str, tuple[str, ...]] = {
     "重生": ("记忆 决策 偏差 研究", "人生 重来 心理 研究", "时间循环 叙事 结构"),
     "系统": ("游戏任务 设计 奖励 机制", "即时反馈 行为 成瘾 机制", "游戏 UI 面板 交互 设计"),
     "无敌": ("战力 分级 体系 设计", "英雄之旅 叙事 结构", "竞技体育 实力 差距 心理"),
-    "无限流": ("极限 生存 决策 心理", "灾难 逃生 案例", "游戏 关卡 设计"),
+    # 无限流的副本来源是四类现实原型（案件 / 民俗 / 都市传说 / 温情改编），
+    # 只查「生存决策」会漏掉真正的素材底座。见方法包「副本来源谱系」。
+    "无限流": (
+        "刑侦 卷宗 证据链 流程",
+        "法医 鉴定 死亡时间 判断",
+        "审计 底稿 舞弊 调查 方法",
+        "保险 欺诈 调查 案例",
+        "失踪 人口 档案 协查 机制",
+        "地方 民俗 禁忌 丧葬 婚俗",
+        "宗族 规矩 与 祭祀 仪式",
+        "都市传说 电梯 末班车 后窗",
+        "建筑 安全 设计 与 事故 案例",
+        "极限 生存 决策 心理",
+        "灾难 逃生 案例",
+        "游戏 关卡 设计",
+    ),
     "克苏鲁": ("洛夫克拉夫特 神话 体系", "未知 恐惧 心理学", "海洋 怪谈 传说"),
     "末日": ("灾难 生存 物资 储备", "应急 管理 灾害 案例", "末日 社会 秩序"),
     "历史": ("古代 官制 税制 科举", "古代 城市 生活", "史料 考据 方法"),
@@ -852,6 +917,7 @@ def infer_topics(
             direction=brief["direction"] or "（暂无）",
             outline=brief["outline"] or "（本章暂无章纲）",
             node=brief["node"] or "（暂无时间线节点）",
+            dungeon=brief["dungeon"] or "（本章不属于任何副本）",
             characters="；".join(brief["characters"]) or "（暂无）",
         )
         data = _extract_json(str(llm.chat(_TOPIC_SYSTEM, user) or ""))
@@ -1050,7 +1116,9 @@ _CONSOLIDATE_USER = """下面是从网上检索到的原始素材。请逐条整
 要求：
 - 保留原文的事实，不要编造；无法确认的信息不要写；
 - summary：不超过 120 字，写成可直接查用的事实摘要；
-- use_case：明确写「可用在什么地方」，必须针对这条素材本身，不能套用批次里其他条目的章节/场景；
+- use_case：明确写「可用在什么地方」，必须指到**具体章节 / 副本 / 场景**
+  （如「二楼婚礼副本的证词矛盾」「第 3 章法医判断死亡时间」），
+  不能写「补充背景细节」「可用于写作」这类空话——说不出具体落点的素材会被降级；
 - category：4–8 字的目录分类；
 - published_year：原文能看出的年份填整数，看不出填 null；
 - tags：2–4 个关键词。
@@ -1060,6 +1128,29 @@ _CONSOLIDATE_USER = """下面是从网上检索到的原始素材。请逐条整
 素材：
 {items}
 """
+
+#: 泛用素材标记：use_case 说不出具体落点的素材，不占知识素材配额。
+GENERIC_TAG = "泛用素材"
+
+#: 「明显说不出用在哪」的空话。只挡这一类，不追求精确判定——
+#: 漏报优于误报：把好素材误判成泛用，代价只是排到后面；
+#: 把空话当成具体，代价是它挤掉真正有用的素材。
+_GENERIC_USE_CASE_RE = re.compile(
+    r"^(?:"
+    r"补充.{0,16}(?:细节|背景|资料|常识)"
+    r"|可用于?(?:小说|写作|创作|正文)"
+    r"|(?:参考)?同类小说(?:的)?(?:世界观|桥段|写法)?"
+    r"|背景资料|相关细节|写作素材|综合素材"
+    r")$"
+)
+
+
+def use_case_is_specific(use_case: str | None) -> bool:
+    """use_case 是否指得出具体落点（章节 / 副本 / 场景 / 情节）。"""
+    text = " ".join(str(use_case or "").split())
+    if len(text) < 6:
+        return False
+    return not _GENERIC_USE_CASE_RE.match(text)
 
 
 def consolidate(
@@ -1141,6 +1232,13 @@ def consolidate(
             tags = [str(t) for t in (row.tags or []) if str(t).strip()]
             if FICTION_CATEGORY not in tags:
                 tags.append(FICTION_CATEGORY)
+            row.tags = tags[:6]
+        elif not use_case_is_specific(row.use_case):
+            # 质量闸：说不出具体落点的素材仍保留（可能有用），但打上「泛用素材」，
+            # 注入时排在具体素材之后，不挤占本章真正需要的知识素材。
+            tags = [str(t) for t in (row.tags or []) if str(t).strip()]
+            if GENERIC_TAG not in tags:
+                tags.append(GENERIC_TAG)
             row.tags = tags[:6]
         row.status = "usable"
         done += 1

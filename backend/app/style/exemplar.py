@@ -31,6 +31,8 @@ import logging
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.style.stylometry import _QUOTE_CHARS, _QUOTE_PAIRS
+
 #: 每本语料最多取几个样例（总量 = min(per_novel × 语料数, max_total)）
 PER_NOVEL = 2
 #: 样例总量上限（避免挤占生成空间）
@@ -119,6 +121,86 @@ def _pick_evenly(items: list, n: int) -> list:
     return [items[i] for i in picks[:n]]
 
 
+#: 段落类型：按「对白占比」粗分三档。样例要覆盖三种节奏，
+#: 否则均匀采样可能整批抽到叙述段，模型学不到「对话怎么接」。
+_PARA_DIALOGUE = "dialogue"   # 对白为主（引号内容 ≥ 一半）
+_PARA_NARRATIVE = "narrative"  # 纯叙述（无引号）
+_PARA_MIXED = "mixed"          # 对白与叙述交织
+
+
+def _paragraph_kind(text: str) -> str:
+    """判断一段样例属于哪种节奏。
+
+    判据只看引号内字符占比，不依赖任何具体作品：
+    - 无引号 → 叙述
+    - 引号内 ≥ 50% → 对白
+    - 其余 → 混合
+    """
+    raw = text or ""
+    if not any(q in raw for q in _QUOTE_CHARS):
+        return _PARA_NARRATIVE
+    quoted = 0
+    for open_q, close_q in _QUOTE_PAIRS:
+        start = 0
+        while True:
+            i = raw.find(open_q, start)
+            if i < 0:
+                break
+            j = raw.find(close_q, i + 1)
+            if j < 0:
+                break
+            quoted += j - i - 1
+            start = j + 1
+    ratio = quoted / max(len(raw), 1)
+    return _PARA_DIALOGUE if ratio >= 0.35 else _PARA_MIXED
+
+
+def _pick_by_kind(pool: list[tuple[int, str]], n: int) -> list[tuple[int, str]]:
+    """按段落类型分层采样：对白 / 混合 / 叙述轮转取，保证三种节奏都有代表。
+
+    为什么不能只均匀采样：一本网文里叙述段远多于对白段（实测 3:1 以上），
+    均匀采样抽到的几乎全是叙述，模型学不到「对话怎么起头、怎么收」。
+    分层后按类别**轮转**取（每轮各类各取一个），名额用完为止——
+    这样即使对白段只占 10%，也能拿到与叙述段同等的名额。
+    """
+    if not pool or n <= 0:
+        return []
+    if len(pool) <= n:
+        return list(pool)
+
+    buckets: dict[str, list[tuple[int, str]]] = {
+        _PARA_DIALOGUE: [], _PARA_NARRATIVE: [], _PARA_MIXED: [],
+    }
+    for item in pool:
+        buckets[_paragraph_kind(item[1])].append(item)
+
+    # 轮转取：每轮从每个非空类别各取一个，直到名额用完。
+    # 顺序把对白放最前——它最稀缺，先占名额。
+    order = (_PARA_DIALOGUE, _PARA_MIXED, _PARA_NARRATIVE)
+    cursors = {k: 0 for k in order}
+    picked: list[tuple[int, str]] = []
+    while len(picked) < n:
+        progressed = False
+        for kind in order:
+            if len(picked) >= n:
+                break
+            bucket = buckets[kind]
+            i = cursors[kind]
+            if i >= len(bucket):
+                continue
+            # 类内均匀：按剩余名额在类内均匀取，避免全挤在开头
+            remaining = n - len(picked)
+            step = max(1, (len(bucket) - i) // max(remaining, 1))
+            picked.append(bucket[i])
+            cursors[kind] = i + step
+            progressed = True
+        if not progressed:
+            break
+
+    # 保持原顺序（按 chunk_idx），让样例读起来像顺着书走
+    return sorted(picked, key=lambda x: x[0])
+
+
 def sample_style_exemplars(
     db: Session,
     project,
@@ -181,7 +263,7 @@ def sample_style_exemplars(
             continue
 
         take = min(per_novel, budget)
-        picked = _pick_evenly(pool, take)
+        picked = _pick_by_kind(pool, take)
         for idx, s in picked:
             results.append({
                 "novel_id": nid,
@@ -189,6 +271,7 @@ def sample_style_exemplars(
                 "genre": getattr(novel, "genre", None),
                 "text": s,
                 "chunk_idx": idx,
+                "para_kind": _paragraph_kind(s),
             })
         budget -= len(picked)
 

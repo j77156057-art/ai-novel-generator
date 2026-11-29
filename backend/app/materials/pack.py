@@ -16,7 +16,7 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from app.materials import store
-from app.materials.research import FICTION_CATEGORY
+from app.materials.research import FICTION_CATEGORY, GENERIC_TAG
 from app.materials.settings import MaterialSettings, load_settings
 from app.models import Project
 
@@ -45,6 +45,14 @@ def _chapter_text(project: Project, chapter: int) -> str:
         pass
     parts.append(str(project.premise or ""))
     parts.append(str(project.genre or ""))
+    # 副本结构参与打分：同一副本内的章节共享背景/规则/通路词，素材因此有粘性，
+    # 不会每章换一批导致推理线索断掉。没有副本时这段为空，打分与旧版一致。
+    try:
+        from app.generation.dungeons import render_block
+
+        parts.append(render_block(project.plot_bible, chapter=chapter))
+    except Exception:  # noqa: BLE001 —— 副本结构不可用不影响素材挑选
+        pass
     return " ".join(p for p in parts if p)
 
 
@@ -76,6 +84,10 @@ def score_material(row, chapter_grams: set[str]) -> float:
         score += 1.0 * _overlap(str(row.use_case), chapter_grams)
     score += _year_score(row.published_year)
     score += 0.3 * math.log1p(max(0, int(row.use_count or 0)))
+    # 泛用素材（use_case 说不出具体落点）降权：它们仍可被取用，但不该挤掉
+    # 能指到本章副本/场景的素材。见 research.use_case_is_specific。
+    if GENERIC_TAG in (row.tags or []):
+        score -= 1.5
     return score
 
 

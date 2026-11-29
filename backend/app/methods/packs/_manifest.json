@@ -1,0 +1,50 @@
+{
+  "_note": "题材方法包清单。新增题材 = 加一个 md 文件 + 在这里加一条，不改代码。match 是关键词（按词长计分），families 是题材族弱信号（基础分 1），两者合计 >= 2 才采用。moments 声明每个时刻读哪几节（节名必须与 md 里的 `## 标题` 完全一致）。",
+  "budget_chars": 6000,
+  "packs": [
+    {
+      "id": "infinite_flow",
+      "title": "无限流",
+      "file": "infinite_flow.md",
+      "match": ["无限流", "副本", "主神", "轮回空间", "规则怪谈", "闯关", "通关", "死亡游戏"],
+      "families": ["game", "mystery"],
+      "moments": {
+        "concept": ["世界骨架", "副本单元", "副本来源谱系", "角色智力基线"],
+        "outline": ["副本四步", "副本来源谱系", "规则表", "线索表", "代价继承"],
+        "draft": ["写正文纪律", "规则冲突写法", "推理可追溯"],
+        "review": ["写崩点清单"],
+        "revise": ["写崩点清单", "规则冲突写法"],
+        "dungeons": ["副本单元", "副本来源谱系"]
+      }
+    },
+    {
+      "id": "rules_horror",
+      "title": "规则怪谈",
+      "file": "rules_horror.md",
+      "match": ["规则怪谈", "怪谈", "守则", "禁忌", "民俗恐怖", "中式恐怖"],
+      "families": ["mystery"],
+      "moments": {
+        "concept": ["怪谈骨架", "规则来历"],
+        "outline": ["规则表", "通路与死路"],
+        "draft": ["写正文纪律", "信息分级"],
+        "review": ["写崩点清单"],
+        "revise": ["写崩点清单"],
+        "dungeons": ["规则表"]
+      }
+    },
+    {
+      "id": "mystery",
+      "title": "悬疑推理",
+      "file": "mystery.md",
+      "match": ["悬疑", "推理", "探案", "刑侦", "密室", "诡计"],
+      "families": ["mystery"],
+      "moments": {
+        "concept": ["谜面与真相", "嫌疑人设计"],
+        "outline": ["线索发放节奏"],
+        "draft": ["写正文纪律", "信息分级"],
+        "review": ["写崩点清单"],
+        "revise": ["写崩点清单"]
+      }
+    }
+  ]
+}

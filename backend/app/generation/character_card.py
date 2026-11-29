@@ -251,6 +251,16 @@ def normalize_card(raw: Any) -> dict:
     src = _as_text(raw.get("来源"))
     if src:
         card["来源"] = src
+    # 视角人物标记（多视角项目）：布尔值，必须原样保留。
+    # 不保留的话，前端勾了「视角人物」保存后会被这里静默丢掉，
+    # 生成侧 `pov.character_is_pov` 永远读不到。
+    # 只在 True 时写键：不勾就不写，保持老数据形状不变（`pov: false` 也省略）。
+    pov = raw.get("pov")
+    if isinstance(pov, bool):
+        if pov:
+            card["pov"] = True
+    elif isinstance(pov, str) and pov.strip().lower() in ("true", "1", "是", "yes"):
+        card["pov"] = True
     return card
 
 

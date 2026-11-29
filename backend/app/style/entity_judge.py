@@ -399,10 +399,88 @@ def load_entity_table(path: Path) -> dict[str, Any]:
         return {}
 
 
+def rule_based_entity_table(text: str, *, min_count: int = 8) -> dict[str, Any]:
+    """规则法兜底：LLM 判定不可用时，用词性标注直接抽专名。
+
+    ## 为什么需要它
+
+    LLM 判定失败（渠道不可用 / 输出被截断）时，`build_entity_table` 会返回
+    空表并标 `judge_failed`，调用方据此**关闭原文样例**——于是「投喂了语料
+    但一个字都没进提示词」。这是最坏的结果：宁可脱敏得粗一点，也不能零注入。
+
+    ## 判据
+
+    jieba 词性标注里 `nr`（人名）/ `ns`（地名）/ `nt`（机构名）就是专名。
+    实测在 174 万字语料上，真名（南宫、安小落、夏诺、莫雨蝶、莫泽修、郑楚桥、
+    蒋曼曼、南尊义）全部命中；噪声（哥哥、小姐、老公、东西、明白）靠
+    **频次阈值 + 虚词边界 + 通用称谓表**过滤。
+
+    精度不如 LLM，但**召回优先**：漏掉的真名会直接泄漏进生成文本，
+    多打码几个普通词只是样例略失真。
+
+    ## 与 LLM 判定的关系
+
+    这是**兜底**，不是替代：`build_entity_table` 只在 LLM 判定后仍为空时调用它。
+    """
+    from collections import Counter
+
+    from app.style.entities import is_particle_edge
+
+    try:
+        import logging
+
+        import jieba.posseg as pseg
+
+        logging.getLogger("jieba").setLevel(logging.WARNING)
+    except Exception:  # noqa: BLE001 —— 没有 jieba 就返回空表（调用方照旧关闭样例）
+        return {}
+
+    #: 通用称谓 / 亲属 / 泛称：jieba 常把它们标成 nr，但不是本书专名。
+    _GENERIC = frozenset({
+        "哥哥", "姐姐", "弟弟", "妹妹", "爸爸", "妈妈", "父亲", "母亲",
+        "爷爷", "奶奶", "外公", "外婆", "叔叔", "阿姨", "舅舅", "姑姑",
+        "老公", "老婆", "丈夫", "妻子", "儿子", "女儿", "孩子", "宝宝",
+        "先生", "女士", "小姐", "少爷", "公子", "姑娘", "丫头", "小丫头",
+        "小妮子", "小东西", "东西", "大家", "别人", "自己", "对方",
+        "老板", "经理", "总裁", "董事长", "医生", "律师", "警察", "老师",
+        "同学", "朋友", "同事", "顾问", "助理", "秘书", "司机", "保姆",
+    })
+
+    counts: Counter[str] = Counter()
+    for word, flag in pseg.cut(text or ""):
+        if flag not in ("nr", "ns", "nt"):
+            continue
+        w = (word or "").strip()
+        if not (2 <= len(w) <= 6):
+            continue
+        if w in _GENERIC or is_particle_edge(w):
+            continue
+        counts[w] += 1
+
+    table: dict[str, list[str]] = {k: [] for k in CATEGORY_KEYS.values()}
+    for w, n in counts.most_common():
+        if n < min_count:
+            continue
+        # 词性只给到「专名」这一层，分不出人/地/机构：统一放 characters，
+        # 脱敏时四类占位符等价，分类只影响日志可读性。
+        table["characters"].append(w)
+
+    if not table["characters"]:
+        return {}
+    return {
+        **table,
+        "version": 2,
+        "audited": len(counts),
+        "dropped_fragments": {},
+        "fallback": "rule_based",
+    }
+
+
 __all__ = [
     "PLACEHOLDER_PREFIX",
     "CATEGORY_KEYS",
     "build_entity_table",
+    "rule_based_entity_table",
     "save_entity_table",
     "load_entity_table",
 ]

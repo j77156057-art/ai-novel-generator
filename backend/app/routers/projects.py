@@ -764,11 +764,150 @@ def patch_project(
                 json.dumps(warnings, ensure_ascii=False)
             )
             response.headers["X-Bible-Warnings-Count"] = str(len(warnings))
+    # 自动提炼要判断「之前有没有参考语料」：setattr 之后旧值就没了，先留一份。
+    old_refs = list(proj.reference_novel_ids or [])
     for field, value in updates.items():
         setattr(proj, field, value)
     db.commit()
     db.refresh(proj)
+    _maybe_auto_distill(db, proj, updates, old_refs)
     return proj
+
+
+def _maybe_auto_distill(db: Session, proj: Project, updates: dict,
+                        old_refs: list) -> None:
+    """项目首次选定参考语料时，自动排队一次文风提炼。
+
+    为什么放在这里而不是上传语料时：提炼很贵（833 章实测 42 分钟），
+    上传时触发等于「传一本就烧一次」，而用户可能只是先存着。
+    选定参考语料才是「这本书要学它」的明确信号。
+
+    只在 `reference_novel_ids` **从空变成非空**时触发一次：
+    - 已有档案 / 已有在跑任务 → 不重复起（`find_active_run` 防重）；
+    - 换参考书（非空 → 另一个非空）不自动触发：那是用户主动换档，
+      让他自己决定要不要重提炼，避免一次 PATCH 烧掉 40 分钟。
+    """
+    from app.config import settings
+
+    if not bool(getattr(settings, "auto_distill_on_reference", True)):
+        return
+    if "reference_novel_ids" not in updates:
+        return
+    new_ids = [int(i) for i in (proj.reference_novel_ids or [])]
+    if not new_ids:
+        return
+    # 只在「之前没有参考语料」时自动触发；换书不触发。
+    if old_refs:
+        return
+    if proj.style_narrative:
+        return
+    try:
+        from app.style.jobs import create_distill_run, find_active_run, run_distill_job
+        from app.style.narrative import resolve_tier, tier_with_sampling
+
+        if find_active_run(db, proj.id) is not None:
+            return
+        cfg = tier_with_sampling(
+            resolve_tier(getattr(proj, "narrative_tier", None)),
+            getattr(proj, "narrative_sample_chapters", None),
+        )
+        run = create_distill_run(db, proj.id, cfg.key)
+        # 同步跑：PATCH 是轻量请求，但提炼是长任务。这里用线程池而不是
+        # BackgroundTasks —— 后者绑定在响应生命周期上，PATCH 返回即取消。
+        import threading
+
+        threading.Thread(
+            target=run_distill_job,
+            args=(run.id, proj.id, cfg.key, False, None),
+            daemon=True,
+            name=f"auto-distill-{proj.id}",
+        ).start()
+        logger.info("项目 %s 选定参考语料，已自动排队提炼 job=%s", proj.id, run.id)
+    except Exception:  # noqa: BLE001 —— 自动提炼是增强，失败不阻断 PATCH
+        logger.warning("自动排队提炼失败（不影响本次保存）", exc_info=True)
+
+
+#: 删除项目时**不**按 project_id 清理的表：这些表里的 project_id 是「来源标记」，
+#: 不是归属关系，删项目不该连带删掉跨项目复用的产物。
+#:
+#: - `style_distills.created_by_project_id`：文风档案库是跨项目复用的，
+#:   删掉创建它的项目不该让别的项目失去可复用档案。
+#: - `character_templates.created_by_project_id`：同上。
+#: - `edit_proposals` / `versions` / `ai_flavor_memories` / `retrieval_logs`：
+#:   project_id 可空，是审计/日志类记录，保留供追溯。
+_KEEP_ON_PROJECT_DELETE = frozenset({
+    "style_distills",
+    "character_templates",
+    "edit_proposals",
+    "versions",
+    "ai_flavor_memories",
+    "retrieval_logs",
+})
+
+
+def _project_scoped_tables() -> list[str]:
+    """运行时反射出所有带 `project_id` 列的表名（排除跨项目复用表）。
+
+    为什么反射而不是硬编码：模型有 40+ 张表带 project_id，硬编码一份清单
+    必然随模型演进漂移——新加的表会被漏删，留下孤儿行。
+    """
+    from app.db import Base
+
+    out: list[str] = []
+    for table in Base.metadata.sorted_tables:
+        if table.name in _KEEP_ON_PROJECT_DELETE:
+            continue
+        if "project_id" in table.columns:
+            out.append(table.name)
+    return out
+
+
+@router.delete("/{project_id}")
+def delete_project(project_id: int, db: Session = Depends(get_db)) -> dict:
+    """删除项目及其全部归属数据。
+
+    ## 为什么必须显式清理
+
+    模型里没有定义 `cascade="all, delete-orphan"`，SQLite 也不强制外键，
+    所以删 `projects` 一行不会带走任何子表数据——留下 40+ 张表的孤儿行，
+    下次同 id 复用（SQLite 自增可能回填）时会读到别人的数据。
+
+    ## 清理范围
+
+    反射 `Base.metadata` 里所有带 `project_id` 的表，逐张按 project_id 删。
+    跨项目复用的产物（文风档案库 / 人物模板库 / 审计日志）**保留**，
+    见 `_KEEP_ON_PROJECT_DELETE`。
+
+    ## 不可撤销
+
+    正文、草稿、图谱、素材、助手会话全部一并删除，没有回收站。
+    """
+    proj = db.get(Project, project_id)
+    if proj is None:
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
+
+    from sqlalchemy import delete as sql_delete
+
+    from app.db import Base
+
+    deleted: dict[str, int] = {}
+    for name in _project_scoped_tables():
+        table = Base.metadata.tables[name]
+        result = db.execute(
+            sql_delete(table).where(table.c.project_id == project_id)
+        )
+        if result.rowcount:
+            deleted[name] = result.rowcount
+
+    db.delete(proj)
+    db.commit()
+    logger.info("删除项目 %s（%s），清理 %s 张表", project_id, proj.title, len(deleted))
+    return {
+        "deleted": True,
+        "project_id": project_id,
+        "title": proj.title,
+        "tables": deleted,
+    }
 
 
 # --------------------------------------------------------------------------- #

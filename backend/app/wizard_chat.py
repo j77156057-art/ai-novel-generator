@@ -94,7 +94,7 @@ FALLBACKS: dict[str, str] = {
     "corpus": "可以说书名（如「参考某某书」），或者「不投喂语料」；也可以直接点卡片选。",
     "distill": "可以说「完整档」「平衡档」「快速档」；已有档案时也可以说「沿用现有档案」。",
     "book_scope": "说按哪本书读，比如「按某某书读」，或者说「不指定」；也可以直接点卡片。",
-    "genre": "说一个题材，比如「悬疑」「科幻」「历史」；也可以直接点卡片。",
+    "genre": "说一个题材，比如「悬疑」「科幻」「无限流」「规则怪谈」；也可以直接点卡片。",
     "pov": "说写法，比如「第一人称」「第三人称快节奏」「多视角」；也可以点卡片。",
     "premise": "用一句话说「主角想要什么、最大的阻力是什么」；也可以从卡片里的方向挑一个。",
     "protagonist": "说主角的名字和一句设定，比如「名字 + 身份/处境」；也可以让大纲先起一个。",
@@ -208,8 +208,14 @@ _BRANCH_EXACT = {
 _BRANCH_PATTERNS = (
     (
         flow.KIND_ORIGINAL,
-        r"(我)?(想|要|准备|打算)?(写|做|开)(一本|一个|一部|个)?(小说|故事|书)"
-        r"|(我)?(想|要|准备|打算)?(写|做|开)(一本|一个|一部|个)?"
+        # 「能不能 / 可不可以」开头也算：用户是在问「能不能写」，答案就是「能，开始吧」。
+        # 量词与题材之间允许夹一小段（「创作一篇无限流小说」），但限长，
+        # 避免把整段梗概当成方向意图。
+        r"(我)?(能不能|可不可以|可以|想|要|准备|打算)?"
+        r"(写|做|开|创作|生成)(一本|一个|一部|一篇|个|本|篇|部)?"
+        r"[\u4e00-\u9fa5]{0,10}?(小说|故事|书)"
+        r"|(我)?(能不能|可不可以|可以|想|要|准备|打算)?"
+        r"(写|做|开|创作|生成)(一本|一个|一部|一篇|个|本|篇|部)?"
         r"(原创|新书|全新的书|从零|从头写)(小说|故事|书)?",
     ),
     (
@@ -317,6 +323,10 @@ def _branch_intent(text: str) -> str | None:
     if key in _BRANCH_EXACT:
         return _BRANCH_EXACT[key]
     if not key or len(key) > 24:
+        return None
+    # 「写一段小说里的对话」「接着写小说」不是「开新书」：交给后面的
+    # 续写 / 角色对话判定，别被「写…小说」这个宽模式抢走。
+    if re.search(r"(对话|聊天|扮演|续写|接着写|往下写|继续写)", key):
         return None
     for value, pattern in _BRANCH_PATTERNS:
         if re.fullmatch(pattern, key):
@@ -525,6 +535,12 @@ def _label_of(question: dict[str, Any], value: Any) -> str:
     return str(value)
 
 
+#: 题材句的「包装词」清洗放在 `wizard_story.extract_genre_name`：
+#: 引导解析与「改成无限流」这类动作共用同一套规则，避免两处漂移。
+def _genre_name(text: str) -> str:
+    return story.extract_genre_name(text)
+
+
 def _match(step: str, text: str, answers: dict[str, Any], ctx: dict[str, Any],
            question: dict[str, Any]) -> tuple[Any, str] | None:
     """把一句话匹配成该题的一个合法答案；匹配不上返回 None。"""
@@ -532,16 +548,21 @@ def _match(step: str, text: str, answers: dict[str, Any], ctx: dict[str, Any],
     low = t.lower()
 
     if step == "branch":
-        value = _branch_intent(t)
-        if value:
-            return value, flow.KIND_LABELS[value]
+        # 先认「续写 / 角色对话」：它们也常带「写」字（「接着写小说」
+        # 「写一段小说里的对话」），不能被下面的原创宽模式抢走。
         if any(k in t for k in ("续写", "接着写", "往下写", "继续写")):
             return flow.KIND_CONTINUATION, flow.KIND_LABELS[flow.KIND_CONTINUATION]
         if re.search(r"(角色|人物).{0,4}(对话|聊天|扮演)", t):
             return flow.KIND_ROLE, flow.KIND_LABELS[flow.KIND_ROLE]
+        value = _branch_intent(t)
+        if value:
+            return value, flow.KIND_LABELS[value]
         # 「写个科幻悬疑」这种只给题材、没说「小说」的，也按原创接住。
         sig = story.read_signals(t, tuple(flow.GENRE_HINTS))
         if sig.get("genres"):
+            return flow.KIND_ORIGINAL, flow.KIND_LABELS[flow.KIND_ORIGINAL]
+        # 枚举外的题材（「写个无限流」）：题材是开放集合，同样按原创接住。
+        if story.extract_genre_name(t):
             return flow.KIND_ORIGINAL, flow.KIND_LABELS[flow.KIND_ORIGINAL]
         return None
 
@@ -575,7 +596,10 @@ def _match(step: str, text: str, answers: dict[str, Any], ctx: dict[str, Any],
             return picked, "参考语料：" + "、".join(labels)
         # 用户在「选语料」这题直接开始说题材/写法：视为「不投喂」，
         # 同一句里的题材信息交给 `_story_prefill` 吸收，不要把话打回去。
+        # 枚举外的题材（「无限流」）也要认：题材是开放集合。
         if story.read_signals(t, tuple(flow.GENRE_HINTS), tuple(flow.STYLE_HINTS)):
+            return [], "不投喂语料（自由生成）"
+        if story.extract_genre_name(t):
             return [], "不投喂语料（自由生成）"
         return None
 
@@ -598,6 +622,7 @@ def _match(step: str, text: str, answers: dict[str, Any], ctx: dict[str, Any],
         return None
 
     if step == "genre":
+        # 先认枚举里的题材（含同义词），命中就用规范名。
         for value in flow.GENRE_HINTS:
             if value in t:
                 return value, value
@@ -619,6 +644,14 @@ def _match(step: str, text: str, answers: dict[str, Any], ctx: dict[str, Any],
         for word, value in synonyms.items():
             if word in t:
                 return value, value
+        # 枚举外的题材（无限流 / 规则怪谈 / 克苏鲁 / 种田…）：题材是开放集合，
+        # 不再打回「未知题材」。短句直接当题材名收下；长句交给上层当追问/梗概。
+        # 带问句语气但剥得出题材名的（「能不能写个无限流」）也算作答——
+        # `extract_genre_name` 已经把「区别/什么/怎么」这类问句词排除掉了。
+        if not is_long_text(t):
+            name = _genre_name(t)
+            if name:
+                return name, name
         return None
 
     if step in {"pov", "premise", "protagonist", "world", "power", "scale"}:
@@ -796,6 +829,15 @@ def parse(
             "label": label,
             "note": "你没特别指定，我就按默认走了——这一步用默认最不容易翻车，之后想改随时说。",
         }
+
+    # 方向题先认意图再判追问：「能不能创作一篇无限流小说」里的「能不能」
+    # 是在问「你能不能写」，不是在问这一步的规则——按原创接住，别当追问。
+    # 题材题同理：「能不能写个无限流」里的题材名比问句语气更重要。
+    if step in {"branch", "genre"}:
+        matched = _match(step, t, answers, ctx, question)
+        if matched is not None:
+            value, label = matched
+            return {"kind": "answer", "value": value, "label": label, "note": None}
 
     if looks_like_question(t) and not _has_commit_verb(t) and not _has_number_with_unit(t):
         return {"kind": "question"}

@@ -52,6 +52,9 @@ WORK_TYPE_LABELS = {
 #: 原创题材与一句调性说明。与 `routers/wizard.py::_GENRE_HINT` 同口径，
 #: 但那边是提示词用的长句，这里只取给用户看的一句——不 import 它，
 #: 避免纯逻辑模块反向依赖 FastAPI 路由。
+#:
+#: **这是「快捷建议」，不是白名单**：题材可以自由输入（无限流、规则怪谈、
+#: 克苏鲁……），命中这里的键只是让追问顺序和默认值更贴题。
 GENRE_HINTS = {
     "科幻": "硬核设定、近未来或远未来、技术与人的张力",
     "都市": "现代城市、职场/悬疑/情感、接地气的日常与冲突",
@@ -62,6 +65,9 @@ GENRE_HINTS = {
     "历史": "真实或架空的过去、权谋、时代洪流下的个人",
     "游戏": "系统/副本/升级、爽文节奏、数值化成长",
 }
+
+#: 题材自由文本的长度上限（`project.genre` 是 String(32)，留出余量）。
+GENRE_MAX_CHARS = 32
 
 STYLE_HINTS = {
     "番茄": "快节奏、强钩子、口语化、每章留悬念",
@@ -139,13 +145,15 @@ def _base_step_order(kind: str | None, answers: dict[str, Any], ctx: dict[str, A
             # 短篇：不排大纲/章节，篇幅问的是「整篇多少字」；
             # 「篇幅与更新」那一步（scale）与连载有关，短篇跳过。
             steps += [s for s in story_steps if s != "scale"]
-            if (answers.get("genre") or "") in POWER_GENRES:
+            if _needs_power(answers):
                 steps.append("system")
             steps += ["style", "length", "confirm"]
             return steps
         steps += story_steps
-        # 力量体系只对「有修行/能力阶梯」的题材有意义：仙侠/奇幻/游戏。
-        if (answers.get("genre") or "") in POWER_GENRES:
+        # 力量体系只对「有修行/能力阶梯」的题材有意义。判定看内容关键词
+        # （系统/副本/境界/异能…），不看题材名是否在白名单里——无限流、
+        # 规则怪谈这类新流派也能自动带上这一步。
+        if _needs_power(answers):
             steps.append("system")
         steps += ["style", "length", "chapters", "outline"]
         # 先出大纲时，把刚生成的角色卡单独作为一步给用户过目/编辑，
@@ -161,8 +169,8 @@ def _base_step_order(kind: str | None, answers: dict[str, Any], ctx: dict[str, A
             steps.append("book_scope")
         if ctx.get("needs_distill"):
             steps.append("distill")
-        # 只看被续写书的题材：仙侠/奇幻/游戏才需要力量体系。
-        if book_genre(answers, ctx) in POWER_GENRES:
+        # 只看被续写书的题材：按关键词判定要不要力量体系（修真/游戏/系统…）。
+        if story.needs_power(book_genre(answers, ctx)):
             steps.append("system")
         steps += ["length", "chapters", "confirm"]
         return steps
@@ -336,8 +344,20 @@ def build_question(step: str, answers: dict[str, Any], ctx: dict[str, Any]) -> d
     return body
 
 
-#: 会生成「力量体系」的题材。其它题材不插入这一步。
-POWER_GENRES = {"仙侠", "奇幻", "游戏"}
+def _needs_power(answers: dict[str, Any]) -> bool:
+    """要不要插入「力量体系」这一步。
+
+    看题材标签 + 核心冲突 + 世界观里的关键词（系统/副本/境界/异能…），
+    而不是「题材名是否等于仙侠/奇幻/游戏」。这样无限流、规则怪谈、
+    克苏鲁这类不在枚举里的流派也能自动带上这一步。
+    """
+    return story.needs_power(
+        answers.get("genre"),
+        " ".join(str(t) for t in (answers.get("genre_tags") or [])),
+        answers.get("premise"),
+        answers.get("world"),
+        answers.get("power"),
+    )
 
 
 def book_genre(answers: dict[str, Any], ctx: dict[str, Any]) -> str:
@@ -1048,6 +1068,10 @@ def _q_genre(kind: str | None, answers: dict[str, Any], ctx: dict[str, Any]) -> 
             "type": "single",
             "field": "genre",
             "default": answers.get("genre"),
+            # 下面只是常见题材的快捷入口；题材是开放集合，卡片下方可以直接输入
+            # 别的（无限流 / 规则怪谈 / 克苏鲁 / 种田…），不会被当成非法值。
+            "allow_custom": True,
+            "custom_placeholder": "也可以直接输入题材，例如：无限流、规则怪谈、克苏鲁",
             "options": [
                 {"value": g, "label": g, "desc": hint} for g, hint in GENRE_HINTS.items()
             ],
@@ -1414,9 +1438,13 @@ def validate(
         return value
 
     if step == "genre":
+        # 题材是开放集合：只校验「非空 + 长度」，不再要求命中枚举。
+        # 认不出的题材走 generic 追问集合，不会因此被拒。
         value = str(raw or "").strip()
-        if value not in GENRE_HINTS:
-            raise AnswerError("未知题材")
+        if not value:
+            raise AnswerError("题材不能为空；不想现在定可以说「按默认来」")
+        if len(value) > GENRE_MAX_CHARS:
+            raise AnswerError(f"题材最多 {GENRE_MAX_CHARS} 字，写一个词或短语就行")
         return value
 
     if step in {"pov", "premise", "protagonist", "world", "power", "tone", "scale"}:
@@ -1581,7 +1609,7 @@ def summary_rows(kind: str | None, answers: dict[str, Any], ctx: dict[str, Any])
             if value in (None, ""):
                 continue
             add(step, story.STORY_LABELS.get(step) or "其它设置", value)
-        if (answers.get("genre") or "") in POWER_GENRES and "system" in step_order(kind, answers, ctx):
+        if _needs_power(answers) and "system" in step_order(kind, answers, ctx):
             add("system", "力量体系", answers.get("system", True))
         add("style", "风格", answers.get("style") or "未选")
         if short:

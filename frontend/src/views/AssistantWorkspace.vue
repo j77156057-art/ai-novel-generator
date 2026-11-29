@@ -1056,11 +1056,21 @@ onActivated(() => {
 });
 
 
-/** 「我想生成一本小说」这类说法直接进引导，不用用户去找按钮。 */
-const WIZARD_INTENT = /(我想|我要|帮我|想)?\s*(生成|写|创作|开)\s*(一|1)?\s*本?\s*(小说|书)/;
+/**
+ * 「我想生成一本小说」这类说法直接进引导，不用用户去找按钮。
+ *
+ * 量词与语气都放宽：一本 / 一篇 / 一部 / 个，以及「能不能 / 可不可以」开头；
+ * 量词与「小说」之间允许夹一小段题材词（「创作一篇无限流小说」），但限长，
+ * 避免把整段梗概当成开书意图。题材本身是开放集合，交给引导去问。
+ */
+const WIZARD_INTENT =
+  /(我想|我要|帮我|想|能不能|可不可以|可以)?\s*(生成|写|创作|开|做)\s*(一|1)?\s*(本|篇|部|个)?\s*[\u4e00-\u9fa5]{0,10}?(小说|故事|书)/;
+
+/** 「接着写小说」「写一段小说里的对话」不是开新书：交给后端按续写/对话处理。 */
+const NOT_NEW_BOOK = /(续写|接着写|往下写|继续写|对话|聊天|扮演)/;
 
 function looksLikeWizardIntent(text: string): boolean {
-  return WIZARD_INTENT.test(text);
+  return WIZARD_INTENT.test(text) && !NOT_NEW_BOOK.test(text);
 }
 
 function makeWizardTurn(text: string): Turn {

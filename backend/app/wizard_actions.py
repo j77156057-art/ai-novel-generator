@@ -339,6 +339,12 @@ def plan(text: str, ctx: dict[str, Any], current_step: str | None = None) -> dic
         for genre in flow.GENRE_HINTS:
             if genre in t:
                 return {"action": "set_genre", "value": genre}
+        # 枚举外的题材（「改成无限流」）：取「改成/换成」后面的短词。
+        m = re.search(
+            r"(?:改成|改为|换成|换为|设为|设成|用)\s*([^\s，,。；;：:]{2,16})", t
+        )
+        if m:
+            return {"action": "set_genre", "value": m.group(1)}
     if re.search(r"风格|平台", t) and (has_edit_verb or current_step != "style"):
         for style in flow.STYLE_HINTS:
             if style in t:
@@ -585,10 +591,17 @@ def apply(
 
     if kind in ("set_genre", "set_style"):
         field = "genre" if kind == "set_genre" else "style"
-        value = str(action.get("value") or "")
-        valid = flow.GENRE_HINTS if field == "genre" else flow.STYLE_HINTS
-        if value not in valid:
-            raise ValueError(f"不支持的{field}：{value}；可选：{'、'.join(valid)}")
+        value = str(action.get("value") or "").strip()
+        if field == "genre":
+            # 题材是开放集合：只校验非空与长度，不再要求命中枚举。
+            if not value:
+                raise ValueError("题材不能为空")
+            if len(value) > flow.GENRE_MAX_CHARS:
+                raise ValueError(f"题材最多 {flow.GENRE_MAX_CHARS} 字")
+        elif value not in flow.STYLE_HINTS:
+            raise ValueError(
+                f"不支持的风格：{value}；可选：{'、'.join(flow.STYLE_HINTS)}"
+            )
         old = getattr(project, field, None)
         setattr(project, field, value)
         db.commit()

@@ -855,6 +855,11 @@ _ACTIVE_RHYTHM_REF = contextvars.ContextVar("gen_gate_rhythm_reference", default
 #: 对白句类配比参考（v14，非判罚）：参考书**章级**对白陈述/问句/感叹/叹词起头
 #: 分位，提示折算成「每 10 句」的句数，替代手写的 5/2/2/2。
 _ACTIVE_MIX_REF = contextvars.ContextVar("gen_gate_dialogue_mix_reference", default=None)
+#: 对白豁免标记（2026-11-29）：这类故事（荒野求生/硬科幻/纯心理）对白天然稀少，
+#: 对白字占比下限与极短纯对白段上限都已放宽。提示侧据此不再写对白硬指标。
+_ACTIVE_DIALOGUE_OPTIONAL = contextvars.ContextVar(
+    "gen_gate_dialogue_optional", default=False
+)
 
 #: 档案缺数据/无参考书时的退回值：单章只判两项结构项，值仍是 v5 的常量表。
 #: `段数` 没有对应常量表项（v5 不判段数），退回值与推导规则**同源**：
@@ -935,6 +940,21 @@ def set_dialogue_mix_reference(ref: dict[str, Any] | None) -> None:
     """设置本 context 的对白句类配比参考。与 `set_gate_limits` 同生命周期。"""
     if ref:
         _ACTIVE_MIX_REF.set(ref)
+
+
+def active_dialogue_optional() -> bool:
+    """当前项目是否「不靠对白推进」（对白相关两条硬指标已豁免）。
+
+    为什么单独一个 contextvar 而不是从判罚带里推断：无参考书时判罚带只有
+    「极短纯对白段占比 / 段数」两项，**本来就没有**「对白字占比」这一项，
+    提示侧无法区分「豁免删掉了」与「本来就没有」，会退回常量表印出旧下限。
+    """
+    return bool(_ACTIVE_DIALOGUE_OPTIONAL.get())
+
+
+def set_dialogue_optional(flag: bool) -> None:
+    """设置本 context 的对白豁免状态。与 `set_gate_limits` 同生命周期。"""
+    _ACTIVE_DIALOGUE_OPTIONAL.set(bool(flag))
 
 
 def percentile_row(values: Iterable[float]) -> dict[str, float]:
@@ -1365,6 +1385,31 @@ def generation_gate(
     try:
         if out["chars"] < GEN_GATE_MIN_CHARS:
             out["skipped"] = True
+            return out
+        # 非中文正文（英文/日文/俄文…）：所有文风指标都按汉字切句与计数，
+        # 汉字为 0 时句长/短句/长句会全部算成 0，闸门却仍判 passed=True——
+        # 这是「静默失效」：用户以为文风达标，其实一个指标都没量到。
+        # 这里显式留痕并跳过文风判罚（只保留字数硬闸），不假装通过。
+        if out["hanzi"] == 0:
+            out["skipped"] = True
+            out["skip_reason"] = "no_hanzi"
+            out["note"] = (
+                "正文不含汉字（可能是英文/日文等非中文文本），"
+                "文风指标按汉字统计，无法判定；只保留字数硬闸。"
+            )
+            if out["chars"] > limit_len["max"]:
+                reason = (
+                    f"正文总字数 {out['chars']} 高于上限 {limit_len['max']}"
+                    f"（目标 {limit_len['target']} 字的 {LENGTH_LIMIT_RATIO:g} 倍）"
+                )
+                out["violations"].append({
+                    "metric": "正文字数",
+                    "value": out["chars"],
+                    "limit": {"max": limit_len["max"]},
+                    "reason": reason,
+                })
+                out["reasons"].append(reason)
+                out["passed"] = False
             return out
         from app.style.narrative import build_deterministic_features
 

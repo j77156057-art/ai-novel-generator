@@ -132,6 +132,7 @@ from app.style.consistency import (
     paragraph_floor_limits,
     percentile_row,
     set_dialogue_mix_reference,
+    set_dialogue_optional,
     set_dialogue_reference,
     set_gate_limits,
     set_rhythm_reference,
@@ -976,6 +977,49 @@ def _ultra_short_gate_requires_zero() -> bool:
         return False
 
 
+def _dialogue_optional(project) -> bool:
+    """这个项目是否「不靠对白推进」（决定要不要豁免对白相关的两条硬指标）。
+
+    判据在 `wizard_story.dialogue_is_optional`（关键词打分，不是题材白名单）：
+    荒野求生 / 硬科幻 / 纯心理 / 散文体这类故事，对白天然稀少，
+    拿「对白字占比 ≥6.5%」判它不合格是尺子错了，不是稿子错了。
+    """
+    try:
+        from app.wizard_story import dialogue_is_optional
+
+        return dialogue_is_optional(
+            getattr(project, "genre", None),
+            getattr(project, "premise", None),
+            getattr(project, "title", None),
+        )
+    except Exception:  # noqa: BLE001 —— 判不出来就按常规判，不豁免
+        return False
+
+
+def _relax_dialogue_limits(limits: dict | None, *, ultra_ratio: float | None) -> dict | None:
+    """对白豁免：去掉「对白字占比」下限，并放宽「极短纯对白段占比」上限。
+
+    只动这两项，其余判罚项原样保留——段数、字数、句长这些与对白无关的
+    结构指标照旧生效。`limits` 为 None 时返回 None（不臆造判罚带）。
+    """
+    if not limits:
+        return limits
+    base = {k: dict(v) for k, v in limits.items()}
+    # 对白字占比：整项移除下限。保留上限（若有），不凭空造一个。
+    row = dict(base.get("对白字占比") or {})
+    row.pop("min", None)
+    if row:
+        base["对白字占比"] = row
+    else:
+        base.pop("对白字占比", None)
+    # 极短纯对白段：这类故事的对白本来就短，上限必须放宽，否则每章必挂。
+    if ultra_ratio is not None:
+        jit = dict(base.get("极短纯对白段占比") or {})
+        jit["max"] = max(float(jit.get("max") or 0.0), float(ultra_ratio))
+        base["极短纯对白段占比"] = jit
+    return base
+
+
 def _apply_gate_limits(db, project: Project, seg_no: int | None = None) -> dict:
     """把参考语料推出的结构判罚带写进当前 context，返回元信息供留痕。
 
@@ -999,6 +1043,17 @@ def _apply_gate_limits(db, project: Project, seg_no: int | None = None) -> dict:
         chapter_limits = _short_ultra_limit(chapter_limits)
         if full_limits:
             full_limits = _short_ultra_limit(full_limits)
+    # 对白豁免（连载/短篇都适用）：荒野求生、硬科幻、纯心理这类故事对白天然稀少，
+    # 拿「对白字占比 ≥6.5%」判它不合格是尺子错了。只去掉对白下限 + 放宽极短对白
+    # 上限，段数/字数/句长等与对白无关的结构指标照旧生效。
+    dialogue_optional = _dialogue_optional(project)
+    if dialogue_optional:
+        ultra_ratio = getattr(settings, "short_ultra_short_dialogue_max_ratio", None)
+        chapter_limits = _relax_dialogue_limits(chapter_limits, ultra_ratio=ultra_ratio)
+        if full_limits:
+            full_limits = _relax_dialogue_limits(full_limits, ultra_ratio=ultra_ratio)
+    meta["dialogue_optional"] = dialogue_optional
+    set_dialogue_optional(dialogue_optional)
     judge = paragraph_floor_limits(chapter_limits, target_chars)
     full = paragraph_floor_limits(full_limits, target_chars)
     meta["chapter_limits"] = judge
@@ -1011,7 +1066,15 @@ def _apply_gate_limits(db, project: Project, seg_no: int | None = None) -> dict:
     else:
         # 无参考书时也要**显式写回**常量带：contextvar 会残留上一个项目
         # （如刚跑过短篇）的判罚带，连载会白拿短篇放宽后的极短对白上限。
-        set_gate_limits(judge=CHAPTER_GATE_LIMITS, full=GEN_GATE_LIMITS)
+        # 对白豁免的项目同样要写回放宽后的常量带，否则 contextvar 里的旧带
+        # 会把豁免覆盖掉。
+        base_judge = CHAPTER_GATE_LIMITS
+        base_full = GEN_GATE_LIMITS
+        if dialogue_optional:
+            ultra_ratio = getattr(settings, "short_ultra_short_dialogue_max_ratio", None)
+            base_judge = _relax_dialogue_limits(base_judge, ultra_ratio=ultra_ratio)
+            base_full = _relax_dialogue_limits(base_full, ultra_ratio=ultra_ratio)
+        set_gate_limits(judge=base_judge, full=base_full)
     # 实际生效的段数下限：有档案用折算后的判罚带，无档案用常量带回退折算。
     effective = judge or paragraph_floor_limits(active_gate_limits(), target_chars)
     meta["段数"] = (effective or {}).get("段数")
@@ -1937,7 +2000,11 @@ def _coherence_report(db, project: Project, text: str,
 
 def _coherence_reasons(db, project: Project, text: str,
                        chapter_range: str | None) -> list[str]:
-    """`coherence_guard_mode="rewrite"` 时，把 definite 级问题翻成重写理由。
+    """`coherence_guard_mode="rewrite"` 时，把 blocking 级问题翻成重写理由。
+
+    拦不拦由 `coherence.SEVERITY_OF_CHECK` 统一决定（L3）：这里只读 severity，
+    不再自己判断 `level == "definite"`。新增检查只需在策略表里登记严重度，
+    不需要改本函数。
 
     默认模式返回空列表——即「只报不拦」，不改变既有重写判定。
     """
@@ -1952,7 +2019,7 @@ def _coherence_reasons(db, project: Project, text: str,
     return [
         f"一致性（{f['check']}，第{f['paragraph']}段）：{f['message']}"
         for f in report.get("findings") or []
-        if f.get("level") == "definite"
+        if f.get("severity") == "blocking"
         and (allow_authority or f.get("category") != "authority")
     ]
 
@@ -3035,6 +3102,45 @@ def _narrative_entity_names(db, project) -> set[str] | None:
         ) or None
     except Exception:  # noqa: BLE001 —— 过滤是增强，取不到就退回不过滤
         return None
+
+
+def _method_pack_block(project, moment: str) -> str:
+    """题材方法包 → system 提示块（没有命中题材包时返回空串）。
+
+    题材知识写在 `app/methods/packs/*.md`，按「时刻」加载：新增题材只加 md，
+    不改代码、不加表。取不到（无包 / 文件缺失 / 解析失败）时返回空串，
+    system 提示与旧版逐字节相同。
+    """
+    try:
+        from app.methods.loader import load_method_pack
+        from app.wizard_story import family_of_genre
+
+        genre = str(getattr(project, "genre", "") or "")
+        return load_method_pack(genre, moment, family=family_of_genre(genre)) or ""
+    except Exception:  # noqa: BLE001 —— 方法包是增强，取不到就不注入
+        logging.getLogger(__name__).warning(
+            "题材方法包读取失败：本次不注入", exc_info=True)
+        return ""
+
+
+def _author_habit_block(db, project) -> str:
+    """作者本人写作习惯 → system 提示块（没有档案时返回空串）。
+
+    与参考书文风档案互补：参考书教「像那本书」，这里教「像你自己」。
+    档案由 `draft_assist` 从 `generations.source='user'` 的正文统计得出，
+    只写 `user_habit_profiles`，与 `style_distills` 完全隔离。
+
+    取不到档案（还没写过 / 统计失败）时返回空串，system 提示与旧版逐字节相同。
+    """
+    try:
+        from app.generation.draft_assist import habit_block
+
+        block, _used = habit_block(db, project)
+        return block or ""
+    except Exception:  # noqa: BLE001 —— 习惯档案是增强，取不到就不注入
+        logging.getLogger(__name__).warning(
+            "作者习惯档案读取失败：本次不注入", exc_info=True)
+        return ""
 
 
 def _rag_enabled_for_project(project) -> bool:
@@ -5929,10 +6035,6 @@ def is_short_project(project: Project) -> bool:
     )
 
 
-#: 现代题材：古风自称（老夫/本座/在下）在这里一定是错的。
-_MODERN_GENRES = frozenset({"都市", "言情", "悬疑", "现实", "职场", "校园", "科幻"})
-
-
 def _attach_colloquial_report(text: str, quality: dict, warnings: list[str]) -> None:
     """对白口语体检写进 quality，并把两类真实缺陷转成可读告警。
 
@@ -5972,8 +6074,25 @@ def _attach_colloquial_report(text: str, quality: dict, warnings: list[str]) -> 
 
 
 def _is_modern_genre(project: Project) -> bool:
-    """题材是否是现代背景；题材缺失时不猜，保持原样。"""
-    return str(getattr(project, "genre", "") or "").strip() in _MODERN_GENRES
+    """题材是否是现代背景；判不出时不猜，保持原样（不剔除古风自称）。
+
+    判定顺序：
+    1. `plot_bible` 里显式声明的时代基线（作者最权威）；
+    2. 题材文本按关键词打分（都市/职场/校园/现实…）；
+    3. 都认不出 ⇒ False。少一层约束不会误伤，判错却会把整章改坏。
+    """
+    try:
+        from app.kg.era_check import world_baseline
+
+        baseline, _ = world_baseline(project)
+        if baseline:
+            # 「未来」也算：科幻书里出现「老夫/本座」同样是错的。
+            return baseline in ("现代", "未来")
+    except Exception:  # noqa: BLE001 - 时代基线只是增强，失败不影响生成
+        pass
+    from app.wizard_story import is_modern
+
+    return is_modern(str(getattr(project, "genre", "") or ""))
 
 
 def _short_oversize_accepted(project: Project, text: str, max_chars: int) -> bool:
@@ -6249,6 +6368,8 @@ def _prepare_generation(
         appeared_names=appeared_names,
         character_template_block=_character_template_block(db, project),
         narrative_entity_names=_narrative_entity_names(db, project),
+        author_habit_block=_author_habit_block(db, project),
+        method_pack_block=_method_pack_block(project, "draft"),
         work_type=getattr(project, "work_type", "serial"),
         short_part=short_part,
         is_final=is_final,
@@ -7530,6 +7651,8 @@ def _build_generation_prompts(
         appeared_names=appeared_names,
         character_template_block=_character_template_block(db, project),
         narrative_entity_names=_narrative_entity_names(db, project),
+        author_habit_block=_author_habit_block(db, project),
+        method_pack_block=_method_pack_block(project, "draft"),
         work_type=getattr(project, "work_type", "serial"),
         is_final=short_is_final,
     )

@@ -330,7 +330,23 @@ def ensure_table(
         merge_pinned(table, pinned)
     table["pinned"] = pinned if isinstance(pinned, dict) else {}
     if not entity_entries(table):
-        # 判定失败（LLM 不可用 / 候选全被判为泛称）——标记为**不可用**，
+        # LLM 判定失败（渠道不可用 / 输出被截断 / 候选全被判为泛称）。
+        # 先试规则法兜底：宁可脱敏粗一点，也不能让参考原文零注入。
+        from app.style.entity_judge import rule_based_entity_table
+
+        fallback = rule_based_entity_table(text)
+        if entity_entries(fallback):
+            fallback["source_chunks"] = chunks
+            fallback["source_chars"] = chars
+            fallback["novel_id"] = novel_id
+            fallback["pinned"] = pinned if isinstance(pinned, dict) else {}
+            _log(
+                "LLM 判定为空，改用规则法兜底："
+                + "、".join(f"{k} {len(fallback.get(k) or [])}" for k in PLACEHOLDER_PREFIX)
+            )
+            save_table(novel_id, fallback)
+            return fallback
+        # 规则法也抽不出（语料太短 / 没有 jieba）——标记为**不可用**，
         # 落盘是为了不重复烧钱，但调用方必须据此关闭「原文进提示词」这条路。
         table["judge_failed"] = True
         _log(

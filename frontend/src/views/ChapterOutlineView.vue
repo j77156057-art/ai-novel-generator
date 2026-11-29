@@ -47,6 +47,35 @@ const report = ref<ChapterOutlineValidation | null>(null);
 const editing = ref<{ chapter: number; text: string; confirm: boolean } | null>(null);
 const saving = ref(false);
 
+// —— 视角（多视角项目）——
+// 视角人物名单来自角色卡里 `pov: true` 的角色；没有就是单视角项目，
+// 下拉不出现，章纲文本保持原样（不写 `【视角：X】`）。
+const povNames = ref<string[]>([]);
+
+/** 章纲条目里的视角标注：`第3章《旧宅》【视角：周宁】：事件`。 */
+const POV_RE = /[【\[（(]\s*视角\s*[：:]\s*([^】\]）)]{1,20}?)\s*[】\]）)]/;
+
+function parsePov(entry: string): { pov: string; text: string } {
+  const m = POV_RE.exec(entry || "");
+  if (!m) return { pov: "", text: entry || "" };
+  const cleaned = (entry.slice(0, m.index) + entry.slice(m.index + m[0].length))
+    .replace(/[：:]\s*[：:]/g, "：")
+    .trim();
+  return { pov: m[1].trim(), text: cleaned };
+}
+
+/** 把视角标注插回章纲：标题后、事件前；没有标题就放最前面。 */
+function applyPov(text: string, pov: string): string {
+  const name = (pov || "").trim();
+  if (!name) return text;
+  const m = /^(\s*第\s*[0-9一二三四五六七八九十百]+\s*[章回节][^：:]{0,30}?)([：:])/.exec(text);
+  if (m) return `${m[1]}【视角：${name}】${m[2]}${text.slice(m[0].length)}`;
+  return `【视角：${name}】${text}`;
+}
+
+/** 编辑框里的视角选择（与 `editing.text` 分开存，保存时再拼）。 */
+const editingPov = ref("");
+
 // —— AI 起草（只出候选） ——
 const draftFromInput = ref("");
 const draftToInput = ref("");
@@ -149,6 +178,17 @@ async function load() {
     ]);
     project.value = proj;
     data.value = res;
+    // 视角人物名单：只取角色卡里标了 `pov: true` 的。取不到就按单视角处理，
+    // 下拉不出现，章纲文本保持原样。
+    try {
+      const cards = await api.listCharacterCards(projectId.value);
+      povNames.value = (cards.characters ?? [])
+        .filter((c) => c.card?.pov === true)
+        .map((c) => c.name)
+        .filter(Boolean);
+    } catch {
+      povNames.value = [];
+    }
     if (res.entries.length) {
       toInput.value = String(res.entries[res.entries.length - 1].chapter);
       fromInput.value = String(res.entries[0].chapter);
@@ -281,7 +321,9 @@ function chapterPreview(entry: ChapterOutlineEntry): string {
 
 function startEdit(entry: ChapterOutlineEntry) {
   openChapters[entry.chapter] = true;
-  editing.value = { chapter: entry.chapter, text: entry.entry ?? "", confirm: false };
+  const parsed = parsePov(entry.entry ?? "");
+  editing.value = { chapter: entry.chapter, text: parsed.text, confirm: false };
+  editingPov.value = parsed.pov;
   report.value = null;
 }
 
@@ -292,7 +334,8 @@ async function saveEdit() {
   report.value = null;
   try {
     const res = await api.putChapterOutline(projectId.value, target.chapter, {
-      entry: target.text,
+      // 视角标注在保存时拼回文本：后端只存纯文本，不认结构化视角字段。
+      entry: applyPov(target.text, editingPov.value),
       expected_fingerprint: data.value.source_fingerprint,
       confirm: true,
     });
@@ -549,6 +592,9 @@ onActivated(() => {
             </button>
           </span>
           <span class="chapter-preview">{{ chapterPreview(entry) }}</span>
+          <span v-if="parsePov(entry.entry ?? '').pov" class="pov-badge">
+            视角：{{ parsePov(entry.entry ?? "").pov }}
+          </span>
         </summary>
         <div class="chapter-body">
           <p v-if="entry.entry" class="chapter-text">{{ entry.entry }}</p>
@@ -557,6 +603,16 @@ onActivated(() => {
           </p>
 
           <div v-if="editing && editing.chapter === entry.chapter" class="editor">
+            <label v-if="povNames.length" class="pov-line">
+              <span>本章视角</span>
+              <select v-model="editingPov" class="input">
+                <option value="">不指定（按全文人称）</option>
+                <option v-for="name in povNames" :key="name" :value="name">{{ name }}</option>
+              </select>
+              <span class="hint">
+                多视角小说里，这一章只用选中角色的眼睛叙述；不指定就按全文写法。
+              </span>
+            </label>
             <textarea v-model="editing.text" class="input" rows="4"></textarea>
             <p class="hint">
               空文本不能保存；要缺省请用「标记缺失」。保存时会重新校验章号、时间窗与权威物件。
@@ -775,6 +831,26 @@ onActivated(() => {
   font-size: var(--fs-sm);
   line-height: 1.5;
 }
+/* 视角标记：多视角项目里一眼看出这一章用谁的眼睛。 */
+.pov-badge {
+  flex: none;
+  padding: 1px 8px;
+  border: 1px solid var(--accent, #6b8afd);
+  border-radius: 999px;
+  color: var(--accent, #6b8afd);
+  font-size: var(--fs-2xs);
+  white-space: nowrap;
+}
+.pov-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: var(--gap-sm);
+  font-size: var(--fs-xs);
+}
+.pov-line select { max-width: 220px; }
+.pov-line .hint { flex-basis: 100%; margin: 0; }
 .chapter-body { padding: 0 0 14px; }
 .row-spacer {
   flex: 1;
