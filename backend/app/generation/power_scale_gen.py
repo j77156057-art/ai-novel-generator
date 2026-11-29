@@ -50,6 +50,26 @@ _SCALE_SYSTEM = """你在为中文小说里的角色定「**量级**」。
 """
 
 
+def _render_power_system(raw: Any, *, limit: int = 600) -> str:
+    """体系 → 一段人话（进量级提示）；渲染失败退回空串。
+
+    用 `power_system.render_system` 而不是 JSON：量级判断需要的是「这个体系
+    有几档、每档什么概念」，不是字段名。渲染后按字符截断是安全的——人话
+    截断不会产生坏 JSON。
+    """
+    try:
+        from app.generation.power_system import normalize_power_system, render_system
+
+        systems = normalize_power_system(raw).get("体系") or []
+        text = "；".join(
+            render_system(s) for s in systems if isinstance(s, dict)
+        )
+    except Exception:  # noqa: BLE001 —— 体系渲染失败不该丢整段世界观
+        return ""
+    text = (text or "").strip()
+    return text if len(text) <= limit else text[:limit] + "…"
+
+
 def build_scale_prompt(char: dict, bible: dict | None = None, *,
                         note: str = "") -> str:
     """构造量级生成提示词。"""
@@ -76,7 +96,10 @@ def build_scale_prompt(char: dict, bible: dict | None = None, *,
                 parts.append(f"{label}：{str(bible[key])[:400]}")
         pw = bible.get("power_system")
         if pw:
-            parts.append(f"体系：{json.dumps(pw, ensure_ascii=False)[:400]}")
+            # 体系用 `render_system` 渲染成人话，不用 `json.dumps(...)[:400]`：
+            # 后者会断在字符串中间（实测 926 字的体系截到 400 就解析失败），
+            # 而且 JSON 里的字段名对模型没有信息量。
+            parts.append(f"体系：{_render_power_system(pw)}")
         world = "\n".join(parts)
     extra = f"\n\n## 作者的要求\n{note.strip()[:400]}" if note.strip() else ""
     return (

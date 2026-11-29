@@ -124,6 +124,66 @@ def _method_pack(project: Project, moment: str) -> str:
         return ""
 
 
+def _bible_text(project: Project) -> str:
+    """剧情圣经 → 排纲提示文本（按字段优先级压缩，绝不从中间截断 JSON）。
+
+    此前是 `json.dumps(...)[:5000]`：圣经超长时 JSON 断在字符串中间，模型收到
+    坏 JSON；排在后面的 `dungeons` 整段丢失（实测 5 个副本只剩 2 个进提示词）。
+    压缩口径见 `app.generation.bible_brief`：副本与角色优先保留，伏笔答案剥离。
+
+    **副本从圣经里剔除**：副本由 `_dungeon_outline_block` 按本次区间单独注入。
+    留在圣经里会重复一遍，还会把后续副本的规则提前交给模型（越章材料）。
+    """
+    try:
+        from app.generation.bible_brief import compact_bible
+
+        bible = dict(project.plot_bible or {})
+        bible.pop("dungeons", None)
+        bible.pop("副本", None)
+        return compact_bible(bible)
+    except Exception:  # noqa: BLE001 —— 压缩失败退回空串，按「没有圣经」处理
+        return ""
+
+
+def _dungeon_outline_block(project: Project, from_chapter: int, to_chapter: int) -> str:
+    """本次起草区间涉及的副本 → 排纲提示块；没有副本时返回空串。
+
+    排纲必须知道「这几章落在哪个副本里、副本的章节区间怎么划」，否则模型会
+    把副本内容排串（同一副本的规则提前用完，或跨副本无缝衔接）。只给区间内
+    的副本，不把全书副本表塞进来。
+    """
+    try:
+        from app.generation.dungeons import dungeons_of
+
+        items = dungeons_of(project.plot_bible)
+    except Exception:  # noqa: BLE001 —— 副本结构不可用不影响起草
+        return ""
+    if not items:
+        return ""
+    covering = [
+        d for d in items
+        if (d.get("chapter_from") or 0) <= to_chapter
+        and (from_chapter <= (d.get("chapter_to") or 10**6))
+    ]
+    if not covering:
+        return ""
+    lines: list[str] = []
+    for item in covering:
+        head = f"◆ 副本{item.get('seq') or '?'}：{item.get('title') or '未命名'}"
+        span = ""
+        if item.get("chapter_from") or item.get("chapter_to"):
+            span = f"（第{item.get('chapter_from') or '?'}–{item.get('chapter_to') or '?'}章）"
+        lines.append(head + span)
+        for key, label in (
+            ("background", "背景"), ("entry", "准入"), ("rules", "规则"),
+            ("routes", "通路与死路"), ("settle", "结算"), ("cost", "代价继承"),
+        ):
+            value = item.get(key)
+            if value:
+                lines.append(f"  - {label}：{value}")
+    return "\n".join(lines)
+
+
 # 读取辅助（已写章数 / 节点区间 / KG 名 / 校验上下文）统一在
 # app.generation.outline_notice，生成侧回执与本模块共用同一份口径。
 
@@ -452,7 +512,7 @@ def draft_chapter_outline(
         for index in range(prior_start, body.from_chapter)
         if index <= len(outline) and outline[index - 1].strip()
     ]
-    bible_text = json.dumps(project.plot_bible or {}, ensure_ascii=False)[:5000]
+    bible_text = _bible_text(project)
     # 蒸馏档案：只借叙事节奏与对白手法，不让模型照搬参考书的情节/人名。
     digest = ""
     try:
@@ -476,6 +536,13 @@ def draft_chapter_outline(
         parts.append(
             "—— 题材方法（这类故事怎么排纲，不是剧情；"
             "人物、地名、情节仍按本书设定） ——\n" + method_pack
+        )
+    dungeon_block = _dungeon_outline_block(
+        project, body.from_chapter, body.to_chapter)
+    if dungeon_block:
+        parts.append(
+            "—— 副本结构（作者设定；本次章纲必须落在对应副本的章节区间内，"
+            "不要提前用后续副本的规则、道具或真相） ——\n" + dungeon_block
         )
     if digest:
         parts.append(

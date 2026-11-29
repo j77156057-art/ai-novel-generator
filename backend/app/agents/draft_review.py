@@ -113,7 +113,11 @@ def _model_issues(
 
         chapter = _chapter_ordinal(chapter_range) or 1
         outline = chapter_outline_entry(getattr(project, "outline", None), chapter) or ""
-        bible = json.dumps(project.plot_bible or {}, ensure_ascii=False)[:4000]
+        # 圣经按字段优先级压缩：`json.dumps(...)[:4000]` 会断在字符串中间，
+        # 模型收到坏 JSON（实测 7233 字的圣经截到 4000 就解析失败）。
+        from app.generation.bible_brief import compact_bible
+
+        bible = compact_bible(project.plot_bible, max_chars=4000)
         user = (
             f"大纲：{outline or '（未填写）'}\n\n"
             f"设定：{bible}\n\n"

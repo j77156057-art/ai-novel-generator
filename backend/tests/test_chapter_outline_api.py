@@ -425,3 +425,129 @@ def test_draft_parse_failure_is_502(db, monkeypatch):
         )
     assert exc.value.status_code == 502
     assert exc.value.detail["error"] == "draft_failed"
+
+
+# ── 副本注入与圣经压缩 ──────────────────────────────────────────────────
+
+
+class _CapturingProvider:
+    """记录收到的 user 提示，便于断言注入了什么。"""
+
+    def __init__(self, reply: str):
+        self.reply = reply
+        self.user = ""
+
+    def chat(self, system: str, user: str) -> str:
+        self.user = user
+        return self.reply
+
+
+def _seed_with_dungeons(db) -> Project:
+    project = _seed(db)
+    project.plot_bible = {
+        "synopsis": "记者进入回魂旅馆调查旧案。",
+        "characters": [{"name": "陈砚", "role": "记者"}],
+        "dungeons": [
+            {"seq": 1, "title": "一楼·红伞案", "background": "旧旅馆一层",
+             "rules": ["零点后只留在有光区域"], "chapter_from": 1, "chapter_to": 6},
+            {"seq": 2, "title": "二楼·缺席的新郎", "background": "婚礼现场",
+             "rules": ["不要回应敲门"], "chapter_from": 8, "chapter_to": 14},
+        ],
+    }
+    db.commit()
+    db.refresh(project)
+    return project
+
+
+def test_draft_injects_covering_dungeon(db, monkeypatch):
+    """排纲必须知道本次区间落在哪个副本里，否则副本内容会排串。"""
+    project = _seed_with_dungeons(db)
+    provider = _CapturingProvider(_DRAFT_REPLY)
+    monkeypatch.setattr(
+        "app.routers.chapter_outline._provider_or_none", lambda: provider,
+    )
+    draft_chapter_outline(
+        project.id, ChapterOutlineDraft(from_chapter=44, to_chapter=45), db=db,
+    )
+    # 44–45 章不在任何副本区间内（副本只到 14 章）：不硬塞副本。
+    assert "副本结构" not in provider.user
+
+
+def test_draft_injects_dungeon_when_range_covers(db, monkeypatch):
+    project = _seed_with_dungeons(db)
+    provider = _CapturingProvider(
+        '{"entries":["第3章《夜审》：陈砚在一楼查登记簿。",'
+        '"第4章《红伞》：他找到那把伞。"]}'
+    )
+    monkeypatch.setattr(
+        "app.routers.chapter_outline._provider_or_none", lambda: provider,
+    )
+    draft_chapter_outline(
+        project.id, ChapterOutlineDraft(from_chapter=3, to_chapter=4), db=db,
+    )
+    assert "副本结构" in provider.user
+    assert "一楼·红伞案" in provider.user
+    assert "第1–6章" in provider.user
+    # 区间外的副本不该出现
+    assert "二楼·缺席的新郎" not in provider.user
+
+
+def test_draft_bible_is_valid_json_when_oversize(db, monkeypatch):
+    """圣经超长时提示里的圣经段必须是合法 JSON，不能断在字符串中间。
+
+    副本不在圣经段里（由副本块按区间单独注入），所以这里只断言 JSON 可解析
+    且角色等字段还在。
+    """
+    import json as _json
+
+    project = _seed(db)
+    project.plot_bible = {
+        "synopsis": "梗概" * 800,
+        "characters": [{"name": f"角色{i}", "role": "配角"} for i in range(30)],
+        "dungeons": [
+            {"seq": i, "title": f"副本{i}", "background": "背景" * 80,
+             "chapter_from": i * 8 - 7, "chapter_to": i * 8}
+            for i in range(1, 6)
+        ],
+    }
+    db.commit()
+    db.refresh(project)
+    provider = _CapturingProvider(_DRAFT_REPLY)
+    monkeypatch.setattr(
+        "app.routers.chapter_outline._provider_or_none", lambda: provider,
+    )
+    draft_chapter_outline(
+        project.id, ChapterOutlineDraft(from_chapter=44, to_chapter=45), db=db,
+    )
+    line = next(
+        ln for ln in provider.user.splitlines() if ln.startswith("剧情圣经：")
+    )
+    payload = line[len("剧情圣经："):]
+    data = _json.loads(payload)  # 不抛异常即通过
+    assert data.get("characters"), "角色必须保留"
+    assert "dungeons" not in data, "副本由副本块单独注入，不在圣经段里重复"
+
+
+def test_draft_bible_excludes_dungeons(db, monkeypatch):
+    """副本只由副本块注入一次，圣经段里不重复——否则后续副本规则会提前泄露。"""
+    import json as _json
+
+    project = _seed_with_dungeons(db)
+    provider = _CapturingProvider(
+        '{"entries":["第3章《夜审》：陈砚在一楼查登记簿。",'
+        '"第4章《红伞》：他找到那把伞。"]}'
+    )
+    monkeypatch.setattr(
+        "app.routers.chapter_outline._provider_or_none", lambda: provider,
+    )
+    draft_chapter_outline(
+        project.id, ChapterOutlineDraft(from_chapter=3, to_chapter=4), db=db,
+    )
+    line = next(
+        ln for ln in provider.user.splitlines() if ln.startswith("剧情圣经：")
+    )
+    data = _json.loads(line[len("剧情圣经："):])
+    assert "dungeons" not in data
+    # 副本块里只有区间内的那个
+    assert provider.user.count("一楼·红伞案") == 1
+    assert "二楼·缺席的新郎" not in provider.user

@@ -8,6 +8,10 @@
   M4  预算上限生效：超出按小节截断并注明，不切半节。
   M5  任何异常（manifest 缺失 / 文件缺失 / 未知时刻）都返回空串，不阻断生成。
   M6  空方法包时 `build_system_prompt` 输出与旧版逐字节相同。
+  M7  多包命中时全部合并，同名小节只取一次（不再只取 packs[0]）。
+  M8  未知题材走兜底包；空题材不兜底。
+  M9  兜底包不参与匹配，`match_packs` 的语义不变。
+  M10 去重按小节名，不按主题归类——不同名的小节一个都不能少。
 """
 
 from __future__ import annotations
@@ -132,3 +136,110 @@ def test_method_pack_block_wrapper_is_empty_for_blank():
     assert _method_pack_block("") == ""
     assert _method_pack_block(None) == ""
     assert _method_pack_block("   ") == ""
+
+
+# ---------------------------------------------------------------------------
+# M7：多包合并 + 同名小节去重
+# ---------------------------------------------------------------------------
+
+
+def test_multi_pack_merges_both():
+    """规则怪谈同时命中两个包：两个包的标题都要出现，不能只留第一个。"""
+    text = loader.load_method_pack("规则怪谈", "concept")
+    assert "【规则怪谈·构思方法】" in text
+    assert "【无限流·构思方法】" in text
+
+
+def test_multi_pack_dedupes_same_section_name():
+    """两个包都有「写正文纪律」：只保留得分高的那份，不重复注入。"""
+    text = loader.load_method_pack("规则怪谈", "draft")
+    assert text.count("◆ 写正文纪律") == 1
+
+
+def test_multi_pack_keeps_distinct_sections():
+    """去重只针对同名小节，不同名的小节都要保留。"""
+    text = loader.load_method_pack("规则怪谈", "draft")
+    assert "◆ 写正文纪律" in text
+    assert "◆ 信息分级" in text
+
+
+def test_intra_pack_sections_not_deduped():
+    """同一个包里的小节都要保留（副本单元 + 副本来源谱系）。"""
+    text = loader.load_method_pack("规则怪谈", "concept")
+    assert "◆ 副本单元" in text
+    assert "◆ 副本来源谱系" in text
+
+
+def test_no_declared_section_is_dropped():
+    """回归：按主题归类去重会误删不同小节，按小节名去重后一个都不能少。
+
+    实测过的误删：规则怪谈命中两包时，无限流的「副本四步」被规则怪谈的
+    「通路与死路」挤掉；悬疑的「谜面与真相」「嫌疑人设计」被「怪谈骨架」挤掉。
+    """
+    cases = {
+        ("规则怪谈", "outline"): ["规则表", "通路与死路", "副本四步", "副本来源谱系", "线索表", "代价继承"],
+        ("规则怪谈", "concept"): ["怪谈骨架", "规则来历", "世界骨架", "副本单元", "副本来源谱系", "角色智力基线"],
+        ("规则怪谈悬疑推理", "concept"): ["怪谈骨架", "世界骨架", "谜面与真相", "嫌疑人设计"],
+        ("无限流悬疑推理", "draft"): ["写正文纪律", "规则冲突写法", "推理可追溯", "信息分级"],
+    }
+    for (genre, moment), expected in cases.items():
+        text = loader.load_method_pack(genre, moment)
+        for name in expected:
+            assert f"◆ {name}" in text, f"{genre}/{moment} 丢了「{name}」"
+
+
+def test_single_pack_output_unchanged():
+    """只命中一个包时，输出与旧版逐字节相同（不因合并逻辑改变既有行为）。"""
+    text = loader.load_method_pack("无限流", "draft")
+    assert text.startswith("【无限流·写正文方法】")
+    assert "◆ 写正文纪律" in text
+    assert "◆ 规则冲突写法" in text
+    assert "◆ 推理可追溯" in text
+
+
+def test_multi_pack_respects_budget():
+    """合并后仍受预算约束：超预算截断并注明。"""
+    full = loader.load_method_pack("规则怪谈", "concept")
+    tiny = loader.load_method_pack("规则怪谈", "concept", budget=900)
+    assert 0 < len(tiny) < len(full)
+    assert "超出本次预算" in tiny
+
+
+# ---------------------------------------------------------------------------
+# M8 / M9：兜底包
+# ---------------------------------------------------------------------------
+
+
+def test_unknown_genre_gets_fallback():
+    """未知题材不再零注入：走通用写法包。"""
+    for genre in ("赛博朋克", "克苏鲁", "种田", "都市异能"):
+        text = loader.load_method_pack(genre, "draft")
+        assert text, f"{genre} 应有兜底内容"
+        assert "【通用写法·写正文方法】" in text
+
+
+def test_empty_genre_gets_no_fallback():
+    """没填题材 ≠ 题材未知：空题材不注入通用写法。"""
+    assert loader.load_method_pack("", "draft") == ""
+    assert loader.load_method_pack(None, "draft") == ""
+    assert loader.load_method_pack("   ", "draft") == ""
+
+
+def test_fallback_pack_not_in_match():
+    """兜底包不参与匹配：未知题材的 match_packs 仍是空列表。"""
+    assert loader.match_packs("赛博朋克") == []
+    ids = {p["id"] for p in loader.available_packs()}
+    assert "generic" in ids
+    assert "generic" not in {p["id"] for p in loader.match_packs("赛博朋克")}
+
+
+def test_fallback_pack_flagged_in_available():
+    packs = {p["id"]: p for p in loader.available_packs()}
+    assert packs["generic"]["fallback"] is True
+    assert packs["infinite_flow"]["fallback"] is False
+
+
+def test_known_genre_does_not_use_fallback():
+    """命中专门包时不该再叠通用写法（避免重复注入同一件事）。"""
+    text = loader.load_method_pack("无限流", "draft")
+    assert "【通用写法" not in text

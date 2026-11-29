@@ -54,12 +54,25 @@ def user_profile_key(project_id: int) -> str:
 
 
 def _narrative_text(project: Any) -> str:
+    """参考书叙事规则 → 行内补全提示文本。
+
+    此前是 `json.dumps(narrative)[:1800]`：叙事档案动辄几 MB（实测项目 5 有
+    3.9 MB），截到 1800 字必然断在字符串中间，模型收到的是坏 JSON 片段。
+    改用 `narrative_digest`——它按维度取最有代表性的一两条，输出的是**人话
+    规则**而不是 JSON，天然不会截断损坏。
+    """
     narrative = getattr(project, "style_narrative", None)
     if not isinstance(narrative, dict):
         return ""
     try:
-        return json.dumps(narrative, ensure_ascii=False)[:1800]
-    except (TypeError, ValueError):
+        from app.style.narrative import narrative_digest
+
+        return narrative_digest(
+            narrative,
+            max_chars=1800,
+            allowed_novel_ids=getattr(project, "reference_novel_ids", None),
+        )
+    except Exception:  # noqa: BLE001 —— 档案脏数据不该阻断补全
         return ""
 
 

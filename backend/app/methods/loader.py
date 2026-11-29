@@ -18,6 +18,22 @@
 
 题材包只声明「哪个时刻读哪几节」，加载器不认题材。
 
+## 多包合并
+
+一个题材可能同时命中多个包（规则怪谈 = 规则怪谈包 + 无限流包）。加载时按得分
+顺序合并全部命中包，**只按小节名去重**：两个包都有「写正文纪律」时，只取得分
+更高那个包的版本；小节名不同就都保留。
+
+为什么按小节名而不是按「能力」去重：能力归类会把不同内容误判成同一件事。
+实测「副本四步」与「通路与死路」同属节奏类，但前者讲副本怎么铺、后者讲通路
+怎么设，删掉任何一个都是信息损失。同名小节才是真正重复的（同一件事写两遍）。
+
+## 兜底
+
+没有任何包命中时用 `generic.md`（`fallback: true`），通用写法照样注入。
+兜底包**不参与** `match_packs`（`match` 为空、无 `families`），所以
+「未知题材命中零个包」这个语义不变，`_wants_dungeons` 之类的判据也不受影响。
+
 ## 纪律
 
 - **纯读**：不写库、不调模型、不依赖 FastAPI。
@@ -132,33 +148,69 @@ def match_packs(genre: str | None, family: str | None = None) -> list[dict[str, 
     return [pack for _, pack in scored]
 
 
-def _render_sections(pack: dict[str, Any], moment: str, budget: int) -> str:
-    """按 manifest 声明的小节顺序拼文本；超出预算按小节截断。"""
-    wanted = (pack.get("moments") or {}).get(moment) or []
-    if not wanted:
-        return ""
-    sections = _pack_sections(str(pack.get("file") or ""))
-    if not sections:
-        return ""
-    title = str(pack.get("title") or pack.get("id") or "题材方法")
-    lines: list[str] = [f"【{title}·{MOMENT_LABELS.get(moment, moment)}方法】"]
-    used = len(lines[0])
+def _fallback_pack() -> dict[str, Any] | None:
+    """兜底包（manifest 里 `fallback: true` 的那个）：未知题材时注入通用写法。
+
+    兜底包 `match` 为空、没有 `families`，所以永远进不了 `match_packs`——
+    「未知题材命中零个包」这个语义不变，只是加载时多一层兜底。
+    """
+    for pack in _packs():
+        if pack.get("fallback"):
+            return pack
+    return None
+
+
+def _assemble(packs: list[dict[str, Any]], moment: str, budget: int) -> str:
+    """按得分顺序合并多个包；同名小节只取第一个包的版本。
+
+    去重口径：**按小节名**，不按能力归类。同名小节才是真正重复的（同一件事
+    写两遍）；不同名的小节即使主题相近也都要保留——「副本四步」讲副本怎么铺、
+    「通路与死路」讲通路怎么设，删掉任何一个都是信息损失。
+
+    包内不去重：一个包声明的小节本就互不重复，只跟**之前包**已占用的小节名比。
+    """
+    blocks: list[str] = []
+    used = 0
+    claimed: set[str] = set()
     truncated = False
-    for name in wanted:
-        body = sections.get(str(name))
-        if not body:
+    for pack in packs:
+        wanted = (pack.get("moments") or {}).get(moment) or []
+        if not wanted:
             continue
-        chunk = f"◆ {name}\n{body}"
-        if used + len(chunk) + 1 > budget:
-            truncated = True
+        sections = _pack_sections(str(pack.get("file") or ""))
+        if not sections:
+            continue
+        taken_before = set(claimed)
+        title = str(pack.get("title") or pack.get("id") or "题材方法")
+        header = f"【{title}·{MOMENT_LABELS.get(moment, moment)}方法】"
+        lines: list[str] = []
+        block_used = len(header)
+        for name in wanted:
+            key = str(name)
+            body = sections.get(key)
+            if not body:
+                continue
+            if key in taken_before:
+                continue
+            chunk = f"◆ {key}\n{body}"
+            # 预算含标题行与块间换行，保证拼出来的整段不超上限。
+            if used + block_used + len(chunk) + 1 > budget:
+                truncated = True
+                break
+            lines.append(chunk)
+            block_used += len(chunk) + 1
+            claimed.add(key)
+        if lines:
+            blocks.append("\n".join([header] + lines))
+            used += block_used + 1
+        if truncated:
             break
-        lines.append(chunk)
-        used += len(chunk) + 1
-    if len(lines) == 1:
+    if not blocks:
+        # 连第一节都放不下：宁可没有，也不给残缺方法（与旧版一致）。
         return ""
     if truncated:
-        lines.append("（方法包超出本次预算，其余小节已省略。）")
-    return "\n".join(lines)
+        blocks.append("（方法包超出本次预算，其余小节已省略。）")
+    return "\n".join(blocks)
 
 
 def load_method_pack(
@@ -168,22 +220,30 @@ def load_method_pack(
     family: str | None = None,
     budget: int | None = None,
 ) -> str:
-    """加载该题材在该时刻该读的方法文本；没有命中返回空串。
+    """加载该题材在该时刻该读的方法文本；没有可用内容返回空串。
 
     `family` 由调用方从 `wizard_story.family_of_genre` 取（可选）：
     它只作为弱信号，关键词命中才是主判据。
+
+    命中多个包时全部合并（按能力去重）；一个都没命中时用兜底包。
+    **空题材不兜底**——「没填题材」不等于「题材未知」，不该凭空塞通用写法。
     """
     if moment not in MOMENTS:
         return ""
+    limit = int(budget or _manifest().get("budget_chars") or DEFAULT_BUDGET_CHARS)
     packs = match_packs(genre, family)
     if not packs:
+        if not str(genre or "").strip():
+            return ""
+        fallback = _fallback_pack()
+        packs = [fallback] if fallback else []
+    if not packs:
         return ""
-    limit = int(budget or _manifest().get("budget_chars") or DEFAULT_BUDGET_CHARS)
-    return _render_sections(packs[0], moment, limit)
+    return _assemble(packs, moment, limit)
 
 
 def available_packs() -> list[dict[str, Any]]:
-    """列出全部题材包（诊断 / 前端展示用）。"""
+    """列出全部题材包（诊断 / 前端展示用）。兜底包也列出，带 `fallback` 标记。"""
     return [
         {
             "id": str(pack.get("id") or ""),
@@ -191,6 +251,7 @@ def available_packs() -> list[dict[str, Any]]:
             "match": list(pack.get("match") or []),
             "families": list(pack.get("families") or []),
             "moments": sorted((pack.get("moments") or {}).keys()),
+            "fallback": bool(pack.get("fallback")),
         }
         for pack in _packs()
     ]
