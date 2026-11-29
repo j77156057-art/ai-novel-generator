@@ -34,6 +34,10 @@ _SITE_SUFFIX_RE = re.compile(
 #: 否则会把不同来源的同名文章误删。
 TITLE_KEY_MIN_CHARS = 10
 
+#: 章节脚注里摘要的截断长度：够作者就地核对「这条素材说了什么」，又不至于
+#: 让 `materials_json` 变成第二份素材库。
+FOOTNOTE_SUMMARY_CHARS = 160
+
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)
@@ -379,13 +383,17 @@ def get_by_ids(db: Session, project_id: int, ids: Iterable[int]) -> list[Project
 
 
 def footnote_rows(db: Session, project_id: int, ids: Iterable[int]) -> list[dict[str, Any]]:
-    """把素材 id 转成章节脚注快照（标题 / 年份 / 来源链接）。
+    """把素材 id 转成章节脚注快照（标题 / 年份 / 来源链接 / 摘要）。
 
-    只取「认得出出处」的最小字段，**不复制摘要正文**：脚注是给作者追溯用的，
-    不是第二份素材库。素材之后被改标题或删除，历史章节的脚注仍是当时那份。
+    摘要只留够「就地核对这条素材说了什么」的长度（`FOOTNOTE_SUMMARY_CHARS`），
+    不复制原文摘录：脚注是给作者追溯用的，不是第二份素材库。素材之后被改标题
+    或删除，历史章节的脚注仍是当时那份。
     """
     out: list[dict[str, Any]] = []
     for row in get_by_ids(db, project_id, ids):
+        summary = " ".join(str(row.summary or row.snippet or "").split())
+        if len(summary) > FOOTNOTE_SUMMARY_CHARS:
+            summary = summary[: FOOTNOTE_SUMMARY_CHARS - 1] + "…"
         out.append(
             {
                 "id": row.id,
@@ -394,6 +402,7 @@ def footnote_rows(db: Session, project_id: int, ids: Iterable[int]) -> list[dict
                 "url": row.url or "",
                 "provider": row.provider or "",
                 "category": row.category or "",
+                "summary": summary,
             }
         )
     return out

@@ -184,8 +184,35 @@ def test_footnote_rows_snapshot_fields(db):
     assert first["url"] == "https://example.com/a"
     assert first["provider"] == "tavily"
     assert first["category"] == "制度流程"
-    # 不复制摘要正文：脚注不是第二份素材库。
-    assert "summary" not in first and "snippet" not in first
+    # 摘要只留够就地核对，不复制原文摘录（脚注不是第二份素材库）。
+    assert first["summary"] == "评估、公示、签约。"
+    assert "snippet" not in first
+
+
+def test_footnote_summary_is_truncated(db):
+    """摘要超长时截断到 `FOOTNOTE_SUMMARY_CHARS`，不让脚注变成第二份素材库。"""
+    project = _project(db)
+    long_summary = "甲" * 500
+    rows = store.add_many(
+        db, project.id,
+        [{"title": "超长摘要素材", "summary": long_summary, "use_case": "第 1 章"}],
+        status="usable",
+    )
+    foot = store.footnote_rows(db, project.id, [rows[0].id])[0]
+    assert len(foot["summary"]) == store.FOOTNOTE_SUMMARY_CHARS
+    assert foot["summary"].endswith("…")
+
+
+def test_footnote_summary_falls_back_to_snippet(db):
+    """没有 summary 时退回 snippet：脚注要能说清这条素材是什么。"""
+    project = _project(db)
+    rows = store.add_many(
+        db, project.id,
+        [{"title": "只有摘录", "snippet": "原文摘录内容", "use_case": "第 1 章"}],
+        status="usable",
+    )
+    foot = store.footnote_rows(db, project.id, [rows[0].id])[0]
+    assert foot["summary"] == "原文摘录内容"
 
 
 def test_footnote_rows_skips_unknown_ids(db):

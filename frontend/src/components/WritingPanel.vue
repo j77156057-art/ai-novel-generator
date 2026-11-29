@@ -33,6 +33,7 @@ import { errorText as textOf } from "@/utils/errors";
 import { kgNodeLabel as kgNodeLabelOf } from "@/utils/kgNode";
 import type {
   GeneratePlan,
+  GenerationMaterialFootnote,
   GenerationOut,
   GenerationEditCascade,
   Graph,
@@ -348,6 +349,28 @@ const dirty = computed(() => draftText.value !== savedText.value);
 const currentChars = computed(() => draftText.value.length);
 const streamChars = computed(() => streamText.value.length);
 
+// —— 章节素材脚注 ——
+// 与工作台段落卡同源（`GenerationOut.materials`）：这段正文生成时真正拼进
+// 提示词的具体素材。写作面板是作者真正读写正文的地方，脚注必须在这里也看得见。
+const footnoteOpen = ref(false);
+const footnoteItemOpen = ref<Record<number, boolean>>({});
+function toggleFootnoteItem(id: number): void {
+  footnoteItemOpen.value[id] = !footnoteItemOpen.value[id];
+}
+function footnoteYear(year: number | null): string {
+  return year ? `${year} 年` : "年份未知";
+}
+function footnoteSource(item: GenerationMaterialFootnote): string {
+  return [item.provider, item.category].filter(Boolean).join(" · ");
+}
+/** 跳到素材包页并按这条素材的标题筛选（与工作台同一入口）。 */
+function openFootnoteMaterial(item: GenerationMaterialFootnote): void {
+  void router.push({
+    path: `/projects/${props.projectId}/materials`,
+    query: item.title ? { q: item.title } : {},
+  });
+}
+
 function isAbort(err: unknown): boolean {
   return err instanceof Error && err.name === "AbortError";
 }
@@ -393,6 +416,9 @@ function selectSegment(no: number | null): void {
   saveNote.value = "";
   saveError.value = "";
   confirmRegen.value = false;
+  // 换段就收起脚注：上一段的展开状态套到新段上会让人以为「这段也展开了」。
+  footnoteOpen.value = false;
+  footnoteItemOpen.value = {};
 }
 
 async function bootstrap(): Promise<void> {
@@ -1494,6 +1520,51 @@ watch(
                   spellcheck="false"
                   aria-label="正文编辑区"
                 />
+                <!-- 章节素材脚注：这段正文参考了哪些素材。默认收起，不抢正文版面。 -->
+                <div v-if="currentSegment.materials?.length" class="wp-footnote">
+                  <button
+                    type="button"
+                    class="link-btn wp-footnote-toggle"
+                    @click="footnoteOpen = !footnoteOpen"
+                  >
+                    {{ footnoteOpen ? "收起参考素材" : `参考素材 ${currentSegment.materials.length} 条` }}
+                  </button>
+                  <ul v-if="footnoteOpen" class="wp-footnote-list">
+                    <li
+                      v-for="m in currentSegment.materials"
+                      :key="m.id"
+                      class="wp-footnote-item"
+                    >
+                      <div class="wp-footnote-row">
+                        <button
+                          type="button"
+                          class="link-btn wp-footnote-title"
+                          :title="m.summary ? '展开摘要' : '这条素材没有摘要'"
+                          @click="toggleFootnoteItem(m.id)"
+                        >{{ m.title }}</button>
+                        <span class="wp-footnote-meta mono">{{ footnoteYear(m.published_year) }}</span>
+                        <span v-if="footnoteSource(m)" class="wp-footnote-meta">{{ footnoteSource(m) }}</span>
+                        <span style="flex: 1"></span>
+                        <button
+                          type="button"
+                          class="link-btn wp-footnote-jump"
+                          title="到素材包按这条标题筛选"
+                          @click="openFootnoteMaterial(m)"
+                        >在素材包里看</button>
+                        <a
+                          v-if="m.url"
+                          class="wp-footnote-link"
+                          :href="m.url"
+                          target="_blank"
+                          rel="noopener noreferrer"
+                        >来源</a>
+                      </div>
+                      <p v-if="footnoteItemOpen[m.id]" class="wp-footnote-summary">
+                        {{ m.summary || "这条素材没有摘要。" }}
+                      </p>
+                    </li>
+                  </ul>
+                </div>
                 <div v-if="generating" class="wp-stream">
                   <div class="wp-agent">
                     <div class="wp-agent-head">
@@ -2046,6 +2117,80 @@ watch(
   border: 1px dashed var(--accent-line);
   border-radius: var(--radius-md);
   background: var(--accent-soft);
+}
+
+/* ---------- 章节素材脚注（与工作台段落卡同源） ---------- */
+.wp-footnote {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.wp-footnote-toggle {
+  align-self: flex-start;
+  font-size: var(--fs-xs);
+  color: var(--fg-muted);
+}
+.wp-footnote-toggle:hover {
+  color: var(--accent);
+}
+.wp-footnote-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.wp-footnote-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 10px;
+  border: var(--border-w) solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elev);
+  font-size: var(--fs-xs);
+  line-height: 1.6;
+}
+.wp-footnote-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+}
+.wp-footnote-title {
+  color: var(--fg);
+  text-align: left;
+}
+.wp-footnote-title:hover {
+  color: var(--accent);
+}
+.wp-footnote-meta {
+  color: var(--fg-muted);
+  font-size: var(--fs-3xs);
+}
+.wp-footnote-jump {
+  font-size: var(--fs-3xs);
+  color: var(--fg-muted);
+}
+.wp-footnote-jump:hover {
+  color: var(--accent);
+}
+.wp-footnote-link {
+  color: var(--accent);
+  font-size: var(--fs-3xs);
+  text-decoration: none;
+}
+.wp-footnote-link:hover {
+  text-decoration: underline;
+}
+.wp-footnote-summary {
+  margin: 0;
+  padding-top: 4px;
+  border-top: 1px dashed var(--border);
+  color: var(--fg-muted);
+  font-size: var(--fs-3xs);
+  line-height: 1.7;
 }
 .wp-agent {
   display: flex;

@@ -435,6 +435,8 @@ export interface GenerationMaterialFootnote {
   /** 来源渠道（tavily / brave / 手动…）；空串 = 未知。 */
   provider: string;
   category: string;
+  /** 摘要（落库时截断到 160 字）；空串 = 这条素材没有摘要。 */
+  summary: string;
 }
 
 /** `GET /generations/{id}` 的 `quality` 字段（与后端 `parse_quality` 同形）。 */

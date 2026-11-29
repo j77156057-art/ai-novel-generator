@@ -269,6 +269,12 @@ function jobLabel(job: MaterialResearchJob) {
 }
 
 onMounted(async () => {
+  // 从章节脚注跳进来时带 `?q=标题`：直接按该条素材筛选，作者不用再手打一遍。
+  // 只认字符串，空值不覆盖用户已有的筛选状态。
+  const initialQ = route.query.q;
+  if (typeof initialQ === "string" && initialQ.trim()) {
+    q.value = initialQ.trim();
+  }
   await refresh();
   timer = window.setInterval(() => {
     if (activeJob.value) void refresh();

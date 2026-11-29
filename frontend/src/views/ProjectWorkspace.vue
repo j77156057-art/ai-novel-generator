@@ -573,12 +573,29 @@ const expandedFootnotes = reactive<Record<number, boolean>>({});
 function toggleFootnote(id: number) {
   expandedFootnotes[id] = !expandedFootnotes[id];
 }
+/** 单条脚注的就地展开（看摘要）；与「整块展开」分开，避免一次铺开 8 条摘要。 */
+const expandedFootnoteItems = reactive<Record<string, boolean>>({});
+function toggleFootnoteItem(segmentId: number, materialId: number) {
+  const key = `${segmentId}:${materialId}`;
+  expandedFootnoteItems[key] = !expandedFootnoteItems[key];
+}
 function footnoteYear(year: number | null): string {
   return year ? `${year} 年` : "年份未知";
 }
 /** 脚注来源行：渠道 + 分类；两样都没有就返回空串（不摆空标签）。 */
 function footnoteSource(item: GenerationMaterialFootnote): string {
   return [item.provider, item.category].filter(Boolean).join(" · ");
+}
+/**
+ * 跳到素材包页并按这条素材的标题筛选。
+ *
+ * 为什么按标题而不是 id：素材包页的筛选接口只认 `q`（标题/摘要/用途），
+ * 没有按 id 定位的入口；标题是脚注里唯一稳定且人能认的键。手动素材没有
+ * URL 时，这条跳转就是唯一的追溯路径。
+ */
+function openFootnoteMaterial(item: GenerationMaterialFootnote): void {
+  const query = item.title ? { q: item.title } : {};
+  void router.push({ path: `/projects/${projectId}/materials`, query });
 }
 
 // 一次生成段数（#22）
@@ -6303,16 +6320,34 @@ onUnmounted(() => {
             </button>
             <ul v-if="expandedFootnotes[g.id]" class="seg-footnote-list">
               <li v-for="m in g.materials" :key="m.id" class="seg-footnote-item">
-                <span class="seg-footnote-title">{{ m.title }}</span>
-                <span class="seg-footnote-meta mono">{{ footnoteYear(m.published_year) }}</span>
-                <span v-if="footnoteSource(m)" class="seg-footnote-meta">{{ footnoteSource(m) }}</span>
-                <a
-                  v-if="m.url"
-                  class="seg-footnote-link"
-                  :href="m.url"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >来源</a>
+                <div class="seg-footnote-row">
+                  <button
+                    type="button"
+                    class="link-btn seg-footnote-title"
+                    :title="m.summary ? '展开摘要' : '这条素材没有摘要'"
+                    @click="toggleFootnoteItem(g.id, m.id)"
+                  >{{ m.title }}</button>
+                  <span class="seg-footnote-meta mono">{{ footnoteYear(m.published_year) }}</span>
+                  <span v-if="footnoteSource(m)" class="seg-footnote-meta">{{ footnoteSource(m) }}</span>
+                  <span style="flex: 1"></span>
+                  <button
+                    type="button"
+                    class="link-btn seg-footnote-jump"
+                    title="到素材包按这条标题筛选"
+                    @click="openFootnoteMaterial(m)"
+                  >在素材包里看</button>
+                  <a
+                    v-if="m.url"
+                    class="seg-footnote-link"
+                    :href="m.url"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >来源</a>
+                </div>
+                <p
+                  v-if="expandedFootnoteItems[`${g.id}:${m.id}`]"
+                  class="seg-footnote-summary"
+                >{{ m.summary || "这条素材没有摘要。" }}</p>
               </li>
             </ul>
           </div>
@@ -7717,9 +7752,8 @@ onUnmounted(() => {
 }
 .seg-footnote-item {
   display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 8px;
+  flex-direction: column;
+  gap: 4px;
   padding: 6px 10px;
   border: var(--border-w) solid var(--border);
   border-radius: var(--radius-sm);
@@ -7727,8 +7761,33 @@ onUnmounted(() => {
   font-size: var(--fs-xs);
   line-height: 1.6;
 }
+.seg-footnote-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+}
 .seg-footnote-title {
   color: var(--fg);
+  text-align: left;
+}
+.seg-footnote-title:hover {
+  color: var(--accent);
+}
+.seg-footnote-jump {
+  font-size: var(--fs-3xs);
+  color: var(--fg-muted);
+}
+.seg-footnote-jump:hover {
+  color: var(--accent);
+}
+.seg-footnote-summary {
+  margin: 0;
+  padding-top: 4px;
+  border-top: 1px dashed var(--border);
+  color: var(--fg-muted);
+  font-size: var(--fs-3xs);
+  line-height: 1.7;
 }
 .seg-footnote-meta {
   color: var(--fg-muted);
