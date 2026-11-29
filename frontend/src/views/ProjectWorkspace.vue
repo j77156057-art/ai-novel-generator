@@ -2561,6 +2561,7 @@ async function runGenerate() {
             meta.segment_no,
           );
           applyGenerationWarnings(meta.warnings, meta.segment_no);
+          applyCoherenceReport(meta.coherence, meta.segment_no);
           applyOutlineNotice(meta.outline);
           applyStructureCheck(meta.structure_check, meta.segment_no);
           await loadGenerations();
@@ -2608,6 +2609,7 @@ async function runRegenerate(g: { id: number; segment_no: number }) {
           meta.segment_no,
         );
         applyGenerationWarnings(meta.warnings, meta.segment_no);
+        applyCoherenceReport(meta.coherence, meta.segment_no);
         applyOutlineNotice(meta.outline);
         // 重生成不重算结构检查（后端 regen 路径不发射 structure_check），
         // 这里不塞旧值、也不编造一行「跳过」。
@@ -3549,7 +3551,7 @@ interface QualityNotice {
    * 形如 `rw-3` / `sw-3`（前缀 + 段号）。
    */
   key: string;
-  level: "info" | "warn";
+  level: "info" | "warn" | "err";
   /** 短标题（文字先于颜色传达状态：灰度 / 色弱下也读得出）。 */
   title: string;
   body: string;
@@ -3842,6 +3844,88 @@ function applyGenerationWarnings(warnings: unknown, segmentNo: number): void {
     detailLabel: "告警明细",
     details: items,
   });
+}
+
+/**
+ * 一致性层（coherence-v1）：说话人归属 / 时间线 / 指代 / 伏笔 / 视角越界。
+ *
+ * 后端把结果写进 `quality_json.coherence`，此前**只落库、不回传**，作者一条都
+ * 看不见。现在 done 与 `GET /generations` 都带这个键，这里按严重度分档渲染：
+ *
+ * - `blocking`（必须处理）→ err 级，红；
+ * - `review_required`（需复核）→ warn 级，黄；
+ * - `advisory`（提示）→ info 级，蓝。
+ *
+ * 只报告、不改正文：拦不拦由后端 `coherence_guard_mode` 决定，前端不重复判。
+ * 旧后端不返回 / 未检测（null）→ 静默，不编造「零问题」。
+ */
+const COHERENCE_SEVERITY_LABEL: Record<string, string> = {
+  blocking: "必须处理",
+  review_required: "需复核",
+  advisory: "提示",
+};
+
+/** 严重度 → 卡片级别；未登记的按 advisory 处理（宁可少报，也不误报成红）。 */
+function coherenceLevel(severity: string): "err" | "warn" | "info" {
+  if (severity === "blocking") return "err";
+  if (severity === "review_required") return "warn";
+  return "info";
+}
+
+/** 一条 finding → 一行可读文本（段落号 + 说明 + 原文片段）。 */
+function coherenceFindingLine(finding: Record<string, unknown>): string {
+  const para = pickNum(finding, "paragraph");
+  const message = pickText(finding, "message");
+  const quote = pickText(finding, "quote");
+  const parts: string[] = [];
+  if (para !== null) parts.push(`第 ${para} 段`);
+  if (message) parts.push(message);
+  if (quote) parts.push(`「${quote}」`);
+  return parts.join(" · ");
+}
+
+function applyCoherenceReport(
+  coherence: Record<string, unknown> | null | undefined,
+  segmentNo: number,
+): void {
+  if (!coherence) return; // 旧后端不返回 / 未检测 → 静默
+  const findings = coherence["findings"];
+  if (!Array.isArray(findings) || !findings.length) return; // 查过且零问题：不打扰
+
+  // 按严重度分桶：同一档合成一张卡，避免一条一个卡片刷屏。
+  const buckets: Record<string, string[]> = { blocking: [], review_required: [], advisory: [] };
+  for (const raw of findings) {
+    if (!raw || typeof raw !== "object") continue;
+    const finding = raw as Record<string, unknown>;
+    const severity = pickText(finding, "severity") || "advisory";
+    const line = coherenceFindingLine(finding);
+    if (!line) continue;
+    (buckets[severity] ?? buckets.advisory).push(line);
+  }
+
+  const order: Array<[string, string]> = [
+    ["blocking", "一致性硬伤"],
+    ["review_required", "一致性待复核"],
+    ["advisory", "一致性提示"],
+  ];
+  for (const [severity, title] of order) {
+    const lines = buckets[severity];
+    if (!lines.length) continue;
+    pushQuality({
+      key: `coh-${severity}-${segmentNo}`,
+      level: coherenceLevel(severity),
+      title,
+      body:
+        severity === "blocking"
+          ? "本段有一致性硬伤（结构/完整性缺陷），建议先处理再继续。"
+          : severity === "review_required"
+            ? "本段有几处需要你确认的地方；确认无误可以继续。"
+            : "本段有几处提示，只供参考，不影响保存。",
+      facts: [`第 ${segmentNo} 段`, `${lines.length} 条`, COHERENCE_SEVERITY_LABEL[severity] ?? severity],
+      detailLabel: "逐条明细",
+      details: lines,
+    });
+  }
 }
 
 async function buildGeneratedKg() {

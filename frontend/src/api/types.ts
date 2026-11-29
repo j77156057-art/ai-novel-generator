@@ -408,6 +408,27 @@ export interface GenerationOut {
   /** 真实字符数（preview 模式下 text 被截断，仍可用它显示字数）。 */
   chars?: number;
   summary: unknown;
+  /**
+   * 质量回执（后端 `parse_quality(quality_json)`）。
+   *
+   * `coherence` 是通用一致性层（说话人 / 时间线 / 指代 / 伏笔 / 视角），
+   * 老行没有这个键 → null（未检测），与「检测过且零问题」区分开。
+   * 旧后端不返回整个 `quality` → undefined。
+   */
+  quality?: GenerationQuality | null;
+}
+
+/** `GET /generations/{id}` 的 `quality` 字段（与后端 `parse_quality` 同形）。 */
+export interface GenerationQuality {
+  repetition?: Record<string, unknown>;
+  length?: Record<string, unknown>;
+  summary_style?: Record<string, unknown>;
+  truncated?: unknown;
+  checked_at?: string | null;
+  /** 一致性层；null = 未检测（老行 / 开关关闭）。 */
+  coherence?: Record<string, unknown> | null;
+  dialogue_colloquial?: Record<string, unknown> | null;
+  narrative_repetition?: Record<string, unknown> | null;
 }
 
 /** 章节正文的句子区间（与后端 patch.split_sentences 同口径）。 */
@@ -1145,6 +1166,11 @@ export interface GenerateStreamDoneMeta {
    * 与 `quality_json.narrative_repetition` 同一份计算；旧后端不返回 → undefined。
    */
   narrative_repetition?: Record<string, unknown> | null;
+  /**
+   * 一致性层（说话人归属 / 时间线 / 指代 / 伏笔 / 视角越界）。
+   * 与 `quality_json.coherence` 同一份计算；旧后端不返回 → undefined。
+   */
+  coherence?: Record<string, unknown> | null;
   /** 本段生成告警（文风硬指标 / 篇幅 / 语言残留等）；旧后端不返回 → undefined。 */
   warnings?: string[];
 }
@@ -1178,6 +1204,8 @@ export interface RegenerateStreamDoneMeta {
   dialogue_colloquial?: Record<string, unknown> | null;
   /** 叙述句式体检（后端 `done` 实际发射的 `narrative_repetition`，dict | None）。 */
   narrative_repetition?: Record<string, unknown> | null;
+  /** 一致性层（说话人 / 时间线 / 指代 / 伏笔 / 视角）；旧后端不返回 → undefined。 */
+  coherence?: Record<string, unknown> | null;
   /** 本段生成告警（文风硬指标 / 篇幅 / 语言残留等）；旧后端不返回 → undefined。 */
   warnings?: string[];
 }

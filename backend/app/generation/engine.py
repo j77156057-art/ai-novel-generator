@@ -2978,10 +2978,14 @@ def _commit_segment(db, project: Project, text: str, summary: str,
         quality = {**(quality or {}), "chapter_meta": chapter_meta}
     # 一致性层：与文风闸门并排，写进 quality_json 的独立键。
     # 只加键、不改既有键的语义，老数据缺 `coherence` 时读取侧判 None 即可。
+    #
+    # **必须原地写**（`quality["coherence"] = ...`），不能 `quality = {**quality, ...}`：
+    # 后者只改本函数的局部变量，调用方手里的 dict 拿不到，done 负载因此永远
+    # 没有 coherence——数据算了、也落库了，但回传这一环断掉，界面一条都看不见。
     if quality is not None:
         coherence = _coherence_report(db, project, text, label)
         if coherence is not None:
-            quality = {**quality, "coherence": coherence}
+            quality["coherence"] = coherence
     # v15：结构阻断只在这一处生效。`report` 模式只留痕照常落库；
     # `block` 模式在写库前抛出，本章不落库（fail-fast，由调用方决定重试/换章）。
     structure = (quality or {}).get("structure_check") or {}
@@ -7272,6 +7276,9 @@ def _generate_next_segment_once(
         # 对白口语 / 叙述句式体检（只报告）：同步路径与流式 done 同键。
         "dialogue_colloquial": (quality or {}).get("dialogue_colloquial"),
         "narrative_repetition": (quality or {}).get("narrative_repetition"),
+        # 一致性层（说话人/时间线/指代/伏笔/视角）：此前只写进 quality_json，
+        # 前端拿不到，作者一条都看不见。这里与落库同源回传，界面直接渲染。
+        "coherence": (quality or {}).get("coherence"),
         "warnings": warnings,
     }
 
@@ -7556,6 +7563,8 @@ def _generate_next_segment_stream_once(
         # 不必再单独请求 generations 就能显示。
         "dialogue_colloquial": (quality or {}).get("dialogue_colloquial"),
         "narrative_repetition": (quality or {}).get("narrative_repetition"),
+        # 一致性层：与同步路径同键，界面直接渲染（此前只落库、不回传）。
+        "coherence": (quality or {}).get("coherence"),
         "warnings": warnings,
     }
 
@@ -8238,6 +8247,8 @@ def regenerate_segment_stream(
         # 与续写路径同键：重生成后的对白口语 / 叙述句式体检。
         "dialogue_colloquial": (quality or {}).get("dialogue_colloquial"),
         "narrative_repetition": (quality or {}).get("narrative_repetition"),
+        # 一致性层：重生成同样回传，界面不必再单独请求 generations。
+        "coherence": (quality or {}).get("coherence"),
         "warnings": warnings,
     }
 
