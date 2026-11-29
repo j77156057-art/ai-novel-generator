@@ -2004,7 +2004,7 @@ def generate_background(
         raise HTTPException(status_code=503, detail="还没有配置可用的模型渠道")
 
     from app.generation.background import normalize_background
-    from app.generation.persona import _safe_json
+    from app.generation.model_json import safe_json as _safe_json
 
     bible = _bible_of(proj)
     premise = str(proj.premise or "")
