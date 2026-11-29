@@ -3311,6 +3311,31 @@ export interface PowerSystemState {
   tiers: PowerTier[];
 }
 
+/**
+ * 副本单元（无限流 / 规则怪谈这类结构题材）。
+ *
+ * 存在 `plot_bible["dungeons"]`（数组，零迁移）。字段与后端
+ * `generation/dungeons.py` 的 `FIELDS` 一一对应；`chapter_from` / `chapter_to`
+ * 决定这个副本覆盖哪几章——排纲与写正文都按它筛。
+ */
+export interface DungeonUnit {
+  seq?: number;
+  title?: string;
+  background?: string;
+  entry?: string;
+  /** 规则：后端归一成「；」连接的字符串，前端编辑时按行拆。 */
+  rules?: string;
+  routes?: string;
+  settle?: string;
+  cost?: string;
+  chapter_from?: number;
+  chapter_to?: number;
+}
+
+export interface DungeonsState {
+  dungeons: DungeonUnit[];
+}
+
 /** 档位层：分层群像用（路人只记档位）。 */
 export interface PowerTier {
   名称?: string;

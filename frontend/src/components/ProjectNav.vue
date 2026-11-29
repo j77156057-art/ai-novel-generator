@@ -50,10 +50,10 @@ const activeKey = computed(() => {
   if (path.startsWith(`${base.value}/kg`)) return "kg";
   if (path.startsWith(`${base.value}/materials`)) return "materials";
   if (path.startsWith(`${base.value}/assistant`)) return "assistant";
-  // 资产下的四个子页也归到「项目资产」，保证导航有明确归属。
+  // 资产下的子页也归到「项目资产」，保证导航有明确归属。
   if (
     path.startsWith(`${base.value}/assets`) ||
-    ["/digest", "/templates", "/cards", "/power"].some((suffix) =>
+    ["/digest", "/templates", "/cards", "/power", "/dungeons"].some((suffix) =>
       path.startsWith(`${base.value}${suffix}`),
     )
   ) {

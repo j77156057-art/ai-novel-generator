@@ -1694,6 +1694,15 @@ class PowerSystemRequest(StrictRequest):
     tiers: list = []
 
 
+class DungeonsRequest(StrictRequest):
+    """`POST /api/projects/{id}/dungeons` 的请求体。
+
+    副本存在 `plot_bible["dungeons"]`（数组，零迁移）。空数组表示清空。
+    """
+
+    dungeons: list = []
+
+
 class PowerSystemGenerateRequest(StrictRequest):
     """`POST /api/projects/{id}/power-system/generate` 的请求体。"""
 
@@ -1822,6 +1831,48 @@ def save_power_system(
     db.commit()
     return {"ok": True, "power_system": bible.get("power_system") or {},
             "tiers": bible.get("tier_layers") or []}
+
+
+@router.get("/{project_id}/dungeons")
+def get_dungeons(project_id: int, db: Session = Depends(get_db)) -> dict:
+    """取本项目的副本表（无限流 / 规则怪谈这类结构题材）。"""
+    proj = db.get(Project, project_id)
+    if proj is None:
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
+    from app.generation.dungeons import dungeons_of
+
+    return {"dungeons": dungeons_of(_bible_of(proj))}
+
+
+@router.post("/{project_id}/dungeons")
+def save_dungeons(
+    project_id: int, body: DungeonsRequest, db: Session = Depends(get_db)
+) -> dict:
+    """保存**用户编辑过**的副本表。
+
+    归一化口径与生成侧一致（`dungeons.normalize`）：脏条目跳过、seq 排序、
+    字段压成字符串。空数组表示清空该键。
+    """
+    proj = db.get(Project, project_id)
+    if proj is None:
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
+
+    from app.generation.dungeons import normalize
+
+    bible = _bible_of(proj)
+    items = normalize(body.dungeons)
+    if items:
+        bible["dungeons"] = items
+    else:
+        bible.pop("dungeons", None)
+        bible.pop("副本", None)
+
+    from sqlalchemy.orm.attributes import flag_modified
+
+    proj.plot_bible = bible
+    flag_modified(proj, "plot_bible")
+    db.commit()
+    return {"ok": True, "dungeons": bible.get("dungeons") or []}
 
 
 @router.post("/{project_id}/power-system/generate")

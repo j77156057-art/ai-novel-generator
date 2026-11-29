@@ -47,6 +47,13 @@ const assets = computed(() => [
     action: "打开体系",
   },
   {
+    key: "dungeons",
+    title: "副本结构",
+    description: "无限流 / 规则怪谈这类题材的骨架：每个副本的背景、规则、通路与章节区间。",
+    to: `/projects/${projectId}/dungeons`,
+    action: "编辑副本",
+  },
+  {
     key: "materials",
     title: "素材包",
     description: "本书专属的外部资料：后台按章纲调研，标注年份与可用处，支持手动增删改。",

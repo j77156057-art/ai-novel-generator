@@ -76,6 +76,13 @@ const routes = [
     meta: { title: "力量体系", idx: "02" },
   },
   {
+    // 副本结构：无限流 / 规则怪谈这类题材的骨架（存在 plot_bible.dungeons）。
+    path: "/projects/:id/dungeons",
+    name: "dungeons",
+    component: () => import("@/views/DungeonView.vue"),
+    meta: { title: "副本结构", idx: "02" },
+  },
+  {
     // 每本书专属素材包：后台调研、年份/用途标注、手动增删改与目录浏览。
     path: "/projects/:id/materials",
     name: "project-materials",

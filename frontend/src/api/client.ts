@@ -123,6 +123,8 @@ import type {
   ProjectMaterialListResponse,
   NovelOut,
   NarrativeTiersResponse,
+  DungeonUnit,
+  DungeonsState,
   PlotBible,
   PlotTimelineState,
   PowerSystemDef,
@@ -665,6 +667,17 @@ export const api = {
     request<{ ok: boolean; power_system: unknown; tiers: PowerTier[] }>(
       `/projects/${projectId}/power-system`,
       jsonInit("POST", { power_system: { 体系: systems }, tiers }),
+    ),
+
+  // ---------- 副本（无限流 / 规则怪谈这类结构题材） ----------
+
+  getDungeons: (projectId: number) =>
+    request<DungeonsState>(`/projects/${projectId}/dungeons`),
+
+  saveDungeons: (projectId: number, dungeons: DungeonUnit[]) =>
+    request<{ ok: boolean; dungeons: DungeonUnit[] }>(
+      `/projects/${projectId}/dungeons`,
+      jsonInit("POST", { dungeons }),
     ),
 
   /** AI 生成体系：只建议，不落库。 */
