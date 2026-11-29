@@ -634,6 +634,8 @@ def write_target(db: Any, project_id: int, target_kind: str, target_id: str,
             raise TargetMissing("要改的那段正文不存在，或不属于这个项目")
         gen.text = new_content
         gen.summary = None
+        # 正文被提案改写：上一版的素材脚注不再描述这段正文，一并清空。
+        gen.materials_json = None
         from app.models import Project
 
         project = db.get(Project, project_id)

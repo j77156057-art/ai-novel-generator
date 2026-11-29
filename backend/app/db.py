@@ -305,6 +305,11 @@ def _migrate_sqlite_columns(target_engine=None) -> None:  # noqa: ANN001
         # —— 含糊指令的候选澄清（2026-11-12）——
         # {round, candidates, fingerprint, note}；只加列、不回填，NULL = 非澄清行。
         ("generation_snapshots", "clarification", "JSON"),
+        # —— 2026-11-30 章节素材脚注 ——
+        # 快照时点的 `generations.materials_json` 原值：回滚要连脚注一起退，
+        # 否则正文退回去了、脚注还留着重写版的素材清单。只加列不回填：
+        # NULL = 该行落地前写入 / 当时无脚注。
+        ("generation_snapshots", "before_materials_json", "TEXT"),
         # —— 目录检索轨迹表（设计稿 §5.8）：轨迹与检索流水是同一张表 ——
         # 这张表可能在本次升级之前就被 create_all 建过（只有 id/session_id/tool 等旧列），
         # 而 create_all 只补缺失表、不补列，所以新字段必须逐项进清单。

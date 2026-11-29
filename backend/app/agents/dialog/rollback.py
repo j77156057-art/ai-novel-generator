@@ -112,6 +112,7 @@ def _restore_one(
 ) -> GenerationSnapshot:
     """单段恢复（调用方负责 commit）。CAS 失败抛 :class:`TextDrifted`。"""
     current_summary = gen.summary
+    current_materials = gen.materials_json
     res = db.execute(
         update(Generation)
         .where(
@@ -121,6 +122,9 @@ def _restore_one(
         .values(
             text=snap.before_text or "",
             summary=snap.before_summary,
+            # 脚注与正文同一条 UPDATE：正文退回去了，脚注必须跟着退，
+            # 否则界面会显示「这段参考了重写版那批素材」。
+            materials_json=snap.before_materials_json,
         )
     )
     if res.rowcount != 1:
@@ -157,6 +161,7 @@ def _restore_one(
         status="applied",
         before_text=current_text,
         before_summary=current_summary,
+        before_materials_json=current_materials,
         before_hash=text_hash(current_text),
         after_text=snap.before_text or "",
         after_summary=snap.before_summary,

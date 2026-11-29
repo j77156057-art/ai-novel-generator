@@ -477,6 +477,9 @@ def _write_snapshot(
         after_text=new_text,
         before_summary=old.summary,
         after_summary=new_summary,
+        # 手写提交会清空脚注（正文不是模型按素材写的）；快照记下原值，
+        # 回滚时才能连脚注一起退回去。
+        before_materials_json=old.materials_json,
         before_hash=text_hash(old.text),
         after_hash=text_hash(new_text),
         instruction="作者手写本章并提交",

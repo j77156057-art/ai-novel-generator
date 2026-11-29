@@ -14,7 +14,10 @@
   F4  `store.footnote_rows` 只取可追溯字段，不复制摘要正文。
   F5  `_materials_snapshot` 无 id 时返回 None（与历史行同形）。
   F6  `_to_generation_out` 带 `materials` 键；NULL / 坏 JSON → 空数组。
-  F7  重生成 / 手改正文 / 手写提交会清空脚注（正文已不是那一版）。
+  F7  重生成 / 手改正文 / 手写提交 / 提案改正文会清空脚注（正文已不是那一版）。
+  F8  流式 done 带 `materials` 键（界面靠它即时显示，不必再拉一次列表）。
+  F9  端到端：注入素材后，done 与落库都带脚注。
+  F10 回滚正文时脚注一起退回（快照记 `before_materials_json`）。
 """
 
 from __future__ import annotations
@@ -505,3 +508,54 @@ def test_stream_injected_material_lands_in_footnote():
     finally:
         session.close()
         engine.dispose()
+
+
+# ---------------------------------------------------------------------------
+# F10：回滚正文时脚注一起退回
+# ---------------------------------------------------------------------------
+
+
+def test_rollback_restores_materials(db):
+    """正文回滚必须连脚注一起退：否则界面显示「这段参考了重写版那批素材」。"""
+    from app.agents.dialog.rollback import rollback_snapshot
+    from app.agents.dialog.snapshot import begin_snapshot, finalize_snapshot
+
+    project = _project(db)
+    ids = _seed(db, project)
+    old_footnote = json.dumps(
+        [{"id": ids[0], "title": "拆迁谈判流程", "published_year": 2023,
+          "url": "https://example.com/a", "provider": "tavily",
+          "category": "制度流程", "summary": "评估、公示、签约。"}],
+        ensure_ascii=False,
+    )
+    gen = Generation(
+        project_id=project.id,
+        segment_no=1,
+        chapter_range="第1章",
+        text="旧正文，他推开门。",
+        summary={"text": "旧摘要"},
+        materials_json=old_footnote,
+    )
+    db.add(gen)
+    db.commit()
+    db.refresh(gen)
+
+    snap = begin_snapshot(db, project, gen, instruction="改一下")
+    finalize_snapshot(
+        db,
+        snapshot_id=snap.id,
+        generation_id=gen.id,
+        segment_no=1,
+        expected_before="旧正文，他推开门。",
+        new_text="新正文，屋里没有人。",
+        new_summary={"text": "新摘要"},
+        materials_json=None,
+    )
+    db.commit()
+    db.refresh(gen)
+    assert gen.materials_json is None, "重写后脚注应清空"
+
+    rollback_snapshot(db, project, snap.id, mode="text_only")
+    db.refresh(gen)
+    assert gen.text == "旧正文，他推开门。"
+    assert gen.materials_json == old_footnote, "回滚必须把脚注一起退回去"

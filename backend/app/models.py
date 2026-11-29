@@ -861,6 +861,10 @@ class GenerationSnapshot(Base):
     # 否则摘要树重建出来仍是重写后的内容。
     before_summary = Column(JSON, nullable=True)
     after_summary = Column(JSON, nullable=True)
+    # 快照时点的素材脚注（`generations.materials_json` 原值）。回滚必须连脚注
+    # 一起退：正文退回去了、脚注还留着重写版的素材清单，等于告诉作者
+    # 「这段参考了 A」，而实际正文是 B 那版。NULL = 该行落地前写入 / 当时无脚注。
+    before_materials_json = Column(Text, nullable=True)
     before_hash = Column(String(64), nullable=False)  # sha256(before_text)
     after_hash = Column(String(64), nullable=True)
     instruction = Column(Text, nullable=True)  # 本次重写要求，解释「为什么变成这样」
