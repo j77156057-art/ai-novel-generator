@@ -489,6 +489,17 @@ onUnmounted(() => {
                 <span v-if="row.origin === 'manual'" class="origin">手动</span>
               </div>
               <div class="snippet">{{ row.summary || row.snippet || "还没有摘要" }}</div>
+              <!-- 来源：章节脚注跳进来时靠它核对「这条素材出自哪」。没有 URL 就只显示渠道。 -->
+              <div v-if="row.url || row.provider" class="source">
+                <a
+                  v-if="row.url"
+                  class="source-link"
+                  :href="row.url"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >{{ row.provider || "来源" }}</a>
+                <span v-else class="source-text">{{ row.provider }}</span>
+              </div>
             </td>
             <td class="nowrap">
               <span
@@ -792,6 +803,20 @@ onUnmounted(() => {
   font-size: var(--fs-xs);
   line-height: 1.6;
   max-width: 42ch;
+}
+.source {
+  margin-top: 4px;
+  font-size: var(--fs-3xs);
+}
+.source-link {
+  color: var(--accent);
+  text-decoration: none;
+}
+.source-link:hover {
+  text-decoration: underline;
+}
+.source-text {
+  color: var(--fg-faint);
 }
 .nowrap {
   white-space: nowrap;
