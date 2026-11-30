@@ -179,6 +179,14 @@ def resolve_profile(project, profile: ContextProfile | str | None) -> ContextPro
       否则 → 原创路径（可见范围最小的那条：出错最多是「参考资料变少」，
       不会把参考书的世界观悄悄灌进用户的小说）。
 
+    ## 为什么还要看 `continuation_novel_id`
+
+    「续写书」是同一件事的另一个写法：向导续写分支与工作台的「续写书」下拉
+    都只写 `continuation_novel_id`，不写 `story_authority`。只看后者会让这类
+    项目被判成原创，而 `engine._style_source_ids` 又按续写书收窄来源 ——
+    来源按续写取、渲染按原创走，角色声音与 KG 时间线整块消失。
+    两个字段任一命中即视为锚定，与 `_style_source_ids` 保持同一口径。
+
     ## 幂等
 
     解析出来的路径再传进来，还是同一个值 —— 所以路由层与引擎层各自调一次是安全的。
@@ -187,5 +195,7 @@ def resolve_profile(project, profile: ContextProfile | str | None) -> ContextPro
         return normalize_profile(profile)
     authority = str(getattr(project, "story_authority", "") or "").strip()
     if authority == "reference_anchor":
+        return ANCHORED_PATH
+    if getattr(project, "continuation_novel_id", None):
         return ANCHORED_PATH
     return DEFAULT_PROFILE

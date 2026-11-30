@@ -102,7 +102,13 @@ def test_voice_mapping_renders_before_dictionary_and_promotes_source():
         }],
         "forbidden": {},
     }
-    text = describe_narrative(profile, allowed_novel_ids={1}, mode="original")
+    # 角色声音只在续写口径渲染：原创预设 voice_count=0（2026-11-24 防泄漏决定，
+    # 见 backend/tests/test_narrative_render_safety.py）。本用例钉的是映射与
+    # 词典的先后顺序，所以走续写口径。
+    text = describe_narrative(
+        profile, allowed_novel_ids={1}, mode="continuation",
+        timeline={"current_chapter": 1, "events": []},
+    )
     assert "林夜 ← 周氏阿" in text
     assert text.index("【本项目角色声音映射") < text.index("【角色声音词典】")
     dictionary = text.split("【角色声音词典】", 1)[1]
@@ -229,11 +235,19 @@ def test_describe_narrative_applies_filter_and_cleaning():
         },
         "forbidden": {},
     }
-    text = describe_narrative(profile, allowed_novel_ids={5})
+    # 声音维度只在续写口径渲染（原创 voice_count=0）；来源过滤与清污两条口径
+    # 与渲染用途无关，所以这里用续写口径验证它们。
+    text = describe_narrative(
+        profile, allowed_novel_ids={5}, mode="continuation",
+        timeline={"current_chapter": 1, "events": []},
+    )
     assert "许七安" in text
     assert "宫爵" not in text
     assert "武夫" not in text, "职务词仍然被渲染进提示词"
     assert "先写奢侈品" not in text
     # 不传来源 = 保持旧行为（不过滤），但仍清污
-    legacy = describe_narrative(profile)
+    legacy = describe_narrative(
+        profile, mode="continuation",
+        timeline={"current_chapter": 1, "events": []},
+    )
     assert "宫爵" in legacy and "武夫" not in legacy

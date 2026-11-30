@@ -171,7 +171,12 @@ def test_read_path_scopes_narrative_to_continuation_book(db):
     allowed = _style_source_ids(project)
     assert allowed == {source.id}, f"续写项目的档案来源没收窄到续写书：{allowed}"
 
-    block = _narrative_block(narrative, allowed)
+    # 续写项目按续写口径渲染：角色声音只在 continuation 预设里出现
+    # （原创 voice_count=0，见 backend/tests/test_narrative_render_safety.py）。
+    block = _narrative_block(
+        narrative, allowed, mode="continuation",
+        timeline={"current_chapter": 1, "events": []},
+    )
     assert "许七安" in block and "续写书规则" in block
     assert "宫爵" not in block and "另一本书规则" not in block, (
         "别的参考书的角色/手法混进了续写项目的 system prompt"
@@ -182,6 +187,29 @@ def test_original_project_scopes_to_reference_books(db):
     """原创项目没有「本书」，来源范围就是当前参考书集合。"""
     project = _project(db, refs=[3, 7])
     assert _style_source_ids(project) == {3, 7}
+
+
+def test_resolve_profile_treats_continuation_book_as_anchored(db):
+    """续写书与 story_authority 必须同口径，否则来源与渲染会分叉。
+
+    向导续写分支与工作台的「续写书」下拉都只写 `continuation_novel_id`，
+    不写 `story_authority`。若 `resolve_profile` 只看后者，这类项目会被判成
+    原创：`_style_source_ids` 按续写书收窄来源，渲染却按原创走（角色声音
+    voice_count=0、KG 时间线整块不渲染），档案等于白读。
+    """
+    from app.generation.profiles import resolve_profile  # noqa: PLC0415
+
+    project = _project(db, refs=[5])
+    project.continuation_novel_id = 5
+    db.commit()
+
+    assert resolve_profile(project, None) == "continuation"
+    # 显式传值仍然优先（调用方最清楚自己要什么）
+    assert resolve_profile(project, "original") == "original"
+
+    project.continuation_novel_id = None
+    db.commit()
+    assert resolve_profile(project, None) == "original"
 
 
 def test_generation_path_keeps_archive_when_refs_narrowed(db):
@@ -200,6 +228,18 @@ def test_generation_path_keeps_archive_when_refs_narrowed(db):
                 _voice(5, "许七安"),
                 _voice(6, "宫爵"),
             ],
+            # 原创口径不渲染角色声音（voice_count=0），所以来源过滤用
+            # 人物描写手法来钉：两本书各一条，只有 5 的那条该留下。
+            "人物描写手法": [
+                {
+                    "novel_id": 5, "chapter_no": 3,
+                    "rule": "先写环境再写人（证据：“他站在廊下，雨丝斜斜落进来，先看见的是灯，再看见人。”）",
+                },
+                {
+                    "novel_id": 6, "chapter_no": 7,
+                    "rule": "先写奢侈品再写人（证据：“她进门先看见的是那盏水晶灯，灯下才坐着人。”）",
+                },
+            ],
         },
         "forbidden": {},
     }
@@ -208,8 +248,8 @@ def test_generation_path_keeps_archive_when_refs_narrowed(db):
     got = project_narrative_safe(db, project, persist_library=False)
     assert got is not None, "refs 收窄后生成路径把整份档案丢了"
     block = _narrative_block(got, _style_source_ids(project))
-    assert "许七安" in block
-    assert "宫爵" not in block, "超集档案里的跨书条目没有被渲染侧过滤"
+    assert "先写环境再写人" in block
+    assert "先写奢侈品" not in block, "超集档案里的跨书条目没有被渲染侧过滤"
 
 
 # ====================================================================

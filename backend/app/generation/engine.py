@@ -6389,16 +6389,28 @@ def _prepare_generation(
     # 节奏口径缓存命中时零成本，提前到这里只为拼提示时能取到同一个值。
     rhythm = _archive_rhythm(db, project)
     prompt_min_chars = _draft_prompt_min_chars(max_chars, rhythm)
+    # 渲染用途必须与「来源范围」同口径：`_style_source_ids` 已按续写书收窄，
+    # 这里若写死 original，续写项目就会「来源按续写取、渲染按原创走」——
+    # 角色声音词典（voice_count=0）与 KG 时间线整块不渲染，档案等于白读。
+    from app.generation.profiles import ANCHORED_PATH, resolve_profile
+
+    narrative = _style_narrative(db, project)
+    narrative_mode = resolve_profile(project, None)
+    narrative_timeline = (
+        _narrative_timeline(db, project, current_chapter=chapter)
+        if narrative and narrative_mode == ANCHORED_PATH else None
+    )
     system = build_system_prompt(
         project.title, ctx["reminders"], _style_info(project), project.plot_bible,
-        _style_profile(db, project), _style_narrative(db, project),
+        _style_profile(db, project), narrative,
         style_suffix=overrides[PromptKey.STYLE],
         constraint_note=overrides[PromptKey.CONSTRAINT],
         era_constraint=era_block,
         power_constraint=power_block,
         style_source_ids=_style_source_ids(project),
         is_opening=is_opening,
-        narrative_mode="original",
+        narrative_mode=narrative_mode,
+        narrative_timeline=narrative_timeline,
         catalog_skeleton=None if is_short else _catalog_skeleton(db, project),
         max_chars=max_chars,
         chapter=chapter,
