@@ -134,6 +134,12 @@ def validate_pack(payload: Any, *, genre: str = "") -> dict[str, Any]:
     match = [str(x).strip() for x in (payload.get("match") or []) if str(x).strip()]
     match = list(dict.fromkeys(match))[:MAX_MATCH]
     if not match:
+        # 模型偶尔漏给 match：用流派名兜底（流派名本身就是最直接的命中词），
+        # 不因为一个字段缺失就把整包作废。
+        fallback = _clean_text(genre) or title
+        if fallback:
+            match = [fallback]
+    if not match:
         raise ValueError("match 关键词不能为空")
 
     families = [str(x).strip() for x in (payload.get("families") or []) if str(x).strip()]

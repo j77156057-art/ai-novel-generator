@@ -156,6 +156,12 @@ def test_validate_generates_slug_for_chinese_id():
     assert out["id"].startswith("custom_")
 
 
+def test_validate_falls_back_to_genre_when_match_missing():
+    """模型偶尔漏给 match：用流派名兜底，不整包作废。"""
+    out = research.validate_pack(_pack(match=[]), genre="种田流")
+    assert out["match"] == ["种田流"]
+
+
 # ---------------------------------------------------------------------------
 # G4 / G5：研究草稿
 # ---------------------------------------------------------------------------
