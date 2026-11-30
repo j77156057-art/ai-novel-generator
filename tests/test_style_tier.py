@@ -607,7 +607,7 @@ def test_no_unverifiable_timing_numbers_in_tier_text():
     比上一条更宽：连「64 分钟」这种**没有数字紧跟「分钟」**的写法也一并挡住
     （比如「一小时量级」这种含糊表述同样没有实测支撑）。
 
-    出处文档 `docs/style-distillation-tiers.md` 已在 68181ea「内部设计文档与
+    出处文档 `docs/style-distillation-tiers.md` 已在 68181ea「设计文档与
     reports 移出仓库」中移出仓库，仓库内不再有任何可核对的计时记录。因此口径
     收紧为：**三档文案一律不出现分钟数**——没有出处就不许写数字，而不是
     「去 docs 里查」。要恢复分钟数，先把带语料名 + 章数的计时记录放回仓库。

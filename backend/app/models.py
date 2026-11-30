@@ -61,7 +61,7 @@ class Project(Base):
     active_novel_id = Column(Integer, nullable=True)
     # 「续写书」：本项目正在从哪本书往后写。原创项目为 NULL。
     # 与 active_novel_id（书级事实来源）是两个问题，允许同时为空、也允许不一致；
-    # 两者不同时的行为见内部报告§G（只告警，不报错）。同样无外键（ADD COLUMN
+    # 两者不同时的行为见实测记录（只告警，不报错）。同样无外键（ADD COLUMN
     # 加不了），取值由写入方保证 ∈ raw_novels.id。
     continuation_novel_id = Column(Integer, nullable=True)
     plot_bible = Column(JSON, nullable=True)  # 动态剧情圣经：角色关系/后续走向/剧情冲突/伏笔
@@ -243,7 +243,7 @@ class Fact(Base):
 
 
 # ====================================================================
-# KG v3.0：工业界对齐的 9 张表（内部文档 kg-v3-design-final.md）
+# KG v3.0：工业界对齐的 9 张表（设计记录）
 #
 # 设计原则（吸收 The Narrative Graph / Novelium / leenbj skill 经验）：
 # - 领域分表（character/location/faction/item/worldrule/power_system 共用 kg_entities），

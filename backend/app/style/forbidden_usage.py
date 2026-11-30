@@ -28,7 +28,7 @@
 `下一刻/紧接着` 才会出现名词性用法；落在助词上就与具体哪个词无关 ——
 换一本书、换一批禁用词、换一个模型蒸馏出来的档案，同样成立。
 
-设计文档见内部文档 style-prompt-audit-repair.md。
+设计文档见设计记录。
 """
 
 from __future__ import annotations

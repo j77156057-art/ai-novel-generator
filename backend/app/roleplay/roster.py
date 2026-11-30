@@ -4,7 +4,7 @@
 
 2026-10-28 用户报：角色面板里混进大量不是人的东西（水下/水门/别让/清楚/任凭…）。
 
-取证（本地库真实数据，内部文档 roleplay-character-list-and-answer-quality.md）：
+取证（本地库真实数据，设计记录）：
 
 - **项目组**取自 `kg_nodes(source=generated, type=character)` —— 那是**抽取器的原始产物**，
   模型把「水下」「边缘」「颜色」这类**非人称谓**也建成了 character 节点（mentions 高达 47 次）。

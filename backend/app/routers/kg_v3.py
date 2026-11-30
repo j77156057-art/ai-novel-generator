@@ -458,7 +458,7 @@ def get_book_scope(project_id: int, db: Session = Depends(get_db)) -> dict:
 
     ``entities.chapter_range_drift`` 是**现有章号与当前 mention 聚合不一致**
     的实体数：这批值按拍板不覆盖（mention 底数会丢信息，收窄不可逆），
-    只计数、只落内部报告目录的漂移清单，**不算已修复**。
+    只计数、只落实测记录目录的漂移清单，**不算已修复**。
     """
     proj = _require_project(db, project_id)
     scope = prompt_scope_book_ids(proj)

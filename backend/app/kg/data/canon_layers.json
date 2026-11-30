@@ -2144,7 +2144,7 @@
  ],
  "character_review": {
   "batch": "2026-11-10-character-review",
-  "source": "内部报告 kg-character-review.md（119 条确认表）",
+  "source": "实测记录（119 条确认表）",
   "counts": {
    "entities": 53,
    "aliases": 19,

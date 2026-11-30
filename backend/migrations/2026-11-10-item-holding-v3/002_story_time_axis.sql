@@ -5,7 +5,7 @@
 -- 现有 58 行不受影响（本文件未在真库执行）。
 -- 全部 IF NOT EXISTS，可重复执行；与 generated_store.SCHEMA 一致。
 --
--- 设计依据见内部报告 kg-holding-timeline.md。
+-- 设计依据见实测记录。
 --
 --   holding_id 非空 —— 主线段的旁注，指向 kg_item_holding.id
 --   holding_id 为空 —— 回溯 / 预叙分支，不进章节轴，不触发关段

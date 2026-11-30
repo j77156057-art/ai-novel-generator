@@ -12,7 +12,7 @@
 `ACCEPTANCE_CORPUS` 指定，默认取仓库内 `backend/novel_dev.db`（开发库）。
 
 ⚠️ 基线语料一旦换了，**阈值必须重算** —— 不能沿用别的语料上的分位数
-（人类基线只有 3 本网文这件事本身就是已知局限，见内部文档 acceptance-metrics.md §8）。
+（人类基线只有 3 本网文这件事本身就是已知局限，见设计记录）。
 """
 
 from __future__ import annotations

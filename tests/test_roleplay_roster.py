@@ -78,7 +78,7 @@ def env():
 def test_author_talk_markers_do_not_hit_real_characters():
     """强作者信号不能误伤真人。
 
-    实测（内部文档 roleplay-character-list-and-answer-quality.md §1.3）：
+    实测（设计记录）：
     《北荒刀歌》「肖锵」是真角色，规则文本里也含「读者」——
     所以**不能用「读者」这种泛词**，只能用强信号（月票/请假/上架感言…）。
     """

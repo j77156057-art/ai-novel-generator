@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """给 ``projects`` 加可空 ``active_novel_id``（「当前书」）+ 回填。
 
-口径（见内部报告 project-cleanup-6-7-and-novel-scope-2026-11-11.md §F）：
+口径（见实测记录）：
 
 - ``NULL`` = 未指定，读侧不按书过滤 —— 与加列前**逐字一致**；
 - 非 ``NULL`` = 指向 ``raw_novels.id`` 的「当前书」；

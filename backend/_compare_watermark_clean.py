@@ -1,6 +1,6 @@
 """一次性脚本：对《斗破苍穹》跑一遍编码探测 + 语料清洗，产出对比数据（第 8 步交付 4）。
 
-只读 Downloads 里原文，不改动。输出 JSON 到 stdout（供人抄进内部文档 corpus/ 对比报告）。
+只读 Downloads 里原文，不改动。输出 JSON 到 stdout（供人抄进对比报告）。
 
 用法（在 backend/ 目录下）：
     python _compare_watermark_clean.py str(_corpus("斗破苍穹.txt"))
@@ -58,7 +58,10 @@ def _samples_around(text: str, needle: str, n: int = 5, pad: int = 40) -> list[d
 
 
 def main() -> int:
-    path = sys.argv[1] if len(sys.argv) > 1 else os.path.expanduser("~/Downloads/斗破苍穹.txt")
+    if len(sys.argv) <= 1:
+        print("用法: python _compare_watermark_clean.py <语料.txt>", file=sys.stderr)
+        return 2
+    path = sys.argv[1]
     text, detected = read_text_file(path)
 
     scan = scan_watermarks(text)

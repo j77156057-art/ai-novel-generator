@@ -28,7 +28,7 @@
 「对话进行中插入的动作叙述」；参考书正是「动作与台词写在同一段」的标准做法
 （[Beats in the Dialogue](https://thejamespack.com/tag/dialogue/)）。
 
-## 选点判据（全部来自真书实测，见内部文档 dialogue-form-external-solutions.md §4.1.1）
+## 选点判据（全部来自真书实测，见设计记录）
 
 | 判据 | 值 | 依据 |
 |---|---|---|

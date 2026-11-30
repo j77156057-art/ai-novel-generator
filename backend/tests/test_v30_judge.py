@@ -139,7 +139,7 @@ findings_inc = check_impossible_sequences(db, 1, "", segment_no=1)
 check("时间穿越：递增不新增告警", len(findings_inc), 1)
 
 # 非年份时间（年号纪年）现在也判——era_convert 换算公元年后按同 era 比较
-# （口径 C，见内部文档 kg-judge-era-dimension-design.md）
+# （口径 C，见设计记录）
 db.add_all([
     KgEvent(project_id=1, sequence=30, event_type="incident", summary="戊", in_story_date="贞观三年秋"),
     KgEvent(project_id=1, sequence=31, event_type="incident", summary="己", in_story_date="贞观元年春"),

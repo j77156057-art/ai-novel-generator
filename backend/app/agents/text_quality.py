@@ -29,7 +29,7 @@
 | 本模块 | **文字本身**的质量（标点、外来词） |
 
 「正文内部的事实自洽」（同一实体年龄打架）属于模型那层，见
-内部文档 text-review-and-draft-proposal-design.md A2。
+设计记录。
 """
 
 from __future__ import annotations

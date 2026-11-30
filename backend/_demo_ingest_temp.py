@@ -45,9 +45,10 @@ def _corpus(name: str) -> pathlib.Path:
 
 
 def main() -> int:
-    path = sys.argv[1] if len(sys.argv) > 1 else os.path.expanduser(
-        "~/Downloads/豪门宠婚，爵少你别闹.txt"
-    )
+    if len(sys.argv) <= 1:
+        print("用法: python _demo_ingest_temp.py <语料.txt>", file=sys.stderr)
+        return 2
+    path = sys.argv[1]
     init_db()
     text, detected = read_text_file(path)
     print(f"[enc] {os.path.basename(path)} → {detected}  （{len(text)} 字）")
