@@ -56,12 +56,13 @@ _PYTEST_COLLECTED = {
 }
 
 #: 已知有缺陷的老脚本：**仍然跑**（让真实库守卫覆盖到它），但不作为通过条件。
-#: `concurrent_assistant_qa.py` 用 20 个线程对**同一个 sqlite 文件**并发写，必然撞
-#: `database is locked`——这与库隔离无关（换任何文件库都一样），是脚本自身的设计问题。
 #: 用 `xfail(strict=False)`：不阻塞门禁；若有人把它修好，会以 XPASS 显现。
+#:
+#: `concurrent_assistant_qa.py` 已于 2026-11-30 移出本表：20 线程并发实测 8/8
+#: 通过、0 错误（elapsed 0.7–1.4s）。它本该撞 `database is locked` 却不再撞——
+#: sqlite 的 busy timeout（5s）足以让 20 个短事务排队；早期失败来自旧实现的
+#: provider 缓存竞争，已不可复现。现在它作为**普通用例**进门槛。
 _KNOWN_BROKEN = {
-    "concurrent_assistant_qa.py":
-        "20 线程并发写同一 sqlite 文件 → database is locked（脚本设计问题，与隔离无关）",
     # 该脚本混用 pytest 风格与 sys.exit 断言，且会触发一次**真实 LLM** 批抽：
     # - `rhythm top1` 在 2 个实体 mention 数平票时依赖不稳定的排序（HEAD 同样失败）；
     # - `events 数 == 2` 假设批抽不新增事件，配了真 key 时每批会多写 0~5 条。
