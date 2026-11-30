@@ -77,6 +77,9 @@ import type {
   ForeshadowListResponse,
   ForeshadowPlanResponse,
   ForeshadowPatchRequest,
+  GenreMethodPack,
+  GenrePackResearchResponse,
+  GenrePackStatus,
   GenerateLoopResult,
   GeneratePlan,
   GenerateResult,
@@ -1933,5 +1936,38 @@ export const api = {
     request<MaterialResearchJob>(
       `/projects/${projectId}/materials/jobs/${jobId}/cancel`,
       { method: "POST" },
+    ),
+
+  // ---------- 自定义流派方法包（研究 → 确认 → 落库） ----------
+
+  listGenrePacks: () =>
+    request<{ packs: GenreMethodPack[] }>("/genre-packs"),
+
+  listAvailableGenrePacks: () =>
+    request<{ packs: GenreMethodPack[] }>("/genre-packs/available"),
+
+  /** 联网研究一个流派，返回草稿（不落库）。 */
+  researchGenrePack: (genre: string) =>
+    request<GenrePackResearchResponse>(
+      "/genre-packs/research",
+      jsonInit("POST", { genre }),
+    ),
+
+  saveGenrePack: (pack: GenreMethodPack, status: GenrePackStatus = "active") =>
+    request<{ pack: GenreMethodPack }>(
+      "/genre-packs",
+      jsonInit("POST", { pack, status }),
+    ),
+
+  setGenrePackStatus: (id: string, status: GenrePackStatus) =>
+    request<{ pack: GenreMethodPack }>(
+      `/genre-packs/${encodeURIComponent(id)}`,
+      jsonInit("PATCH", { status }),
+    ),
+
+  deleteGenrePack: (id: string) =>
+    request<{ deleted: string }>(
+      `/genre-packs/${encodeURIComponent(id)}`,
+      { method: "DELETE" },
     ),
 };

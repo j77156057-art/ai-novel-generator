@@ -929,6 +929,41 @@ class AppSetting(Base):
     value = Column(Text, nullable=False, default="")
 
 
+class GenreMethodPack(Base):
+    """自定义流派方法包（agent 联网研究后生成，人工确认后启用）。
+
+    内置方法包是仓库里的 md 文件；这里存的是**运行时新增**的流派知识，
+    与内置包同构（match / families / moments / sections），由
+    `app.methods.custom` 转成 manifest 形状后交给 loader 合并。
+
+    为什么单独一张表而不是塞 AppSetting：方法包是内容不是配置，需要按
+    status 过滤、按流派列出、记录来源 URL 与更新时间；键值表做这些都要
+    前缀扫描，反而更绕。新表由 `Base.metadata.create_all` 自动建，零迁移。
+    """
+
+    __tablename__ = "genre_method_packs"
+
+    id = Column(Integer, primary_key=True)
+    #: 稳定标识（slug），同一流派只保留一条启用记录。
+    pack_id = Column(String(64), nullable=False, unique=True)
+    #: 面向用户的流派名（如「种田流」）。
+    title = Column(String(64), nullable=False, default="")
+    #: 命中关键词（JSON 数组）。
+    match_json = Column(Text, nullable=False, default="[]")
+    #: 题材族（JSON 数组，弱信号）。
+    families_json = Column(Text, nullable=False, default="[]")
+    #: 时刻 → 小节名列表（JSON 对象）。
+    moments_json = Column(Text, nullable=False, default="{}")
+    #: 小节名 → 正文（JSON 对象）。
+    sections_json = Column(Text, nullable=False, default="{}")
+    #: 归纳依据的网页 URL（JSON 数组，可追溯）。
+    source_urls_json = Column(Text, nullable=False, default="[]")
+    #: draft / active / disabled。
+    status = Column(String(16), nullable=False, default="draft")
+    created_at = Column(DateTime(timezone=True), default=_utcnow)
+    updated_at = Column(DateTime(timezone=True), default=_utcnow, onupdate=_utcnow)
+
+
 # ====================================================================
 # ADR-2026-10-12 第 4 节：Assistant Agent 4 张最小表（P0）。
 #

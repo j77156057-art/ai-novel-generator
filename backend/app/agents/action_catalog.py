@@ -506,6 +506,23 @@ ACTIONS: tuple[ActionSpec, ...] = (
         touches_config=True,
     ),
     ActionSpec(
+        key="genre_pack_research",
+        title="研究新流派并生成方法包",
+        summary=(
+            "联网检索一个流派的写法，归纳成方法包草稿；用户确认后保存，"
+            "之后该流派自动参与构思 / 排纲 / 写正文。研究可走只读工具，"
+            "保存必须由用户在前端确认。"
+        ),
+        category="write",
+        policy="frontend_only",
+        endpoint="/api/genre-packs/research",
+        method="POST",
+        frontend_entry="项目资产 → 流派方法包",
+        triggers=("研究流派", "补方法包", "新流派", "没有方法包", "种田流", "赛博朋克"),
+        requires_confirmation=True,
+        touches_config=True,
+    ),
+    ActionSpec(
         key="generate_loop",
         title="多段循环生成",
         summary="批量连续生成多段；成本高，前端当前无入口。",

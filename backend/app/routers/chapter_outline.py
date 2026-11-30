@@ -112,14 +112,19 @@ def _project_or_404(db: Session, project_id: int) -> Project:
     return proj
 
 
-def _method_pack(project: Project, moment: str) -> str:
-    """题材方法包（按时刻）；没有命中题材包时返回空串。"""
+def _method_pack(db, project: Project, moment: str) -> str:
+    """题材方法包（按时刻）；没有命中题材包时返回空串。
+
+    内置包（md）+ 运行时自定义包（DB）一起合并。
+    """
     try:
-        from app.methods.loader import load_method_pack
+        from app.methods import custom
         from app.wizard_story import family_of_genre
 
         genre = str(getattr(project, "genre", "") or "")
-        return load_method_pack(genre, moment, family=family_of_genre(genre)) or ""
+        return custom.load_for(
+            db, genre, moment, family=family_of_genre(genre)
+        ) or ""
     except Exception:  # noqa: BLE001 —— 方法包是增强，取不到就不注入
         return ""
 
@@ -531,7 +536,7 @@ def draft_chapter_outline(
         f"作品前提：{project.premise or '（未填写）'}",
         f"剧情圣经：{bible_text}",
     ]
-    method_pack = _method_pack(project, "outline")
+    method_pack = _method_pack(db, project, "outline")
     if method_pack:
         parts.append(
             "—— 题材方法（这类故事怎么排纲，不是剧情；"

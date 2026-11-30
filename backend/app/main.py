@@ -40,6 +40,7 @@ from app.routers import auto_repair as auto_repair_router
 from app.routers import writing_assist as writing_assist_router
 from app.routers import materials as materials_router
 from app.routers import web_search_settings as web_search_settings_router
+from app.routers import genre_packs as genre_packs_router
 
 # uvicorn 默认只配自己的 logger，不接管 root；不显式配置的话，模块里的
 # logger.info（如向导里的角色增删）会被默认 WARNING 级别过滤掉，等于没记录。
@@ -235,6 +236,8 @@ app.include_router(auto_repair_router.router)
 app.include_router(writing_assist_router.router)
 app.include_router(materials_router.router)
 app.include_router(web_search_settings_router.router)
+# 自定义流派方法包：/api/genre-packs/*（研究草稿 / 保存 / 启停 / 删除）。
+app.include_router(genre_packs_router.router)
 
 
 @app.get("/health")

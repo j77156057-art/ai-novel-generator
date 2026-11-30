@@ -54,6 +54,13 @@ const assets = computed(() => [
     action: "编辑副本",
   },
   {
+    key: "genre-packs",
+    title: "流派方法包",
+    description: "内置包没有的流派，让 AI 联网研究后生成草稿，确认启用后自动参与生成。",
+    to: `/projects/${projectId}/genre-packs`,
+    action: "管理方法包",
+  },
+  {
     key: "materials",
     title: "素材包",
     description: "本书专属的外部资料：后台按章纲调研，标注年份与可用处，支持手动增删改。",

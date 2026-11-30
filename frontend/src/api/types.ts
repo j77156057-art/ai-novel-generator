@@ -4141,3 +4141,35 @@ export interface MaterialCreateRequest {
 }
 
 export type MaterialPatchRequest = Partial<MaterialCreateRequest>;
+
+// ---------- 自定义流派方法包（agent 联网研究 → 人工确认 → 落库） ----------
+
+/** 方法包状态：草稿 / 启用 / 停用。 */
+export type GenrePackStatus = "draft" | "active" | "disabled";
+
+/** 一个流派方法包（与内置包同构）。 */
+export interface GenreMethodPack {
+  id: string;
+  title: string;
+  match: string[];
+  families: string[];
+  /** 时刻 → 小节名列表。 */
+  moments: Record<string, string[]>;
+  /** 小节名 → 正文。 */
+  sections: Record<string, string>;
+  source_urls: string[];
+  status?: GenrePackStatus;
+  created_at?: string | null;
+  updated_at?: string | null;
+  /** 内置包为 false，自定义包为 true。 */
+  custom?: boolean;
+  fallback?: boolean;
+}
+
+/** 研究接口返回：成功给草稿，失败给原因。 */
+export interface GenrePackResearchResponse {
+  ok: boolean;
+  pack?: GenreMethodPack;
+  warnings?: string[];
+  error?: string;
+}

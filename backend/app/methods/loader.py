@@ -136,11 +136,16 @@ def _score(pack: dict[str, Any], genre_text: str, family: str | None) -> int:
     return score
 
 
-def match_packs(genre: str | None, family: str | None = None) -> list[dict[str, Any]]:
-    """按得分从高到低返回命中的题材包（只返回达到阈值的）。"""
+def match_packs(genre: str | None, family: str | None = None,
+                extra_packs: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+    """按得分从高到低返回命中的题材包（只返回达到阈值的）。
+
+    `extra_packs` 是运行时新增的自定义包（DB 里的 `GenreMethodPack`），
+    与内置包同构、一起参与打分；不传时行为与旧版完全一致。
+    """
     text = str(genre or "")
     scored: list[tuple[int, dict[str, Any]]] = []
-    for pack in _packs():
+    for pack in list(_packs()) + list(extra_packs or []):
         score = _score(pack, text, family)
         if score >= _MIN_SCORE:
             scored.append((score, pack))
@@ -177,7 +182,9 @@ def _assemble(packs: list[dict[str, Any]], moment: str, budget: int) -> str:
         wanted = (pack.get("moments") or {}).get(moment) or []
         if not wanted:
             continue
-        sections = _pack_sections(str(pack.get("file") or ""))
+        sections = pack.get("sections")
+        if not isinstance(sections, dict):
+            sections = _pack_sections(str(pack.get("file") or ""))
         if not sections:
             continue
         taken_before = set(claimed)
@@ -219,11 +226,14 @@ def load_method_pack(
     *,
     family: str | None = None,
     budget: int | None = None,
+    extra_packs: list[dict[str, Any]] | None = None,
 ) -> str:
     """加载该题材在该时刻该读的方法文本；没有可用内容返回空串。
 
     `family` 由调用方从 `wizard_story.family_of_genre` 取（可选）：
     它只作为弱信号，关键词命中才是主判据。
+
+    `extra_packs` 是运行时新增的自定义包（DB），与内置包一起参与匹配与合并。
 
     命中多个包时全部合并（按能力去重）；一个都没命中时用兜底包。
     **空题材不兜底**——「没填题材」不等于「题材未知」，不该凭空塞通用写法。
@@ -231,7 +241,7 @@ def load_method_pack(
     if moment not in MOMENTS:
         return ""
     limit = int(budget or _manifest().get("budget_chars") or DEFAULT_BUDGET_CHARS)
-    packs = match_packs(genre, family)
+    packs = match_packs(genre, family, extra_packs=extra_packs)
     if not packs:
         if not str(genre or "").strip():
             return ""
@@ -242,7 +252,7 @@ def load_method_pack(
     return _assemble(packs, moment, limit)
 
 
-def available_packs() -> list[dict[str, Any]]:
+def available_packs(extra_packs: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
     """列出全部题材包（诊断 / 前端展示用）。兜底包也列出，带 `fallback` 标记。"""
     return [
         {
@@ -252,8 +262,9 @@ def available_packs() -> list[dict[str, Any]]:
             "families": list(pack.get("families") or []),
             "moments": sorted((pack.get("moments") or {}).keys()),
             "fallback": bool(pack.get("fallback")),
+            "custom": bool(pack.get("custom")),
         }
-        for pack in _packs()
+        for pack in list(_packs()) + list(extra_packs or [])
     ]
 
 

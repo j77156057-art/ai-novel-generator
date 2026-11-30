@@ -3142,19 +3142,21 @@ def _narrative_entity_names(db, project) -> set[str] | None:
         return None
 
 
-def _method_pack_block(project, moment: str) -> str:
+def _method_pack_block(db, project, moment: str) -> str:
     """题材方法包 → system 提示块（没有命中题材包时返回空串）。
 
     题材知识写在 `app/methods/packs/*.md`，按「时刻」加载：新增题材只加 md，
-    不改代码、不加表。取不到（无包 / 文件缺失 / 解析失败）时返回空串，
-    system 提示与旧版逐字节相同。
+    不改代码、不加表。运行时新增的自定义包（DB）由 `custom.load_for` 一并合并。
+    取不到（无包 / 文件缺失 / 解析失败）时返回空串，system 提示与旧版逐字节相同。
     """
     try:
-        from app.methods.loader import load_method_pack
+        from app.methods import custom
         from app.wizard_story import family_of_genre
 
         genre = str(getattr(project, "genre", "") or "")
-        return load_method_pack(genre, moment, family=family_of_genre(genre)) or ""
+        return custom.load_for(
+            db, genre, moment, family=family_of_genre(genre)
+        ) or ""
     except Exception:  # noqa: BLE001 —— 方法包是增强，取不到就不注入
         logging.getLogger(__name__).warning(
             "题材方法包读取失败：本次不注入", exc_info=True)
@@ -6419,7 +6421,7 @@ def _prepare_generation(
         character_template_block=_character_template_block(db, project),
         narrative_entity_names=_narrative_entity_names(db, project),
         author_habit_block=_author_habit_block(db, project),
-        method_pack_block=_method_pack_block(project, "draft"),
+        method_pack_block=_method_pack_block(db, project, "draft"),
         work_type=getattr(project, "work_type", "serial"),
         short_part=short_part,
         is_final=is_final,
@@ -7720,7 +7722,7 @@ def _build_generation_prompts(
         character_template_block=_character_template_block(db, project),
         narrative_entity_names=_narrative_entity_names(db, project),
         author_habit_block=_author_habit_block(db, project),
-        method_pack_block=_method_pack_block(project, "draft"),
+        method_pack_block=_method_pack_block(db, project, "draft"),
         work_type=getattr(project, "work_type", "serial"),
         is_final=short_is_final,
     )

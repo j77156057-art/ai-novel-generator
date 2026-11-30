@@ -83,6 +83,13 @@ const routes = [
     meta: { title: "副本结构", idx: "02" },
   },
   {
+    // 流派方法包：内置包没有的流派，让 agent 联网研究后生成草稿，确认启用。
+    path: "/projects/:id/genre-packs",
+    name: "genre-packs",
+    component: () => import("@/views/GenrePacksView.vue"),
+    meta: { title: "流派方法包", idx: "02" },
+  },
+  {
     // 每本书专属素材包：后台调研、年份/用途标注、手动增删改与目录浏览。
     path: "/projects/:id/materials",
     name: "project-materials",

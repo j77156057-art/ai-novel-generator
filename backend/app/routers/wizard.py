@@ -259,10 +259,10 @@ def build_bible(
     else:
         try:
             sys_p = _bible_system_prompt(
-                _is_short_project(proj), _wants_dungeons(proj), _wants_pov(proj)
+                _is_short_project(proj), _wants_dungeons(db, proj), _wants_pov(proj)
             )
             user_p = _bible_user_prompt(
-                proj, answers, sample, digest, _method_pack(proj, "concept")
+                proj, answers, sample, digest, _method_pack(db, proj, "concept")
             )
             txt = get_llm_provider().chat(sys_p, user_p)
             bible = _safe_parse(txt, _offline_bible(proj, answers))
@@ -274,7 +274,7 @@ def build_bible(
 
     # 副本结构归一：模型给的 dungeons 常带脏形状（缺字段、seq 乱序、字段是对象），
     # 这里统一成「六项齐全的字符串 + 有序 seq」，读侧（prompts / 章纲）才拿得到。
-    if _wants_dungeons(proj):
+    if _wants_dungeons(db, proj):
         try:
             from app.generation.dungeons import normalize as _normalize_dungeons
 
@@ -296,30 +296,35 @@ def _is_short_project(proj: Project) -> bool:
     return str(getattr(proj, "work_type", None) or "serial").strip().lower() == "short"
 
 
-def _method_pack(proj: Project, moment: str) -> str:
-    """题材方法包（按时刻）；没有命中题材包时返回空串。"""
+def _method_pack(db, proj: Project, moment: str) -> str:
+    """题材方法包（按时刻）；没有命中题材包时返回空串。
+
+    内置包（md）+ 运行时自定义包（DB）一起合并。
+    """
     try:
-        from app.methods.loader import load_method_pack
+        from app.methods import custom
         from app.wizard_story import family_of_genre
 
         genre = str(getattr(proj, "genre", "") or "")
-        return load_method_pack(genre, moment, family=family_of_genre(genre)) or ""
+        return custom.load_for(
+            db, genre, moment, family=family_of_genre(genre)
+        ) or ""
     except Exception:  # noqa: BLE001 —— 方法包是增强，取不到就不注入
         return ""
 
 
-def _wants_dungeons(proj: Project) -> bool:
+def _wants_dungeons(db, proj: Project) -> bool:
     """这个项目要不要产出副本结构（无限流 / 规则怪谈这类）。
 
     判据是「命中了带 dungeons 时刻的题材包」，而不是题材名白名单——
-    新增副本类题材只需加方法包，不改这里。
+    新增副本类题材只需加方法包（内置或自定义），不改这里。
     """
     try:
-        from app.methods.loader import match_packs
+        from app.methods import custom
         from app.wizard_story import family_of_genre
 
         genre = str(getattr(proj, "genre", "") or "")
-        for pack in match_packs(genre, family_of_genre(genre)):
+        for pack in custom.match_for(db, genre, family_of_genre(genre)):
             if "dungeons" in (pack.get("moments") or {}):
                 return True
     except Exception:  # noqa: BLE001

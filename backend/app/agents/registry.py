@@ -79,6 +79,9 @@ ALLOWED_READ_ONLY_TOOLS: tuple[str, ...] = (
     "search_novel_chunks",
     # 联网搜索（只读）：Tavily 摘要。未配置时工具会返回明确原因。
     "web_search",
+    # 流派方法包研究（只读）：联网检索 + 模型归纳，只产出草稿，不落库。
+    # 保存走 /api/genre-packs，由用户确认后执行。
+    "research_genre_pack",
     "read_generation_segments",
     "get_character_profile",
     "get_plot_timeline",
@@ -621,6 +624,32 @@ def _impl_web_search(*, db: Any, project_id: int, query: str,
         filtered = f"（已过滤 {bundle.dropped} 条低质结果）" if bundle.dropped else ""
         payload["note"] = f"没有可用的网页结果{filtered}；不要编造网页来源或 URL。"
     return payload
+
+
+def _impl_research_genre_pack(*, db: Any, project_id: int, genre: str) -> dict:
+    """联网研究一个流派，返回方法包草稿（只读，不落库）。
+
+    保存由 `/api/genre-packs` 负责；这里只产出草稿，让作者确认后再启用。
+    """
+    from app.methods import research
+
+    result = research.research_genre_pack(db, genre)
+    if not result.get("ok"):
+        return {
+            "ok": False,
+            "error": result.get("error") or "研究失败",
+            "warnings": result.get("warnings") or [],
+        }
+    pack = result.get("pack") or {}
+    return {
+        "ok": True,
+        "pack": pack,
+        "warnings": result.get("warnings") or [],
+        "note": (
+            "这是草稿，尚未启用。确认无误后调用 POST /api/genre-packs 保存；"
+            "保存后该流派的方法包会自动参与后续生成。"
+        ),
+    }
 
 
 def _impl_read_generation_segments(*, db: Any, project_id: int,
@@ -1816,6 +1845,15 @@ _MODEL_TOOL_PARAMETERS: dict[str, dict] = {
         },
         ["query"],
     ),
+    "research_genre_pack": _obj(
+        {
+            "genre": {
+                "type": "string",
+                "description": "要研究的流派名，如「种田流」「赛博朋克」",
+            },
+        },
+        ["genre"],
+    ),
     "read_generation_segments": _obj(
         {
             "segment_no": {"type": "integer", "minimum": 1, "description": "精确取某一段"},
@@ -2250,6 +2288,17 @@ _DEFAULT_SPECS: tuple[ToolSpec, ...] = (
         read_only=True,
         callable=_impl_web_search,
         parameters=_MODEL_TOOL_PARAMETERS["web_search"],
+    ),
+    ToolSpec(
+        name="research_genre_pack",
+        description=(
+            "研究一个流派（如「种田流」）并生成方法包草稿：联网检索 + 归纳写法纪律。"
+            "只在用户明确要求「研究/补全某个流派」或当前题材没有方法包时调用。"
+            "只返回草稿，不落库；保存需用户确认后走 /api/genre-packs。"
+        ),
+        read_only=True,
+        callable=_impl_research_genre_pack,
+        parameters=_MODEL_TOOL_PARAMETERS["research_genre_pack"],
     ),
     ToolSpec(
         name="read_generation_segments",
