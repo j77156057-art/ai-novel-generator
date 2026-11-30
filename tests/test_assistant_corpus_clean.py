@@ -317,8 +317,9 @@ def test_clean_corpus_reports_issues_and_degrades_without_model(client, db_sessi
         assert key in body
 
     # 降级：模型未参与，且明确说出来
+    # 措辞在 cf9574a「界面文案全面降噪」里改为「模型复核没有跑起来」。
     assert body["model_participated"] is False
-    assert "未做任何模型复核" in body["answer"] or "未参与" in body["answer"]
+    assert "模型复核没有跑起来" in body["answer"]
 
     # 仍有确定性建议修正（删替换符 + 合并他他），before/after 齐全
     assert body["suggested_edits"], "确定性修正应给出建议"
@@ -341,7 +342,8 @@ def test_clean_corpus_does_not_call_model_when_no_findings(client, db_session,
     body = _clean_corpus(client, project_id=project_id, novel_id=novel_id).json()
     assert body["issues"] == []
     assert body["model_note"] == "no_eligible_chunks"
-    assert "未调用" in body["answer"]
+    # 措辞在 cf9574a「界面文案全面降噪」里由「未调用」改为「没有调用」。
+    assert "没有调用" in body["answer"]
 
 
 def test_clean_corpus_model_success_path(client, db_session, project_id):

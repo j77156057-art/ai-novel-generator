@@ -257,7 +257,8 @@ def test_empty_corpus_raises(db_session):
     db_session.refresh(novel)
     proj = _make_project(db_session, novel.id, tier=TIER_FAST)
 
-    with pytest.raises(ValueError, match="没有可蒸馏的章节"):
+    # 措辞在 cf9574a「界面文案全面降噪」里由「没有可蒸馏的章节」改为「没有可提炼的章节」。
+    with pytest.raises(ValueError, match="没有可提炼的章节"):
         extract_narrative_profile(
             db_session, proj, [novel.id], provider=StubProvider(), tier=TIER_FAST
         )

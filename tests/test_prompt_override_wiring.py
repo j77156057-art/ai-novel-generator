@@ -321,5 +321,8 @@ def test_override_blocks_land_at_documented_positions():
     user = build_user_prompt(
         ["1. 林夜回到老宅。"], [], None, 3000, directive_suffix=DIRECTIVE_TEXT
     )
-    assert user.endswith(f"【{_OVERRIDE_DIRECTIVE_HEADER}】\n{DIRECTIVE_TEXT}")
+    # c7e8001 在 user 末尾补了终止指令（「—— 现在直接输出正文…」），
+    # 覆写块不再是最末一行；改为钉「块完整存在 + 在【续写指令】之后 + 在终止指令之前」。
+    assert f"【{_OVERRIDE_DIRECTIVE_HEADER}】\n{DIRECTIVE_TEXT}" in user
     assert user.index("【续写指令】") < user.index(DIRECTIVE_TEXT)
+    assert user.index(DIRECTIVE_TEXT) < user.index("现在直接输出正文")

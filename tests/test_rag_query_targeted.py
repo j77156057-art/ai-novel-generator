@@ -309,16 +309,22 @@ def test_t4_query_length_bounded_on_pathological_input(db_session):
 
 
 def test_t5_hybrid_search_call_count_and_query_identity(db_session, monkeypatch):
-    """钉住：每本语料仍**恰好 1 次** `hybrid_search`，两次收到的 query 相同且 == `ctx["rag_query"]`。
+    """钉住：续写锚定路径下每本语料仍**恰好 1 次** `hybrid_search`，两次收到的
+    query 相同且 == `ctx["rag_query"]`。
+
+    2026-11-16（989aed6）起原创路径 `rag=False`：用「本书剧情」检索「参考书剧情」
+    不成立，命中的是无关章节原文，唯一效果是把参考书的人和地名灌进提示词。
+    所以本用例必须把项目设成**续写锚定**（`story_authority=reference_anchor`），
+    否则检索整块被关掉、调用次数恒为 0。
 
     **本条对旧实现恒真**（调用次数与查询词内容无关），判别力来自变异：
       - 在循环里把 `hybrid_search` 调两次 → 次数 3/4 → 红；
       - 循环内每本语料各自重算一次查询词（把构造挪进循环）→ 次数仍 2 但
         query 与 `ctx["rag_query"]` 可能不一致 → 「== ctx["rag_query"]」这条会红；
       - 把 `k=4` 改成按语料分化 → 不影响本用例（刻意的：本次不改 k）。
-    修复前：红——`build_context` 返回值没有 `rag_query` 键。
     """
     proj = _make_project(db_session)
+    proj.story_authority = "reference_anchor"
     _seed_hole(db_session, proj.id)
     _seed_character(db_session, proj.id)
     n1 = _make_corpus(db_session, "甲")
@@ -394,8 +400,14 @@ def test_t7_generate_plan_exposes_rag_query(db_session, monkeypatch):
     修复前：红（返回 dict 没有 rag_query 键）。
     变异有效性：把端点里的 `ctx.get("rag_query", "")` 换成写死的 `""`
     → 本用例的 `== expected` 与 `HOLE_FEATURE in body["rag_query"]` 双双变红。
+
+    2026-11-16（989aed6）起原创路径 `rag=False`（见 `_rag_enabled_for_project`），
+    检索整块关闭、`rag_query` 恒为空串。所以本用例必须把项目设成**续写锚定**
+    （`story_authority=reference_anchor`），否则测的是「关掉检索后字段为空」，
+    与 T5 同因。
     """
     proj = _make_project(db_session)
+    proj.story_authority = "reference_anchor"
     _seed_hole(db_session, proj.id)
     nid = _make_corpus(db_session, "丙")
     proj.reference_novel_ids = [nid]

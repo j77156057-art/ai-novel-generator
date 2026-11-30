@@ -715,7 +715,8 @@ def test_role_lock_violation_fails_loud_not_degraded(db_session, project_id, mon
     with pytest.raises(HTTPException) as exc:
         _diagnose(project_id, db_session, scope="all")
     assert exc.value.status_code == 403
-    assert "越权" in str(exc.value.detail)
+    # 措辞在 cf9574a「界面文案全面降噪」里由「越权」改为「不能直接改内容」。
+    assert "不能直接改内容" in str(exc.value.detail)
 
     # 越权尝试必须留痕：AgentRun 记 failed + blocked_by_registry
     run = db_session.scalars(

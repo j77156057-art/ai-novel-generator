@@ -832,8 +832,9 @@ def test_qa_denies_unknown_tool_name_without_executing(db_session, project_id, m
     assert result["tool_trace"][0]["status"] == "denied"
     assert "drop_all_tables" not in executed, "未知工具名被执行了——红线破了"
     # 被拒信息回传给了模型，模型才知道改道。
+    # 措辞在 cf9574a「界面文案全面降噪」里由「未执行」改为「没有执行」。
     tool_msgs = [m for m in provider.calls[1]["messages"] if m.get("role") == "tool"]
-    assert "未执行" in tool_msgs[0]["content"]
+    assert "没有执行" in tool_msgs[0]["content"]
 
 
 def test_qa_ignores_finish_reason_when_tool_calls_is_empty(db_session, project_id, monkeypatch):

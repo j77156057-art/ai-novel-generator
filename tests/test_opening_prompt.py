@@ -77,7 +77,9 @@ def test_system_prompt_requires_minimum_not_cap():
     assert "字数内" not in system
     assert "不少于" in system
     assert "未写够不要写【本节完】" in system
-    assert "本节最多推进一条" in system
+    # 措辞在 790cda2「伏笔分级与节奏规划」里由「本节最多推进一条」改为
+    # 「小节级伏笔本轮最多推进或回收一条」（伏笔按级别执行）。
+    assert "最多推进或回收一条" in system
 
 
 def test_opening_user_prompt_defers_arc_fields():

@@ -41,15 +41,15 @@ def test_detect_via_guard():
     from app.generation.guard import detect_unlisted_characters
 
     # 白名单里有"林悠然"——正文"林悠然"被过滤
-    r = detect_unlisted_characters("林悠然", ["林悠然"])
+    r = detect_unlisted_characters("林悠然说道：“我回来了。”", ["林悠然"])
     check("白名单名被过滤", r, [])
 
     # 白名单里有"林悠然"——正文"薛姨妈"被报告
-    r = detect_unlisted_characters("薛姨妈", ["林悠然"])
+    r = detect_unlisted_characters("薛姨妈说道：“你来了。”", ["林悠然"])
     check("白名单外被报告", r, ["薛姨妈"])
 
     # 白名单空 → 不报告
-    r = detect_unlisted_characters("薛姨妈", [])
+    r = detect_unlisted_characters("薛姨妈说道：“你来了。”", [])
     check("白名单空 → 不报", r, [])
 
     # 集成到 engine.py 风格：ctx_reminders + plot_bible → collect
@@ -58,11 +58,11 @@ def test_detect_via_guard():
         ctx_reminders={"characters": ["林悠然", "顾辰逸"]},
         plot_bible={"characters": ["林悠然"]},
     )
-    r = detect_unlisted_characters("林悠然说：薛姨妈在门口。", allowed)
-    # 贪婪：先切"林悠然说"或"林悠然说：薛姨妈"——5 字 5 字 切
-    # 实际：贪婪切最长，先 6 字窗口 "林悠然说：薛姨"——6 字（不重复是 5）——"林悠然说"4 字 或"林悠然说：薛"5 字
-    # 简化：检查"林悠然"作为单字串也在 r 里（被白名单过滤掉了应该不在）
+    # 2026-11-23 起只取「说话人归属」位置：引语**内容**里出现的名字不算候选。
+    # 这里 林悠然 是说话人（白名单内，不报），薛姨妈 只在台词里被提到（不是说话人）。
+    r = detect_unlisted_characters("林悠然说道：“薛姨妈在门口。”", allowed)
     check("林悠然不在报告里", "林悠然" not in r, True)
+    check("台词里提到的名字不算说话人", "薛姨妈" not in r, True)
 
 
 def test_engine_return_field_in_unit():
@@ -95,15 +95,20 @@ def test_engine_return_field_in_unit():
         "collect_allowed_names" in content,
         True,
     )
+    # 2026-11-23 起 `detect_unlisted_characters` 收窄到「说话人归属」位置，返回值
+    # 改由 `after["unlisted"]` 承载（`after` 是归属修正后的正文分析结果），
+    # 字面量随之从 `"unlisted_characters": unlisted` 变为
+    # `"unlisted_characters": after["unlisted"]`。断言口径不变：同步版 1 处、
+    # 流式版 1 处，共 2 处。
     check(
         "engine.py return dict 含 unlisted_characters（同步版）",
-        content.count('"unlisted_characters": unlisted') >= 1,
+        content.count('"unlisted_characters": after["unlisted"]') >= 1,
         True,
     )
     # 同步版有 1 个 + 流式版有 1 个 = 2 个
     check(
         "engine.py 流式版 yield 也含 unlisted_characters",
-        content.count('"unlisted_characters": unlisted') >= 2,
+        content.count('"unlisted_characters": after["unlisted"]') >= 2,
         True,
     )
 

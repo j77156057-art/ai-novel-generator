@@ -123,7 +123,21 @@ PLOT_BIBLE = {
 #:   写作目标）；合流后缺计划会在生成入口 409 暂停，因此夹具改为落一份最小可用计划。
 #:   提示词里的节点块随之从占位变为填实（新增「起点状态」「本段写作目标」两行）。
 #:   重生成路径的其余提示词口径（constraints 组装、RAG 隔离）未改动。
-PROMPT_SHA256 = "7463e33a1d82dade6e79f09adad70a7944609160e1625efcb010b31e17b16681"
+#:
+#: - `6db25e4e…` 2026-11-30 按 `8694f3a..HEAD` 的提示词口径重算。**差异来源已逐条
+#:   核对**（用 `git worktree` 在 `8694f3a` 与 HEAD 各跑一次同一夹具，逐行 diff）：
+#:   ① `790cda2` 伏笔块改为分级措辞（【未填伏笔（按级别执行）】+ 4 条级别规则），
+#:      续写纪律加「**钩子要克制**」；
+#:   ② `caa0811` user 新增【不得复述已写场景（硬要求）】块；
+#:   ③ `62c27cf` user 新增【对白工艺（硬要求，写完按条自查）】块；
+#:   ④ `a392629` 对白配比由「参考线（非硬判罚）」改为「硬约束（低于下限即判不合格）」，
+#:      并补硬下限/上限两行；
+#:   ⑤ `cf9574a` system 新增 6 条 AI 腔禁忌 + 【与参考语料规则冲突时（优先级）】块；
+#:   ⑥ `ff7101d` 参考线来源措辞改为「由参考档案现推，换参考书自动重算」；
+#:   ⑦ `c7e8001` user 末尾补终止指令「—— 现在直接输出正文：…」。
+#:   以上全部是**提示词口径的有意变更**，与本次「重生成不再白跑 RAG」的改动无关
+#:   （后者只搬移 constraints 的组装位置，不产生字符）。
+PROMPT_SHA256 = "6db25e4e2eeef5c446b21e879f3bb71789fe722bd720498476ab56dd0b9ba037"
 
 
 class RecordingProvider:
@@ -345,17 +359,29 @@ def test_regenerate_no_longer_searches_or_samples_corpora(db_session, monkeypatc
 
 def test_regenerate_executes_no_sql_against_novel_chunks(db_session, monkeypatch):
     """在本夹具（`_require_distill_ready` 短路、`_style_profile`/`_style_narrative`
-    隔离为 None）下，重生成路径**不产生任何**含 `novel_chunks` 的 SQL —— 即
-    `build_context` 带来的 RAG 检索与风格样例两条全量加载均已消失。文风档案拟合
-    （`SELECT novel_chunks.text … ORDER BY idx`）属另一条有意为之的语料使用，
-    不在本断言范围（其边界由下一条正向对照用例
-    `test_only_style_fit_touches_chunks_not_whole_rows` 钉住）。
+    隔离为 None）下，重生成路径**不产生任何无界的语料分片读取** —— 即
+    `build_context` 带来的 RAG 检索与风格样例两条全量加载均已消失。
 
     比 T1 强在哪：T1 只钉住两个已知入口函数，将来若有人从第三个地方加载语料分片，
-    T1 会静默放过；T2 直接钉住「这条路径不读语料分片」这个**事实**（在本夹具范围内）。
+    T1 会静默放过；T2 直接钉住「这条路径不整本读语料」这个**事实**（在本夹具范围内）。
 
     修复前实测（父提交 `4592119`）：4 条 `FROM novel_chunks` → 红。
-    修复后：一条都没有 → 绿。
+
+    ## 2026-11 重新论证：从「零 chunk SQL」放宽为「零无界 chunk SQL」
+
+    原断言是「一条 `novel_chunks` SQL 都不许有」。此后生成链路新增了两条**有意为之、
+    且必须有**的语料读取，它们都不是 RAG/样例那种整本加载：
+
+      1. 章号索引 `SELECT DISTINCT novel_id, chapter_no`——只读章号、不读正文，
+         用来做章级分位采样（`ff7101d`）；
+      2. 章级闸门带 `SELECT chapter_no, text … WHERE chapter_no IN (…)`——
+         章级分位必须按章读正文，样本被 `_CHAPTER_PCT_SAMPLE` 与连续块采样封顶
+         （`ff7101d`）；
+      3. 引号口径 `SELECT text … ORDER BY id LIMIT ?`——只取前 `REFERENCE_CHUNKS`
+         个分片量主导引号形态（`5c31aed`）。
+
+    所以断言改成**允许清单**：每条 chunk SQL 必须命中下列之一，否则算违规。
+    这样「新增一条没人论证过的语料读取」仍然会红，判别力没有丢。
     """
     _isolate_archives(monkeypatch)
     proj, novel_ids = _fixture(db_session)
@@ -379,21 +405,41 @@ def test_regenerate_executes_no_sql_against_novel_chunks(db_session, monkeypatch
     assert any(e.get("type") == "done" for e in events), "重生成未产出 done 事件"
     assert statements, "没有捕获到任何 SQL——监听器没挂上，本断言无意义"
 
-    # 现行契约（2026-11 起 `_rhythm_params` 进生成链路）：节奏参数需要参考语料的
-    # **统计量**（`count(*)` 做缓存键、`sum(length(text))` 算章长分布），这是有意
-    # 为之、且不读正文。禁止的是把分片正文/整行读进来——那才是 RAG 检索与风格
-    # 样例的特征。所以：允许聚合，其他 chunk SQL 一律算违规。
+    # 现行契约（2026-11 起）：允许三类**有界**的语料读取，禁止整本加载。
+    #
+    # 允许清单（每条都对应一处已论证的成本，见 docstring）：
+    #   a. 聚合统计：`SELECT count(...)` / `SELECT sum(...)`——只读统计量，不读正文；
+    #   b. 章号索引：`SELECT DISTINCT novel_id, chapter_no`——只读章号，不读正文；
+    #   c. 章级分位采样：`SELECT chapter_no, text … WHERE chapter_no IN (…)`——
+    #      样本被 `_CHAPTER_PCT_SAMPLE` 与连续块采样封顶，不是整本；
+    #   d. 引号口径：`SELECT text … ORDER BY id LIMIT ?`——只取前
+    #      `REFERENCE_CHUNKS` 个分片。
+    #
+    # 禁止的是 `hybrid_search` / `sample_style_exemplars` 的形状：整本
+    # `SELECT novel_chunks`（整行）或整本 `SELECT text … ORDER BY idx` 无 LIMIT。
     chunk_stmts = [s for s in statements if "novel_chunks" in s]
-    aggregate = [
-        s for s in chunk_stmts
-        if re.match(r"\s*SELECT\s+(count|sum)\(", s, re.IGNORECASE)
-    ]
-    offenders = [s for s in chunk_stmts if s not in aggregate]
+
+    def _allowed(stmt: str) -> bool:
+        s = stmt.strip()
+        if re.match(r"SELECT\s+(count|sum)\(", s, re.IGNORECASE):
+            return True
+        if re.match(r"SELECT\s+DISTINCT\s+novel_chunks\.novel_id,\s*"
+                    r"novel_chunks\.chapter_no", s, re.IGNORECASE):
+            return True
+        if re.match(r"SELECT\s+novel_chunks\.chapter_no,\s*novel_chunks\.text", s,
+                    re.IGNORECASE):
+            return True
+        if re.match(r"SELECT\s+novel_chunks\.text", s, re.IGNORECASE) and "LIMIT" in s.upper():
+            return True
+        return False
+
+    offenders = [s for s in chunk_stmts if not _allowed(s)]
     assert offenders == [], (
-        "重生成路径读了语料分片正文（非聚合 SQL 命中 novel_chunks）："
+        "重生成路径出现了**无界**的语料分片读取（不在允许清单内）："
         f"{len(offenders)} 条，示例={offenders[:1]}。"
         "重生成的 user prompt 是无 RAG 的（`[]  # 重生成不带 RAG 素材`），"
-        "读这些分片纯属浪费；只有节奏统计的 count/sum 例外"
+        "整本读分片纯属浪费；允许的只有聚合统计、章号索引、章级分位采样与"
+        "有 LIMIT 的引号口径读取"
     )
 
 
@@ -478,12 +524,35 @@ def test_only_style_fit_touches_chunks_not_whole_rows(db_session):
     text_only = [
         s for s in chunk_stmts if s.strip().startswith("SELECT novel_chunks.text")
     ]
-    assert len(text_only) == len(novel_ids), (
+    # 2026-11 重新论证：`SELECT novel_chunks.text` 现在有两类来源，必须分开数。
+    #
+    #   a. 文风档案拟合（`style/pipeline._load_novel_text`）：`WHERE novel_id = ?`
+    #      **无 LIMIT**，每本语料一次 → 期望 `len(novel_ids)` 条；
+    #   b. 引号口径（`style/quotes.reference_quote_style`）：`WHERE novel_id IN (…)`
+    #      **带 LIMIT**（`REFERENCE_CHUNKS`），每次 `normalize_to_reference` 一次。
+    #      重生成整段重写会调两次（初稿后 + 落库前），故 2 条（`5c31aed`）。
+    #
+    # 原断言把两类混在一起数（期望 2），`5c31aed` 引入 b 之后必然变 4。
+    # 分开数才能继续钉住「档案拟合每本一次」这个真正的成本形状。
+    per_novel = [
+        s for s in text_only
+        if "novel_chunks.novel_id = ?" in s and "LIMIT" not in s.upper()
+    ]
+    assert len(per_novel) == len(novel_ids), (
         "文风档案的整文加载次数与语料本数不符："
-        f"实测 {len(text_only)} 条 `SELECT novel_chunks.text`，期望 {len(novel_ids)} 条"
+        f"实测 {len(per_novel)} 条无界 `SELECT novel_chunks.text`，"
+        f"期望 {len(novel_ids)} 条"
         "（`style/pipeline._load_novel_text` 每本一次，2026-10-17 于本夹具实测）。"
         "这条一变，说明「冷档案一次性成本」的形状变了——必须重新论证，"
         "不能随手改常数"
+    )
+    bounded = [s for s in text_only if "LIMIT" in s.upper()]
+    assert len(bounded) == 2, (
+        "引号口径的有界读取次数变了："
+        f"实测 {len(bounded)} 条带 LIMIT 的 `SELECT novel_chunks.text`，期望 2 条"
+        "（`normalize_to_reference` 在重生成整段重写里调两次：初稿后 + 落库前，"
+        "每次 `reference_quote_style` 读一次，`5c31aed` 起）。"
+        "次数一变说明引号口径的调用点变了，必须重新论证"
     )
 
 

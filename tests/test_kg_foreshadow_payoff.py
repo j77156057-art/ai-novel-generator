@@ -177,8 +177,10 @@ def test_unavailable_text_reports_with_explicit_flag(db_session):
     f = findings[0]
     assert f.rule == "foreshadow_expiry"
     assert f.evidence_unavailable is True
-    assert "正文证据不可用" in f.message
-    assert "evidence_unavailable" in f.evidence
+    assert "暂时读不到正文" in f.message
+    # 证据项措辞在 cf9574a「界面文案全面降噪」里由 `evidence_unavailable`
+    # 改为「正文暂时读不到」；结构化标记仍由 `evidence_unavailable` 字段承担。
+    assert "正文暂时读不到" in f.evidence
     assert f.to_dict()["evidence_unavailable"] is True
 
 

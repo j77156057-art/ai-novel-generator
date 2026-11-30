@@ -594,7 +594,7 @@ def test_list_tiers_exposes_relative_cost_hint():
     for key, hint in hints.items():
         assert not re.search(r"\d+\s*分钟", hint), (
             f"{key} 的耗时提示里有具体分钟数，但仓库里没有带出处的实测记录：{hint}。"
-            "要加分钟数，先在 docs 里补一行「语料 X / N 章 / 实测 M 分钟」。"
+            "要加分钟数，先在仓库里补一行「语料 X / N 章 / 实测 M 分钟」的计时记录。"
         )
     # 相对档位词要留着——这是从配置事实推导的，不会撒谎
     assert "最高" in hints[TIER_FULL]
@@ -602,27 +602,23 @@ def test_list_tiers_exposes_relative_cost_hint():
 
 
 def test_no_unverifiable_timing_numbers_in_tier_text():
-    """三档的对外文案里不得出现 docs 无出处的计时数字。
+    """三档的对外文案里不得出现无出处的计时数字。
 
     比上一条更宽：连「64 分钟」这种**没有数字紧跟「分钟」**的写法也一并挡住
     （比如「一小时量级」这种含糊表述同样没有实测支撑）。
-    具体做法：docs 里出现过的计时只有一个 42 分钟（语料 2 / 833 章），
-    因此三档文案里不该出现任何其它分钟数。
-    """
-    docs_text = open(
-        os.path.join(os.path.dirname(__file__), "..", "docs", "style-distillation-tiers.md"),
-        encoding="utf-8",
-    ).read()
-    # docs 里真实存在的分钟数（只有这一个）
-    doc_minutes = set(re.findall(r"(\d+)\s*分钟", docs_text))
 
+    出处文档 `docs/style-distillation-tiers.md` 已在 68181ea「内部设计文档与
+    reports 移出仓库」中移出仓库，仓库内不再有任何可核对的计时记录。因此口径
+    收紧为：**三档文案一律不出现分钟数**——没有出处就不许写数字，而不是
+    「去 docs 里查」。要恢复分钟数，先把带语料名 + 章数的计时记录放回仓库。
+    """
     for t in list_tiers():
         for field in ("cost_hint", "description", "name"):
             text = t[field]
             for minutes in re.findall(r"(\d+)\s*分钟", text):
-                assert minutes in doc_minutes, (
+                assert False, (
                     f"档位 {t['key']} 的 {field} 出现「{minutes} 分钟」，"
-                    f"但 docs 里查不到这个计时（docs 实测仅有 {sorted(doc_minutes)}）"
+                    "但仓库里已无可核对的计时记录（docs 已移出仓库）"
                 )
             # 章数 + 分钟数的组合最危险：看起来最像实测，最容易是拼出来的
             assert not re.search(r"\d+\s*章[^。；)）]*\d+\s*分钟", text), (
