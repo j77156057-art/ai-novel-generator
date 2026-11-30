@@ -124,18 +124,36 @@ def test_generation_engine_never_persists_reasoning(monkeypatch, think):
     """端到端：走生成引擎，断言**落库的正文**里没有推理块。
 
     这是最贴近用户影响的一层——用户看到的是数据库里那段正文。
+
+    原用例依赖「库里恰好有 project 5」，本机没有就整条跳过。现在自建一个
+    最小可用项目（含 outline + 最小时间线计划），不再依赖外部数据。
+    时间线计划是必需的：缺计划会在生成入口 409 暂停（`needs_planning`）。
     """
     from app.db import SessionLocal, init_db
     from app.generation.engine import generate_next_segment
+    from app.generation.timeline import plan_timeline, state_to_dict
     from app.models import Generation, Project
 
     init_db()
     db = SessionLocal()
     try:
-        proj = db.query(Project).filter(Project.id == 5).first()
-        if proj is None:
-            pytest.skip("库里没有 project 5，跳过端到端")
-        before = db.query(Generation).filter(Generation.project_id == 5).count()
+        proj = Project(
+            title="推理块接线", target_length=5000, generation_length=1500,
+            mode="quick", status="created", outline=["第一幕：雨夜"],
+        )
+        db.add(proj)
+        db.commit()
+        db.refresh(proj)
+        st = plan_timeline(total_segments=3)
+        for i, node in enumerate(st.nodes.values(), 1):
+            node.title = f"节点{i}"
+            node.entry_condition = "雨夜"
+            node.exit_condition = f"完成第{i}件事"
+        proj.plot_timeline = state_to_dict(st)
+        db.commit()
+
+        before = db.query(Generation).filter(
+            Generation.project_id == proj.id).count()
         monkeypatch.setattr(urllib.request, "urlopen", _make_urlopen(think=think))
         # 引擎在函数体内 `from app.llm.provider import get_llm_provider`，
         # 是**调用时**取属性，所以打这个补丁能生效。不打的话测试环境没有
@@ -143,10 +161,11 @@ def test_generation_engine_never_persists_reasoning(monkeypatch, think):
         import app.llm.provider as prov_mod
         monkeypatch.setattr(prov_mod, "get_llm_provider", lambda *a, **k: _provider())
         generate_next_segment(db, proj, novel_ids=[])
-        seg = (db.query(Generation).filter(Generation.project_id == 5)
+        seg = (db.query(Generation).filter(Generation.project_id == proj.id)
                .order_by(Generation.segment_no.desc()).first())
         assert seg is not None
-        assert db.query(Generation).filter(Generation.project_id == 5).count() == before + 1
+        assert db.query(Generation).filter(
+            Generation.project_id == proj.id).count() == before + 1
         assert "<think>" not in (seg.text or "")
         assert "</think>" not in (seg.text or "")
         assert (seg.text or "").strip() == BODY

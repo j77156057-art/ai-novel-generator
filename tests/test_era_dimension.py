@@ -229,15 +229,52 @@ def test_judge_sorts_by_sequence_itself():
 # ====================================================================
 # 7. 古典长篇语料全量回归（防假阳性）
 # ====================================================================
+def _classical_corpus() -> tuple[str, str] | None:
+    """取一份古典长篇正文；没有可用语料返回 None。
+
+    优先 `data/seed/古典长篇语料.txt`（投放区，版权正文不进仓库），
+    其次 `backend/novel_demo.db` 里的古典长篇（红楼梦 / 豆棚闲话 / 戏中戏）。
+    两者都不在就跳过——这是环境依赖，不是代码缺陷。
+    """
+    _seed = BACKEND.parent / "data" / "seed" / "古典长篇语料.txt"
+    if _seed.exists():
+        with open(_seed, encoding="utf-8", errors="replace") as fh:
+            return _seed.name, fh.read()
+
+    _demo = BACKEND / "novel_demo.db"
+    if not _demo.exists():
+        return None
+    from sqlalchemy import create_engine, text as sa_text
+
+    eng = create_engine(f"sqlite:///{_demo.as_posix()}")
+    try:
+        with eng.connect() as conn:
+            rows = conn.execute(sa_text(
+                "SELECT n.title, c.text FROM novel_chunks c "
+                "JOIN raw_novels n ON n.id = c.novel_id "
+                "ORDER BY n.title, c.idx")).fetchall()
+    except Exception:  # noqa: BLE001 —— 库结构不符就当没有语料
+        return None
+    finally:
+        eng.dispose()
+    by_novel: dict[str, list[str]] = {}
+    for t, txt in rows:
+        by_novel.setdefault(t, []).append(txt or "")
+    if not by_novel:
+        return None
+    # 取最长的一本（样本越大，假阳性回归越有意义）
+    title = max(by_novel, key=lambda t: sum(len(x) for x in by_novel[t]))
+    return title, "\n".join(by_novel[title])
+
+
 def test_no_false_positive_on_local_corpus():
-    """本地投放了古典长篇语料才跑；没投放就跳过（版权正文不进仓库）。"""
+    """本地有古典长篇语料就跑；没有就跳过（版权正文不进仓库）。"""
     import pytest
 
-    _seed = BACKEND.parent / "data" / "seed" / "古典长篇语料.txt"
-    if not _seed.exists():
-        pytest.skip(f"本地未投放古典长篇语料：{_seed}")
-    with open(_seed, encoding="utf-8", errors="replace") as fh:
-        _txt = fh.read()
+    corpus = _classical_corpus()
+    if corpus is None:
+        pytest.skip("本机没有古典长篇语料（data/seed 与 novel_demo.db 都不在）")
+    _name, _txt = corpus
     # 逐 ±4 字窗口模拟「从正文抠出的候选字段值」
     import re as _re
     _hits = []

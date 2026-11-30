@@ -196,36 +196,82 @@ def test_default_target_is_not_the_outlier_book():
     assert DEFAULT_TARGET_A_RATIO > 0.5
 
 
-# ── 5. 真实语料上的验收（需要语料库）────────────────────────────────────
-@pytest.mark.skipif(
-    not (SCRATCH / "corpus-check/novel_dev.db").exists(),
-    reason="需要验证语料库",
-)
-def test_on_real_reference_book_slots_are_few():
-    """在真书上跑：选点数应该**很少**（真书自己已经达标）。"""
+# ── 5. 真实语料上的验收 ──────────────────────────────────────────────────
+def _real_corpus() -> tuple[str, list[str]] | None:
+    """取一本本地真书的段落；没有可用语料返回 None。
+
+    优先 `corpus-check` 库（含《北荒刀歌》，有 6% 基准），其次
+    `backend/novel_demo.db`（红楼梦等古典长篇）。两者都不在就跳过——
+    版权正文不进仓库，这是环境依赖，不是代码缺陷。
+    """
     from sqlalchemy import create_engine, text as sa_text
 
     from app.style.stylometry import paragraphs
 
-    eng = create_engine(f"sqlite:///{(SCRATCH / 'corpus-check/novel_dev.db').as_posix()}")
-    with eng.connect() as conn:
-        rows = conn.execute(sa_text(
-            "SELECT n.title, c.text FROM novel_chunks c "
-            "JOIN raw_novels n ON n.id = c.novel_id ORDER BY n.title, c.idx")).fetchall()
-    book = None
-    by_novel: dict[str, list[str]] = {}
-    for t, txt in rows:
-        by_novel.setdefault(t, []).append(txt or "")
-    for t in by_novel:
-        if t.startswith("北荒刀歌"):
-            book = t
-            break
-    assert book
+    for path in (SCRATCH / "corpus-check/novel_dev.db", BACKEND / "novel_demo.db"):
+        if not path.exists():
+            continue
+        eng = create_engine(f"sqlite:///{path.as_posix()}")
+        try:
+            with eng.connect() as conn:
+                rows = conn.execute(sa_text(
+                    "SELECT n.title, c.text FROM novel_chunks c "
+                    "JOIN raw_novels n ON n.id = c.novel_id "
+                    "ORDER BY n.title, c.idx")).fetchall()
+        except Exception:  # noqa: BLE001 —— 库结构不符就换下一个候选
+            continue
+        finally:
+            eng.dispose()
+        by_novel: dict[str, list[str]] = {}
+        for t, txt in rows:
+            by_novel.setdefault(t, []).append(txt or "")
+        # 优先北荒刀歌（本用例的原始基准书），否则取引号段最多的一本
+        for t in by_novel:
+            if t.startswith("北荒刀歌"):
+                return t, by_novel[t]
+        best = max(
+            by_novel.items(),
+            key=lambda kv: sum(1 for p in paragraphs("\n\n".join(kv[1])) if "“" in p),
+            default=None,
+        )
+        if best and best[1]:
+            return best[0], best[1]
+    return None
 
-    ps = [p for p in paragraphs("\n\n".join(by_novel[book])) if p.strip()]
+
+def test_on_real_reference_book_slots_are_few():
+    """在真书上跑：选点数应该**很少**（真书自己已经达标）。
+
+    原用例只认 `corpus-check` 库里的《北荒刀歌》，本机没有就整条跳过。
+    现在改为「有哪本真书就用哪本」：断言的是**不变式**（真书 A 类占比低于
+    目标 ⇒ 几乎不需要插入），而不是某一本书的具体比例。
+    《北荒刀歌》在场时额外钉住它的 6% 基准（它是动作叙述极密的特例，
+    拿它当标准会把多数书硬掰成网球法）。
+    """
+    corpus = _real_corpus()
+    if corpus is None:
+        pytest.skip("本机没有可用真书语料（corpus-check 库与 novel_demo.db 都不在）")
+    title, chunks = corpus
+
+    from app.style.stylometry import paragraphs
+
+    ps = [p for p in paragraphs("\n\n".join(chunks)) if p.strip()]
     quote = [p for p in ps if "“" in p]
+    assert quote, f"{title} 里没有引号段，本用例失去意义"
     a_ratio = sum(1 for p in quote if is_plain_dialogue(p)) / len(quote)
-    # 真书的 A 类占比应当接近 6%
-    assert 0.03 <= a_ratio <= 0.12, f"实测 A 类占比 {a_ratio:.1%}，与真书基准 6% 差太远"
-    # 目标是 6% ⇒ 真书上几乎不需要插入
-    assert len(find_slots(ps, target_ratio=DEFAULT_TARGET_A_RATIO)) <= 20
+
+    # 不变式：真书的 A 类占比低于目标 ⇒ 选点应当很少
+    assert a_ratio < DEFAULT_TARGET_A_RATIO, (
+        f"{title} 的 A 类占比 {a_ratio:.1%} 已高于目标 {DEFAULT_TARGET_A_RATIO:.0%}，"
+        "「真书自己已达标」这个前提不成立"
+    )
+    slots = find_slots(ps, target_ratio=DEFAULT_TARGET_A_RATIO)
+    assert len(slots) <= 20, (
+        f"{title} 上选了 {len(slots)} 个插入点，远超「真书几乎不需要插入」的预期"
+    )
+
+    # 北荒刀歌在场时，额外钉住它的 6% 基准（特例书，不能当通用标准）
+    if title.startswith("北荒刀歌"):
+        assert 0.03 <= a_ratio <= 0.12, (
+            f"实测 A 类占比 {a_ratio:.1%}，与真书基准 6% 差太远"
+        )
