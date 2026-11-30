@@ -92,7 +92,7 @@ TIER_REGISTRY: dict[str, GenerationTier] = {
         description="免费模型，不做文风改写。批量试跑、快速看情节走向。",
         provider="zhipu",
         model="glm-4-flash-250414",
-        max_tokens=8192,
+        max_tokens=131072,
         style_rewrite=False,
         cost_hint="免费",
         speed_hint="约 1 分钟 / 3000 字章",
@@ -106,7 +106,7 @@ TIER_REGISTRY: dict[str, GenerationTier] = {
         ),
         provider="zhipu",
         model="glm-4-flash-250414",
-        max_tokens=8192,
+        max_tokens=131072,
         style_rewrite=True,
         cost_hint="免费",
         speed_hint="约 1.5 分钟 / 3000 字章（偏离不大时不做改写，更快）",
@@ -121,9 +121,9 @@ TIER_REGISTRY: dict[str, GenerationTier] = {
         ),
         provider="minimax",
         model="MiniMax-M3.1-Flash",
-        # adaptive thinking：思考 token 算进 completion 预算 → 32K 起步
+        # adaptive thinking：思考 token 算进 completion 预算 → 取模型上限
         # （实测写 2400 字正文用掉 111.8s；8192 会让正文被思考挤掉、被截断）
-        max_tokens=32768,
+        max_tokens=131072,
         style_rewrite=True,
         cost_hint="按 token 计费（每章约 3000 输出 + 改写开销 + 思考 token）",
         speed_hint="约 2~3 分钟 / 3000 字章（M3 约 25 秒，慢 4~5 倍）",

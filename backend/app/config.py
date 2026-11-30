@@ -108,7 +108,7 @@ class Settings(BaseSettings):
     #: 关掉后 `era_check.status` 记 `scan_disabled`，不再产命中数。
     era_guard_scan_enabled: bool = True
     era_guard_mode: str = "report"  # report | rewrite
-    era_guard_max_rounds: int = 2
+    era_guard_max_rounds: int = 999
 
     # 通道滥用聚合（v18，只判不拦）：例外通道命中但同句缺引出人（留痕键
     # `channel_hit_no_introducer`）本来逐条只记录；某章扎堆或连续多章出现，
@@ -340,7 +340,7 @@ class Settings(BaseSettings):
     #: Writer 单次输出上限。默认值与 config/providers.yaml 的 writer.max_tokens
     #: 保持一致（2026-11-07 由 8192 提到 65536）：MiniMax M3.1-Flash-Preview 的
     #: reasoning_content 会先吃 max_tokens，32768 档实测出现整章 0 字正文。
-    writer_max_tokens: int = int(_WRITER_DEFAULTS.get("max_tokens", 65536))
+    writer_max_tokens: int = int(_WRITER_DEFAULTS.get("max_tokens", 131072))
     #: 2026-11-14 由 120 提到 180，与流式 stream_timeout 同档：4000 字级单章
     #: 实测一次生成需 180s 上下，120s 的同步入口在长篇幅下必然读超时。
     writer_timeout: int = int(_WRITER_DEFAULTS.get("timeout", 180))
@@ -476,8 +476,9 @@ class Settings(BaseSettings):
     #: 不是档案推导**，来源与上一条相同；只用于整轮回退，不写进提示词。
     rewrite_growth_reject_ratio: float = 0.16
     #: 重写轮数上限（**调度项**，不改任何闸门判据/阈值/违规项定义）。
-    #: 默认 2 = 旧行为；设 1 只允许一轮；设 0 关闭重写轮（超长仍走压缩兜底）。
-    rewrite_max_rounds: int = 2
+    #: 2026-12-01 用户要求「不再限制调用次数」：抬到 999（视为不限制）；
+    #: `rewrite_stop_without_gain` 仍会在没有可测改善时提前停止。
+    rewrite_max_rounds: int = 999
     #: 一轮重写没有带来可测改善时，是否停止后续重写轮（默认 True）。
     #: 「可测改善」只读既有闸门输出：从不过变为通过，或剩余问题条数严格减少。
     #: 设为 False 可回退到旧的「跑满 rewrite_max_rounds」调度。
@@ -487,8 +488,9 @@ class Settings(BaseSettings):
     #: （第 24 章两轮净 −4 字仍超限，第 23 章两轮全丢），压缩才是有效手段。
     #: 设为 False 可回退「先重写、仍超再压缩」的旧调度。
     rewrite_skip_oversize: bool = True
-    #: 初稿补完轮数上限（**调度项**）。默认 2 = 旧行为；设 0 关闭补写。
-    draft_completion_max_rounds: int = 2
+    #: 初稿补完轮数上限（**调度项**）。2026-12-01 抬到 999（视为不限制）；
+    #: 补完到目标字数即停，不会无限补写。
+    draft_completion_max_rounds: int = 999
     #: 初稿提示里的字数下限占目标字数的比例（**只影响提示措辞**，不改任何闸门）。
     #: None（默认）= 取 `_archive_rhythm()` 推出的 `completion_min_ratio`，
     #: 即与补完触发线**同一条线**（本项目第 32 章为 0.826 → 4000×0.826=3304 字）；
@@ -612,20 +614,20 @@ class Settings(BaseSettings):
     assistant_api_key: str = _ASSISTANT_DEFAULTS.get("api_key", "")
     assistant_base_url: str = _ASSISTANT_DEFAULTS.get("base_url", "")
     assistant_model: str = _ASSISTANT_DEFAULTS.get("model", "glm-4-flash")
-    assistant_max_tokens: int = int(_ASSISTANT_DEFAULTS.get("max_tokens", 1024))
+    assistant_max_tokens: int = int(_ASSISTANT_DEFAULTS.get("max_tokens", 131072))
     assistant_timeout: int = int(_ASSISTANT_DEFAULTS.get("timeout", 60))
     #: 助手问答的工具循环步数上限（含最后一次强制文字收尾）。
-    #: 复杂问题（先查目录、再多次检索/取详情）6 步常常不够；8 步给两轮余量，
+    #: 2026-12-01 用户要求「不再限制调用次数」：抬到 999（视为不限制）。
     #: 整轮墙钟预算仍是 120s，不会无限拖长。env: ASSISTANT_QA_MAX_TOOL_STEPS。
-    assistant_qa_max_tool_steps: int = 8
+    assistant_qa_max_tool_steps: int = 999
     #: 向导规划器：由模型决定「下一步问什么、什么顺序」。
     #: off = 只走现有确定性序列；on = 模型规划路线，失败/超时自动回落。
     #: env: WIZARD_PLANNER_MODE。
     wizard_planner_mode: str = "on"
     #: 每会话最多让模型规划几次（work_type / corpus / genre / outline 答完后触发）。
-    #: 1 = 只在题材确定后规划一次，后续不再重排（延迟最低）。
+    #: 2026-12-01 用户要求「不再限制调用次数」：抬到 999（视为不限制）。
     #: env: WIZARD_PLANNER_MAX_CALLS。
-    wizard_planner_max_calls: int = 1
+    wizard_planner_max_calls: int = 999
     #: 单次规划的校验重试次数（复用 `model_json` 的失败回灌重试）。
     #: env: WIZARD_PLANNER_ATTEMPTS。
     wizard_planner_attempts: int = 2
@@ -666,7 +668,7 @@ class Settings(BaseSettings):
     #: token、输出文本最长 13,782 字，reasoning 占 completion 的 71%；32768 给
     #: reasoning 留出余量，调大后两路截断归零。
     #: 兜底值与 config/providers.yaml 的 distiller.max_tokens 保持一致。
-    distiller_max_tokens: int = int(_DISTILLER_DEFAULTS.get("max_tokens", 32768))
+    distiller_max_tokens: int = int(_DISTILLER_DEFAULTS.get("max_tokens", 131072))
     distiller_timeout: int = int(_DISTILLER_DEFAULTS.get("timeout", 180))
     #: Distiller 角色的思考档位（空 = 走 `effective_thinking()` 解析）。
     distiller_thinking: str = ""

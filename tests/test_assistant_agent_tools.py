@@ -903,12 +903,12 @@ def test_qa_tool_loop_is_bounded_and_exhaustion_falls_back(db_session, project_i
     assert "工具循环未产出" in result["tool_fallback_reason"]
 
 
-def test_qa_tool_step_limit_defaults_to_eight():
-    """默认步数从 6 提到 8：复杂问题（目录 → 多次检索 → 取详情）需要两轮余量。"""
+def test_qa_tool_step_limit_defaults_to_unlimited():
+    """2026-12-01 用户要求「不再限制调用次数」：默认步数抬到 999（视为不限制）。"""
     from app.config import settings
 
-    assert settings.assistant_qa_max_tool_steps == 8
-    assert assistant_router._qa_max_tool_steps() == 8
+    assert settings.assistant_qa_max_tool_steps == 999
+    assert assistant_router._qa_max_tool_steps() == 999
 
 
 def test_qa_reports_tool_steps_and_forced_wrap_up(db_session, project_id, monkeypatch):

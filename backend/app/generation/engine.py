@@ -2596,7 +2596,7 @@ def _voice_rewrite_once(db, project, provider, text, check: dict, max_chars: int
 【正文】
 {text}"""
     try:
-        prov = provider.variant(thinking_off=True, max_tokens=16000)
+        prov = provider.variant(thinking_off=True, max_tokens=131072)
     except Exception:  # noqa: BLE001
         prov = provider
     # 单次尝试在真机上 3/5 失败（空输出、越界），失败原因是偶发的；
@@ -4426,7 +4426,7 @@ def _retry_empty_draft(provider, system: str, user: str,
     仍拿不到正文就返回空串，由调用方拒绝落库。
     """
     try:
-        prov = provider.variant(thinking_off=True, max_tokens=16000)
+        prov = provider.variant(thinking_off=True, max_tokens=131072)
     except Exception:  # noqa: BLE001 —— 老 provider 不接 variant 就用原实例
         prov = provider
     try:
@@ -4845,7 +4845,7 @@ def _dialogue_floor_rewrite_once(provider, text: str, floor: float,
         return text, info
 
     try:
-        prov = provider.variant(thinking_off=True, max_tokens=16000)
+        prov = provider.variant(thinking_off=True, max_tokens=131072)
     except Exception:  # noqa: BLE001
         prov = provider
 
@@ -6313,7 +6313,7 @@ def _prepare_generation(
         provider = get_llm_provider()
     if fast_mode:
         try:
-            provider = provider.variant(thinking_off=True, max_tokens=16000)
+            provider = provider.variant(thinking_off=True, max_tokens=131072)
         except Exception:  # noqa: BLE001 —— 不支持 variant 就保持原实例
             pass
 

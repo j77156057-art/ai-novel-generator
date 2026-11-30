@@ -627,7 +627,7 @@ def _run_ai_flavor_feedback(
 # 不会因为重试生成第二批。
 
 #: 最多澄清两轮：首轮候选 + 一次「都不对」补充说明。再问就是无限追问。
-_CLARIFY_MAX_ROUNDS = 2
+_CLARIFY_MAX_ROUNDS = 999
 
 _CLARIFY_SYSTEM = (
     "你是中文小说编辑部的定位助手。用户会给出一个不指明具体位置的改写要求，"

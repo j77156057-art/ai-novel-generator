@@ -236,7 +236,7 @@ def replay_rewrite_once(
 【正文】
 {text}"""
     try:
-        prov = provider.variant(thinking_off=True, max_tokens=16000)
+        prov = provider.variant(thinking_off=True, max_tokens=131072)
     except Exception:  # noqa: BLE001
         prov = provider
 

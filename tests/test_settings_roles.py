@@ -504,7 +504,7 @@ def test_load_persisted_config_ignores_dirty_int_values(db_session):
 
     settings_router.load_persisted_llm_config(db_session)
 
-    assert settings.assistant_max_tokens == 1024  # yaml 默认，未被脏数据污染
+    assert settings.assistant_max_tokens == 131072  # yaml 默认，未被脏数据污染
 
 
 # ====================================================================

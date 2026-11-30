@@ -853,6 +853,9 @@ def test_clarification_round_limit_fails_closed(db, monkeypatch):
     ])
     monkeypatch.setattr("app.llm.provider.get_llm_provider", lambda: provider)
     monkeypatch.setattr(ag, "_run_ai_flavor_feedback", lambda *a, **k: None)
+    # 默认已抬到 999（不再限制调用次数）；这里显式压回 2，验证「到上限就 fail closed」
+    # 的机制本身仍然有效。
+    monkeypatch.setattr(ag, "_CLARIFY_MAX_ROUNDS", 2)
 
     instruction = "只改某处，其余内容保留不要动。"
     with TestClient(fastapi_app) as client:

@@ -95,7 +95,7 @@ class MaterialSettings:
     # 工具轮用瘦上下文（目录 + 本章大纲，~1.5k 字），实测单次 1.5s，
     # 30s 足够跑完 3 轮；预算会作为 budget_seconds 传给单次调用，是真硬顶。
     tool_round_budget_s: float = 30.0
-    tool_round_max_rounds: int = 3
+    tool_round_max_rounds: int = 999
     # 单条素材摘要进入正文注入时的截断长度。
     inject_snippet_chars: int = 260
     # 任务失败重试次数（不含首次）。

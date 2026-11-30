@@ -55,7 +55,9 @@ assistant:
   api_key: ""            # 空时按 provider 渠道名去 settings 拿对应 *_api_key
   base_url: ""           # 空时同上
   model: "glm-4-flash"   # GLM-4-Flash 永久免费不限 token，国内低延迟
-  max_tokens: 1024       # 诊断/检索回答通常比正文短
+  # 2026-12-01：不再人为限制输出长度，统一取模型上限（131072），
+  # 由 provider 的 `_MODEL_MAX_TOKENS` 按模型裁剪（如 glm-4-flash 仍会被裁到 4096）。
+  max_tokens: 131072
   timeout: 60            # 诊断路径必须快速失败，不允许长等
   # 预算地板（默认 on）：不足 32768/300 抬到 FLOOR_FULL；off 严格按上面的值。
   budget_floor: true
@@ -83,7 +85,9 @@ distiller:
   # 占 completion 的 71%。32768 = 4× 旧上限、约为最长单章输出的 2 倍，给 reasoning
   # 留余量；调大后两路截断归零。实测 glm-4-flash 与 deepseek-v4.1-flash 均接受
   # 该值（finish=stop，不报错）。
-  max_tokens: 32768
+  # 2026-12-01：不再人为限制输出长度，统一取模型上限（131072），
+  # 由 provider 的 `_MODEL_MAX_TOKENS` 按模型裁剪。
+  max_tokens: 131072
   # 长任务：一次读几十段语料再压缩，60s 会频繁超时。
   # 180s 是「能跑完一整卷」的量级；配 :free 档仍嫌慢就再往上调。
   timeout: 180

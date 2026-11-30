@@ -303,7 +303,7 @@ REWRITE_THINKING_OFF = True
 #:
 #: 实测（A/B，2026-11-01）：开思考 + 8000 ⇒ 空输出；开思考 + 16000 ⇒ 2/3 采纳；
 #: 关思考 + 8000 ⇒ 2/3 采纳且快 2.5 倍。⇒ 关思考 + 16000 是两头都占的组合。
-REWRITE_MAX_TOKENS = 16000
+REWRITE_MAX_TOKENS = 131072
 
 
 def _call_provider(provider):
