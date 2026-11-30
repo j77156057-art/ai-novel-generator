@@ -7,6 +7,11 @@
 - 真实落 v3.0 表 + 真实检索（slice_for_prompt / rhythm_analysis）
 - 每级记录：表大小、各表行数、检索耗时、KG 增长曲线
 
+合成语料必须满足**写侧文本归属门**的契约（`_persist_extraction` → `_seg_to_gen`）：
+同一段号的 generation 正文与入队文本要**逐字相同**，否则整批产物被隔离
+（`text_mismatch`）。所以正文/抽取都按段号用**局部随机源**确定性生成——
+不能碰全局 `random`：落库与入队各调一次 `synth_text` 会得到不同结果。
+
 判定标准（任何一步不过 → 回设计阶段改）：
 - 100 段：检索 < 100ms，表增长正常
 - 1000 段：检索 < 500ms（拐点检查），SQLite 文件 < 100MB
@@ -78,13 +83,28 @@ CHARS = ["林悠然", "顾辰逸", "陈默", "林妙妙", "老陈", "赵助理",
 LOCS = ["办公室", "会议室", "天津港", "码头", "仓库", "停车场", "咖啡厅", "电梯间"]
 FACTS = ["数据异常", "钒钛造假", "董事会阴谋", "母亲之死", "战略入股"]
 
-random.seed(42)  # 确定性
+random.seed(42)  # 确定性（仅用于下面按段号派生的局部随机源）
+
+
+def _seg_rng(seg_no: int) -> random.Random:
+    """按段号固定的随机源：同一段号永远得到同一份 cast / 正文。
+
+    不用全局 `random` 的原因见模块 docstring：`run_level` 里「落库正文」与
+    「入队文本」是两次调用，全局流会推进 → 两次结果不同 → 文本归属门判
+    `text_mismatch`，整批产物被隔离到 quarantine，实体表永远为 0。
+    """
+    return random.Random(1000 + seg_no)
+
+
+def synth_cast(seg_no: int) -> list[str]:
+    """该段出场的角色（正文与抽取**同源**，mention 才绑得上）。"""
+    n_chars = 3 + (seg_no % len(CHARS))
+    return _seg_rng(seg_no).sample(CHARS, min(n_chars, len(CHARS)))
 
 
 def synth_extraction(seg_no: int) -> dict:
     """合成一段的抽取结果（轮转 entity 池，跨段累积）。"""
-    n_chars = 3 + (seg_no % len(CHARS))
-    chars = random.sample(CHARS, min(n_chars, len(CHARS)))
+    chars = synth_cast(seg_no)
     return {
         "entities": [{"kind": "character", "canonical_name": c, "aliases": [], "attrs": {"secrets": [FACTS[seg_no % len(FACTS)]] if seg_no % 3 == 0 else []}} for c in chars]
                     + [{"kind": "location", "canonical_name": LOCS[seg_no % len(LOCS)], "aliases": [], "attrs": {}}],
@@ -98,8 +118,12 @@ def synth_extraction(seg_no: int) -> dict:
 
 
 def synth_text(seg_no: int) -> str:
-    """合成一段正文（1500 字量级）。"""
-    chars = random.sample(CHARS, 4)
+    """合成一段正文（1500 字量级）。
+
+    角色与 `synth_extraction` 同源：正文里真的出现被抽取的人名，
+    文本归属门才能把这一段绑定到 generation 并让 mention 挂上。
+    """
+    chars = synth_cast(seg_no)
     loc = LOCS[seg_no % len(LOCS)]
     return f"{chars[0]}站在{loc}，{chars[1]}走了过来。两人谈起{FACTS[seg_no % len(FACTS)]}。" + ("叙述文字。" * 300)
 
