@@ -196,6 +196,9 @@ def _migrate_sqlite_columns(target_engine=None) -> None:  # noqa: ANN001
         # —— 引导会话的流程改写（跳过/排序/自定义问题，白名单约束）——
         # 老库补默认空对象，answers/history 语义不受影响。
         ("assistant_wizard_sessions", "overrides", "JSON NOT NULL DEFAULT '{}'"),
+        # —— 引导会话的规划器状态（agent 驱动流程 / 熔断计数）——
+        # 老库补空对象 = 未规划过，行为与加列前一致。
+        ("assistant_wizard_sessions", "plan", "JSON NOT NULL DEFAULT '{}'"),
         # —— 蒸馏任务看护：最后一次进度心跳 + 预计耗时（外推，非实测）——
         # 老库补 NULL：心跳缺省时按 started_at/created_at 兜底，判断不因此静默失效；
         # expected_minutes 为 NULL 时只做「无进度时长」判断，不编超时倍数。

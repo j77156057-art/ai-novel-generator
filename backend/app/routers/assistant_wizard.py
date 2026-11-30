@@ -26,8 +26,11 @@ from app import wizard_actions as actions
 from app import wizard_chat as chat
 from app import wizard_facts as facts
 from app import wizard_flow as flow
+from app import wizard_guard as guard
+from app import wizard_planner as planner
 from app import wizard_story as story
 from app.assistant_store import list_messages, record_message
+from app.config import settings
 from app.db import get_db
 from app.models import (
     AssistantWizardSession,
@@ -40,6 +43,7 @@ from app.models import (
     NovelChunk,
     Project,
     RawNovel,
+    WizardActionAudit,
     WizardNotice,
 )
 from app.schemas import StrictRequest
@@ -436,6 +440,7 @@ def _card_stats_from_bible(bible: dict) -> dict[str, Any]:
 
 
 def _session_view(session: AssistantWizardSession) -> dict[str, Any]:
+    plan = session.plan or {}
     return {
         "id": session.id,
         "kind": session.kind,
@@ -445,6 +450,8 @@ def _session_view(session: AssistantWizardSession) -> dict[str, Any]:
         "overrides": session.overrides or {},
         "result": session.result or None,
         "can_back": bool(flow.prev_step(session.history or [], session.step_key)),
+        # 规划器最近一次重排的理由（供界面可选展示；没有规划过就是空串）。
+        "plan_reason": str((plan.get("last") or {}).get("reason") or ""),
     }
 
 
@@ -532,6 +539,10 @@ def _heal_step(
     # 不做通用回退——用户可能有意跳过剧情追问，硬退回去会打断输入。
     if pending not in ("corpus", "book_scope"):
         return
+    # 规划器/用户显式跳过的步骤不能被「自愈」回来，否则等于推翻规划。
+    skipped = set((ctx.get("overrides") or {}).get("skip") or [])
+    if pending in skipped:
+        return
     if (
         session.step_key in order
         and order.index(pending) < order.index(session.step_key)
@@ -539,6 +550,106 @@ def _heal_step(
         session.step_key = pending
         db.commit()
         db.refresh(session)
+
+
+#: 这些步骤答完后，剩余路线可能需要按题材/形态重排。
+_PLAN_TRIGGERS = {"work_type", "corpus", "genre", "outline"}
+#: 只允许规划一次时，优先在「题材已定」之后规划：work_type/corpus 阶段还没有
+#: 题材信息，模型只能瞎猜。genre 被跳过时退到 outline（此时故事项已答完）。
+_PLAN_TRIGGERS_ONCE = {"genre", "outline"}
+#: 连续失败几次就在本会话熔断成确定性流程（不再调模型）。
+_PLAN_FAILURE_LIMIT = 2
+
+
+def _audit_plan(
+    db: Session,
+    project: Project,
+    session: AssistantWizardSession,
+    old: dict[str, Any],
+    new: dict[str, Any],
+) -> None:
+    """把一次路线重排写进审计（只记录，不参与「撤销上一步」）。
+
+    `undoable=False`：路线是系统按当前答案自动算的，撤销它没有意义——下一步
+    会立刻按同样的上下文重新算。用户要改的是答案，不是路线本身。
+    """
+    try:
+        db.add(WizardActionAudit(
+            project_id=project.id,
+            session_id=session.id,
+            actor="assistant",
+            step_key=session.step_key,
+            action="set_plan",
+            target="session.overrides",
+            old_value=old,
+            new_value=new,
+            impact="按题材与已答信息重排了后续追问顺序（系统自动，不参与撤销上一步）。",
+            undoable=False,
+            undo_payload={},
+        ))
+    except Exception:  # noqa: BLE001 —— 审计失败不阻断引导
+        logger.warning("规划路线审计写入失败 project=%s", project.id)
+
+
+def _maybe_plan(
+    db: Session,
+    project: Project,
+    session: AssistantWizardSession,
+    step: str,
+    answers: dict[str, Any],
+    ctx: dict[str, Any],
+) -> bool:
+    """按需让规划器重排剩余路线；返回 `overrides` 是否被改。
+
+    只在关键步骤答完后触发，且每会话有次数上限（`wizard_planner_max_calls`）。
+    结果写 `session.overrides`（交给 `flow.step_order` 生效）与 `session.plan`
+    （审计 + 熔断计数）；**不改 `step_key`**——推进仍由 `next_step` 完成，
+    所以「answer 的 step_key 必须等于当前题」这条契约不变。
+    """
+    if str(getattr(settings, "wizard_planner_mode", "off")).lower() != "on":
+        return False
+
+    plan = dict(session.plan or {})
+    if plan.get("mode") == "deterministic":
+        return False
+    limit = max(1, int(getattr(settings, "wizard_planner_max_calls", 1)))
+    # 只规划一次时，把机会留给「题材已定」之后：work_type/corpus 阶段没有题材，
+    # 模型只能瞎猜，白白烧掉唯一一次调用。
+    triggers = _PLAN_TRIGGERS_ONCE if limit == 1 else _PLAN_TRIGGERS
+    if step not in triggers:
+        return False
+    if int(plan.get("calls") or 0) >= limit:
+        return False
+
+    overrides, trace = planner.plan_route(
+        kind=session.kind, answers=answers, ctx=ctx,
+    )
+    plan["calls"] = int(plan.get("calls") or 0) + 1
+    plan["last_trace"] = trace
+
+    if overrides is None:
+        plan["failures"] = int(plan.get("failures") or 0) + 1
+        if plan["failures"] >= _PLAN_FAILURE_LIMIT:
+            # 熔断：本会话后续一律走确定性序列，并清掉模型给的路由。
+            plan["mode"] = "deterministic"
+            session.overrides = guard.fallback_overrides(session.overrides or {})
+        session.plan = plan
+        db.commit()
+        return False
+
+    plan["failures"] = 0
+    plan["mode"] = "agent"
+    plan["last"] = {
+        "op": trace.get("op"),
+        "route": trace.get("route"),
+        "reason": trace.get("reason"),
+    }
+    before = dict(session.overrides or {})
+    session.overrides = overrides
+    session.plan = plan
+    _audit_plan(db, project, session, before, overrides)
+    db.commit()
+    return True
 
 
 def _state(
@@ -989,6 +1100,10 @@ def _advance(
     session.history = history
 
     ctx = _context(db, project, history, session.overrides or {})
+    # 关键步骤答完后，让规划器重排剩余路线（失败/超时回落确定性）。
+    # 路线变化后必须重建 ctx——`step_order` / `next_step` 都读 ctx["overrides"]。
+    if _maybe_plan(db, project, session, step, answers, ctx):
+        ctx = _context(db, project, history, session.overrides or {})
     # 条件步骤会因上游答案变化而失效（例如换了一本非仙侠的书）：清掉旧答案，
     # 避免提交时还给不适用力量体系的题材生成体系。
     if "system" in answers and "system" not in flow.step_order(session.kind, answers, ctx):
@@ -1355,6 +1470,52 @@ def _require_continuation_corpus(db: Session, novel_id: int) -> None:
     )
 
 
+#: 自定义问题的答案按 field 落到项目真实字段。
+#: protagonist/world/power/tone 不在这里——它们在 `_commit` 开头已并回 answers，
+#: 由 `_story_brief` / `_build_bible` 自然消费，无需单独写库。
+def _commit_custom_premise(project: Project, answers: dict[str, Any], item: dict) -> bool:
+    """把自定义答案追加进项目简介（不覆盖用户已写正文）。"""
+    value = str(answers.get(item.get("key")) or "").strip()
+    if not value:
+        return False
+    old = (project.premise or "").strip()
+    if value not in old:
+        project.premise = f"{old}\n\n{value}".strip() if old else value
+    return True
+
+
+def _commit_custom_direction(project: Project, answers: dict[str, Any], item: dict) -> bool:
+    """把自定义答案写进剧情圣经的「后续走向」。"""
+    from sqlalchemy.orm.attributes import flag_modified
+
+    value = str(answers.get(item.get("key")) or "").strip()
+    if not value:
+        return False
+    bible = project.plot_bible if isinstance(project.plot_bible, dict) else {}
+    old = bible.get("direction")
+    if isinstance(old, list):
+        if value in old:
+            return False
+        bible["direction"] = [*old, value]
+    else:
+        old_text = str(old or "").strip()
+        if value in old_text:
+            return False
+        bible["direction"] = f"{old_text}\n{value}".strip() if old_text else value
+    project.plot_bible = bible
+    try:
+        flag_modified(project, "plot_bible")
+    except Exception:  # noqa: BLE001 —— 测试里的假 project 没有 ORM 状态
+        pass
+    return True
+
+
+_CUSTOM_COMMITTERS = {
+    "premise": _commit_custom_premise,
+    "direction": _commit_custom_direction,
+}
+
+
 def _commit(
     db: Session,
     project: Project,
@@ -1366,6 +1527,14 @@ def _commit(
     kind = answers.get("branch")
     result: dict[str, Any] = {"kind": kind, "stage": "ready", "applied": []}
     distill: dict | None = None
+
+    # 自定义问题的答案按 field 并回 answers：protagonist/world/power/tone 这类
+    # 字段由 `_story_brief` / `_build_bible` 自然消费，必须先合并再走下面的分支。
+    for item in (session.overrides or {}).get("custom") or []:
+        field = str(item.get("field") or "")
+        value = str(answers.get(item.get("key")) or "").strip()
+        if field in flow.CUSTOM_FIELDS and value and not answers.get(field):
+            answers[field] = value
 
     if kind == flow.KIND_ORIGINAL:
         is_short = answers.get("work_type") == flow.WORK_TYPE_SHORT
@@ -1507,11 +1676,10 @@ def _commit(
 
     # 本轮自定义问题（字段已在 wizard_flow 白名单校验过）落到项目真实字段。
     for item in (session.overrides or {}).get("custom") or []:
-        if item.get("field") == "premise":
-            value = str(answers.get(item.get("key")) or "").strip()
-            if value:
-                project.premise = value
-                result["applied"].append("premise")
+        field = str(item.get("field") or "")
+        committer = _CUSTOM_COMMITTERS.get(field)
+        if committer is not None and committer(project, answers, item):
+            result["applied"].append(field)
 
     session.status = "committed"
     session.result = result

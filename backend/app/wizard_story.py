@@ -20,6 +20,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from app import wizard_registry as registry
+
 #: 故事塑造阶段会问的步骤。genre 由原流程保留，其余由本模块按题材动态插入。
 STORY_STEPS = ("genre", "pov", "premise", "protagonist", "world", "power", "tone", "scale")
 
@@ -73,16 +75,9 @@ _MODERN_KEYWORDS: tuple[str, ...] = (
 
 #: 每个族的追问顺序。`scale`（篇幅/更新）统一放最后。
 #: 顺序即理由：先问这个题材里最容易写崩的那一项。
-_FAMILY_ORDER = {
-    "mystery": ["premise", "pov", "protagonist", "world", "tone", "scale"],
-    "speculative": ["world", "premise", "protagonist", "power", "pov", "tone", "scale"],
-    "fantasy": ["power", "world", "protagonist", "premise", "pov", "tone", "scale"],
-    "game": ["power", "world", "protagonist", "premise", "pov", "tone", "scale"],
-    "romance": ["protagonist", "premise", "pov", "world", "tone", "scale"],
-    "history": ["world", "protagonist", "premise", "pov", "tone", "scale"],
-    "urban": ["premise", "protagonist", "world", "pov", "tone", "scale"],
-    "generic": ["pov", "premise", "protagonist", "world", "tone", "scale"],
-}
+#: 定义已迁到 `wizard_registry.FAMILY_ORDER`——新增题材族只改那一处数据，
+#: 不再动流程分支代码。这里保留模块级别名，供本模块 `plan_steps` 与既有测试使用。
+_FAMILY_ORDER = registry.FAMILY_ORDER
 
 #: 题材同义词。只在短句里生效，避免一整段剧情梗概里的「现实」被当成都市。
 _GENRE_ALIASES = {

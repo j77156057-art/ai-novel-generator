@@ -96,14 +96,15 @@ def _say(client: TestClient, project_id: int, text: str) -> dict:
 # ---------------------------------------------------------------------------
 
 
-def test_bare_write_novel_is_original_and_asks_corpus():
+def test_bare_write_novel_is_original_and_asks_work_type():
     out = _parse("branch", "我要写一篇小说", {})
     assert out["kind"] == "answer", out
     assert out["value"] == flow.KIND_ORIGINAL, out
 
     answers = {"branch": flow.KIND_ORIGINAL}
     nxt = flow.next_step(flow.KIND_ORIGINAL, "branch", answers, dict(CTX))
-    assert nxt == "corpus", f"下一题不是语料，而是 {nxt}"
+    # 2026-11-20 起先定形态（连载/短篇），再进语料：短篇与连载后续步骤不同。
+    assert nxt == "work_type", f"下一题必须先定形态，而是 {nxt}"
 
 
 def test_genre_word_without_novel_word_is_original():
@@ -147,7 +148,8 @@ def test_plan_order_depends_on_genre(genre, first):
 def test_unknown_genre_uses_generic_plan():
     plan = story.plan_steps({}, KEYS)
     assert plan[0] == "pov", plan
-    assert set(plan) == {"pov", "premise", "protagonist", "world", "scale"}, plan
+    # 通用族 2026-11-24 起含「整体调性」（tone）一步。
+    assert set(plan) == {"pov", "premise", "protagonist", "world", "tone", "scale"}, plan
 
 
 def test_world_question_text_is_genre_flavoured():
@@ -196,7 +198,7 @@ def test_bypass_fills_defaults_and_reaches_confirm(db_session):
     proj = _project(db_session)
     client = TestClient(fastapi_app)
     _start(client, proj.id)
-    assert _say(client, proj.id, "我要写一篇小说")["session"]["step_key"] == "corpus"
+    assert _say(client, proj.id, "我要写一篇小说")["session"]["step_key"] == "work_type"
 
     body = _say(client, proj.id, "别问了")
     assert body["mode"] == "answered", body
@@ -228,6 +230,13 @@ def test_compound_sentence_prefills_and_skips_answered_steps(db_session):
     client = TestClient(fastapi_app)
     _start(client, proj.id)
     _say(client, proj.id, "我要写一篇小说")
+    # 先定形态，再进语料；否则长句会落在 work_type 步被当成「听不懂」。
+    resp = client.post(
+        f"/api/assistant/wizard/{proj.id}/answer",
+        json={"step_key": "work_type", "value": "serial"},
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["session"]["step_key"] == "corpus", resp.json()
 
     body = _say(
         client,
@@ -257,7 +266,14 @@ def test_end_to_end_from_one_sentence_to_premise_and_bible(db_session):
     client = TestClient(fastapi_app)
     _start(client, proj.id)
 
-    assert _say(client, proj.id, "我要写一篇小说")["session"]["step_key"] == "corpus"
+    assert _say(client, proj.id, "我要写一篇小说")["session"]["step_key"] == "work_type"
+    # 先定形态再进语料：长句才落在 corpus 步被一次性吸收。
+    resp = client.post(
+        f"/api/assistant/wizard/{proj.id}/answer",
+        json={"step_key": "work_type", "value": "serial"},
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["session"]["step_key"] == "corpus", resp.json()
 
     body = _say(
         client,
@@ -274,9 +290,15 @@ def test_end_to_end_from_one_sentence_to_premise_and_bible(db_session):
     for step in ("pov", "premise", "protagonist", "world", "power", "scale"):
         assert step in answers, f"{step} 未被一句话吸收：{answers}"
         assert step in (answers.get("_auto") or []), f"{step} 没进 _auto：{answers}"
-    # 故事信息已齐；语料在同一句按「不投喂」落库 → 直接进入风格参数。
+    # 故事信息已齐；语料在同一句按「不投喂」落库 → 先补「整体调性」，再进风格参数。
     assert answers["corpus"] == [], answers
-    assert body["session"]["step_key"] == "style", body["session"]
+    assert body["session"]["step_key"] == "tone", body["session"]
+    resp = client.post(
+        f"/api/assistant/wizard/{proj.id}/answer",
+        json={"step_key": "tone", "value": "克制"},
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["session"]["step_key"] == "style", resp.json()
     assert _say(client, proj.id, "番茄")["session"]["step_key"] == "length"
     assert _say(client, proj.id, "3000 字")["session"]["step_key"] == "chapters"
     resp = client.post(

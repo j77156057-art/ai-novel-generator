@@ -19,6 +19,7 @@ import re
 from typing import Any
 
 from app import wizard_market as market
+from app import wizard_registry as registry
 from app import wizard_story as story
 
 # ---------------------------------------------------------------------------
@@ -100,11 +101,25 @@ CUSTOM_PREFIX = "custom:"
 
 #: 受保护的步骤：不允许跳过、不允许被排序挪走。
 #: 方向是分支入口，语料决定后面问什么，确认是提交前的最后一道闸。
-PROTECTED_STEPS = {"branch", "work_type", "corpus", "cards", "confirm"}
+#: 定义在 `wizard_registry`（单一来源），这里保留模块级别名供既有调用方使用。
+PROTECTED_STEPS = registry.PROTECTED_STEPS
 
-#: 自定义问题只允许落到这些真实字段（当前只有「这本书大概讲什么」）。
-#: 想加新字段必须先改这里 + 提交流程，模型不能自己填。
-CUSTOM_FIELDS = {"premise"}
+#: 换序时固定在头部的锚点（`cards` 虽受保护，但属于尾部步骤，不在此列）。
+HEAD_ANCHOR = registry.HEAD_ANCHOR
+
+#: 自定义问题允许落到这些真实字段。想加新字段必须先改这里 + 提交流程的
+#: `_CUSTOM_COMMITTERS`（模型不能自己填一个无处落库的字段）。
+CUSTOM_FIELDS = {"premise", "protagonist", "world", "power", "tone", "direction"}
+
+#: 自定义字段 → 人话落点（问题卡与回执用）。
+CUSTOM_FIELD_LABELS = {
+    "premise": "核心冲突（写进项目简介）",
+    "protagonist": "主角",
+    "world": "世界观约束",
+    "power": "金手指/力量体系边界",
+    "tone": "整体调性",
+    "direction": "后续走向（写进剧情圣经）",
+}
 
 
 # ---------------------------------------------------------------------------
@@ -124,7 +139,7 @@ def step_order(kind: str | None, answers: dict[str, Any], ctx: dict[str, Any]) -
     完全不变。
     """
     base = _base_step_order(kind, answers, ctx)
-    return _apply_overrides(base, ctx)
+    return _apply_overrides(base, ctx, answers)
 
 
 def _base_step_order(kind: str | None, answers: dict[str, Any], ctx: dict[str, Any]) -> list[str]:
@@ -180,9 +195,20 @@ def _base_step_order(kind: str | None, answers: dict[str, Any], ctx: dict[str, A
     return [FIRST_STEP]
 
 
-def _apply_overrides(steps: list[str], ctx: dict[str, Any]) -> list[str]:
-    """把白名单内的流程改写叠到基础序列上（保证每一步仍可渲染/可校验）。"""
+def _apply_overrides(
+    steps: list[str], ctx: dict[str, Any], answers: dict[str, Any] | None = None
+) -> list[str]:
+    """把白名单内的流程改写叠到基础序列上（保证每一步仍可渲染/可校验）。
+
+    **已答步骤不参与重排**：它们是历史锚点。`next_step` 用
+    `order.index(当前步)` 往后找下一题；把已答步骤挪走会让它从错误的位置起步
+    （实测：答完 genre 后它被挪到末尾，下一题直接跳到 cards，整段故事问答被跳过）。
+    """
     ov = ctx.get("overrides") or {}
+    answered = {
+        key for key, value in (answers or {}).items()
+        if value not in (None, "", [], {})
+    }
     skip = {
         s
         for s in (ov.get("skip") or [])
@@ -197,12 +223,25 @@ def _apply_overrides(steps: list[str], ctx: dict[str, Any]) -> list[str]:
     seq = [
         s for s in (ov.get("order") or [])
         if s in core and s not in PROTECTED_STEPS and s != "distill"
+        and s not in answered
     ]
     if seq:
-        head = [s for s in core if s in PROTECTED_STEPS]
-        movable = [s for s in core if s not in PROTECTED_STEPS]
-        rest = [s for s in movable if s not in seq]
-        core = head + seq + rest
+        # 只在「最后一个已答步骤之后」重排：已答前缀是历史锚点，不能被挪动，
+        # 也不能被未答步骤插到它前面——`next_step` 只往后找，插到前面就会被漏问。
+        last_answered = max(
+            (i for i, s in enumerate(core) if s in answered), default=-1
+        )
+        head = core[: last_answered + 1]
+        tail = core[last_answered + 1:]
+        movable = [s for s in tail if s not in PROTECTED_STEPS and s != "distill"]
+        seq_tail = [s for s in seq if s in movable]
+        rest = [s for s in movable if s not in seq_tail]
+        ordering = iter(seq_tail + rest)
+        new_tail = [
+            s if (s in PROTECTED_STEPS or s == "distill") else next(ordering)
+            for s in tail
+        ]
+        core = head + new_tail
 
     # 插入自定义问题：只能插在已有步骤之后，key 必须来自 overrides.custom。
     valid_keys = {
@@ -264,16 +303,22 @@ def next_step(
     """
     order = step_order(kind, answers, ctx)
     auto = set(answers.get("_auto") or [])
+    # 已答步骤一律跳过：规划器重排后，已答步骤可能出现在当前位置之后，
+    # 只跳 `_auto` 会把同一题再问一遍（实测仙侠分支 premise 被问了两次）。
+    answered = {
+        key for key, value in (answers or {}).items()
+        if value not in (None, "", [], {})
+    }
     if current not in order:
         # 当前题因上游改动不再适用（例如把语料改成「不投喂」后蒸馏题消失）：
         # 从新序列里找第一个尚未回答的题，找不到就回到最后一题。
         for key in order:
-            if key not in answers and key not in auto:
+            if key not in answered and key not in auto:
                 return key
         return order[-1] if order else None
     idx = order.index(current)
     for key in order[idx + 1:]:
-        if key not in auto:
+        if key not in answered and key not in auto:
             return key
     return None
 
@@ -325,6 +370,10 @@ def build_question(step: str, answers: dict[str, Any], ctx: dict[str, Any]) -> d
         body = builder(kind, answers, ctx)
     card = body.get("card") or {}
     has_default = card.get("default") is not None and card.get("default") != ""
+    # total 是「当前路线的长度」；规划器重排后可能变短，钳住 index 防止进度回退。
+    total = 0 if len(order) == 1 and step == FIRST_STEP else len(order)
+    if total:
+        index = min(index, total)
     body.update(
         {
             # 对话正文：这一步在问什么、各选项代价差在哪、默认值与推荐。
@@ -335,7 +384,9 @@ def build_question(step: str, answers: dict[str, Any], ctx: dict[str, Any]) -> d
                 "index": index,
                 # 还没选方向时整条序列只有第一题，用 0 表示「总数待定」，
                 # 前端显示成「第 1 步」而不是别扭的「第 1/1 步」。
-                "total": 0 if len(order) == 1 and step == FIRST_STEP else len(order),
+                "total": total,
+                # 路线来自规划器时，总步数只是「当前预计」——后续答案可能触发重排。
+                "estimated": bool((ctx.get("overrides") or {}).get("order")),
             },
             "can_back": bool(prev_step(ctx.get("history") or [], step)),
             "can_skip": step in SKIPPABLE and step not in answers and has_default,
@@ -392,23 +443,8 @@ def book_genre(answers: dict[str, Any], ctx: dict[str, Any]) -> str:
 
 #: 允许「跳过 = 用默认值」的步骤。方向与确认不可跳过；语料可跳过，
 #: 默认值 = 空列表（等价于「不投喂，自由生成」）。
-SKIPPABLE = {
-    "corpus",
-    "genre",
-    "pov",
-    "premise",
-    "protagonist",
-    "world",
-    "power",
-    "scale",
-    "system",
-    "style",
-    "length",
-    "chapters",
-    "outline",
-    "scene",
-    "book_scope",
-}
+#: 定义在 `wizard_registry`（单一来源），这里保留模块级别名供既有调用方使用。
+SKIPPABLE = registry.SKIPPABLE
 
 
 # ---------------------------------------------------------------------------
@@ -757,9 +793,11 @@ def _custom_item(step: str, ctx: dict[str, Any]) -> dict[str, Any]:
 def _msg_custom(step: str, ctx: dict[str, Any]) -> str:
     item = _custom_item(step, ctx)
     question = str(item.get("question") or item.get("title") or "这个问题是你自己加的")
+    field = str(item.get("field") or "premise")
+    target = CUSTOM_FIELD_LABELS.get(field, "项目设定")
     return (
         f"{question}\n\n"
-        "这是你在本轮引导里自己加的问题，答案会写进项目简介（premise），"
+        f"这是你在本轮引导里自己加的问题，答案会写进「{target}」，"
         "后面的写作和对话都会参考它。不想答可以说「跳过这步」；"
         "想删掉这个问题，说「撤销这次流程修改」。"
     )
@@ -1327,14 +1365,15 @@ def _q_story(step: str, answers: dict[str, Any], ctx: dict[str, Any]) -> dict[st
 
 
 def _q_custom(step: str, answers: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
-    """渲染用户自己插入的问题（字段已登记，答案落到 premise）。"""
+    """渲染用户/规划器插入的问题（字段已登记，答案按 field 落库）。"""
     item = _custom_item(step, ctx)
+    field = str(item.get("field") or "premise")
     return {
         "title": str(item.get("title") or "补充一个问题"),
         "why": str(item.get("question") or "这个问题是你自己加的。"),
         "card": {
             "type": "text",
-            "field": "premise",
+            "field": field,
             "default": answers.get(step, ""),
             "placeholder": "直接打字回答；不想答就说「跳过这步」",
         },
@@ -1643,7 +1682,12 @@ def summary_rows(kind: str | None, answers: dict[str, Any], ctx: dict[str, Any])
     for item in (ctx.get("overrides") or {}).get("custom") or []:
         key = str(item.get("key") or "")
         if key and item.get("field") in CUSTOM_FIELDS:
-            add(key, str(item.get("label") or item.get("title") or "补充"), answers.get(key, ""))
+            label = (
+                item.get("label")
+                or item.get("title")
+                or CUSTOM_FIELD_LABELS.get(str(item.get("field")), "补充")
+            )
+            add(key, str(label), answers.get(key, ""))
 
     # 按本轮真实顺序排，流程改写后汇总行也跟着动。
     order = step_order(kind, answers, ctx)

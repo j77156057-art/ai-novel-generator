@@ -96,6 +96,19 @@ def _guard_database() -> None:
 _guard_database()
 
 
+@pytest.fixture(autouse=True)
+def _disable_wizard_planner(monkeypatch):
+    """测试默认关闭向导规划器：避免用例走真实 provider、被网络拖慢。
+
+    需要验证规划器的用例，在用例内自行
+    `monkeypatch.setattr(settings, "wizard_planner_mode", "on")` 覆盖即可。
+    """
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "wizard_planner_mode", "off")
+    yield
+
+
 #: 模块级 sys.exit() 脚本：pytest 收进来会 INTERNALERROR。
 _SYS_EXIT_SCRIPTS = [
     "test_chapter_identity.py",

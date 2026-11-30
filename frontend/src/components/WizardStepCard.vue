@@ -140,6 +140,7 @@ const answeredText = computed(() => {
     <div class="wz-head">
       <span class="wz-progress">
         第 {{ question.progress.index }}<template v-if="question.progress.total > 1">/{{ question.progress.total }}</template> 步
+        <template v-if="question.progress.estimated">（预计步数会随作答调整）</template>
       </span>
       <h4 class="wz-title">{{ question.title }}</h4>
     </div>

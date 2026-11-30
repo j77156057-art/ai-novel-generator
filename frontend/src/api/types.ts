@@ -2482,7 +2482,15 @@ export interface WizardQuestion {
   why: string;
   /** 这一步的对话正文：在问什么、各选项代价、默认值与推荐。卡片只是快捷入口。 */
   message?: string;
-  progress: { index: number; total: number };
+  progress: {
+    index: number;
+    total: number;
+    /**
+     * 总步数只是「当前预计」：路线由规划器按题材与已答信息动态排，
+     * 后续答案可能触发重排。旧后端不返回 → undefined，按固定路线显示。
+     */
+    estimated?: boolean;
+  };
   can_back: boolean;
   can_skip: boolean;
   card: WizardCard;
@@ -2496,6 +2504,8 @@ export interface WizardSessionView {
   answers: Record<string, unknown>;
   result: WizardCommitResult | null;
   can_back: boolean;
+  /** 规划器最近一次重排的理由；没有规划过就是空串。 */
+  plan_reason?: string;
 }
 
 export interface WizardCommitSegment {

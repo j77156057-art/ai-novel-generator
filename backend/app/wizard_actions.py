@@ -710,6 +710,10 @@ def apply(
             raise ValueError("自定义问题不能为空")
         if len(question) > 200:
             raise ValueError("自定义问题最多 200 字")
+        field = str(action.get("field") or "premise").strip()
+        if field not in flow.CUSTOM_FIELDS:
+            valid = "、".join(sorted(flow.CUSTOM_FIELDS))
+            raise ValueError(f"自定义问题只能落到这些字段：{valid}")
         before = _capture(session)
         ov = dict(before["overrides"])
         custom = list(ov.get("custom") or [])
@@ -717,22 +721,26 @@ def apply(
             raise ValueError("本轮最多插入 1 个自定义问题（想换先撤销上一个）")
         key = f"{flow.CUSTOM_PREFIX}{len(custom) + 1}"
         current = getattr(session, "step_key", None) or "genre"
-        after = current if current not in ("confirm", flow.FIRST_STEP) else "genre"
+        after = str(action.get("after") or "").strip()
+        if not after:
+            after = current if current not in ("confirm", flow.FIRST_STEP) else "genre"
         custom.append(
             {
                 "key": key,
                 "title": "补充问题",
                 "label": question[:12],
                 "question": question,
-                "field": "premise",
+                "field": field,
                 "after": after,
             }
         )
         ov["custom"] = custom
         session.overrides = ov
         db.commit()
+        target_label = flow.CUSTOM_FIELD_LABELS.get(field, field)
         impact = (
-            "下一题会先问这个；答案写进项目简介（premise），不改变已有 answers/history 语义。"
+            f"下一题会先问这个；答案写进「{target_label}」，"
+            "不改变已有 answers/history 语义。"
         )
         row = _audit(
             db, project, session,

@@ -1551,6 +1551,12 @@ class AssistantWizardSession(Base):
     #: {"skip": ["outline"], "order": ["length", "style"], "custom": [{key,title,question,field,after}]}
     #: 与 answers/history 分开存：后两者的语义（已选项/回退栈）不能被流程编辑污染。
     overrides = Column(JSON, nullable=False, default=dict)
+    #: 规划器的运行状态（agent 驱动流程）：
+    #: {"mode": "agent"|"deterministic", "calls": int, "failures": int,
+    #:  "last": {op, route, reason}, "last_trace": {...}}。
+    #: `mode=deterministic` 表示本会话已熔断，后续不再调模型；与 overrides 分开存，
+    #: 因为它是「怎么决定的」审计信息，不是流程本身。老库补空对象。
+    plan = Column(JSON, nullable=False, default=dict)
     #: 提交后的执行结果（stage: outline / ready / role / done，含蒸馏 job、大纲、
     #: 生成摘要）。刷新页面后据此恢复「已配置完」的状态，而不是重新问一遍。
     result = Column(JSON, nullable=True)

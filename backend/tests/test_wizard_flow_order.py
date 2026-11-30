@@ -159,6 +159,72 @@ def test_original_order_has_cards_step_between_outline_and_confirm():
     assert order.index("outline") < order.index("cards") < order.index("confirm")
 
 
+def test_overrides_reorder_keeps_answered_steps_in_place():
+    """已答步骤是历史锚点：重排不能把它挪走，否则 next_step 会跳题。
+
+    实测：plan order 未列 genre，旧实现把它挪到末尾，next_step 从末尾往后找，
+    下一题直接跳到 cards，整段故事问答被跳过。
+    """
+    answers = {"branch": flow.KIND_ORIGINAL, "work_type": "serial",
+               "corpus": [], "genre": "悬疑"}
+    ctx = _ctx(overrides={"order": ["world", "premise", "protagonist"]})
+    order = flow.step_order(flow.KIND_ORIGINAL, answers, ctx)
+    assert order.index("genre") < order.index("world")
+    nxt = flow.next_step(flow.KIND_ORIGINAL, "genre", answers, ctx)
+    assert nxt == "world", f"答完 genre 后应问 world，实际 {nxt}"
+
+
+def test_reorder_never_puts_unanswered_before_answered():
+    """重排不能把未答步骤插到已答步骤之前，否则 next_step 会漏问它。"""
+    answers = {"branch": flow.KIND_ORIGINAL, "work_type": "serial", "corpus": [],
+               "genre": "仙侠", "world": "近未来"}
+    ctx = _ctx(overrides={"order": ["world", "premise", "protagonist", "system"]})
+    order = flow.step_order(flow.KIND_ORIGINAL, answers, ctx)
+    assert order.index("premise") > order.index("world"), order
+    nxt = flow.next_step(flow.KIND_ORIGINAL, "world", answers, ctx)
+    assert nxt == "premise", f"答完 world 后应问 premise，实际 {nxt}"
+
+
+def test_next_step_never_reasks_answered_step():
+    """规划器把已答步骤排到当前位置之后时，next_step 不能再问它。"""
+    answers = {"branch": flow.KIND_ORIGINAL, "work_type": "serial", "corpus": [],
+               "genre": "仙侠", "premise": "旧案", "protagonist": "林深"}
+    ctx = _ctx(overrides={"order": ["protagonist", "premise", "system", "world"]})
+    nxt = flow.next_step(flow.KIND_ORIGINAL, "protagonist", answers, ctx)
+    assert nxt is not None
+    assert nxt not in answers, f"又问了已答步骤：{nxt}"
+
+
+def test_plan_order_containing_answered_step_does_not_duplicate():
+    """planner 的 order 若含已答步骤，不能把它填两次（否则 next_step 指回自己）。"""
+    answers = {"branch": flow.KIND_ORIGINAL, "work_type": "serial",
+               "corpus": [], "genre": "悬疑", "premise": "旧案"}
+    ctx = _ctx(overrides={"order": ["premise", "protagonist", "world"]})
+    order = flow.step_order(flow.KIND_ORIGINAL, answers, ctx)
+    assert order.count("premise") == 1, order
+    nxt = flow.next_step(flow.KIND_ORIGINAL, "premise", answers, ctx)
+    assert nxt is not None and nxt != "premise", f"答完 premise 又回到 premise：{nxt}"
+
+
+def test_overrides_reorder_keeps_cards_between_outline_and_confirm():
+    """非空 order 下 cards 不能被抬到 corpus 之后。
+
+    旧实现把整个 `PROTECTED_STEPS`（含 cards）当前缀 `head`，一旦用户/Planner
+    给了 order，cards 会被挪到 corpus 后面。这里钉住修复后的行为：cards 仍
+    留在 outline 与 confirm 之间，且 distill 因依赖语料不被挪到 corpus 前。
+    """
+    order = flow.step_order(
+        flow.KIND_ORIGINAL,
+        {"branch": flow.KIND_ORIGINAL, "work_type": "serial",
+         "corpus": [7], "outline": True},
+        _ctx(overrides={"order": ["outline", "genre"]}),
+    )
+    assert order[0] == flow.FIRST_STEP and order[1] == "work_type"
+    assert order[2] == "corpus"
+    assert order.index("corpus") < order.index("distill")
+    assert order.index("outline") < order.index("cards") < order.index("confirm")
+
+
 def test_original_order_skips_cards_when_writing_directly():
     order = flow.step_order(
         flow.KIND_ORIGINAL,
@@ -167,6 +233,37 @@ def test_original_order_skips_cards_when_writing_directly():
     )
     assert "cards" not in order
     assert order.index("outline") < order.index("confirm")
+
+
+def test_every_skippable_step_renders_and_default_passes_validate():
+    """路线不变量：整条序列每一步都能渲染；跳过时的默认值能过校验。
+
+    规划器可以重排/跳过步骤，但「每个步骤都有渲染器、默认值都合法」这条
+    不能破——否则 agent 给出一条看起来合理的路线，执行时却渲染失败。
+    """
+    answers = {"branch": flow.KIND_ORIGINAL, "work_type": "serial"}
+    ctx = _ctx(project_has_corpus=True, project_corpus_ids=[7])
+    order = flow.step_order(flow.KIND_ORIGINAL, answers, ctx)
+    checked = 0
+    for step in order:
+        question = flow.build_question(step, answers, ctx)
+        assert question["step"] == step
+        if question.get("can_skip"):
+            value = flow.default_for(step, answers, ctx)
+            flow.validate(step, value, answers.get("branch"), answers, ctx)
+            checked += 1
+    assert checked >= 3, "可跳过步骤太少，本用例没有覆盖到默认值路径"
+
+
+def test_protected_anchor_survives_plan_override():
+    """规划器给的 order 不能把受保护锚点挪出头部/末尾。"""
+    answers = {"branch": flow.KIND_ORIGINAL, "work_type": "serial", "corpus": [7]}
+    ctx = _ctx(overrides={"order": ["outline", "genre", "world"]})
+    order = flow.step_order(flow.KIND_ORIGINAL, answers, ctx)
+    assert order[0] == flow.FIRST_STEP
+    assert order[1] == "work_type"
+    assert order[2] == "corpus"
+    assert order[-1] == "confirm"
 
 
 def test_cards_step_renders_bible_characters():

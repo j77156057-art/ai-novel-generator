@@ -618,6 +618,17 @@ class Settings(BaseSettings):
     #: 复杂问题（先查目录、再多次检索/取详情）6 步常常不够；8 步给两轮余量，
     #: 整轮墙钟预算仍是 120s，不会无限拖长。env: ASSISTANT_QA_MAX_TOOL_STEPS。
     assistant_qa_max_tool_steps: int = 8
+    #: 向导规划器：由模型决定「下一步问什么、什么顺序」。
+    #: off = 只走现有确定性序列；on = 模型规划路线，失败/超时自动回落。
+    #: env: WIZARD_PLANNER_MODE。
+    wizard_planner_mode: str = "on"
+    #: 每会话最多让模型规划几次（work_type / corpus / genre / outline 答完后触发）。
+    #: 1 = 只在题材确定后规划一次，后续不再重排（延迟最低）。
+    #: env: WIZARD_PLANNER_MAX_CALLS。
+    wizard_planner_max_calls: int = 1
+    #: 单次规划的校验重试次数（复用 `model_json` 的失败回灌重试）。
+    #: env: WIZARD_PLANNER_ATTEMPTS。
+    wizard_planner_attempts: int = 2
     #: Assistant 角色的思考档位（空 = 走 `effective_thinking()` 解析）。
     assistant_thinking: str = ""
     #: 预算地板开关（默认 on）：不足 FLOOR_FULL(32768/300) 自动抬高；off 严格按用户值。
