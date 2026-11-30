@@ -269,6 +269,14 @@ gen_router.generate_loop = fake_generate_loop
 engine_mod.generate_next_segment_stream = fake_next_stream
 engine_mod.regenerate_segment_stream = fake_regenerate
 
+# `/generate-stream` 在开流前会跑 `preflight_timeline_gate`，而它内部会拿
+# `get_llm_provider()` 去**真调模型**规划时间线（`plan_nodes_with_llm`）。
+# 本文件只验「章号怎么解析、引擎收到什么」，不该依赖模型是否可用：
+# 模型超时/返回解析不出 → 占位节点 → `needs_planning` → 409，于是
+# 「/generate-stream 状态码」偶发变红（实测 3 次里 1 次）。
+# 桩掉预检：本文件不测时间线闸门（它有自己的用例）。
+gen_router.preflight_timeline_gate = lambda *a, **kw: None
+
 # 5a /generate：不传 → 推导 44
 pid_a = make_project("入口A", labels=["第43章《题43》"])
 r = client.post("/api/generate", json={"project_id": pid_a})

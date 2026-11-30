@@ -123,10 +123,21 @@ db.commit()
 # 1. engine 挂载（静态检查）
 # ====================================================================
 engine_py = (BACKEND / "app" / "generation" / "engine.py").read_text(encoding="utf-8")
-# 调用点 = 全部出现次数 − 1 处 def（2026-11-14：新增 regenerate 路径，且各调用带 chapter=）
+# 调用点 = 全部出现次数 − 1 处 def。
+# 2026-11-24（5262dcb）把同步/流式续写收敛到共享主链 `_after_commit`，入队从
+# 「同步 1 + 流式 1 + 重生成 1 = 3」变成「共享主链 1 + 重生成 1 = 2」。
+# 断言改成钉**事实**而不是次数：共享主链与重生成各入队一次，两条续写路径都
+# 从 `after` 取同一个结果——这样再抽一次函数也不会误报。
 _enqueue_calls = engine_py.count("_enqueue_v3_extraction(") - engine_py.count("def _enqueue_v3_extraction(")
-check("engine 调 _enqueue_v3_extraction 次数", _enqueue_calls, 3)
-check("同步版 return 带 v3_extraction", engine_py.count('"v3_extraction": v3_extraction'), 2)
+check("engine 调 _enqueue_v3_extraction 次数（共享主链 + 重生成）", _enqueue_calls, 2)
+check(
+    "同步 return 与流式 done 都带 v3_extraction",
+    engine_py.count('"v3_extraction": after["v3_extraction"]'), 2,
+)
+check(
+    "共享主链 _after_commit 自己产出 v3_extraction",
+    engine_py.count('"v3_extraction": v3_extraction'), 1,
+)
 
 # ====================================================================
 # 2. _enqueue_v3_extraction 行为
@@ -183,14 +194,22 @@ check("link_type", r.json()["links"][0]["link_type"], "caused_by")
 # ====================================================================
 # 4. 作者豁免：POST 后 judge 不再报同 (rule, entity)
 # ====================================================================
-# 先确认 judge 现在会报 foreshadow_expiry（测试伏笔 planned_payoff=50 但事件 chapter 最大 2 → 不超期）
-# 构造超期：把伏笔 planned_payoff 改成 1
-db.query(KgForeshadow).filter(KgForeshadow.project_id == PID).update({"planned_payoff_chapter": 1})
+# 2026-10-29 起 `check_foreshadow_expiry` 多了一道「回收章说得通吗」的判据
+# （`foreshadow_quality.plausible_payoff_chapter`）：
+#   ① 章号 ≥ 1；② 回收章必须**晚于**埋下章；③ 该章号必须在正文里出现过
+#      （「第 N 章」/「第 N 节」）。
+# 原夹具 `planned_payoff=1 / planted=1` 违反 ②（同章埋了又收），且正文里没有
+# 章号证据，于是被判成「未知」而不报——这是**判据收紧后的正确行为**。
+# 夹具改成「埋@1、计划第 2 章回收」，并让正文真的提到第 2 章，才构成一条
+# 说得通的超期伏笔（current_chapter=10 > 2）。
+db.query(KgForeshadow).filter(KgForeshadow.project_id == PID).update({"planned_payoff_chapter": 2})
 db.commit()
 
 from app.kg.judge import judge_segment  # noqa: E402
 
-before = judge_segment(db, PID, "正文", segment_no=3, current_chapter=10)
+#: 正文里必须出现「第 2 章」——这是回收章的证据，缺了会被判成未知。
+JUDGE_TEXT = "正文里说第 2 章会揭晓。"
+before = judge_segment(db, PID, JUDGE_TEXT, segment_no=3, current_chapter=10)
 fs_findings = [f for f in before["findings"] if f["rule"] == "foreshadow_expiry"]
 check_true("豁免前报 foreshadow_expiry", len(fs_findings) == 1)
 
@@ -202,7 +221,7 @@ check("exemption POST 状态码", r.status_code, 200)
 check("exemption POST 返回", r.json()["exempted"], True)
 
 # judge 再跑：同 (rule, entity) 不再报
-after = judge_segment(db, PID, "正文", segment_no=3, current_chapter=10)
+after = judge_segment(db, PID, JUDGE_TEXT, segment_no=3, current_chapter=10)
 fs_after = [f for f in after["findings"] if f["rule"] == "foreshadow_expiry"]
 check("豁免后不再报同 (rule, entity)", fs_after, [])
 

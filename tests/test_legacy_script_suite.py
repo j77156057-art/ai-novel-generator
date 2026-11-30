@@ -58,18 +58,18 @@ _PYTEST_COLLECTED = {
 #: 已知有缺陷的老脚本：**仍然跑**（让真实库守卫覆盖到它），但不作为通过条件。
 #: 用 `xfail(strict=False)`：不阻塞门禁；若有人把它修好，会以 XPASS 显现。
 #:
-#: `concurrent_assistant_qa.py` 已于 2026-11-30 移出本表：20 线程并发实测 8/8
-#: 通过、0 错误（elapsed 0.7–1.4s）。它本该撞 `database is locked` 却不再撞——
-#: sqlite 的 busy timeout（5s）足以让 20 个短事务排队；早期失败来自旧实现的
-#: provider 缓存竞争，已不可复现。现在它作为**普通用例**进门槛。
-_KNOWN_BROKEN = {
-    # 该脚本混用 pytest 风格与 sys.exit 断言，且会触发一次**真实 LLM** 批抽：
-    # - `rhythm top1` 在 2 个实体 mention 数平票时依赖不稳定的排序（HEAD 同样失败）；
-    # - `events 数 == 2` 假设批抽不新增事件，配了真 key 时每批会多写 0~5 条。
-    # 两条都与本套件的隔离无关，保持运行（XPASS 可见）但不阻塞门禁。
-    "test_v30_integration.py":
-        "rhythm 平票排序 + 'events 数==2' 依赖真实 LLM 是否产出事件（环境相关）",
-}
+#: 2026-11-30 起为空，两条都已修好：
+#:
+#: - `concurrent_assistant_qa.py`：20 线程并发实测 8/8 通过、0 错误
+#:   （elapsed 0.7–1.4s）。它本该撞 `database is locked` 却不再撞——sqlite 的
+#:   busy timeout（5s）足以让 20 个短事务排队；早期失败来自旧实现的 provider
+#:   缓存竞争，已不可复现。
+#: - `test_v30_integration.py`：三处断言过期，逐条核对后修正（见该文件注释）：
+#:   ① 5262dcb 把同步/流式续写收敛到共享主链 `_after_commit`，入队点从 3 变 2；
+#:   ② 2026-10-29 起 `check_foreshadow_expiry` 要求「回收章晚于埋下章 + 正文有
+#:      章号证据」，原夹具 `pf=1/planted=1` 违反该判据（判成未知不报，是正确行为）。
+#:   实测 34/34 通过，且**不调真实 LLM**（`flush_project` 在无 provider 时降级跳过）。
+_KNOWN_BROKEN: dict[str, str] = {}
 
 
 #: 显式排除：仍以 skip 出现在门禁里（理由可见），不是静默丢掉。
