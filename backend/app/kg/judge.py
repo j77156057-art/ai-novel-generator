@@ -104,7 +104,7 @@ def _book_cond(model, novel_id: int | None) -> list:
     `novel_id is None` 表示本项目当前没有指定书（原创 / 未设续写书）——
     这时**只审项目级事实**（`novel_id IS NULL`）。不能让 None 变成「不过滤」：
     续写项目的 KG 里同时躺着参考书的几万条实体与伏笔，不过滤会把
-    《修真聊天群》的伏笔当成这本书的伏笔报警（项目 6 实测超期 3123 章）。
+    《网文参考书丁》的伏笔当成这本书的伏笔报警（项目 6 实测超期 3123 章）。
     """
     if novel_id is None:
         return [model.novel_id.is_(None)]

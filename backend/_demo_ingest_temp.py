@@ -3,7 +3,7 @@
 不碰真实开发库：DATABASE_URL 必须由外部指向临时库（脚本会自检并拒绝非临时库）。
 
 用法（在 backend/ 目录下）：
-    DATABASE_URL="sqlite:///./demo_ingest.db" python _demo_ingest_temp.py str(_corpus("豪门宠婚，爵少你别闹.txt"))
+    DATABASE_URL="sqlite:///./demo_ingest.db" python _demo_ingest_temp.py str(_corpus("网文参考书戊.txt"))
 """
 from __future__ import annotations
 import os

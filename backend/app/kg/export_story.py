@@ -7,7 +7,7 @@
 用法（在 backend/ 下）::
 
     python -m app.kg.export_story --novel-id 7 --project-id 6 \
-        --out-dir ../reports/kg-修真聊天群 --title 修真聊天群
+        --out-dir ../reports/kg-网文参考书丁 --title 网文参考书丁
 """
 from __future__ import annotations
 

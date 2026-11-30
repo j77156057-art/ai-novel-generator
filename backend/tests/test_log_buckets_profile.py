@@ -33,10 +33,10 @@ def check(name, cond, *, detail=""):
         print(f"  FAIL: {name} {detail}")
 
 
-# 准备参考语料：~30 KB 大奉 5 章 = ~50 个 medium 单元（每 3000 字）
+# 准备参考语料：~30 KB 网文参考书丙 5 章 = ~50 个 medium 单元（每 3000 字）
 # 短/中/长 bucket 都要能切出至少 4 个单元
 def _make_reference():
-    """从大奉 5 章（~50K 字）合成 5 个 fake 章节，~50KB 总长，保证三档都够切。"""
+    """从网文参考书丙 5 章（~50K 字）合成 5 个 fake 章节，~50KB 总长，保证三档都够切。"""
     from pathlib import Path
     dafeng5 = Path(_CORPUS_DIR) / "dafeng_前15章.txt"
     if not dafeng5.exists():
@@ -69,7 +69,7 @@ def test_a_fit_profile_v2_creates_buckets():
     except ImportError:
         check("A1: fit_profile_v2 imported", False)
         return
-    # 5 章大奉做参考
+    # 5 章网文参考书丙做参考
     ref = _make_reference() or _fake_chapter(0)
     if len(ref) < 6000:
         check("A1: reference 足够长", False, detail=f"len={len(ref)}")

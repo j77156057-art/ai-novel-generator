@@ -1,6 +1,6 @@
 """test_voice_char_name_filter.py —— 角色声音条目污染防护
 
-数据来源：v236 雪中悍刀行 990 章真链路产出。该 raw 文件未入库，仅在本地保留；
+数据来源：v236 网文参考书乙 990 章真链路产出。该 raw 文件未入库，仅在本地保留；
 缺失时 A–F 六条合成用例仍然生效，只有 G 会跳过。
 那次的 29 条角色声音里混进 18 条垃圾，本测试锁住修复后的行为。
 
@@ -29,7 +29,7 @@ FIXTURE = pathlib.Path(__file__).resolve().parents[2] / "docs" / "v236_xuezhong_
 def test_a_rule_text_as_char_name():
     """A: 规则文本不能被当角色名。
 
-    雪中悍刀行真链路第 0 条：
+    网文参考书乙真链路第 0 条：
     '通过角色的语言和行动，展现其个性特点（证据：徐凤年目不斜视...）'
     LLM 把「人物描写手法」维度的规则塞进了「角色声音词典」。
     """
@@ -60,7 +60,7 @@ def test_c_real_names_pass():
 def test_d_all_unmentioned_dropped():
     """D: 整条全是「未提及」的空壳规则要被丢弃。
 
-    雪中悍刀行的姜泥/许多/高手都是这种：LLM 没提取到任何内容，
+    网文参考书乙的姜泥/许多/高手都是这种：LLM 没提取到任何内容，
     填满占位符。它对生成零信息量，却占掉角色声音名额。
     """
     voices = [
@@ -78,7 +78,7 @@ def test_d_all_unmentioned_dropped():
 def test_e_copy_paste_duplicate_removed():
     """E: 同一份声音内容被复制给多个人名时只保留一条。
 
-    雪中悍刀行实测：褚禄山 / 李淳罡 / 武当 / 西楚 / 可惜 五条正文完全相同，
+    网文参考书乙实测：褚禄山 / 李淳罡 / 武当 / 西楚 / 可惜 五条正文完全相同，
     内容都是褚禄山的台词。留着会让生成时把褚禄山的说话习惯安到别人身上。
     """
     body = ("自称「我」 口头禅「这玩意儿有啥看头、嘿嘿桀桀」 句长混合 "
@@ -111,7 +111,7 @@ def test_f_short_bodies_not_deduped():
 def test_g_real_fixture_regression():
     """G: 用 v2.236 真链路数据回归——29 条进，垃圾清零。
 
-    这是最重要的一条：不是合成数据，是雪中悍刀行 990 章真实产出。
+    这是最重要的一条：不是合成数据，是网文参考书乙 990 章真实产出。
     """
     if not FIXTURE.exists():
         print(f"  (跳过：fixture 不存在 {FIXTURE})")

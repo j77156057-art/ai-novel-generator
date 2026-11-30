@@ -72,7 +72,7 @@ def main() -> int:
     if len(corpus) < 2:
         print("语料不足，无法验证")
         return 1
-    dirty_id = max(corpus)  # 斗破苍穹 = 被污染那本
+    dirty_id = max(corpus)  # 网文参考书甲 = 被污染那本
     dirty_name = corpus[dirty_id][0]
     print(f"语料：{ {i: t for i, (t, _) in corpus.items()} }")
     print(f"被污染语料：{dirty_name} (id={dirty_id})")

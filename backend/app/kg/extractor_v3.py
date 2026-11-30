@@ -727,7 +727,7 @@ _BATCH_TEMPLATE = (
 # provider.chat(system, user)，**不传 max_tokens**：上限统一由 provider 侧决定，
 # 即 backend/config/providers.yaml 的 `distiller.max_tokens`（settings.distiller_max_tokens，
 # 兜底值在 app/config.py）。改抽取上限请改那两处，不要在这里加参数。
-# 该值 2026-11-07 由 8192 抬到 32768：大奉 30 章三路对照中 deepseek / qwen 都出现
+# 该值 2026-11-07 由 8192 抬到 32768：网文参考书丙 30 章三路对照中 deepseek / qwen 都出现
 # 30/30 章在 8192 触顶（finish=length）后重试，单章输出文本最长 13,782 字、
 # completion 峰值 32,805 token（reasoning 占 71%）。32768 ≈ 4× 旧上限、约 2× 最长
 # 单章输出，给 reasoning 留余量；glm-4-flash / deepseek-v4.1-flash 实测均接受。

@@ -4,7 +4,7 @@
 
 KG v3 的常规入口（``batch_worker.enqueue_segment`` / ``recover_running``）只认
 ``generations`` 表：生成主链每写一段，才把**生成正文**喂给抽取器。参考语料
-（``novel_chunks``）没有任何进图路径——所以《修真聊天群》3173 章虽然蒸馏全进了
+（``novel_chunks``）没有任何进图路径——所以《网文参考书丁》3173 章虽然蒸馏全进了
 （``distill_chunks`` 635 块铺满 1–3173、``style_distills`` 记录 3173 章），
 v3 的 entities/relations/events/mentions 却一行都没有：**蒸馏只产文风，不产 KG**。
 

@@ -10,7 +10,7 @@
 - 档位 / 维度：`app.style.narrative` 的 TIER_REGISTRY / NARRATIVE_DIMENSIONS /
   FORBIDDEN_DIMENSIONS（代码即事实）。
 - 耗时：设计记录里唯一一次计时
-  （《大奉打更人》833 章语料、n_ch=764、42 分钟、glm-4-flash）。
+  （《网文参考书丙》833 章语料、n_ch=764、42 分钟、glm-4-flash）。
   其它档位/章数一律标注为「按这一实测点外推」，不许说成实测。
 - 语料章数 / 字数 / 已有档案：查当前项目与数据库。
 """
@@ -41,7 +41,7 @@ from app.style.narrative import (
 #: 所以 42 分钟对应的是「5.1M 字语料的 15%（≈76.5 万字、764 块）」，
 #: 折算约 3.3 秒/块；外推必须按**字数**，不能按章数。
 MEASURED = {
-    "novel": "《大奉打更人》",
+    "novel": "参考",
     "corpus_chapters": 833,
     "corpus_chars": 5_100_000,
     "sampled_ratio": 0.15,

@@ -773,7 +773,9 @@ def test_legacy_mode_does_not_normalize(monkeypatch):
 def test_hash_follows_content(monkeypatch, tmp_path):
     original = LAYERS.read_text(encoding="utf-8")
     copy = tmp_path / "canon_layers.json"
-    copy.write_text(original, encoding="utf-8")
+    # newline="" 保留原始换行：Windows 上 write_text 默认会把 \n 翻成 \r\n，
+    # 那样副本字节与原件不同，hash 必然不等（测的就不是「内容」了）。
+    copy.write_text(original, encoding="utf-8", newline="")
 
     first = canon_source.content_hash(copy)
     assert first and first == canon_source.content_hash(LAYERS)

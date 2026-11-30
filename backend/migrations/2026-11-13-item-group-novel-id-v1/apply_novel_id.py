@@ -4,7 +4,7 @@
 背景
 ----
 ``generated.db`` 的 ``kg_item_group`` 只有 ``project_id``，没有「这本书」的维度。
-项目 5 同时引用《大奉打更人》(novel 5, 925 章) 与《豪门宠婚…》(novel 6, 603 章)，
+项目 5 同时引用《网文参考书丙》(novel 5, 925 章) 与《网文参考书戊…》(novel 6, 603 章)，
 两本书的章号都从 1 开始，``kg_item_surface.evidence_chapter`` 只存章号，存在潜在歧义。
 
 本步只做「已有事实的标注」：

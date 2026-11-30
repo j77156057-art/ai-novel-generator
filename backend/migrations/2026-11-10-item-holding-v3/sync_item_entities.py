@@ -238,7 +238,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description="同步 v3 item 实体到 kg_entities")
     ap.add_argument("--dry-run", action="store_true", help="只报告，不写库")
     ap.add_argument("--project-id", type=int, default=5,
-                    help="目标 project；本库 = 5（大奉打更人）")
+                    help="目标 project；本库 = 5（参考语料）")
     ap.add_argument("--db", default=str(REAL_DB))
     ap.add_argument("--cache", default=str(CACHE_DIR))
     ap.add_argument("--only-holdings", action="store_true",

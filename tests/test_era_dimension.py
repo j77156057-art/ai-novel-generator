@@ -233,7 +233,7 @@ def _classical_corpus() -> tuple[str, str] | None:
     """取一份古典长篇正文；没有可用语料返回 None。
 
     优先 `data/seed/古典长篇语料.txt`（投放区，版权正文不进仓库），
-    其次 `backend/novel_demo.db` 里的古典长篇（红楼梦 / 豆棚闲话 / 戏中戏）。
+    其次 `backend/novel_demo.db` 里的古典长篇（古典参考书 / 豆棚闲话 / 戏中戏）。
     两者都不在就跳过——这是环境依赖，不是代码缺陷。
     """
     _seed = BACKEND.parent / "data" / "seed" / "古典长篇语料.txt"

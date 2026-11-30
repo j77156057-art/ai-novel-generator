@@ -7,14 +7,14 @@
    —— 这是「同一把尺」的前提，否则两侧不可比。
 2. **选点**：
    - 只选 A 类段，C 类（有动作）不动；
-   - 目标是把 A 类占比降到参考书自己的比例（北荒刀歌 6%）；
+   - 目标是把 A 类占比降到参考书自己的比例（参考书甲 6%）；
    - 选点**分散**（第 1 位优先，但不会全挤在第 1 位）；
    - 已经达标 → 一个都不选。
 3. **插入**只改段落边界与那一段的内容，不动别的段。
 
 ## 数据
 
-用**真书原文**（《北荒刀歌》）与**真实生成正文**当输入 ——
+用**真书原文**（《参考书甲》）与**真实生成正文**当输入 ——
 不是人造的最小例子。
 """
 import os
@@ -183,16 +183,16 @@ def test_beat_length_range_matches_reference():
 
 
 def test_default_target_matches_reference():
-    """兜底目标 = **15 本真书的中位**（72%），不是北荒刀歌（7%）。
+    """兜底目标 = **15 本真书的中位**（72%），不是参考书甲（7%）。
 
-    《北荒刀歌》是**特例**（动作叙述极密）；拿它当标准会让系统把多数书
+    《参考书甲》是**特例**（动作叙述极密）；拿它当标准会让系统把多数书
     硬掰成网球法（实测：动作密度升到真书 5 倍）。
     """
     assert DEFAULT_TARGET_A_RATIO == pytest.approx(0.72, abs=0.01)
 
 
 def test_default_target_is_not_the_outlier_book():
-    """兜底值**不能**是北荒刀歌那个特例。"""
+    """兜底值**不能**是参考书甲那个特例。"""
     assert DEFAULT_TARGET_A_RATIO > 0.5
 
 
@@ -200,8 +200,8 @@ def test_default_target_is_not_the_outlier_book():
 def _real_corpus() -> tuple[str, list[str]] | None:
     """取一本本地真书的段落；没有可用语料返回 None。
 
-    优先 `corpus-check` 库（含《北荒刀歌》，有 6% 基准），其次
-    `backend/novel_demo.db`（红楼梦等古典长篇）。两者都不在就跳过——
+    优先 `corpus-check` 库（含《参考书甲》，有 6% 基准），其次
+    `backend/novel_demo.db`（古典参考书等古典长篇）。两者都不在就跳过——
     版权正文不进仓库，这是环境依赖，不是代码缺陷。
     """
     from sqlalchemy import create_engine, text as sa_text
@@ -225,7 +225,7 @@ def _real_corpus() -> tuple[str, list[str]] | None:
         by_novel: dict[str, list[str]] = {}
         for t, txt in rows:
             by_novel.setdefault(t, []).append(txt or "")
-        # 优先北荒刀歌（本用例的原始基准书），否则取引号段最多的一本
+        # 优先参考书甲（本用例的原始基准书），否则取引号段最多的一本
         for t in by_novel:
             if t.startswith("北荒刀歌"):
                 return t, by_novel[t]
@@ -242,10 +242,10 @@ def _real_corpus() -> tuple[str, list[str]] | None:
 def test_on_real_reference_book_slots_are_few():
     """在真书上跑：选点数应该**很少**（真书自己已经达标）。
 
-    原用例只认 `corpus-check` 库里的《北荒刀歌》，本机没有就整条跳过。
+    原用例只认 `corpus-check` 库里的《参考书甲》，本机没有就整条跳过。
     现在改为「有哪本真书就用哪本」：断言的是**不变式**（真书 A 类占比低于
     目标 ⇒ 几乎不需要插入），而不是某一本书的具体比例。
-    《北荒刀歌》在场时额外钉住它的 6% 基准（它是动作叙述极密的特例，
+    《参考书甲》在场时额外钉住它的 6% 基准（它是动作叙述极密的特例，
     拿它当标准会把多数书硬掰成网球法）。
     """
     corpus = _real_corpus()
@@ -270,7 +270,7 @@ def test_on_real_reference_book_slots_are_few():
         f"{title} 上选了 {len(slots)} 个插入点，远超「真书几乎不需要插入」的预期"
     )
 
-    # 北荒刀歌在场时，额外钉住它的 6% 基准（特例书，不能当通用标准）
+    # 参考书甲在场时，额外钉住它的 6% 基准（特例书，不能当通用标准）
     if title.startswith("北荒刀歌"):
         assert 0.03 <= a_ratio <= 0.12, (
             f"实测 A 类占比 {a_ratio:.1%}，与真书基准 6% 差太远"

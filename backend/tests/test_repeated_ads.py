@@ -1,6 +1,6 @@
 """test_repeated_ads.py —— strip_repeated_ads 通用广告识别
 
-数据：3 本真链路（雪中/斗破/大奉） + 3 个合成用例。
+数据：3 本真链路（网文参考书乙/网文参考书甲/网文参考书丙） + 3 个合成用例。
 
 设计：3 条结构判据
 1. 段长 5-80
@@ -40,7 +40,7 @@ def _corpus(name: str) -> pathlib.Path:
 
 
 def test_a_snow_real_data():
-    """A: 雪中悍刀行 511 万字真链路——识别 2 个广告模板，零误伤。"""
+    """A: 网文参考书乙 511 万字真链路——识别 2 个广告模板，零误伤。"""
     p = _corpus("雪中悍刀行.txt")
     if not p.exists():
         print("  (跳过：语料不存在)")
@@ -62,7 +62,7 @@ def test_a_snow_real_data():
 
 
 def test_b_doupo_real_data():
-    """B: 斗破苍穹 603 万字真链路——识别 1 个广告模板，零误伤武功效果。"""
+    """B: 网文参考书甲 603 万字真链路——识别 1 个广告模板，零误伤武功效果。"""
     p = _corpus("斗破苍穹.txt")
     if not p.exists():
         print("  (跳过：语料不存在)")
@@ -83,7 +83,7 @@ def test_b_doupo_real_data():
 
 
 def test_c_dafeng_real_data():
-    """C: 大奉打更人 510 万字真链路——零误伤省略号/ps说明。"""
+    """C: 网文参考书丙 510 万字真链路——零误伤省略号/ps说明。"""
     p = _corpus("大奉打更人.txt")
     if not p.exists():
         print("  (跳过：语料不存在)")
@@ -113,7 +113,7 @@ def test_e_synthetic_clear_ad():
     真实语料段间有空行（\r\n\r\n）；测试用同格式才能被 _PARAGRAPH_RE 切分。
     """
     ad = "    一秒记住【..info】，为您提供精彩小说阅读。"
-    # 段 = 1 行 + 空行（与雪中悍刀行真实结构一致）
+    # 段 = 1 行 + 空行（与网文参考书乙真实结构一致）
     text = (ad + "\r\n\r\n") * 20 + ("这是正文。" + "\r\n") * 100
     cleaned, rep = strip_repeated_ads(text)
     assert ad.strip() not in cleaned, f"广告没被清掉: {cleaned[:200]!r}"

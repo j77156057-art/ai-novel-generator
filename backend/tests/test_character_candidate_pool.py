@@ -6,7 +6,7 @@ B. speaking=True 的节点排在前面（确定有台词的优先）
 C. _FAKE_CHARS 黑名单仍生效（虚词不进池）
 D. min_mentions 下限仍生效
 
-回归背景：旧判据 (speaking or m>=200) and m>=min_mentions 在斗破 30 章
+回归背景：旧判据 (speaking or m>=200) and m>=min_mentions 在网文参考书甲 30 章
 只产出 5 个候选（2 个是伪角色），角色声音维度只出 2 条。
 """
 import os
@@ -52,7 +52,7 @@ def build(rows, corpus_text="", cleaning="full", min_mentions=10):
 
 
 def test_a():
-    # 真角色 mentions 达标但 speaking=False（斗破实测情形）
+    # 真角色 mentions 达标但 speaking=False（网文参考书甲实测情形）
     rows = [
         ("萧炎", 1265, True),
         ("萧战", 159, False),

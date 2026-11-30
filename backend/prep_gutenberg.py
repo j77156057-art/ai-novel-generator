@@ -107,7 +107,7 @@ def main() -> int:
 
         cjk = len(re.findall(r"[\u4e00-\u9fff]", body))
         # 章节统计用全文 findall（与 M1 parse_txt 的口径一致），
-        # 不用逐行 match —— 红楼梦这类标题是「第一回 甄士隐梦幻识通灵 贾雨村风尘怀闺秀」
+        # 不用逐行 match —— 古典参考书这类标题是「第一回 甄士隐梦幻识通灵 贾雨村风尘怀闺秀」
         # 的对仗双词组，含空格，逐行 match 会被截断误判为非标题。
         chapters = re.findall(r"^\s*第[一二三四五六七八九十百千零〇两0-9]+"
                               r"[章回節节卷部篇折][ \u3000]", body, re.M)

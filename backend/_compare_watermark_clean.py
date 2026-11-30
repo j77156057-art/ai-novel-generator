@@ -1,9 +1,9 @@
-"""一次性脚本：对《斗破苍穹》跑一遍编码探测 + 语料清洗，产出对比数据（第 8 步交付 4）。
+"""一次性脚本：对《网文参考书甲》跑一遍编码探测 + 语料清洗，产出对比数据（第 8 步交付 4）。
 
 只读 Downloads 里原文，不改动。输出 JSON 到 stdout（供人抄进对比报告）。
 
 用法（在 backend/ 目录下）：
-    python _compare_watermark_clean.py str(_corpus("斗破苍穹.txt"))
+    python _compare_watermark_clean.py str(_corpus("网文参考书甲.txt"))
 """
 from __future__ import annotations
 import os

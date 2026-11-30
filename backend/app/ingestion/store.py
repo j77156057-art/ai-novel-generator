@@ -100,7 +100,7 @@ def ingest_text(
 
     # v2.245 第二步清洗：通用「重复段」广告识别。
     # scan_watermarks 抓不到段首广告（final_ratio 判据 0% 全漏），
-    # 雪中悍刀行真链路 v2.238 因这些广告留下 rejected=1056 的废规则。
+    # 网文参考书乙真链路 v2.238 因这些广告留下 rejected=1056 的废规则。
     # 用更保守的 min_count=30（默认 15）—— 通用结构判据可能误伤 5-15 频次段的合法性。
     # 报告合并到 clean_report，方便事后审计。
     cleaned_text, ads_rep = strip_repeated_ads(cleaned_text, min_count=30)
