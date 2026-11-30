@@ -215,6 +215,27 @@ def test_research_reports_search_failure(db, monkeypatch):
     assert any("联网检索失败" in w for w in result["warnings"])
 
 
+def test_research_falls_back_to_free_search(db, monkeypatch):
+    """没配置付费/自建渠道时，回退到内置免费源（百度/DDG/Bing）。"""
+    from app.web_search import service
+    from app.retrieval.brief import backend as free_backend
+
+    monkeypatch.setattr(service, "search", lambda *a, **k: None)
+    monkeypatch.setattr(
+        free_backend.FreeSearchBackend,
+        "search",
+        lambda self, q, n: [
+            free_backend.SearchResult(
+                title="种田流是什么", snippet="定义", url="https://free.example/1"
+            )
+        ],
+    )
+    provider = _FakeProvider(json.dumps(_pack(), ensure_ascii=False))
+    result = research.research_genre_pack(db, "种田流", provider=provider)
+    assert result["ok"] is True
+    assert result["pack"]["source_urls"] == ["https://free.example/1"]
+
+
 # ---------------------------------------------------------------------------
 # G6：API
 # ---------------------------------------------------------------------------

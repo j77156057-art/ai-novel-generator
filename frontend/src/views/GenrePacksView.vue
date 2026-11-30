@@ -146,7 +146,8 @@ onMounted(load);
       </button>
     </div>
     <p class="muted">
-      研究只生成草稿，不会自动启用；需要联网搜索已配置（模型设置 → 联网搜索）。
+      研究只生成草稿，不会自动启用。优先用「模型设置 → 联网搜索」里配置的渠道；
+      没配置时自动回退到内置免费源（百度 / DuckDuckGo / Bing）。
     </p>
     <p v-if="researchError" class="error">{{ researchError }}</p>
     <ul v-if="warnings.length" class="warn-list">
