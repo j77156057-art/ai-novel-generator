@@ -130,6 +130,23 @@ def test_hits_and_total_plain_semantics_preserved():
     assert flavor["total"] == 2
 
 
+def test_ai_flavor_report_attaches_mid_hits_and_warning():
+    """mid 规则（同段多说话人对白）不强制重写，但必须写进 quality 并给告警。"""
+    from types import SimpleNamespace
+
+    from app.generation import engine as engine_mod
+
+    text = "\n".join(["「走。」「嗯。」"] * 6)
+    quality: dict = {}
+    warnings: list[str] = []
+    engine_mod._attach_ai_flavor_report(
+        None, SimpleNamespace(reference_novel_ids=[]), text, quality, warnings)
+
+    hits = quality.get("ai_flavor_catalog", {}).get("hits") or []
+    assert any(h["id"] == "p_dialogue_jam" for h in hits), hits
+    assert any("同段多说话人对白" in w for w in warnings), warnings
+
+
 def test_should_rewrite_threshold_four_no_five_yes():
     """总数阈值：4 个**不同**模式不告警、5 个不同模式告警。
 

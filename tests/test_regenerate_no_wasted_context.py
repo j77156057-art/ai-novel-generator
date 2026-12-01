@@ -140,10 +140,11 @@ PLOT_BIBLE = {
 #:      本次改动只涉及重写路径与并段分隔符，**未动重生成的初稿提示词**；
 #:   ⑩ 2026-12-02 新增「不陈设清点、不动作流水账」提示行（道具/陈设清点规则）；
 #:   ⑪ 2026-12-02 新增「不排比式回忆、不感官清单」提示行（排比式回忆规则）；
-#:   ⑫ 2026-12-02 该行改为「回忆可以抒情，但避免连续三段同一开头」，规则降为 mid、阈值 4。
+#:   ⑫ 2026-12-02 该行改为「回忆可以抒情，但避免连续三段同一开头」，规则降为 mid、阈值 4；
+#:   ⑬ 2026-12-02 新增「一段只放一个说话人的台词，连续对白换行」提示行。
 #:   以上全部是**提示词口径的有意变更**，与本次「重生成不再白跑 RAG」的改动无关
 #:   （后者只搬移 constraints 的组装位置，不产生字符）。
-PROMPT_SHA256 = "017ac65daf7162033a81313bb093ce846eef91cd3ec225a38503831d51d7a6a6"
+PROMPT_SHA256 = "d88c40d179ccaea433865957039c6e3c59cf9bc8f1533fd8b5ddb348d1f8210a"
 
 
 class RecordingProvider:
@@ -538,9 +539,9 @@ def test_only_style_fit_touches_chunks_not_whole_rows(db_session):
     #      **带 LIMIT**（`REFERENCE_CHUNKS`），每次 `normalize_to_reference` 一次。
     #      重生成整段重写会调两次（初稿后 + 落库前），故 2 条（`5c31aed`）。
     #   c. AI 腔规则库的参考基线（`engine._catalog_reference_texts`，2026-12-02 起）：
-    #      `WHERE novel_id IN (…) LIMIT 12`，每次重生成最多 1 条，用于「参考作者
-    #      也这么写」的豁免裁决。有界读取，不属于整文加载。
-    #      故有界读取合计 2 + 1 = 3 条。
+    #      `WHERE novel_id IN (…) LIMIT 12`；重写判定 1 条 + 落库质量报告 1 条，
+    #      合计最多 2 条。有界读取，不属于整文加载。
+    #      故有界读取合计 2 + 2 = 4 条。
     #
     # 原断言把两类混在一起数（期望 2），`5c31aed` 引入 b 之后必然变 4。
     # 分开数才能继续钉住「档案拟合每本一次」这个真正的成本形状。
@@ -557,11 +558,11 @@ def test_only_style_fit_touches_chunks_not_whole_rows(db_session):
         "不能随手改常数"
     )
     bounded = [s for s in text_only if "LIMIT" in s.upper()]
-    assert len(bounded) == 3, (
+    assert len(bounded) == 4, (
         "有界 `SELECT novel_chunks.text` 的调用点变了："
-        f"实测 {len(bounded)} 条带 LIMIT 的读取，期望 3 条"
+        f"实测 {len(bounded)} 条带 LIMIT 的读取，期望 4 条"
         "（引号口径 2 次：`normalize_to_reference` 初稿后 + 落库前，`5c31aed` 起；"
-        "AI 腔规则库参考基线 1 次：`_catalog_reference_texts`，2026-12-02 起）。"
+        "AI 腔规则库参考基线 2 次：重写判定 + 落库质量报告，2026-12-02 起）。"
         "次数一变说明有界读取的调用点变了，必须重新论证"
     )
 

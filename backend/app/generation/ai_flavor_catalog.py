@@ -78,6 +78,8 @@ _ITEM_PATTERN = re.compile(
 _RECALL_HEAD = re.compile(
     r"^\s*(?:我)?(?:还|甚至|又)?(?:记得|想起)|^\s*记忆里|^\s*回想起来"
 )
+#: 同段多说话人对白：同一段里出现「…」「…」/ “…”“…” 连排。
+_DIALOGUE_JAM = re.compile(r"[」”]\s*[「“]")
 
 
 def _sentences(text: str) -> list[str]:
@@ -104,6 +106,11 @@ def _inventory_paragraphs(paras: list[str]) -> int:
 def _recall_paragraphs(paras: list[str]) -> int:
     """排比式回忆段数：段首以「我记得/我还记得/我甚至记得/我想起…」开头。"""
     return sum(1 for para in paras if _RECALL_HEAD.match(para))
+
+
+def _dialogue_jam_paragraphs(paras: list[str]) -> int:
+    """同段多说话人对白段数：一段里出现「…」「…」连排（两个说话人挤一段）。"""
+    return sum(1 for para in paras if _DIALOGUE_JAM.search(para))
 
 
 def _density(count: int, text: str) -> float:
@@ -229,6 +236,11 @@ RULES: tuple[Rule, ...] = (
     Rule("p_recall_list", "排比式回忆/感官清单", "prose", SEVERITY_MID, "recall_count",
          threshold=4,
          hint="回忆可以抒情，但别连续四段都用「我记得」开头；句式要有变化，不逐条清点。"),
+    # 2026-12-02：一段里塞两个人的对白，读者要反复判断谁在说话。只提示不强制改
+    # （快节奏对白本身不是错），但命中多时应当让作者看见。
+    Rule("p_dialogue_jam", "同段多说话人对白", "prose", SEVERITY_MID,
+         "dialogue_jam_count", threshold=5,
+         hint="一段只放一个说话人的台词；连续对白必须换行，不要塞进同一段。"),
     # ── 排序：分点、结论先行 ────────────────────────────────────────
     Rule("o_sequence", "首先/其次/最后", "order", SEVERITY_HIGH, "sequence_markers",
          threshold=2,
@@ -308,6 +320,9 @@ def _measure(rule: Rule, text: str) -> tuple[float, int]:
         return float(n), n
     if rule.metric == "recall_count":
         n = _recall_paragraphs(paras)
+        return float(n), n
+    if rule.metric == "dialogue_jam_count":
+        n = _dialogue_jam_paragraphs(paras)
         return float(n), n
     if rule.metric == "sequence_markers":
         markers = {m.group(1) for m in _SEQUENCE_MARKERS.finditer(text or "")}
@@ -447,6 +462,8 @@ def prompt_block() -> str:
         "- 回忆可以抒情，但避免连续三段都用「我记得…我还记得…我甚至记得…」开头；"
         "句式要有变化，不要逐条清点回忆。一段里也不要罗列三种以上感官"
         "（看见/听见/闻到/触到）。\n"
+        "- 一段只放一个说话人的台词；连续对白必须换行，不要把两个人的对话"
+        "塞进同一段（「…」「…」）。\n"
         "- 例外：【叙事档案】明确把某种手法写成作者惯用技法（借喻自嘲、破折号拆穿内心、"
         "瞳孔反应代替回答）时，可以按档案的用法保留一次；仍不许按 AI 的密度堆叠"
         "（每段都用、每段升华、每段排比）。\n"

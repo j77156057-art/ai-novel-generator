@@ -121,6 +121,23 @@ def test_single_recall_is_not_a_list():
     assert rule["enforced"] is False
 
 
+def test_multi_speaker_paragraphs_reported_not_forced():
+    """同段多说话人对白：5 段起进报告；mid 只提示，不强制重写。"""
+    text = "\n".join(["「走。」「嗯。」"] * 5)
+    report = scan(text)
+    rule = _rule(report, "p_dialogue_jam")
+    assert rule["count"] == 5
+    assert rule["exceeded"] is True
+    assert rule["enforced"] is False
+    assert rule["verdict"] == "hit"
+
+
+def test_two_multi_speaker_paragraphs_are_allowed():
+    text = "\n".join(["「走。」「嗯。」"] * 2 + ["他走了。"])
+    rule = _rule(scan(text), "p_dialogue_jam")
+    assert rule["exceeded"] is False
+
+
 def test_uplift_ratio_works_on_single_newline_text():
     """落库正文统一单换行后，段落类规则仍要按行切段（不能当成 1 段）。"""
     text = (
@@ -201,6 +218,8 @@ def test_prompt_block_covers_three_categories():
     assert "陈设清点" in block and "道具" in block
     # 排比式回忆/感官清单：抒情允许，只限制「逐条清点」。
     assert "回忆可以抒情" in block and "逐条清点" in block
+    # 同段多说话人对白：一段只放一个说话人。
+    assert "一个说话人" in block and "连续对白" in block
 
 
 def test_rule_ids_are_unique_and_categories_known():

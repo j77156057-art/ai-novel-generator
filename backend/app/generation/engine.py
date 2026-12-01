@@ -7048,6 +7048,42 @@ def _refine_draft(
     )
 
 
+def _attach_ai_flavor_report(
+    db, project, text: str, quality: dict, warnings: list[str],
+) -> None:
+    """把 AI 腔规则库的完整报告落进 quality；mid 命中只加可读告警，不触发重写。
+
+    high 的强制项由 `_catalog_rewrite_reasons` 在重写轮消费；mid 规则（如
+    排比式回忆、同段多说话人对白）不强制改，但必须有地方让人看见——否则
+    「降为只提示」等于静默消失。
+    """
+    try:
+        from app.generation import ai_flavor_catalog as catalog
+
+        report = catalog.scan(
+            text, reference_texts=_catalog_reference_texts(db, project))
+    except Exception:  # noqa: BLE001 —— 报告失败不能拖垮生成
+        logging.getLogger(__name__).warning(
+            "AI 腔规则库报告生成失败", exc_info=True)
+        return
+    quality["ai_flavor_catalog"] = {
+        "hits": [
+            {k: r.get(k) for k in (
+                "id", "label", "category", "severity", "count", "verdict")}
+            for r in report["rules"]
+            if r["verdict"] in ("hit", "conflict")
+        ],
+        "enforced": [r["id"] for r in report["enforced"]],
+    }
+    mid_hits = sorted(
+        (r for r in report["rules"]
+         if r["verdict"] == "hit" and r["severity"] == "mid"),
+        key=lambda r: (-int(r.get("count") or 0), r["id"]),
+    )
+    for r in mid_hits[:2]:
+        warnings.append(f"文风提示：{r['label']}（{r['count']} 处）")
+
+
 def _assemble_quality(
     db,
     project: Project,
@@ -7256,6 +7292,7 @@ def _assemble_quality(
     if not gate_final["passed"]:
         warnings.append("文风硬指标未达标：" + "；".join(gate_final["reasons"]))
 
+    _attach_ai_flavor_report(db, project, text, quality, warnings)
     return quality, warnings, repetition
 
 
@@ -8592,6 +8629,7 @@ def regenerate_segment_stream(
     # 篇幅判据：这是改写既有段落，跌幅归 detect_length_drop，本字段
     # 返回 not_applicable，不报「篇幅不足」。
     quality, repetition, warnings = _quality_check(text, is_rewrite=True)
+    _attach_ai_flavor_report(db, project, text, quality, warnings)
     quality["style_gate"] = generation_gate(
         text, max_chars, gate_limits=gate_limits_meta.get("chapter_limits")
     )
