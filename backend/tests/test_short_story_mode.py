@@ -377,6 +377,40 @@ def test_merge_can_clear_hard_zero_even_over_spc_cap():
     assert _ultra(cleared) == []
 
 
+def test_require_zero_merges_ultra_dialogue_into_single_sentence_neighbor():
+    """硬闸门要求极短段为 0 时，允许并入相邻单句叙述段（2026-12-02 补洞）。
+
+    真机第 6 章：极短对白「走。」前后都是单句叙述段，旧逻辑为保「单句段峰」
+    跳过合并，闸门 0.012 > 0 永远判不过；`require_zero` 只越过了 spc_cap，
+    却没处理这个分支。
+    """
+    from app.style import stylometry
+    from app.style.consistency import (
+        hanzi_count,
+        is_pure_dialogue_paragraph,
+        merge_ultra_short_dialogue,
+    )
+
+    text = "我站起来。\n“走。”\n陆鸣跟上来，走了两步又停住。"
+
+    def _ultra(t: str) -> list[str]:
+        return [
+            p for p in stylometry.paragraphs(t)
+            if is_pure_dialogue_paragraph(p) and hanzi_count(p) <= 4
+        ]
+
+    # 默认：为保「单句段」峰不并，极短段留着。
+    kept, info0 = merge_ultra_short_dialogue(text)
+    assert info0["merged"] == 0
+    assert len(_ultra(kept)) == 1
+
+    # require_zero：硬闸门优先，并入较短的单句叙述段，清零。
+    cleared, info = merge_ultra_short_dialogue(text, require_zero=True)
+    assert info["forced_single_neighbor"] >= 1
+    assert info["merged"] >= 1
+    assert _ultra(cleared) == []
+
+
 def test_traditional_chars_converted_to_simplified():
     from app.generation.char_set import to_simplified
 

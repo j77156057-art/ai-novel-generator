@@ -504,7 +504,8 @@ def merge_ultra_short_dialogue(
        能取到已知角色名就补 `某某问/说：`，取不到就只并段，不臆造人名；
     2. 相邻**纯对白段** → 并两个对白不改变叙述单句段的计数；
     3. 只剩单句叙述段或无处可并 → **不合并**，留给重写轮
-       （记 `skipped_single_neighbor`）。
+       （记 `skipped_single_neighbor`）；`require_zero=True` 时例外：
+       并入较短的单句叙述段，保证硬闸门能清零。
 
     ## 段均句数硬约束
 
@@ -521,6 +522,12 @@ def merge_ultra_short_dialogue(
     **硬判罚**；真机第 2 章 spc 2.04 已高于 cap 1.867，合并一开始就被卡住，
     3 个「喂。」「七十四。」剩下的段直接判不过。例外只越过 spc，不改合并目标
     的优先级，并在 `ignored_spc_cap` 里留痕。
+
+    2026-12-02 补洞：`require_zero=True` 时若前后只剩**单句叙述段**，此前仍按
+    「保双峰结构」跳过合并，导致硬闸门判 0 却永远清不掉（第 6 章实测残留
+    1/82 段「走。」→ 闸门 0.012 > 0）。现在该情形允许并入较短的单句叙述段
+    （`forced_single_neighbor` 留痕）——硬闸门优先于软结构偏好；短篇的
+    `allow_dialogue_merge=False` 仍不被越过（不同说话人并段会丢归属）。
 
     Args:
         text: 正文。
@@ -561,6 +568,8 @@ def merge_ultra_short_dialogue(
         "merged_into": {"prev": 0, "next": 0, "prev_dlg": 0, "next_dlg": 0},
         "skipped_single_neighbor": 0,
         "stopped_by_spc_cap": 0,
+        # require_zero 时把极短段并入单句叙述段的次数（硬闸门优先的留痕）。
+        "forced_single_neighbor": 0,
         # require_zero 时越过 spc_cap 的次数（硬闸门例外，只记不判）。
         "ignored_spc_cap": 0,
         "samples": [],
@@ -614,6 +623,22 @@ def merge_ultra_short_dialogue(
             target = "prev"
         elif next_open:
             target = "next"
+        elif require_zero and (
+            (prev_p is not None and not prev_dlg)
+            or (next_p is not None and not next_dlg)
+        ):
+            # 硬闸门要求极短纯对白段为 0：允许并入**单句叙述段**。平时不这么做
+            # 是为了保住参考书双峰结构里的「单句段」峰；但闸门判 0 时，峰是软
+            # 指标、残留极短段是硬违规——这里让硬闸门优先，并在 info 里留痕。
+            prev_single_ok = prev_p is not None and not prev_dlg
+            next_single_ok = next_p is not None and not next_dlg
+            if prev_single_ok and next_single_ok:
+                target = "prev" if hanzi_count(prev_p) <= hanzi_count(next_p) else "next"
+            elif prev_single_ok:
+                target = "prev"
+            else:
+                target = "next"
+            info["forced_single_neighbor"] += 1
         elif prev_dlg and allow_dialogue_merge:
             target = "prev_dlg"
         elif next_dlg and allow_dialogue_merge:
