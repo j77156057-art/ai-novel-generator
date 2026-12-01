@@ -8667,6 +8667,9 @@ def regenerate_segment_stream(
                 quality_json=_quality_json(quality),
                 # 重生成不注入素材包：脚注随正文一起清空，不留上一版的清单。
                 materials_json=None,
+                # 章标签：显式传了 chapter_label 才改；否则保留目标段原标签
+                # （与旧路径「target.chapter_range = label or 段N」同口径）。
+                chapter_range=label or f"段{segment_no}",
             )
             # 与上面旧路径同一个提交点：正文与快照一起落，中间崩了都不会出现
             # 「正文变了但快照还是 pending」。

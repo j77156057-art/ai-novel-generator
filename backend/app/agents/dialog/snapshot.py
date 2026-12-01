@@ -681,6 +681,7 @@ def finalize_snapshot(
     length_drop: dict | None = None,
     quality_json: str | None = None,
     materials_json: str | None = None,
+    chapter_range: str | None = None,
 ) -> None:
     """CAS 写正文 + 置 applied。**不 commit**，由调用方那次事务一起落。
 
@@ -701,19 +702,25 @@ def finalize_snapshot(
         SnapshotError: 快照不是 pending（被清理/接管/重复提交）。
     """
     now = utcnow()
+    # 章标签：**默认不动**。重写的契约是「不改章号」，而这里此前无条件写
+    # `段{segment_no}`，导致用助手重写/局部补丁改过的章节丢掉章号
+    # （真机实测：第5章被改成段6 → 下一次生成又把第5章写了一遍）。
+    # 只有调用方明确传入 chapter_range 时才更新（如 /regenerate-stream 改标签）。
+    values: dict[str, Any] = {
+        "text": new_text,
+        "summary": new_summary,
+        "quality_json": quality_json,
+        "materials_json": materials_json,
+    }
+    if chapter_range is not None:
+        values["chapter_range"] = chapter_range
     res = db.execute(
         update(Generation)
         .where(
             Generation.id == generation_id,
             func.coalesce(Generation.text, "") == (expected_before or ""),
         )
-        .values(
-            text=new_text,
-            summary=new_summary,
-            chapter_range=f"段{segment_no}",
-            quality_json=quality_json,
-            materials_json=materials_json,
-        )
+        .values(**values)
         .execution_options(synchronize_session=False)
     )
     if res.rowcount != 1:

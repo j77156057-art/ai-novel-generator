@@ -1054,9 +1054,38 @@ def test_local_patch_in_http_response(db, monkeypatch):
 # ---------------------------------------------------------------------------
 
 
+def test_snapshot_rewrite_preserves_chapter_label(db):
+    """助手重写不得把章标签改成段标签（2026-12-02 真机：第5章被写成段6，
+    下一次生成又把第5章写了一遍）。"""
+    project = _make_project(db, title="重写-章标签")
+    gen = _seed_segment(db, project, 2, SEG2_OLD)
+    gen.chapter_range = "第5章《复测》"
+    db.commit()
+
+    _rewrite(db, project, 2)
+
+    assert _gen(db, project, 2).chapter_range == "第5章《复测》"
+
+
+def test_snapshot_rewrite_honours_explicit_chapter_label(db):
+    """显式传入 chapter_label（/regenerate-stream 改标签）时仍应更新。"""
+    project = _make_project(db, title="重写-改章标签")
+    gen = _seed_segment(db, project, 2, SEG2_OLD)
+    gen.chapter_range = "第5章《复测》"
+    db.commit()
+
+    snap = begin_snapshot(db, project, gen, instruction="换一种语气")
+    list(regenerate_segment_stream(
+        db, project, 2, provider=StubProvider(SEG2_NEW),
+        instruction="换一种语气", chapter_label="第6章《新章》",
+        snapshot_id=snap.id, expected_before=snap.before_text,
+    ))
+    db.expire_all()
+    assert _gen(db, project, 2).chapter_range == "第6章《新章》"
+
+
 def test_rewrite_writes_style_shadow(db):
     from app.models import StyleCheck
-
     project = _make_project(db, title="重写-文风影子")
     _seed_segment(db, project, 1, SEG1)
     _seed_segment(db, project, 2, SEG2_OLD)
