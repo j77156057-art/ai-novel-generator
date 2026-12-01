@@ -55,6 +55,7 @@ from app.generation.repetition import (
     quality_payload,
 )
 from app.generation.scope_guard import (
+    declared_compression,
     declared_local,
     detect_length_drop,
     detect_scope_mismatch,
@@ -4682,7 +4683,9 @@ def _rewrite_prompt(text: str, reasons: list[str], forbidden: dict | None,
                     constraints: dict | None = None,
                     gate_info: dict | None = None,
                     research_notes: str | None = None,
-                    max_chars: int | None = None) -> tuple[str, str]:
+                    max_chars: int | None = None,
+                    preserve_note: str | None = None,
+                    style_only: bool = False) -> tuple[str, str]:
     """构造针对性重写的 system/user prompt。
 
     evidence：`_gather_rewrite_evidence` 产出的「原文对照」证据。
@@ -4697,6 +4700,12 @@ def _rewrite_prompt(text: str, reasons: list[str], forbidden: dict | None,
     constraints：与初稿同一份锁定名单。**必须放 system、不能追加在 user 末尾**：
     重写的 user 末尾是「待改正文」，把锁定名单排在正文之后，模型会把它当成
     正文内容原样吐出来（实测落库段落末三行 = 【本节完】+ 锁定角色 + 未填伏笔）。
+
+    preserve_note / style_only（2026-12-02）：带用户指令的「受限重写」专用。
+    `preserve_note` 是用户指令原文（截断后），声明「只修表达、不得撤回用户的
+    改动」；`style_only=True` 时长度规则换成「保持当前篇幅 ±8%」，不再出现
+    「给短对白补神态、允许上浮到 X 字」这类会把用户压短的稿子重新拉长的指令。
+    两者都为空 / False 时，提示词与旧版逐字节一致。
     """
     system = (
         "你是一位资深中文网文编辑。你的任务是将一段 AI 生成的文本改写得更像真人写的网文。\n\n"
@@ -4721,6 +4730,19 @@ def _rewrite_prompt(text: str, reasons: list[str], forbidden: dict | None,
         system += (
             "\n\n【本段锁定信息（只用于约束，禁止把这些条目原样写进正文）】\n"
             + constraint_text
+        )
+    if preserve_note:
+        # 带指令的受限重写：用户已经定了改法，这里只允许修表达，不能把用户
+        # 要求的改动（压短的篇幅、调整的视角/语气、增删的场景）再改回去。
+        note = (preserve_note or "").strip()
+        if len(note) > 200:
+            note = note[:200] + "…"
+        system += (
+            "\n\n【本次只做表达修正】用户已对这段提出过改写要求："
+            f"{note}\n"
+            "你只修上面列出的表达问题；不得撤回或改写用户要求的改动"
+            "（已经压短的篇幅不要再拉长，已经调整的视角、语气、场景保持原样），"
+            "不得增删剧情事件与人物。"
         )
     lim = length_limits(max_chars)
     cur_hanzi = hanzi_count(text)
@@ -4750,6 +4772,14 @@ def _rewrite_prompt(text: str, reasons: list[str], forbidden: dict | None,
             f"当前正文已超过全文汉字硬上限 {lim['max']} 字，**本轮第一目标是压到 "
             f"{lim['max']} 字以内**：允许删冗句、删对白、删可割舍情节，这是篇幅要求，"
             f"跟段均无关；不允许新增内容，也不得比现在还长。"
+        )
+    elif style_only:
+        # 受限重写：用户已经定过篇幅方向，这里只允许小幅贴合当前长度地改表达。
+        # 不写「补神态换增字」，否则模型会把用户压短的稿子重新拉长。
+        length_rule = (
+            f"**只改表达，不显著改变篇幅**：汉字数应保持在当前 {cur_hanzi} 字附近"
+            f"（约 ±{allowance:.0%} 以内，且不超过硬上限 {lim['max']} 字）；"
+            "不要借修文风增删情节、对白、人物或场景。"
         )
     else:
         length_rule = (
@@ -4805,7 +4835,9 @@ def _rewrite_with_evidence(db, project, provider, text: str, reasons: list[str],
                            constraints: dict | None = None,
                            gate_info: dict | None = None,
                            research_notes: str | None = None,
-                           max_chars: int | None = None) -> tuple[str | None, dict | None]:
+                           max_chars: int | None = None,
+                           preserve_note: str | None = None,
+                           style_only: bool = False) -> tuple[str | None, dict | None]:
     """执行一次针对性重写，返回 (rewritten_text_or_None, rewrite_info)。
 
     抽出成公共函数是为了让 `generate_next_segment` 与 `generate_next_segment_stream`
@@ -4834,6 +4866,8 @@ def _rewrite_with_evidence(db, project, provider, text: str, reasons: list[str],
             gate_info=gate_info,
             research_notes=research_notes,
             max_chars=max_chars,
+            preserve_note=preserve_note,
+            style_only=style_only,
         )
         # constraints 已进 system；不能再走 provider 的"追加到 user 末尾"通道——
         # 重写的 user 末尾是待改正文，追加会把锁定名单挤进正文被模型回显。
@@ -5198,6 +5232,9 @@ def _rewrite_rounds(
     chapter_range: str | None = None,
     gate_limits: dict | None = None,
     round_cap: int | None = None,
+    style_only: bool = False,
+    preserve_note: str | None = None,
+    shrink_floor: float | None = None,
 ) -> tuple[str, str, dict | None, list[dict], dict]:
     """最多 `settings.rewrite_max_rounds` 轮重写（默认 2），每轮只针对「当前仍未过」的项。
 
@@ -5219,6 +5256,14 @@ def _rewrite_rounds(
     `gate_limits`（v23）：必须由调用方显式传入 `gate_limits_meta["chapter_limits"]`。
     此前这里靠 `generation_gate` 读 contextvar，但重写在独立线程/上下文里执行时
     contextvar 取不到档案判罚带，回退常量表会让「对白字占比硬下限」在重写轮失效。
+
+    `style_only`（2026-12-02，带用户指令的受限重写）：
+    - 重写理由只收表达层（32 模式 + 规则库），不收硬指标闸门与一致性层——
+      用户已定的篇幅/结构方向不能被闸门改回去；
+    - 轮数固定 1 轮；
+    - 候选长度护栏从「不得比原文短」放宽为 `[shrink_floor, +8%]`，未传
+      `shrink_floor` 时按 0.92；用户明确要求压缩时调用方应传 0.85。
+    `preserve_note` 原样进重写 system（声明「只修表达、不得撤回用户改动」）。
     """
 
     gate = generation_gate(text, max_chars, gate_limits=gate_limits)
@@ -5228,6 +5273,9 @@ def _rewrite_rounds(
     max_rounds = _rewrite_max_rounds()
     if round_cap is not None:
         max_rounds = max(0, min(max_rounds, int(round_cap)))
+    if style_only:
+        # 受限重写只做一次：用户指令已经定了方向，多轮只会增加改偏的概率。
+        max_rounds = min(max_rounds, 1)
     stop_without_gain = _rewrite_stop_without_gain()
     skip_oversize = _rewrite_skip_oversize()
     oversize_at_entry = char_count(text) > limit["max"]
@@ -5240,13 +5288,17 @@ def _rewrite_rounds(
     if catalog_reasons:
         need = True
         reasons = reasons + catalog_reasons
-    if not gate["passed"]:
-        need = True
-        reasons = reasons + gate["reasons"]
-    coh = _coherence_reasons(db, project, text, chapter_range)
-    if coh:
-        need = True
-        reasons = reasons + coh
+    coh: list[str] = []
+    if not style_only:
+        # 硬指标与一致性层只在整章自动重写时参与；带用户指令的受限重写让位给
+        # 用户已定的篇幅/结构方向，否则会把「压短」的稿子按闸门拉回去。
+        if not gate["passed"]:
+            need = True
+            reasons = reasons + gate["reasons"]
+        coh = _coherence_reasons(db, project, text, chapter_range)
+        if coh:
+            need = True
+            reasons = reasons + coh
     rewrite_skipped = "oversize" if (oversize_at_entry and skip_oversize) else None
     if rewrite_skipped:
         # 只改调度，不改闸门：压缩轮会重新判长度，仍超限则如实返回给落库侧。
@@ -5261,9 +5313,12 @@ def _rewrite_rounds(
             db, project, provider, text, reasons, forbidden,
             item_holding_block=ctx.get("item_holding_block") or None,
             constraints=ctx.get("constraints"),
-            gate_info=gate_before,
+            # 受限重写不把硬指标缺口写进提示词：用户已经定过篇幅/结构方向。
+            gate_info=None if style_only else gate_before,
             research_notes=research_notes,
             max_chars=max_chars,
+            preserve_note=preserve_note,
+            style_only=style_only,
         )
         if not rewritten:
             # 失败也留痕：记录第几轮、错误类型、失败前的原因清单。
@@ -5290,9 +5345,13 @@ def _rewrite_rounds(
         )
         # 允许小幅增字（补神态/动作），但不给无限膨胀的口子。上浮比例与跑飞阈值
         # 都是配置项（默认 8% / 16%，手写值、非档案推导）。
-        grew_too_much = length_after > length_before * (
-            1 + _rewrite_growth_reject_ratio()
+        # 受限重写用 8% 的「允许量」当拒绝线（比整章重写的 16% 更严）：用户
+        # 已经定过篇幅方向，候选不应借修文风把稿子明显拉长。
+        growth_reject_ratio = (
+            _rewrite_growth_allowance() if style_only
+            else _rewrite_growth_reject_ratio()
         )
+        grew_too_much = length_after > length_before * (1 + growth_reject_ratio)
         # C（2026-11-13）→ 2026-11-14 收窄：struct guard 回到「纯防跑飞 + 防删内容」。
         # 旧口径以 `mean_before < 28.8` 为开关、要求「段数必须下降」：本书段均长期
         # 28.0–28.2，等于每轮重写都在被要求并段——这正是单句段被压到 7.1% 的机制，
@@ -5327,6 +5386,12 @@ def _rewrite_rounds(
             # 超长分支只看长度（上方 over_limit）：删句/删段/并段都是压缩手段，
             # 结构规则不再反过来否决候选。
             struct_reject = False
+        elif style_only:
+            # 受限重写：允许为修文风小幅删减（用户可能本来就要求压短），
+            # 但不接受大段删内容。下限由调用方按指令方向给（0.85/0.92）。
+            floor = 0.92 if shrink_floor is None else float(shrink_floor)
+            floor = min(max(floor, 0.5), 1.0)
+            struct_reject = length_after < length_before * floor
         else:
             # 纯防作弊：不许靠删字、删内容抬指标。不再要求段数下降，
             # 也不以段均是否低于 28.8 作为开关——guard 不对段结构下方向。
@@ -5363,13 +5428,16 @@ def _rewrite_rounds(
         if catalog_reasons:
             need = True
             reasons = reasons + catalog_reasons
-        if not gate["passed"]:
-            need = True
-            reasons = reasons + gate["reasons"]
-        coh = _coherence_reasons(db, project, text, chapter_range)
-        if coh:
-            need = True
-            reasons = reasons + coh
+        coh = []
+        if not style_only:
+            # 与入口同一口径：受限重写不把硬指标/一致性层算进「还差不差」。
+            if not gate["passed"]:
+                need = True
+                reasons = reasons + gate["reasons"]
+            coh = _coherence_reasons(db, project, text, chapter_range)
+            if coh:
+                need = True
+                reasons = reasons + coh
         improved = _rewrite_improved(
             bool(gate_before.get("passed")),
             bool(gate.get("passed")),
@@ -5378,6 +5446,8 @@ def _rewrite_rounds(
         )
         rounds.append({
             "round": round_no,
+            # 本轮走的判据：full=整章自动重写 / style_only=带用户指令的受限重写。
+            "policy": "style_only" if style_only else "full",
             "chars": len(rewritten),
             "chars_before": length_before,
             "chars_after": length_after,
@@ -8359,7 +8429,7 @@ def regenerate_segment_stream(
             summary = provider.summarize(text)
 
     # —— AI 腔检测 + 自动重写（2026-12-02）——
-    # 判据与续写路径完全同源：32 模式 + AI 腔规则库 + 硬指标闸门（零 LLM）。
+    # 表达层判据与续写路径同源：32 模式 + AI 腔规则库（零 LLM）。
     # 放在并段之后：量的是「即将落库的正文」，否则并段刚清掉的极短对白段
     # 还会留在告警里，用户看到的结论与实际正文对不上。
     _regen_narrative = _style_narrative(db, project)
@@ -8368,32 +8438,46 @@ def regenerate_segment_stream(
     rewrite_rounds: list[dict] = []
     length_path: dict = {}
     _catalog_refs = _catalog_reference_texts(db, project)
-    _need_rewrite, _reasons = _should_rewrite(
+    _style_need, _reasons = _should_rewrite(
         text, _regen_forbidden, reference_texts=_catalog_refs)
     _catalog_reasons = _catalog_rewrite_reasons(text, _catalog_refs)
     if _catalog_reasons:
-        _need_rewrite = True
+        _style_need = True
         _reasons = _reasons + _catalog_reasons
     _regen_gate = generation_gate(
         text, max_chars, gate_limits=gate_limits_meta.get("chapter_limits")
     )
-    if not _regen_gate["passed"]:
-        _need_rewrite = True
-        _reasons = _reasons + _regen_gate["reasons"]
 
-    # —— 自动重写轮 ——
-    # 只在「用户没有给改写指令」时自动修：工作台「重新生成」是对同一段重新抽稿，
-    # 抽出来的 AI 腔/硬指标问题与续写同源，理应在落库前修好。
-    # 带指令的重写（助手重写卡）不跑：用户已明确指定改法（例如「压短」），
-    # 再按闸门自动改回去会与指令打架——那条路仍只告警，把决定交回用户。
-    # 局部补丁同样不跑：它按契约逐字保留未修改的正文。
+    # —— 自动重写轮：两种模式共用 `_rewrite_rounds` ——
+    #   full       无用户指令的「重新生成」：表达层 + 硬指标一起修；
+    #   style_only 带用户指令的重写：只修表达，篇幅/结构遵从用户指令，
+    #              硬指标不参与重写理由，只留在最终告警里。
+    # 局部补丁不跑：它按契约逐字保留未修改的正文。
+    _rewrite_mode: str | None = None
+    if not local_patch:
+        if not _instruction and (_style_need or not _regen_gate["passed"]):
+            _rewrite_mode = "full"
+        elif _instruction and _style_need:
+            _rewrite_mode = "style_only"
+
     _rewrite_applied = False
-    if not local_patch and not _instruction and _need_rewrite:
+    if _rewrite_mode:
+        _style_only = _rewrite_mode == "style_only"
         text_before_rewrite = text
-        yield {"type": "stage", "stage": "post", "label": "按 AI 腔与硬指标自动重写"}
+        yield {
+            "type": "stage", "stage": "post",
+            "label": (
+                "按文风问题自动重写（保留你的指令）" if _style_only
+                else "按 AI 腔与硬指标自动重写"
+            ),
+        }
         # 与初稿同一份注入：锁定名单进 system，物品持有块进 user（重写会替换正文，
         # 不带就会让注入只作用于被丢弃的稿子）。
         _item_holding = _item_holding_text(db, project, segment_no) or None
+        # 受限重写的长度下限：用户明确要求压缩时放宽到 85%，否则 92%。
+        _shrink_floor = (
+            0.85 if (_style_only and declared_compression(_instruction)) else 0.92
+        )
         text, summary, _round_info, rewrite_rounds, length_path = _rewrite_rounds(
             db, project,
             {"constraints": constraints, "item_holding_block": _item_holding},
@@ -8401,6 +8485,9 @@ def regenerate_segment_stream(
             max_chars=max_chars,
             chapter_range=label,
             gate_limits=gate_limits_meta.get("chapter_limits"),
+            style_only=_style_only,
+            preserve_note=_instruction if _style_only else None,
+            shrink_floor=_shrink_floor,
         )
         # 重写会重新排版，可能新造极短纯对白段：落库前再并一次（与续写同序）。
         text, merge_after_rewrite = merge_ultra_short_dialogue(
@@ -8418,22 +8505,26 @@ def regenerate_segment_stream(
                 **(_round_info or {}),
                 "original_chars": len(text_before_rewrite),
                 "rewritten_chars": len(text),
+                # 留痕：full=整章自动重写 / style_only=带指令的受限重写。
+                "mode": _rewrite_mode,
             }
         # 重写后复检：还剩什么如实告警，不再二次重写（与续写「无改善即停」同口径）。
-        _need_rewrite, _reasons = _should_rewrite(
+        _style_need, _reasons = _should_rewrite(
             text, _regen_forbidden, reference_texts=_catalog_refs)
         _catalog_reasons = _catalog_rewrite_reasons(text, _catalog_refs)
         if _catalog_reasons:
-            _need_rewrite = True
+            _style_need = True
             _reasons = _reasons + _catalog_reasons
         _regen_gate = generation_gate(
             text, max_chars, gate_limits=gate_limits_meta.get("chapter_limits")
         )
-        if not _regen_gate["passed"]:
-            _need_rewrite = True
-            _reasons = _reasons + _regen_gate["reasons"]
         yield {"type": "stage", "stage": "post", "label": "重算摘要与图谱"}
 
+    # 最终告警：表达层 + 硬指标（与改动前同口径，只会少不会多）。
+    _need_rewrite = _style_need
+    if not _regen_gate["passed"]:
+        _need_rewrite = True
+        _reasons = _reasons + _regen_gate["reasons"]
     if _need_rewrite:
         rewrite_info = {
             "alert": True,
@@ -8443,6 +8534,7 @@ def regenerate_segment_stream(
             # 没有自动改写时必须是 null：前端据此区分「告警但没改」与「改过但仍未达标」。
             "rewritten_chars": len(text) if _rewrite_applied else None,
             "rounds": rewrite_rounds,
+            "mode": _rewrite_mode,
         }
 
     # 段数下限兜底（局部补丁跳过，避免改动未修改的排版）。

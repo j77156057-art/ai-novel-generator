@@ -3765,6 +3765,9 @@ function applyRewriteInfo(
   const original = pickNum(rewriteInfo, "original_chars");
   const rewritten = pickNum(rewriteInfo, "rewritten_chars");
   const alert = rewriteInfo["alert"] === true;
+  // full = 整章自动重写；style_only = 带用户指令的受限重写（只修文风）。
+  const mode = pickText(rewriteInfo, "mode");
+  const styled = mode === "style_only";
 
   if (rewritten !== null && !alert) {
     // 形态①：已经重写且达标 —— 只留痕，不催用户做事
@@ -3775,7 +3778,9 @@ function applyRewriteInfo(
       key: `rw-${segmentNo}`,
       level: "info",
       title: "已自动重写",
-      body: "本段检出 AI 腔 / 硬指标问题，已自动改写后再保存 —— 上面展示的就是改写后的正文。",
+      body: styled
+        ? "已按你的指令改写，并自动修正了文风 —— 上面展示的就是改写后的正文。"
+        : "本段检出 AI 腔 / 硬指标问题，已自动改写后再保存 —— 上面展示的就是改写后的正文。",
       facts,
       detailLabel: "命中的改写依据",
       details: reasons,
@@ -3791,7 +3796,9 @@ function applyRewriteInfo(
       key: `rw-${segmentNo}`,
       level: "warn",
       title: "已自动改写，但仍有问题",
-      body: "本段已按 AI 腔与硬指标自动改写并保存，但复核后仍有未解决的问题。可以手动润色，或再「重新生成」一次。",
+      body: styled
+        ? "已按你的指令改写并自动修正了文风，但复核后仍有未解决的问题。可以手动润色，或再「重新生成」一次。"
+        : "本段已按 AI 腔与硬指标自动改写并保存，但复核后仍有未解决的问题。可以手动润色，或再「重新生成」一次。",
       facts,
       detailLabel: "仍未解决的问题",
       details: reasons,

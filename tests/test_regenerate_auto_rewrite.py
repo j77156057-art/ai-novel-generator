@@ -2,8 +2,11 @@
 
 被钉住的语义：
   - 无用户指令的「重新生成」= 对同一段重新抽稿，抽出来的 AI 腔/硬指标问题
-    在落库前自动修好（与续写同一条 `_rewrite_rounds`）。
-  - 带用户指令的重写不自动再改：用户已指定改法，交回用户决定（仅告警）。
+    在落库前自动修好（整章自动重写 `mode="full"`）。
+  - 带用户指令的重写走受限重写 `mode="style_only"`：只修表达层，篇幅/结构
+    遵从用户指令；候选明显拉长（>8%）或大段删减（<92%，压缩指令为 <85%）
+    整轮丢弃，避免把用户已定的篇幅改回去。
+  - 没有表达层问题时不产生任何额外 LLM 调用。
   - 自动改写后仍未达标：告警同时带 `rewritten_chars`，前端能说清「改过但还差什么」。
   - 候选被拒/无改善时不谎报改写：`rewritten_chars` 为 null，正文一字不动。
 """
@@ -40,12 +43,14 @@ class _Provider:
         self.rewrite = rewrite
         self.stream_calls = 0
         self.stream_users: list[str] = []
+        self.stream_systems: list[str] = []
 
     def chat(self, system, user, constraints=None, **kwargs):
         return ""
 
     def stream_chat(self, system, user, constraints=None, **kwargs):
         self.stream_users.append(user)
+        self.stream_systems.append(system)
         self.stream_calls += 1
         if self.stream_calls == 1 or self.rewrite is None:
             yield self.draft
@@ -138,20 +143,71 @@ def test_no_instruction_regenerate_auto_rewrites(db, monkeypatch):
     assert _stored(db, proj).text == CLEAN_TEXT
 
 
-def test_instruction_regenerate_keeps_alert_only(db, monkeypatch):
-    """带用户指令的重写：不自动再改（避免与指令打架），仅告警。"""
+def test_instruction_regenerate_runs_style_only_rewrite(db, monkeypatch):
+    """带用户指令 + 表达层问题：走受限重写（只修文风，保留指令改动）。"""
     _isolate(monkeypatch)
     proj = _project(db)
     prov = _Provider(FLAVOR_TEXT, CLEAN_TEXT)
+    instruction = "把这一段写得更紧张一些。"
 
-    done = _run(db, proj, prov, instruction="重写这一段，加强氛围。")
+    done = _run(db, proj, prov, instruction=instruction)
 
-    assert prov.stream_calls == 1, "带指令时不得自动重写"
+    assert prov.stream_calls == 2, "受限重写应有一次抽稿 + 一次只修文风的重写"
+    info = done.get("rewrite_info") or {}
+    assert info.get("mode") == "style_only"
+    assert info.get("alert") is not True
+    assert info.get("rewritten_chars") == len(CLEAN_TEXT)
+    # 用户指令必须写进重写 system，声明只修表达、不得撤回指令改动
+    assert "【本次只做表达修正】" in prov.stream_systems[1]
+    assert instruction in prov.stream_systems[1]
+    assert _stored(db, proj).text == CLEAN_TEXT
+
+
+def test_instruction_regenerate_rejects_reexpansion_after_compaction(db, monkeypatch):
+    """用户要求压短后，文风重写不得把篇幅重新拉长：候选超 +8% 整轮丢弃。"""
+    _isolate(monkeypatch)
+    proj = _project(db)
+    # 17 字 > 11 字 × 1.08 = 11.88，会被 growth 护栏拒绝
+    expanded = "林夜走进长街，夜风很凉，灯火通明。"
+    prov = _Provider(FLAVOR_TEXT, expanded)
+    instruction = "把这一段压到 500 字以内，精简一些。"
+
+    done = _run(db, proj, prov, instruction=instruction)
+
+    assert prov.stream_calls == 2
     info = done.get("rewrite_info") or {}
     assert info.get("alert") is True
-    assert info.get("rewritten_chars") is None, (
-        "没重写时必须为 null，前端据此区分「告警未改」与「改过仍未达标」")
+    assert info.get("mode") == "style_only"
+    assert info.get("rewritten_chars") is None, "候选被拒时必须如实说「没改」"
     assert _stored(db, proj).text == FLAVOR_TEXT
+
+
+def test_instruction_regenerate_rejects_big_shrink_without_compaction(db, monkeypatch):
+    """用户没要求压短时，候选跌破 92% 也整轮丢弃（防大段删内容）。"""
+    _isolate(monkeypatch)
+    proj = _project(db)
+    # 10 字 < 11 字 × 0.92 = 10.12
+    shrunk = "林夜走进长街，风凉。"
+    prov = _Provider(FLAVOR_TEXT, shrunk)
+
+    done = _run(db, proj, prov, instruction="把这一段写得更紧张一些。")
+
+    assert prov.stream_calls == 2
+    assert (done.get("rewrite_info") or {}).get("alert") is True
+    assert _stored(db, proj).text == FLAVOR_TEXT
+
+
+def test_instruction_regenerate_without_style_issue_makes_no_extra_call(db, monkeypatch):
+    """没有表达层问题：带指令重写不产生任何额外 LLM 调用。"""
+    _isolate(monkeypatch)
+    proj = _project(db)
+    prov = _Provider(CLEAN_TEXT)
+
+    done = _run(db, proj, prov, instruction="把这一段写得更紧张一些。")
+
+    assert prov.stream_calls == 1
+    assert done.get("rewrite_info") is None
+    assert _stored(db, proj).text == CLEAN_TEXT
 
 
 def test_auto_rewrite_still_failing_reports_both(db, monkeypatch):

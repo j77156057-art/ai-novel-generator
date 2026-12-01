@@ -1218,9 +1218,10 @@ export interface RegenerateStreamDoneMeta {
   summary_tree?: Record<string, unknown>;
   /**
    * AI 腔检测 / 自动重写信息（后端 `done` 实际发射的 `rewrite_info`，dict | None）。
-   * 无指令的「重新生成」会自动重写：命中后 `rewritten_chars` 非 null；
-   * 若改写后仍未达标则同时带 `alert:true`（前端提示「已改，但还有问题」）。
-   * 带用户指令的重写不自动改：仅 `alert:true` 且 `rewritten_chars:null`。
+   * 无指令的「重新生成」自动重写 `mode:"full"`；带用户指令的重写走受限重写
+   * `mode:"style_only"`（只修文风，篇幅/结构遵从指令）。命中后 `rewritten_chars`
+   * 非 null；若改写后仍未达标则同时带 `alert:true`（前端提示「已改，但还有问题」）。
+   * 没自动改（无命中 / 候选被拒）时仅 `alert` 或无该键，`rewritten_chars:null`。
    * 旧后端不返回 → undefined → 不提示（保守，不误报）。
    */
   rewrite_info?: Record<string, unknown> | null;
