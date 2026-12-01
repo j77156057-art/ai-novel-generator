@@ -1213,6 +1213,21 @@ WORK_TYPE_SERIAL = "serial"
 WORK_TYPE_SHORT = "short"
 
 
+def _ai_flavor_self_check_block() -> str:
+    """AI 腔三类硬信号（腔调 / 写法 / 排序）的自查块。
+
+    文案与 `app.generation.ai_flavor_catalog` **同源**：规则库增删一条，
+    提示词与重写判据同时变化，不会出现「提示词在禁、检测却不认」的漂移。
+    任何异常都退回空串——提示词增强不能挡住生成主链。
+    """
+    try:
+        from app.generation.ai_flavor_catalog import prompt_block
+
+        return prompt_block()
+    except Exception:  # noqa: BLE001 —— 增强失败退回原行为
+        return ""
+
+
 def build_system_prompt(
     project_title: str,
     reminders: dict,
@@ -1448,6 +1463,10 @@ def build_system_prompt(
         "- 避免堆叠四字格：连续使用四字成语/对仗句会显得机械、像 AI 生成的「金句段」；\n"
         "人物对话和叙事以自然口语/长短句为主，四字格用一处即止。\n"
         "- 贴近真实节奏：长短句交错，不要每段都同样长度、不要句句工整。\n\n"
+        # 2026-12：把「腔调/写法/排序」三类 AI 腔硬信号做成与规则库同源的
+        # 自查块（来源见 app/generation/ai_flavor_catalog.py）。提示词是预防，
+        # 重写轮用同一份规则库做补救，两处不会漂移。
+        f"{_ai_flavor_self_check_block()}\n"
         # 与蒸馏语料的冲突裁决：参考书自己也可能有书面腔、官腔、金句段。
         # 不写这一块时，模型会拿「贴近参考档案」当依据复制它的句式毛病，
         # 而档案里的数字又确实要求贴近——两句话互相拉扯，模型随机选一边。

@@ -142,6 +142,29 @@ def test_should_rewrite_threshold_four_no_five_yes():
     )
 
 
+def test_should_rewrite_suppresses_patterns_reference_author_uses():
+    """参考作者本来就高频用某个模式时，不把它算成 AI 腔。
+
+    否则学一本爱用「仿佛」的书，生成侧会一直被自己的判据打回去——
+    这是「去 AI 腔」与「贴近蒸馏语料」之间最容易打起来的一处。
+    """
+    text = "仿佛" * 5
+    assert _should_rewrite(text, None)[0] is True
+
+    need, reasons = _should_rewrite(
+        text, None, reference_texts=["仿佛" * 8])
+    assert need is False, reasons
+    assert reasons == []
+
+
+def test_should_rewrite_keeps_patterns_reference_does_not_use():
+    text = "仿佛" * 5
+    need, reasons = _should_rewrite(
+        text, None, reference_texts=["他推门进来，坐下，没说话。" * 5])
+    assert need is True
+    assert any("仿佛" in r for r in reasons)
+
+
 def test_should_rewrite_forbidden_threshold_unchanged():
     """反向禁忌阈值：1 次不告警、2 次告警（与检测器改动解耦，防回归）。"""
     forbidden = {"禁用转折词": ["紫水晶吊坠"]}

@@ -29,7 +29,8 @@ def _prepare(monkeypatch, *, skip_oversize: bool) -> dict[str, int]:
         ),
     )
     monkeypatch.setattr(engine, "length_limits", lambda max_chars: {"max": 4800, "min": 3300})
-    monkeypatch.setattr(engine, "_should_rewrite", lambda text, forbidden: (True, ["too_long"]))
+    monkeypatch.setattr(engine, "_should_rewrite",
+                        lambda text, forbidden, **kw: (True, ["too_long"]))
     monkeypatch.setattr(engine, "_coherence_reasons", lambda *a, **k: [])
 
     def fake_rewrite(*args, **kwargs):

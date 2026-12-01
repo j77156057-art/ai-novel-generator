@@ -1,0 +1,129 @@
+"""AI 腔规则库（腔调/写法/排序）测试：命中、阈值、参考语料冲突裁决。
+
+跑法：pytest backend/tests/test_ai_flavor_catalog.py -q
+"""
+from app.generation.ai_flavor_catalog import (
+    CATEGORY_LABELS,
+    RULES,
+    SEVERITY_HIGH,
+    prompt_block,
+    rewrite_reasons,
+    scan,
+)
+
+
+def _rule(report: dict, rule_id: str) -> dict:
+    return next(r for r in report["rules"] if r["id"] == rule_id)
+
+
+def test_tone_regex_negation_detected_and_enforced():
+    text = "这不是害怕，而是愤怒。那不是退让，而是等待。那不是冷漠，而是疲惫。"
+    report = scan(text)
+    rule = _rule(report, "t_negation")
+    assert rule["count"] == 3
+    assert rule["exceeded"] is True
+    assert rule["enforced"] is True
+    assert rule["verdict"] == "hit"
+
+
+def test_tone_literal_cliche_detected():
+    report = scan("瞳孔骤缩，他退了一步。")
+    rule = _rule(report, "t_pupil")
+    assert rule["count"] == 1
+    assert rule["enforced"] is True
+
+
+def test_prose_dash_density_detected():
+    text = "他停了一下——又走。" * 20  # 20 处破折号，密度远超 8/千字
+    report = scan(text)
+    rule = _rule(report, "p_dash")
+    assert rule["count"] == 20
+    assert rule["exceeded"] is True
+    assert rule["enforced"] is True
+
+
+def test_prose_uplift_ending_ratio_detected():
+    text = (
+        "他走进巷子，风从背后吹来。\n\n"
+        "她低头看了一眼手里的纸。\n\n"
+        "这才是真正的代价。\n\n"
+        "远处有人在收摊，铁皮响了一下。\n\n"
+        "这就是他一直没说出口的原因。"
+    )
+    report = scan(text)
+    rule = _rule(report, "p_uplift")
+    # 5 段里 2 段以拔高句收尾 → 0.4 > 0.20
+    assert rule["count"] == 2
+    assert rule["exceeded"] is True
+    assert rule["enforced"] is True
+
+
+def test_order_sequence_markers_detected():
+    report = scan("首先，他没有钱。其次，他没人。最后，他连时间都没有。")
+    rule = _rule(report, "o_sequence")
+    assert rule["count"] == 3
+    assert rule["exceeded"] is True
+    assert rule["enforced"] is True
+
+
+def test_reference_conflict_suppresses_enforcement():
+    """参考作者本来就反复用「暮色四合」时，不能强制重写。"""
+    gen = "暮色四合，他推门出去。"
+    ref = ["暮色四合。", "暮色四合，风起了。", "又是暮色四合的时候。"]
+    report = scan(gen, reference_texts=ref)
+    rule = _rule(report, "t_muse")
+    assert rule["conflict"] is True
+    assert rule["enforced"] is False
+    assert rule["verdict"] == "conflict"
+
+
+def test_no_reference_never_marks_conflict():
+    report = scan("暮色四合，他推门出去。")
+    rule = _rule(report, "t_muse")
+    assert rule["conflict"] is False
+    assert rule["reference_value"] is None
+
+
+def test_paragraph_length_uniformity_is_mid_not_enforced():
+    para = "他沿着墙根往前走，数到第七块砖的时候停下来。"
+    text = "\n\n".join([para] * 6)
+    report = scan(text)
+    rule = _rule(report, "p_para_cv")
+    assert rule["exceeded"] is True
+    # 中严重度只进报告，不触发强制重写
+    assert rule["enforced"] is False
+    assert rule["verdict"] == "hit"
+
+
+def test_clean_human_text_has_no_enforced_rules():
+    text = (
+        "他把手机塞回兜里，抬脚往医院走。\n\n"
+        "「先说钱。」女人说，「二十五，不还价。」\n\n"
+        "他应了一声，没再多问。风把地上的塑料袋吹得贴地跑。"
+    )
+    assert scan(text)["enforced"] == []
+
+
+def test_rewrite_reasons_only_lists_enforced():
+    reasons = rewrite_reasons("暮色四合。空气仿佛凝固。")
+    assert reasons and any("腔调" in r for r in reasons)
+    assert all("高" not in r for r in reasons)  # 人话理由，不泄露内部档位
+
+
+def test_prompt_block_covers_three_categories():
+    block = prompt_block()
+    for label in CATEGORY_LABELS.values():
+        assert label in block, block
+    assert "首先" in block and "段尾" in block
+    # 与蒸馏档案的规则级冲突：档案明确教的惯用技法可保留一次，但不许按 AI 密度堆叠。
+    assert "例外" in block and "惯用技法" in block
+
+
+def test_rule_ids_are_unique_and_categories_known():
+    ids = [r.id for r in RULES]
+    assert len(ids) == len(set(ids))
+    for rule in RULES:
+        assert rule.category in CATEGORY_LABELS
+        assert rule.severity in {"high", "mid"}
+        if rule.severity == SEVERITY_HIGH:
+            assert rule.hint, rule.id

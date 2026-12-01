@@ -94,7 +94,8 @@ def _patch_common(monkeypatch, merge_calls: list):
     monkeypatch.setattr(engine, "_style_profile", lambda db, p: None)
     monkeypatch.setattr(engine, "_style_narrative", lambda db, p: {})
     monkeypatch.setattr(engine, "_style_source_ids", lambda p: [])
-    monkeypatch.setattr(engine, "_should_rewrite", lambda text, forbidden: (False, []))
+    monkeypatch.setattr(engine, "_should_rewrite",
+                        lambda text, forbidden, **kw: (False, []))
     monkeypatch.setattr(engine, "_apply_era_guard",
                         lambda text, p, prov, no, reminders: (text, {}))
     monkeypatch.setattr(engine, "_judge_and_advance",

@@ -3974,16 +3974,52 @@ def _detect_ai_flavor(text: str) -> dict:
     return {"hits": hits, "total": total, "occurrences": occurrences}
 
 
-def _should_rewrite(text: str, forbidden: dict | None) -> tuple[bool, list[str]]:
+def _reference_flavor_suppressed(
+    hits: dict[str, int], text: str, reference_texts: list[str] | None
+) -> tuple[dict[str, int], list[str]]:
+    """按参考语料豁免「参考作者本来就这么写」的 AI 腔模式。
+
+    没有参考语料时原样返回。判定与 `ai_flavor_catalog` 同口径：
+    参考侧密度 ≥ 生成侧 × 0.8 且参考侧命中 ≥ 2 ⇒ 是人家的风格，不是 AI 腔。
+    """
+    refs = [str(t or "") for t in (reference_texts or []) if str(t or "").strip()]
+    if not refs or not hits:
+        return dict(hits), []
+    ref_text = "\n".join(refs)
+    gen_len = max(1, len(text or ""))
+    ref_len = max(1, len(ref_text))
+    kept: dict[str, int] = {}
+    suppressed: list[str] = []
+    for pattern, count in hits.items():
+        ref_count = ref_text.count(pattern)
+        gen_density = count / gen_len * 1000.0
+        ref_density = ref_count / ref_len * 1000.0
+        if ref_count >= 2 and ref_density >= gen_density * 0.8:
+            suppressed.append(pattern)
+        else:
+            kept[pattern] = count
+    return kept, suppressed
+
+
+def _should_rewrite(
+    text: str, forbidden: dict | None,
+    *, reference_texts: list[str] | None = None,
+) -> tuple[bool, list[str]]:
     """判断是否需要重写。命中 AI 腔模式或反向禁忌时返回 True。
 
     阈值：AI 腔模式命中 ≥ 5 次，或反向禁忌命中 ≥ 2 次。
+
+    `reference_texts` 给了就按参考语料豁免「参考作者也这么写」的模式——
+    否则学一本爱用「仿佛」的书时，生成侧会一直被自己的判据打回去。
     """
     reasons = []
     flavor = _detect_ai_flavor(text)
-    if flavor["total"] >= 5:
-        top = sorted(flavor["hits"].items(), key=lambda x: -x[1])[:3]
-        reasons.append(f"AI 腔模式命中 {flavor['total']} 次（{'、'.join(f'{k}×{v}' for k, v in top)}）")
+    hits, _suppressed = _reference_flavor_suppressed(
+        dict(flavor["hits"]), text, reference_texts)
+    total = sum(hits.values())
+    if total >= 5:
+        top = sorted(hits.items(), key=lambda x: -x[1])[:3]
+        reasons.append(f"AI 腔模式命中 {total} 次（{'、'.join(f'{k}×{v}' for k, v in top)}）")
     if forbidden:
         for dim, items in forbidden.items():
             for item in items:
@@ -3991,6 +4027,53 @@ def _should_rewrite(text: str, forbidden: dict | None) -> tuple[bool, list[str]]
                 if c >= 2:
                     reasons.append(f"反向禁忌「{item}」命中 {c} 次")
     return (len(reasons) > 0, reasons)
+
+
+#: AI 腔冲突裁决用参考语料抽样上限。只判断「这个作者是不是常这么写」，
+#: 12 个 chunk 足够；再多只是白读。
+_CATALOG_REF_CHUNKS = 12
+
+
+def _catalog_reference_texts(db, project) -> list[str]:
+    """取参考语料样本，供 `ai_flavor_catalog` 做「参考作者也这么写」裁决。
+
+    无参考书 / 未选语料 / 读取失败一律返回空列表——空列表表示「无基线」，
+    规则库会按高严重度直接执行，不静默跳过。
+    """
+    ids: list[int] = []
+    for raw in (getattr(project, "reference_novel_ids", None) or []):
+        try:
+            ids.append(int(raw))
+        except (TypeError, ValueError):
+            continue
+    if not ids or db is None:
+        return []
+    try:
+        rows = db.execute(
+            select(NovelChunk.text)
+            .where(NovelChunk.novel_id.in_(ids))
+            .order_by(NovelChunk.id)
+            .limit(_CATALOG_REF_CHUNKS)
+        ).all()
+    except Exception:  # noqa: BLE001 —— 读不到参考语料不能拖垮生成
+        return []
+    return [str(r[0] or "") for r in rows if str(r[0] or "").strip()]
+
+
+def _catalog_rewrite_reasons(
+    text: str, reference_texts: list[str] | None
+) -> list[str]:
+    """AI 腔规则库（腔调/写法/排序）的强制重写理由；无强制项返回 []。
+
+    规则库是增强判据：内部任何异常都只记日志、返回空列表，绝不影响主生成链。
+    """
+    try:
+        from app.generation import ai_flavor_catalog as catalog
+
+        return catalog.rewrite_reasons(text, reference_texts=reference_texts)
+    except Exception:  # noqa: BLE001 —— 规则库失败不能拖垮重写调度
+        logging.getLogger(__name__).warning("AI 腔规则库扫描失败，跳过", exc_info=True)
+        return []
 
 
 # ── Phase 0「生成自检 · 原文对照」参数 ──────────────────────────────────
@@ -5131,7 +5214,15 @@ def _rewrite_rounds(
     stop_without_gain = _rewrite_stop_without_gain()
     skip_oversize = _rewrite_skip_oversize()
     oversize_at_entry = char_count(text) > limit["max"]
-    need, reasons = _should_rewrite(text, forbidden)
+    # 参考样本只读一次，两轮重写共用：既给 32 个固定模式做冲突豁免，
+    # 也给 AI 腔规则库（腔调/写法/排序）做参考基线。
+    catalog_refs = _catalog_reference_texts(db, project)
+    need, reasons = _should_rewrite(
+        text, forbidden, reference_texts=catalog_refs)
+    catalog_reasons = _catalog_rewrite_reasons(text, catalog_refs)
+    if catalog_reasons:
+        need = True
+        reasons = reasons + catalog_reasons
     if not gate["passed"]:
         need = True
         reasons = reasons + gate["reasons"]
@@ -5249,7 +5340,12 @@ def _rewrite_rounds(
         text = rewritten
         info_last = info
         gate = generation_gate(text, max_chars, gate_limits=gate_limits)
-        need, reasons = _should_rewrite(text, forbidden)
+        need, reasons = _should_rewrite(
+            text, forbidden, reference_texts=catalog_refs)
+        catalog_reasons = _catalog_rewrite_reasons(text, catalog_refs)
+        if catalog_reasons:
+            need = True
+            reasons = reasons + catalog_reasons
         if not gate["passed"]:
             need = True
             reasons = reasons + gate["reasons"]

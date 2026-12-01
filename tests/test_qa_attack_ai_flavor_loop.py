@@ -1051,6 +1051,9 @@ def test_e1_byte_identical_without_override_vs_pre_change(tmp_path):
                 normalized = new_sys.replace(master_additions, "")
                 for frag in cf9574a_additions:
                     normalized = normalized.replace(frag, "")
+                # 2026-12：新增【AI 腔自查（腔调/写法/排序）】块（与规则库同源）。
+                normalized = normalized.replace(
+                    prompts_new._ai_flavor_self_check_block() + "\n", "")
                 # 第四处登记变更先折回 v17 措辞，再由下面的 v17 ② 把整块扣掉。
                 normalized = normalized.replace(
                     c312c17_length_delta[0], c312c17_length_delta[1])
@@ -1062,7 +1065,8 @@ def test_e1_byte_identical_without_override_vs_pre_change(tmp_path):
                     "除 master 的 2 条 AI 腔禁忌、prompts v17 的三处基线变更、"
                     "c312c17 的篇幅口径统一（字数硬上限块改「总字数」）、"
                     "cf9574a 的 6 条真人感禁忌 + 冲突裁决块、"
-                    "790cda2 的伏笔分级措辞与「钩子要克制」外，"
+                    "790cda2 的伏笔分级措辞与「钩子要克制」、"
+                    "2026-12 新增的【AI 腔自查（腔调/写法/排序）】块外，"
                     "无覆写时 system prompt 必须与 4227c73^ 逐字节相同"
                 )
                 new_sys_empty = prompts_new.build_system_prompt(
