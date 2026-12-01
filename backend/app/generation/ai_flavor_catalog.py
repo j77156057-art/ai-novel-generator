@@ -65,6 +65,15 @@ _UPLIFT_TAIL = re.compile(
 _SIMILE_MARKERS = re.compile(r"仿佛|宛如|犹如|好似|如同|像一|像是|就像|恰似")
 _SEQUENCE_MARKERS = re.compile(r"(首先|其次|再次|最后)[，、：]")
 _NUMBERING = re.compile(r"第[一二三四][，、：]")
+#: 量词表：用于识别「一张桌子、两把椅子、一台录音笔…」式道具/陈设清点。
+_MEASURE_WORDS = (
+    "个", "张", "把", "台", "截", "本", "支", "样", "只", "条", "颗", "瓶",
+    "袋", "页", "根", "间", "扇", "盏", "枚", "块", "片", "副", "双", "对",
+    "位", "名", "件", "套",
+)
+_ITEM_PATTERN = re.compile(
+    rf"[一两二三四五六七八九十]+\s*({'|'.join(_MEASURE_WORDS)})[^，。！？；\n]{{0,8}}"
+)
 
 
 def _sentences(text: str) -> list[str]:
@@ -72,7 +81,20 @@ def _sentences(text: str) -> list[str]:
 
 
 def _paragraphs(text: str) -> list[str]:
-    return [p.strip() for p in re.split(r"\n\s*\n", text or "") if p.strip()]
+    # 与 `style/stylometry.paragraphs` 同口径：按任意换行切段。
+    # 落库正文自 2026-12 起统一单换行；旧实现只认空行（\n\n），
+    # 单换行正文会被当成 1 段，段尾升华/段长整齐/道具清点三项全部失真。
+    return [p.strip() for p in (text or "").split("\n") if p.strip()]
+
+
+def _inventory_paragraphs(paras: list[str]) -> int:
+    """道具/陈设清点段数：一段里 ≥3 个「一X…」量词短语且至少 2 种量词。"""
+    hits = 0
+    for para in paras:
+        measures = _ITEM_PATTERN.findall(para)
+        if len(measures) >= 3 and len(set(measures)) >= 2:
+            hits += 1
+    return hits
 
 
 def _density(count: int, text: str) -> float:
@@ -190,6 +212,9 @@ RULES: tuple[Rule, ...] = (
     Rule("p_para_cv", "段落长度过于整齐", "prose", SEVERITY_MID, "paragraph_cv",
          threshold=0.28, lower_is_bad=True,
          hint="段落长短要有变化：该短的地方就一句成段。"),
+    Rule("p_inventory", "道具/陈设清点", "prose", SEVERITY_HIGH, "inventory_count",
+         threshold=3,
+         hint="不要清点陈设与道具：只写推动场景的一两件；动作不要逐个拆解。"),
     # ── 排序：分点、结论先行 ────────────────────────────────────────
     Rule("o_sequence", "首先/其次/最后", "order", SEVERITY_HIGH, "sequence_markers",
          threshold=2,
@@ -264,6 +289,9 @@ def _measure(rule: Rule, text: str) -> tuple[float, int]:
     if rule.metric == "paragraph_cv":
         cv, n = _paragraph_cv(paras)
         return (cv if cv is not None else float("inf")), n
+    if rule.metric == "inventory_count":
+        n = _inventory_paragraphs(paras)
+        return float(n), n
     if rule.metric == "sequence_markers":
         markers = {m.group(1) for m in _SEQUENCE_MARKERS.finditer(text or "")}
         return float(len(markers)), len(markers)
@@ -396,6 +424,9 @@ def prompt_block() -> str:
         "不按条目推进，段落收在动作、物件或对白上，不升华、不总结。\n"
         "- 同一个比喻/套话词（像是、仿佛、似乎、宛如、犹如）全章最多用两次；"
         "第三次起换一种写法，或直接写事实。\n"
+        "- 不陈设清点、不动作流水账：不要「一张桌子、两把椅子、一台录音笔」式罗列，"
+        "只写推动场景的一两件；动作不要逐个拆解（抬头→点行→翻册→推笔），"
+        "用结果、反应或一句对白带过。\n"
         "- 例外：【叙事档案】明确把某种手法写成作者惯用技法（借喻自嘲、破折号拆穿内心、"
         "瞳孔反应代替回答）时，可以按档案的用法保留一次；仍不许按 AI 的密度堆叠"
         "（每段都用、每段升华、每段排比）。\n"

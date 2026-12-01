@@ -58,6 +58,48 @@ def test_prose_uplift_ending_ratio_detected():
     assert rule["enforced"] is True
 
 
+def test_prose_prop_inventory_detected():
+    """事无巨细的道具/陈设清点：3 段以上「一X…」量词罗列即强制重写。"""
+    text = (
+        "一张桌子，两把椅子，桌上摆着一台录音笔。\n"
+        "桌上摆着三样东西：一个铁皮茶叶罐，一截钢管，一本旧杂志。\n"
+        "一个男人，一个女人，手里各捏一张号纸。\n"
+    )
+    report = scan(text)
+    rule = _rule(report, "p_inventory")
+    assert rule["count"] == 3
+    assert rule["exceeded"] is True
+    assert rule["enforced"] is True
+
+
+def test_clean_props_are_not_inventory():
+    """正常叙事里零星提到一两件东西，不应被判成清点。"""
+    text = (
+        "他把手机塞回兜里，抬脚往医院走。\n"
+        "桌上那杯水凉了，他没动。\n"
+        "「先说钱。」女人说，「二十五，不还价。」"
+    )
+    report = scan(text)
+    rule = _rule(report, "p_inventory")
+    assert rule["exceeded"] is False
+    assert rule["enforced"] is False
+
+
+def test_uplift_ratio_works_on_single_newline_text():
+    """落库正文统一单换行后，段落类规则仍要按行切段（不能当成 1 段）。"""
+    text = (
+        "他走进巷子，风从背后吹来。\n"
+        "这才是真正的代价。\n"
+        "她低头看了一眼手里的纸。\n"
+        "这就是他一直没说出口的原因。\n"
+        "远处有人在收摊。"
+    )
+    report = scan(text)
+    rule = _rule(report, "p_uplift")
+    assert rule["count"] == 2
+    assert rule["exceeded"] is True
+
+
 def test_order_sequence_markers_detected():
     report = scan("首先，他没有钱。其次，他没人。最后，他连时间都没有。")
     rule = _rule(report, "o_sequence")
@@ -119,6 +161,8 @@ def test_prompt_block_covers_three_categories():
     assert "例外" in block and "惯用技法" in block
     # 词级重复：同一个比喻词全章最多两次。
     assert "最多用两次" in block
+    # 事无巨细：道具/陈设清点与动作逐个拆解。
+    assert "陈设清点" in block and "道具" in block
 
 
 def test_rule_ids_are_unique_and_categories_known():
