@@ -74,6 +74,10 @@ _MEASURE_WORDS = (
 _ITEM_PATTERN = re.compile(
     rf"[一两二三四五六七八九十]+\s*({'|'.join(_MEASURE_WORDS)})[^，。！？；\n]{{0,8}}"
 )
+#: 排比式回忆：段首「我记得 / 我还记得 / 我甚至记得 / 我想起 / 记忆里…」。
+_RECALL_HEAD = re.compile(
+    r"^\s*(?:我)?(?:还|甚至|又)?(?:记得|想起)|^\s*记忆里|^\s*回想起来"
+)
 
 
 def _sentences(text: str) -> list[str]:
@@ -95,6 +99,11 @@ def _inventory_paragraphs(paras: list[str]) -> int:
         if len(measures) >= 3 and len(set(measures)) >= 2:
             hits += 1
     return hits
+
+
+def _recall_paragraphs(paras: list[str]) -> int:
+    """排比式回忆段数：段首以「我记得/我还记得/我甚至记得/我想起…」开头。"""
+    return sum(1 for para in paras if _RECALL_HEAD.match(para))
 
 
 def _density(count: int, text: str) -> float:
@@ -215,6 +224,9 @@ RULES: tuple[Rule, ...] = (
     Rule("p_inventory", "道具/陈设清点", "prose", SEVERITY_HIGH, "inventory_count",
          threshold=3,
          hint="不要清点陈设与道具：只写推动场景的一两件；动作不要逐个拆解。"),
+    Rule("p_recall_list", "排比式回忆/感官清单", "prose", SEVERITY_HIGH, "recall_count",
+         threshold=3,
+         hint="回忆不要逐条清点：只留一个最关键的细节，其余用动作、后果或对白带过。"),
     # ── 排序：分点、结论先行 ────────────────────────────────────────
     Rule("o_sequence", "首先/其次/最后", "order", SEVERITY_HIGH, "sequence_markers",
          threshold=2,
@@ -291,6 +303,9 @@ def _measure(rule: Rule, text: str) -> tuple[float, int]:
         return (cv if cv is not None else float("inf")), n
     if rule.metric == "inventory_count":
         n = _inventory_paragraphs(paras)
+        return float(n), n
+    if rule.metric == "recall_count":
+        n = _recall_paragraphs(paras)
         return float(n), n
     if rule.metric == "sequence_markers":
         markers = {m.group(1) for m in _SEQUENCE_MARKERS.finditer(text or "")}
@@ -427,6 +442,8 @@ def prompt_block() -> str:
         "- 不陈设清点、不动作流水账：不要「一张桌子、两把椅子、一台录音笔」式罗列，"
         "只写推动场景的一两件；动作不要逐个拆解（抬头→点行→翻册→推笔），"
         "用结果、反应或一句对白带过。\n"
+        "- 不排比式回忆、不感官清单：不要连段「我记得…我还记得…我甚至记得…」，"
+        "只留一个最关键的细节；一段里也不要罗列三种以上感官（看见/听见/闻到/触到）。\n"
         "- 例外：【叙事档案】明确把某种手法写成作者惯用技法（借喻自嘲、破折号拆穿内心、"
         "瞳孔反应代替回答）时，可以按档案的用法保留一次；仍不许按 AI 的密度堆叠"
         "（每段都用、每段升华、每段排比）。\n"

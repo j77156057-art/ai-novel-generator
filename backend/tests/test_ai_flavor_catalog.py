@@ -85,6 +85,29 @@ def test_clean_props_are_not_inventory():
     assert rule["enforced"] is False
 
 
+def test_prose_recall_list_detected():
+    """排比式回忆：连续/多处「我记得…我还记得…我甚至记得…」即强制重写。"""
+    text = (
+        "我记得那只手，按在我肩膀上。\n"
+        "我还记得他穿的衣服，灰的。\n"
+        "我记得他走路的样子，脚后跟先着地。\n"
+        "我甚至记得他说完话拍了拍我肩膀。"
+    )
+    report = scan(text)
+    rule = _rule(report, "p_recall_list")
+    assert rule["count"] == 4
+    assert rule["exceeded"] is True
+    assert rule["enforced"] is True
+
+
+def test_single_recall_is_not_a_list():
+    text = "我记得那只手按在我肩膀上。\n他走了以后，我站在原地没动。"
+    report = scan(text)
+    rule = _rule(report, "p_recall_list")
+    assert rule["exceeded"] is False
+    assert rule["enforced"] is False
+
+
 def test_uplift_ratio_works_on_single_newline_text():
     """落库正文统一单换行后，段落类规则仍要按行切段（不能当成 1 段）。"""
     text = (
@@ -163,6 +186,8 @@ def test_prompt_block_covers_three_categories():
     assert "最多用两次" in block
     # 事无巨细：道具/陈设清点与动作逐个拆解。
     assert "陈设清点" in block and "道具" in block
+    # 排比式回忆/感官清单。
+    assert "排比式回忆" in block and "感官" in block
 
 
 def test_rule_ids_are_unique_and_categories_known():
