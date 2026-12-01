@@ -653,7 +653,10 @@ def merge_ultra_short_dialogue(
 
     info["after_paras"] = len(out)
     info["spc_after"] = round(total_sents / len(out), 3) if out else None
-    return "\n\n".join(out), info
+    # 统一用单换行分段：`stylometry.paragraphs` 按任意 `\n` 切段，空行不是必需；
+    # 而空行分隔会把「原文只有单换行」的正文改写成另一种排版，破坏落库字节契约
+    # （tests/test_rewrite_snapshot.py 的快照比较按字节）。合并只搬段落，不改排版。
+    return "\n".join(out), info
 
 #: 低于此字数不判（与 measure 的 MIN_JUDGE_CHARS 同源；短文本分布不稳）。
 GEN_GATE_MIN_CHARS = MIN_JUDGE_CHARS

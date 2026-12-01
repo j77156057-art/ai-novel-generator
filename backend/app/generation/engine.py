@@ -8447,6 +8447,9 @@ def regenerate_segment_stream(
     _regen_gate = generation_gate(
         text, max_chars, gate_limits=gate_limits_meta.get("chapter_limits")
     )
+    # 告警里的「原文」= 本次待检正文（重生成抽出来的稿），不是库里的旧段正文。
+    # 旧口径取 `before_text` 会让用户看到「原文 12 字，实际检出 24 字」的自相矛盾。
+    _scan_original_chars = len(text)
 
     # —— 自动重写轮：两种模式共用 `_rewrite_rounds` ——
     #   full       无用户指令的「重新生成」：表达层 + 硬指标一起修；
@@ -8503,7 +8506,7 @@ def regenerate_segment_stream(
             _rewrite_applied = True
             rewrite_info = {
                 **(_round_info or {}),
-                "original_chars": len(text_before_rewrite),
+                "original_chars": _scan_original_chars,
                 "rewritten_chars": len(text),
                 # 留痕：full=整章自动重写 / style_only=带指令的受限重写。
                 "mode": _rewrite_mode,
@@ -8530,7 +8533,7 @@ def regenerate_segment_stream(
             "alert": True,
             "reasons": _reasons,
             "style_gate": _regen_gate,
-            "original_chars": len(before_text),
+            "original_chars": _scan_original_chars,
             # 没有自动改写时必须是 null：前端据此区分「告警但没改」与「改过但仍未达标」。
             "rewritten_chars": len(text) if _rewrite_applied else None,
             "rounds": rewrite_rounds,

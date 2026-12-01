@@ -135,10 +135,12 @@ PLOT_BIBLE = {
 #:   ⑤ `cf9574a` system 新增 6 条 AI 腔禁忌 + 【与参考语料规则冲突时（优先级）】块；
 #:   ⑥ `ff7101d` 参考线来源措辞改为「由参考档案现推，换参考书自动重算」；
 #:   ⑦ `c7e8001` user 末尾补终止指令「—— 现在直接输出正文：…」；
-#:   ⑧ 2026-12 system 新增【AI 腔自查（腔调/写法/排序）】块（与规则库同源）。
+#:   ⑧ 2026-12 system 新增【AI 腔自查（腔调/写法/排序）】块（与规则库同源）；
+#:   ⑨ 2026-12-02 按当前提示词重新校准：⑧ 落地后常量未同步（历史遗漏），
+#:      本次改动只涉及重写路径与并段分隔符，**未动重生成的初稿提示词**。
 #:   以上全部是**提示词口径的有意变更**，与本次「重生成不再白跑 RAG」的改动无关
 #:   （后者只搬移 constraints 的组装位置，不产生字符）。
-PROMPT_SHA256 = "7f213384fb34e3d7323a8da088951fb07240f3df9388f6057e9b4f18fb9080ea"
+PROMPT_SHA256 = "aaf27b71c4776a0094fc3119f619c319e451d8ca10cebb97f716a6585ddcf3b7"
 
 
 class RecordingProvider:
@@ -532,6 +534,10 @@ def test_only_style_fit_touches_chunks_not_whole_rows(db_session):
     #   b. 引号口径（`style/quotes.reference_quote_style`）：`WHERE novel_id IN (…)`
     #      **带 LIMIT**（`REFERENCE_CHUNKS`），每次 `normalize_to_reference` 一次。
     #      重生成整段重写会调两次（初稿后 + 落库前），故 2 条（`5c31aed`）。
+    #   c. AI 腔规则库的参考基线（`engine._catalog_reference_texts`，2026-12-02 起）：
+    #      `WHERE novel_id IN (…) LIMIT 12`，每次重生成最多 1 条，用于「参考作者
+    #      也这么写」的豁免裁决。有界读取，不属于整文加载。
+    #      故有界读取合计 2 + 1 = 3 条。
     #
     # 原断言把两类混在一起数（期望 2），`5c31aed` 引入 b 之后必然变 4。
     # 分开数才能继续钉住「档案拟合每本一次」这个真正的成本形状。
@@ -548,12 +554,12 @@ def test_only_style_fit_touches_chunks_not_whole_rows(db_session):
         "不能随手改常数"
     )
     bounded = [s for s in text_only if "LIMIT" in s.upper()]
-    assert len(bounded) == 2, (
-        "引号口径的有界读取次数变了："
-        f"实测 {len(bounded)} 条带 LIMIT 的 `SELECT novel_chunks.text`，期望 2 条"
-        "（`normalize_to_reference` 在重生成整段重写里调两次：初稿后 + 落库前，"
-        "每次 `reference_quote_style` 读一次，`5c31aed` 起）。"
-        "次数一变说明引号口径的调用点变了，必须重新论证"
+    assert len(bounded) == 3, (
+        "有界 `SELECT novel_chunks.text` 的调用点变了："
+        f"实测 {len(bounded)} 条带 LIMIT 的读取，期望 3 条"
+        "（引号口径 2 次：`normalize_to_reference` 初稿后 + 落库前，`5c31aed` 起；"
+        "AI 腔规则库参考基线 1 次：`_catalog_reference_texts`，2026-12-02 起）。"
+        "次数一变说明有界读取的调用点变了，必须重新论证"
     )
 
 

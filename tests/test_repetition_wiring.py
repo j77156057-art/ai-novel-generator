@@ -148,6 +148,16 @@ def _row(db, segment_no: int) -> Generation:
     ).one()
 
 
+def _single_line(text: str) -> str:
+    """落库口径：并段后段落统一用单换行分隔（只换分隔符，不动段落内容）。
+
+    夹具 `DEGENERATE` 是真实导出文本，段落间是空行；重生成会走
+    `merge_ultra_short_dialogue`，它只搬段落、统一用单换行输出。
+    断言应比较「段落内容与顺序」，而不是字面换行数。
+    """
+    return (text or "").replace("\r\n", "\n").replace("\n\n", "\n")
+
+
 # ───────────────────────── 判据 / 序列化 ─────────────────────────
 
 def test_parse_quality_null_maps_to_undetected():
@@ -280,7 +290,7 @@ def test_p3_old_path_writes_quality(db, project, monkeypatch):
     done = [e for e in events if e["type"] == "done"][-1]
 
     gen = _row(db, 1)
-    assert gen.text == DEGENERATE
+    assert gen.text == _single_line(DEGENERATE)
     q = parse_quality(gen.quality_json)
     assert q["repetition"]["verdict"] == "degenerate"
     # 改写路径不按整段预算报「篇幅不足」，跌幅归 detect_length_drop。
@@ -313,7 +323,7 @@ def test_p3_snapshot_path_writes_quality_in_same_update(db, project, monkeypatch
     db.expire_all()
     gen = _row(db, 1)
     snap = db.get(GenerationSnapshot, snap.id)
-    assert gen.text == DEGENERATE
+    assert gen.text == _single_line(DEGENERATE)
     q = parse_quality(gen.quality_json)
     assert q["repetition"]["verdict"] == "degenerate"
     assert q["length"]["verdict"] == "not_applicable"

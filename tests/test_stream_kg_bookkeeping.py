@@ -224,11 +224,11 @@ def test_bookkeeping_failure_does_not_break_stream(db_session, monkeypatch):
     gen = db_session.scalars(
         select(Generation).where(Generation.project_id == proj.id)
     ).one()
-    # 落库口径（现行契约）：`merge_ultra_short_dialogue` 结束时把段落统一重排为
-    # 空行分隔（`"\n\n".join`），所以单换行正文落库后必然变成空行分隔——
-    # 断言的应是「段落内容与顺序不变」，不是字面换行数不变。
-    assert gen.text == SEG_TEXT.replace("\n", "\n\n"), (
-        f"正文未照常落库（应按空行分段），实际 {gen.text!r}"
+    # 落库口径：`merge_ultra_short_dialogue` 只搬段落、不改排版，统一用单换行
+    # 分段（`"\n".join`）。单换行正文落库后仍是单换行——断言的应是「段落内容
+    # 与顺序不变」，不是字面换行数。
+    assert gen.text == SEG_TEXT, (
+        f"正文未照常落库（应保持单换行分段），实际 {gen.text!r}"
     )
 
 
