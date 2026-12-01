@@ -33,6 +33,7 @@ from app.assistant_store import list_messages, record_message
 from app.config import settings
 from app.db import get_db
 from app.models import (
+    AssistantMessage,
     AssistantWizardSession,
     DistillRun,
     Generation,
@@ -810,6 +811,10 @@ def list_notices(project_id: int, db: Session = Depends(get_db)) -> dict:
 
     读时还会顺带做一次「疑似卡住」判定（`_materialize_stalled`），所以卡住提醒
     不依赖后台线程还活着。
+
+    `genre_pack_drafts`：自动调研生成的**未启用**方法包草稿（只列本项目对话里
+    提示过的那些）。前端据此在页面开着时也能立刻看到「一键启用」气泡；刷新后
+    由对话历史回放，两边按 pack_id 去重。
     """
     _require_project(db, project_id)
     run = _latest_run(db, project_id)
@@ -828,7 +833,44 @@ def list_notices(project_id: int, db: Session = Depends(get_db)) -> dict:
     return {
         "items": [_notice_view(r) for r in rows],
         "distill": distill_run_to_dict(run) if run is not None else None,
+        "genre_pack_drafts": _pending_pack_drafts(db, project_id),
     }
+
+
+def _pending_pack_drafts(db: Session, project_id: int) -> list[dict[str, Any]]:
+    """本项目提示过、但仍是 draft 的方法包（供前端渲染「一键启用」）。"""
+    from app.methods import custom
+
+    try:
+        rows = db.scalars(
+            select(AssistantMessage)
+            .where(
+                AssistantMessage.project_id == project_id,
+                AssistantMessage.kind == "genre_pack_draft",
+            )
+            .order_by(AssistantMessage.id)
+        ).all()
+    except Exception:  # noqa: BLE001 —— 草稿提示是增强，读不到就当没有
+        return []
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for row in rows:
+        payload = row.payload if isinstance(row.payload, dict) else {}
+        pack_id = str(payload.get("pack_id") or "").strip()
+        if not pack_id or pack_id in seen:
+            continue
+        seen.add(pack_id)
+        pack = custom.get(db, pack_id)
+        if pack is None or pack.status != "draft":
+            continue
+        out.append({
+            "pack_id": pack_id,
+            "title": pack.title or pack_id,
+            "sections": list((custom.row_to_pack(pack).get("sections") or {}).keys()),
+            "source_urls": list(payload.get("source_urls") or [])[:10],
+            "message": row.text,
+        })
+    return out
 
 
 @router.post("/{project_id}/notices/{notice_id}/ack")
@@ -1147,6 +1189,17 @@ def _advance(
                     project.id, tier, exc,
                 )
                 distill_note = "\n\n（提炼没能立即启动，可稍后在工作台重新发起。）"
+
+    # 题材答完：内置包与已启用自定义包都没命中这个流派时，后台自动联网研究
+    # 一份方法包草稿（只出草稿，用户在对话里点「启用」才生效）。
+    # 失败/超时只记日志，绝不影响作答本身。
+    if step == "genre":
+        try:
+            from app.methods import auto as pack_auto
+
+            pack_auto.maybe_start(db, project, str(value or ""), reason="genre")
+        except Exception:  # noqa: BLE001 —— 自动调研是增强，不能拖垮引导
+            logger.warning("流派方法包自动调研启动失败 project=%s", project.id)
 
     out = _state(db, project, session, ack=ack + distill_note)
     _record_question(db, project.id, session, out.get("question"))
@@ -2579,6 +2632,16 @@ def run(project_id: int, db: Session = Depends(get_db)) -> dict:
     session.result = result
     session.status = "committed"
     db.commit()
+    # 写正文后质量不达标、且该流派仍无专属方法包 → 后台补一次调研（只出草稿）。
+    # 同一流派只补一次（库里已有记录就不再研究），失败只记日志。
+    try:
+        from app.methods import auto as pack_auto
+
+        pack_auto.maybe_start_after_quality(
+            db, project, [int(p["segment_no"]) for p in produced if p.get("segment_no")]
+        )
+    except Exception:  # noqa: BLE001 —— 自动调研是增强，不能拖垮开写
+        logger.warning("写后流派方法包调研启动失败 project=%s", project.id)
     return {"done": True, "result": result, "segments": produced}
 
 

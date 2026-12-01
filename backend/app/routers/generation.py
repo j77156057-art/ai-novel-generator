@@ -273,6 +273,16 @@ def generate(body: GenerateBody, db: Session = Depends(get_db)) -> dict:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     finally:
         _end_generation(proj.id)
+    # 写正文后质量不达标、且该流派仍无专属方法包 → 后台补一次调研（只出草稿）。
+    # 同一流派只补一次，失败只记日志，绝不影响本次已落库的正文。
+    try:
+        from app.methods import auto as pack_auto
+
+        seg = result.get("segment_no")
+        pack_auto.maybe_start_after_quality(db, proj, [int(seg)] if seg else [])
+    except Exception:  # noqa: BLE001 —— 自动调研是增强，不能拖垮生成
+        logging.getLogger(__name__).warning(
+            "写后流派方法包调研启动失败 project=%s", proj.id)
     return {
         **_to_generation_out(_last_generation(db, proj.id)),
         # 落库仍是 200：复读只标记不拒绝（D7）。

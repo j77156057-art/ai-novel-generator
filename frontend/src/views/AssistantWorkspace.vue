@@ -89,6 +89,7 @@ import type {
   ChapterOpeningOption,
   GenerationOut,
   GenerationSentence,
+  GenrePackDraft,
   ProjectOut,
   WritingProgress,
   WizardActionEcho,
@@ -260,6 +261,14 @@ interface Turn {
    * 前端轮询到就变成一条助手气泡，然后 ack 标掉。
    */
   notice?: WizardNotice | null;
+  /**
+   * 自动调研出的流派方法包草稿（尚未启用）。
+   *
+   * 后端在「题材答完且没有专属方法包」时后台联网研究，存成 draft 并写一条
+   * `genre_pack_draft` 对话消息。这里渲染成一张「启用 / 先不用」气泡：
+   * 点启用才真正参与构思/排纲/写正文。
+   */
+  packDraft?: GenrePackDraft | null;
   /** 从本地历史恢复的消息：只读文本，不挂任何可交互卡片。 */
   historical?: boolean;
   /** 对话内联章节卡：只存生成段引用，正文从 generations 读。 */
@@ -931,6 +940,8 @@ const wizardActive = computed(() => wizard.value?.status === "active");
 
 /** 本页已经展示过的通知 id（ack 失败时下一轮会重试，成功后也不会重复弹）。 */
 const seenNotices = new Set<number>();
+/** 本页已经展示过的流派方法包草稿（历史回放与轮询两边去重）。 */
+const seenPackDrafts = new Set<string>();
 let pageAlive = true;
 
 // 进度轮询与展示状态由 composable 负责；页面只提供「怎么拉、通知怎么落」。
@@ -949,8 +960,57 @@ const {
   onNotices: async (items) => {
     for (const n of items) await consumeNotice(n);
   },
+  onPackDrafts: (items) => {
+    for (const d of items) consumePackDraft(d);
+  },
   isAlive: () => pageAlive,
 });
+
+/**
+ * 自动调研出的方法包草稿 → 一张「启用 / 先不用」气泡。
+ *
+ * 与通知不同，草稿**不 ack**：它要一直留在对话里，直到用户启用或忽略。
+ * 去重靠 `pack_id`（历史回放与轮询都会给同一份）。
+ */
+function consumePackDraft(d: GenrePackDraft): void {
+  if (!d?.pack_id || seenPackDrafts.has(d.pack_id)) return;
+  seenPackDrafts.add(d.pack_id);
+  const t = makeAssistantTurn();
+  t.loading = false;
+  t.text = d.message;
+  t.packDraft = d;
+  turns.value.push(t);
+  void scrollToBottom();
+}
+
+/** 启用一份自动调研出的方法包（启用后 loader 立刻合并进提示词）。 */
+const packDraftBusy = ref<string | null>(null);
+async function enablePackDraft(turn: Turn): Promise<void> {
+  const draft = turn.packDraft;
+  if (!draft || packDraftBusy.value) return;
+  packDraftBusy.value = draft.pack_id;
+  try {
+    await api.setGenrePackStatus(draft.pack_id, "active");
+    const t = makeAssistantTurn();
+    t.loading = false;
+    t.text = `已启用「${draft.title}」方法包：之后的构思、排纲、写正文都会按它来。`;
+    turns.value.push(t);
+    turn.packDraft = null;
+    await scrollToBottom();
+  } catch (err) {
+    const t = makeAssistantTurn();
+    t.loading = false;
+    t.error = `启用方法包失败：${textOf(err)}`;
+    turns.value.push(t);
+  } finally {
+    packDraftBusy.value = null;
+  }
+}
+
+/** 先不用：只把这张气泡收起来，草稿仍留在「流派方法包」页可随时启用。 */
+function dismissPackDraft(turn: Turn): void {
+  turn.packDraft = null;
+}
 
 /** 把一条通知变成助手气泡（内容由后端渲染好，前端不拼数字）。 */
 async function consumeNotice(n: WizardNotice): Promise<void> {
@@ -1259,6 +1319,23 @@ function restoreTurns(items: WizardMessage[]): boolean {
       // 这条回执已经在历史里展示过了：顺手标掉，避免它永远以「未消费」的身份
       // 跟着每次历史回放重复出现。标失败无所谓，下次进来还会再标一次。
       if (noticeId) void api.ackWizardNotice(projectId, noticeId).catch(() => {});
+    } else if (m.kind === "genre_pack_draft") {
+      const p = (m.payload || {}) as Record<string, unknown>;
+      const packId = String(p.pack_id || "").trim();
+      if (packId && seenPackDrafts.has(packId)) {
+        // 轮询已经画过这张草稿卡：历史回放不重复画第二条。
+        continue;
+      }
+      if (packId) {
+        seenPackDrafts.add(packId);
+        t.packDraft = {
+          pack_id: packId,
+          title: String(p.title || packId),
+          sections: Array.isArray(p.sections) ? (p.sections as string[]) : [],
+          source_urls: Array.isArray(p.source_urls) ? (p.source_urls as string[]) : [],
+          message: m.text,
+        };
+      }
     } else if (m.kind === "chapter") {
       const p = (m.payload || {}) as Record<string, unknown>;
       const gid = Number(p.generation_id ?? 0);
@@ -3663,7 +3740,7 @@ onMounted(async () => {
 
         <!-- 助手气泡：创作引导（解释正文 + 卡片 / 结果） -->
         <div
-          v-else-if="turn.wizard || turn.wizardResult || turn.note || turn.notice"
+          v-else-if="turn.wizard || turn.wizardResult || turn.note || turn.notice || turn.packDraft"
           class="bubble assistant wizard-bubble"
         >
           <div class="msg-head">
@@ -3717,6 +3794,37 @@ onMounted(async () => {
               </button>
               <button class="btn ghost sm" @click="router.push(`/projects/${projectId}`)">
                 去项目工作台 →
+              </button>
+            </div>
+          </div>
+
+          <!-- 自动调研出的流派方法包草稿：一键启用 / 先不用 -->
+          <div v-if="turn.packDraft" class="wz-notice genre_pack_draft">
+            <p class="wz-notice-next">
+              方法包草稿：{{ turn.packDraft.title }}
+              <span class="faint" style="font-size: var(--fs-xs)">
+                （{{ turn.packDraft.sections.length }} 个小节<template
+                  v-if="turn.packDraft.source_urls.length"
+                >，{{ turn.packDraft.source_urls.length }} 条来源</template>）
+              </span>
+            </p>
+            <p v-if="turn.packDraft.sections.length" class="faint" style="font-size: var(--fs-xs)">
+              {{ turn.packDraft.sections.join(" · ") }}
+            </p>
+            <div class="row tight">
+              <button
+                class="btn primary sm"
+                :disabled="packDraftBusy === turn.packDraft.pack_id"
+                @click="enablePackDraft(turn)"
+              >
+                {{ packDraftBusy === turn.packDraft.pack_id ? "启用中…" : "启用这份方法包" }}
+              </button>
+              <button class="btn ghost sm" @click="dismissPackDraft(turn)">先不用</button>
+              <button
+                class="btn ghost sm"
+                @click="router.push(`/projects/${projectId}/genre-packs`)"
+              >
+                查看全部方法包 →
               </button>
             </div>
           </div>
@@ -4681,6 +4789,9 @@ onMounted(async () => {
 }
 .wz-notice.distill_failed {
   border-left: 3px solid var(--danger, #c0392b);
+}
+.wz-notice.genre_pack_draft {
+  border-left: 3px solid var(--accent);
 }
 .wz-notice-next {
   margin: 0 0 var(--gap-sm);

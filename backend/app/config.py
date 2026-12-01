@@ -635,6 +635,14 @@ class Settings(BaseSettings):
     #: 单次规划的校验重试次数（复用 `model_json` 的失败回灌重试）。
     #: env: WIZARD_PLANNER_ATTEMPTS。
     wizard_planner_attempts: int = 2
+    #: 流派方法包**自动调研**（2026-12-01）：题材答完时若内置包与已启用自定义包
+    #: 都没有关键词命中该流派，后台自动联网研究并生成一份草稿，在对话里提示
+    #: 「一键启用」。关掉则只能去「项目资产 → 流派方法包」手动研究。
+    #: env: GENRE_PACK_AUTO_RESEARCH。
+    genre_pack_auto_research: bool = True
+    #: 写正文后质量不达标时再补一次调研（同一流派只补一次，避免反复烧模型）。
+    #: env: GENRE_PACK_RESEARCH_ON_QUALITY。
+    genre_pack_research_on_quality: bool = True
     #: Assistant 角色的思考档位（空 = 走 `effective_thinking()` 解析）。
     assistant_thinking: str = ""
     #: 预算地板开关（默认 on）：不足 FLOOR_FULL(32768/300) 自动抬高；off 严格按用户值。

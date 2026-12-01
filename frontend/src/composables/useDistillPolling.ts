@@ -6,13 +6,19 @@
  * 页面转成助手气泡。后台标签页暂停轮询，回到前台立刻补一轮。
  */
 import { computed, ref } from "vue";
-import type { DistillJob, WizardNotice } from "@/api/types";
+import type { DistillJob, GenrePackDraft, WizardNotice } from "@/api/types";
 
 export function useDistillPolling(opts: {
   /** 拉取通知 + 最近一条蒸馏任务（由页面提供，便于复用自己的 api 层）。 */
-  fetchNotices: () => Promise<{ distill: DistillJob | null; items: WizardNotice[] }>;
+  fetchNotices: () => Promise<{
+    distill: DistillJob | null;
+    items: WizardNotice[];
+    genre_pack_drafts?: GenrePackDraft[];
+  }>;
   /** 未消费通知的落地（页面负责渲染气泡与 ack）。 */
   onNotices: (items: WizardNotice[]) => void | Promise<void>;
+  /** 自动调研出的方法包草稿（页面负责渲染「一键启用」气泡）。 */
+  onPackDrafts?: (items: GenrePackDraft[]) => void | Promise<void>;
   /** 页面是否仍在前台（keep-alive 停用/卸载后为 false）。 */
   isAlive: () => boolean;
 }) {
@@ -71,6 +77,9 @@ export function useDistillPolling(opts: {
       const res = await opts.fetchNotices();
       distillJob.value = res.distill;
       await opts.onNotices(res.items);
+      if (opts.onPackDrafts && res.genre_pack_drafts?.length) {
+        await opts.onPackDrafts(res.genre_pack_drafts);
+      }
     } catch {
       /* 网络闪断：保持上一次的进度，下一轮继续 */
     }

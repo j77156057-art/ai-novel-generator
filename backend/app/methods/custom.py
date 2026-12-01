@@ -125,6 +125,21 @@ def get(db: Session, pack_id: str) -> GenreMethodPack | None:
     )
 
 
+def find_by_title(db: Session, title: str) -> GenreMethodPack | None:
+    """按流派名找一条记录（任何状态）。
+
+    为什么需要：模型给的 `id` 若是合法 slug（如 `farming`），落库的 pack_id
+    就不是 `custom_<hash>`，只按 slug 判「是否已研究过」会漏。标题是用户
+    可见的流派名，按它兜一层。
+    """
+    name = (title or "").strip()
+    if not name:
+        return None
+    return db.scalar(
+        select(GenreMethodPack).where(GenreMethodPack.title == name)
+    )
+
+
 def save(db: Session, payload: dict[str, Any], *, status: str = "active") -> GenreMethodPack:
     """按 pack_id upsert 一条自定义包；返回落库后的行。"""
     pack_id = str(payload.get("id") or "").strip()
@@ -174,6 +189,7 @@ __all__ = [
     "active_packs",
     "available",
     "delete",
+    "find_by_title",
     "get",
     "list_all",
     "load_for",

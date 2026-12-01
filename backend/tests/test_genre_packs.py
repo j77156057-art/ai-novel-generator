@@ -162,6 +162,29 @@ def test_validate_falls_back_to_genre_when_match_missing():
     assert out["match"] == ["种田流"]
 
 
+def test_validate_rejects_meta_section_names():
+    """小节名讲研究过程（检索/来源/边界…）而不是写法 → 判不合规。"""
+    pack = _pack(sections={
+        "检索结论与可用边界": _BODY,
+        "无效命中剔除": _BODY,
+        "缺口登记与二次检索验收": _BODY,
+    })
+    with pytest.raises(ValueError, match="研究过程说明"):
+        research.validate_pack(pack, genre="蒸汽朋克")
+
+
+def test_validate_allows_one_meta_section_among_writing_ones():
+    """少数带「说明」字样的小节不该误伤（过半才判）。"""
+    pack = _pack(sections={
+        "核心循环": _BODY,
+        "爽点节奏": _BODY,
+        "常见雷点": _BODY,
+        "写法说明": _BODY,
+    })
+    out = research.validate_pack(pack, genre="种田流")
+    assert len(out["sections"]) == 4
+
+
 # ---------------------------------------------------------------------------
 # G4 / G5：研究草稿
 # ---------------------------------------------------------------------------
@@ -212,6 +235,32 @@ def test_research_reports_bad_json(db, monkeypatch):
     assert "不合规" in result["error"]
 
 
+def test_research_retries_once_when_validation_fails(db, monkeypatch):
+    """校验不过时回灌一次：第二次合规就成功，不白烧这次检索。"""
+    _fake_search(monkeypatch)
+
+    class _TwoShot:
+        def __init__(self):
+            self.calls = 0
+
+        def chat(self, system: str, user: str) -> str:
+            self.calls += 1
+            if self.calls == 1:
+                bad = _pack(sections={
+                    "检索结论与可用边界": _BODY,
+                    "无效命中剔除": _BODY,
+                    "缺口登记与二次检索验收": _BODY,
+                })
+                return json.dumps(bad, ensure_ascii=False)
+            return json.dumps(_pack(), ensure_ascii=False)
+
+    provider = _TwoShot()
+    result = research.research_genre_pack(db, "种田流", provider=provider)
+    assert result["ok"] is True
+    assert provider.calls == 2
+    assert "核心循环" in result["pack"]["sections"]
+
+
 def test_research_reports_search_failure(db, monkeypatch):
     _fake_search(monkeypatch, error="网络不可达")
     provider = _FakeProvider(json.dumps(_pack(), ensure_ascii=False))
@@ -240,6 +289,31 @@ def test_research_falls_back_to_free_search(db, monkeypatch):
     result = research.research_genre_pack(db, "种田流", provider=provider)
     assert result["ok"] is True
     assert result["pack"]["source_urls"] == ["https://free.example/1"]
+
+
+def test_research_drops_offtopic_store_results(db, monkeypatch):
+    """商店/电商页既不该进提示词，也不该被当成来源（实测蒸汽朋克被 Steam 占满）。"""
+    from app.web_search import service
+    from app.retrieval.brief import backend as free_backend
+
+    monkeypatch.setattr(service, "search", lambda *a, **k: None)
+    monkeypatch.setattr(
+        free_backend.FreeSearchBackend,
+        "search",
+        lambda self, q, n: [
+            free_backend.SearchResult(
+                title="Steam 商店", snippet="买游戏", url="https://store.steampowered.com/"
+            ),
+            free_backend.SearchResult(
+                title="蒸汽朋克是什么", snippet="一种科幻流派",
+                url="https://baike.baidu.com/item/蒸汽朋克",
+            ),
+        ],
+    )
+    provider = _FakeProvider(json.dumps(_pack(), ensure_ascii=False))
+    result = research.research_genre_pack(db, "蒸汽朋克", provider=provider)
+    assert result["ok"] is True
+    assert result["pack"]["source_urls"] == ["https://baike.baidu.com/item/蒸汽朋克"]
 
 
 # ---------------------------------------------------------------------------

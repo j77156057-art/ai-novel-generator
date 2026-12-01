@@ -2634,7 +2634,8 @@ export interface WizardMessage {
     | "wizard_result"
     | "notice"
     | "chapter"
-    | "role_chat";
+    | "role_chat"
+    | "genre_pack_draft";
   text: string;
   payload: {
     step?: string;
@@ -2660,6 +2661,25 @@ export interface WizardMessageListResponse {
 export interface WizardNoticeListResponse {
   items: WizardNotice[];
   distill: DistillJob | null;
+  /**
+   * 自动调研生成、尚未启用的流派方法包草稿。
+   *
+   * 后端在「题材答完且没有专属方法包」时后台联网研究，存成 draft 并写一条
+   * `genre_pack_draft` 对话消息。这里给页面开着时的即时提示；刷新后由对话
+   * 历史回放，两边按 `pack_id` 去重。
+   */
+  genre_pack_drafts?: GenrePackDraft[];
+}
+
+/** 一份待启用的流派方法包草稿（只给展示与「启用」用）。 */
+export interface GenrePackDraft {
+  pack_id: string;
+  title: string;
+  /** 小节名列表（正文不在这里，启用后由后端加载）。 */
+  sections: string[];
+  source_urls: string[];
+  /** 后端已渲染好的人话说明。 */
+  message: string;
 }
 
 export interface WizardAnswerRequest {

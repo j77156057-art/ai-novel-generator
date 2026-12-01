@@ -611,6 +611,14 @@ def apply(
             action=kind, target=f"project.{field}", old=old, new=value,
             impact=impact, undo_payload={"field": field, "value": old},
         )
+        if field == "genre" and value != old:
+            # 对话里改题材与向导里答题材同一条纪律：没有专属方法包就后台补一份草稿。
+            try:
+                from app.methods import auto as pack_auto
+
+                pack_auto.maybe_start(db, project, value, reason="genre")
+            except Exception:  # noqa: BLE001 —— 自动调研是增强，不能拖垮改配置
+                pass
         return _ok(f"改了：{ '题材' if field == 'genre' else '风格' } {old or '未设置'} → {value}。影响：{impact}", row)
 
     if kind == "set_outline":
