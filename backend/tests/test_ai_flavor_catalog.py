@@ -117,6 +117,8 @@ def test_prompt_block_covers_three_categories():
     assert "首先" in block and "段尾" in block
     # 与蒸馏档案的规则级冲突：档案明确教的惯用技法可保留一次，但不许按 AI 密度堆叠。
     assert "例外" in block and "惯用技法" in block
+    # 词级重复：同一个比喻词全章最多两次。
+    assert "最多用两次" in block
 
 
 def test_rule_ids_are_unique_and_categories_known():

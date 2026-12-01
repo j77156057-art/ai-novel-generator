@@ -131,10 +131,16 @@ def test_hits_and_total_plain_semantics_preserved():
 
 
 def test_should_rewrite_threshold_four_no_five_yes():
-    """AI 腔阈值：恰好 4 命中不告警、恰好 5 命中告警（既有回归语义）。"""
-    assert _should_rewrite("突然之间" * 4, None) == (False, [])
+    """总数阈值：4 个**不同**模式不告警、5 个不同模式告警。
 
-    need, reasons = _should_rewrite("突然之间" * 5, None)
+    同一模式重复另有单模式阈值（≥3 次），所以这里必须用不同模式，
+    否则测到的会是重复规则而不是总数规则。
+    """
+    four = "突然之间。仿佛。显然。不禁。"
+    assert _should_rewrite(four, None) == (False, [])
+
+    five = "突然之间。仿佛。显然。不禁。终于。"
+    need, reasons = _should_rewrite(five, None)
     assert need is True
     assert reasons and all(isinstance(r, str) for r in reasons)
     assert any("突然之间" in r and "5" in r for r in reasons), (
@@ -163,6 +169,24 @@ def test_should_rewrite_keeps_patterns_reference_does_not_use():
         text, None, reference_texts=["他推门进来，坐下，没说话。" * 5])
     assert need is True
     assert any("仿佛" in r for r in reasons)
+
+
+def test_should_rewrite_triggers_on_single_pattern_repeat():
+    """总数没到 5，但同一个比喻词反复用 3 次，也要触发重写。
+
+    实测（2026-12-02 第 5 章）：「像是」全章 3 次，旧阈值 5 不告警。
+    """
+    assert _should_rewrite("像是" * 2, None)[0] is False
+    need, reasons = _should_rewrite("像是" * 3, None)
+    assert need is True
+    assert any("重复" in r and "像是" in r for r in reasons), reasons
+
+
+def test_single_pattern_repeat_respects_reference_style():
+    """参考作者本来就反复用这个比喻词时，单模式重复也不告警。"""
+    need, reasons = _should_rewrite(
+        "像是" * 3, None, reference_texts=["像是" * 8])
+    assert need is False, reasons
 
 
 def test_should_rewrite_forbidden_threshold_unchanged():

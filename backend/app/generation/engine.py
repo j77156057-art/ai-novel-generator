@@ -4001,13 +4001,19 @@ def _reference_flavor_suppressed(
     return kept, suppressed
 
 
+#: 单个 AI 腔模式在一段里重复到这个次数，单独触发重写（不必等总数到 5）。
+#: 实测（2026-12-02 第 5 章重生成）：全章只命中 3 次「像是」，总数低于 5 的
+#: 旧阈值，告警不触发；但同一个比喻词反复用本身就是 AI 味，按单模式计数。
+_FLAVOR_REPEAT_TRIGGER = 3
+
+
 def _should_rewrite(
     text: str, forbidden: dict | None,
     *, reference_texts: list[str] | None = None,
 ) -> tuple[bool, list[str]]:
     """判断是否需要重写。命中 AI 腔模式或反向禁忌时返回 True。
 
-    阈值：AI 腔模式命中 ≥ 5 次，或反向禁忌命中 ≥ 2 次。
+    阈值：AI 腔总数 ≥ 5 次、单个模式重复 ≥ 3 次，或反向禁忌命中 ≥ 2 次。
 
     `reference_texts` 给了就按参考语料豁免「参考作者也这么写」的模式——
     否则学一本爱用「仿佛」的书时，生成侧会一直被自己的判据打回去。
@@ -4020,6 +4026,17 @@ def _should_rewrite(
     if total >= 5:
         top = sorted(hits.items(), key=lambda x: -x[1])[:3]
         reasons.append(f"AI 腔模式命中 {total} 次（{'、'.join(f'{k}×{v}' for k, v in top)}）")
+    else:
+        # 总数没到 5，但同一个比喻/套话词反复用：一样是 AI 味，单独触发。
+        repeated = sorted(
+            ((k, v) for k, v in hits.items() if v >= _FLAVOR_REPEAT_TRIGGER),
+            key=lambda kv: (-kv[1], kv[0]),
+        )[:3]
+        if repeated:
+            reasons.append(
+                "同一 AI 腔用词重复："
+                + "、".join(f"{k}×{v}" for k, v in repeated)
+            )
     if forbidden:
         for dim, items in forbidden.items():
             for item in items:

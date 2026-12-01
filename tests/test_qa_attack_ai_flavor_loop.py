@@ -251,7 +251,10 @@ def test_a1_cross_project_no_leak(db_session, monkeypatch):
     assert result_b["segment"]["text"] == CLEAN_TEXT
     assert clean_writer.systems, "B 的 Writer 应收到过 system prompt"
     leaked = [s for s in clean_writer.systems
-              if gen_router._FLAVOR_OVERRIDE_HEADER in s or "仿佛" in s]
+              if gen_router._FLAVOR_OVERRIDE_HEADER in s
+              # 「仿佛」在通用去 AI 腔自查块里只是示例词，不算项目 A 的教训；
+              # 先扣掉这块再查，否则任何项目都会误报成泄漏。
+              or "仿佛" in s.replace(prompts_new._ai_flavor_self_check_block(), "")]
     assert leaked == [], "A 的记忆泄漏进了 B 的 Writer 系统提示词"
     assert _active_constraint_override(db_session, proj_b.id) is None
 
@@ -882,15 +885,18 @@ def test_d3_occurrences_offset_cross_check():
 
 
 def test_d4_should_rewrite_threshold_semantics():
-    """_should_rewrite 阈值语义不变：4 次不告警 / 5 次告警。"""
-    assert engine_mod._should_rewrite("仿佛" * 4, None) == (False, [])
-    ok, reasons = engine_mod._should_rewrite("仿佛" * 5, None)
-    assert ok and reasons and "5 次" in reasons[0]
-    # 去重修复后：5 个「毫无疑问地」按真实命中计 5 → 告警（旧代码双计成 10 也告警，
-    # 但 4 个时旧代码 total=8 会误告警，现在正确地不告警）
-    assert engine_mod._should_rewrite("毫无疑问地" * 4, None) == (False, [])
-    ok5, _ = engine_mod._should_rewrite("毫无疑问地" * 5, None)
-    assert ok5
+    """_should_rewrite 总数阈值：4 个不同模式不告警 / 5 个不同模式告警。
+
+    2026-12 新增单模式重复阈值（同一模式 ≥3 次即告警），所以这里用**不同**
+    模式测总数语义；同一模式重复另见 test_should_rewrite_triggers_on_single_pattern_repeat。
+    """
+    four = "突然之间。仿佛。显然。不禁。"
+    assert engine_mod._should_rewrite(four, None) == (False, [])
+    five = "突然之间。仿佛。显然。不禁。终于。"
+    ok, reasons = engine_mod._should_rewrite(five, None)
+    assert ok and reasons and "5" in reasons[0]
+    # 同一模式重复 3 次：走单模式阈值（新增策略）
+    assert engine_mod._should_rewrite("毫无疑问地" * 3, None)[0] is True
 
 
 def test_d5_hits_total_backward_compatible_without_overlap_pair():
