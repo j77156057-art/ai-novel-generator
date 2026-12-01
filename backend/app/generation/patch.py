@@ -419,20 +419,29 @@ def _parse_replacement(payload: dict) -> str:
 def _validate_replacement(
     replacement: str, span_text: str, *, before_text: str,
     span_sentences: int, total_sentences: int,
+    allow_sentence_reduction: bool = False,
 ) -> None:
     if replacement == span_text:
         raise PatchError("no_change", "改写结果和原文这一段完全一样。")
-    # 多句跨度：句数必须一致。落库按字符区间整段替换，机械上不存在还原
+    # 多句跨度：句数默认必须一致。落库按字符区间整段替换，机械上不存在还原
     # 歧义；这条约束的作用是锁住局部边界——不允许 2 句悄悄扩成 3–4 句，
     # 也不允许合并成 1 句后失去逐句对应关系。连续句末标点由 split_sentences
     # 视为一句，避免「？！」被误数。
+    #
+    # 例外（2026-12-02）：用户明确要求「压缩/精简」时（allow_sentence_reduction），
+    # 允许句数减少——压缩的本质就是合并句子；仍不允许增句（那是扩写，不是压缩）。
     if span_sentences >= 2:
         replacement_sentences = len(split_sentences(replacement))
-        if replacement_sentences != span_sentences:
+        if (
+            replacement_sentences > span_sentences
+            or (replacement_sentences < span_sentences and not allow_sentence_reduction)
+        ):
             raise PatchError(
                 "replacement_sentence_mismatch",
                 f"选中的是 {span_sentences} 句，改写后变成 "
-                f"{replacement_sentences} 句；多句改写要求句数不变。",
+                f"{replacement_sentences} 句；"
+                + ("多句改写只允许压缩时减少句数。" if allow_sentence_reduction
+                   else "多句改写要求句数不变。"),
             )
     # 整段判据：长度与句数同时逼近全文，才判「replacement 是整段」。
     length_is_whole = len(replacement) >= WHOLE_SEGMENT_LENGTH_RATIO * len(before_text)
@@ -677,7 +686,8 @@ def scope_from_selection(
 
 
 def parse_patch_reply(
-    reply: str, before_text: str, scope: dict
+    reply: str, before_text: str, scope: dict,
+    *, allow_sentence_reduction: bool = False,
 ) -> tuple[str, dict]:
     """解析模型返回并替换，返回 ``(new_text, meta)``。
 
@@ -702,6 +712,7 @@ def parse_patch_reply(
         before_text=before_text,
         span_sentences=to_index - from_index + 1,
         total_sentences=len(spans),
+        allow_sentence_reduction=allow_sentence_reduction,
     )
 
     new_text = before_text[:start] + replacement + before_text[end:]

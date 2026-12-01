@@ -85,6 +85,26 @@ def test_multi_sentence_span_replaces_consecutive_sentences():
     assert applied["before"] == "第二句。第三句。"
 
 
+def test_multi_sentence_compression_can_reduce_sentences_when_allowed():
+    """明确要求压缩时，局部补丁允许多句合并（句数减少）；默认仍拒绝。"""
+    before = "第一句。第二句。第三句。第四句。第五句。"
+    scope = resolve_scope("第2句到第4句", before)
+
+    new_text, _meta = parse_patch_reply(
+        "压成一句。", before, scope, allow_sentence_reduction=True)
+    assert new_text == "第一句。压成一句。第五句。"
+
+    with pytest.raises(PatchError) as ei:
+        parse_patch_reply("压成一句。", before, scope)
+    assert ei.value.code == "replacement_sentence_mismatch"
+
+    # 压缩模式下也不允许**增句**（那是扩写，不是压缩）
+    with pytest.raises(PatchError) as ei2:
+        parse_patch_reply(
+            "一。二。三。四。", before, scope, allow_sentence_reduction=True)
+    assert ei2.value.code == "replacement_sentence_mismatch"
+
+
 def test_empty_replacement_is_rejected():
     scope = resolve_scope("第2句", SEG2)
     with pytest.raises(PatchError) as ei:

@@ -8314,7 +8314,12 @@ def regenerate_segment_stream(
         instruction_injected = _instruction in patch_user
         reply = _chat(patch_user)
         try:
-            text, patch_meta = parse_patch_reply(reply, before_text, scope)
+            text, patch_meta = parse_patch_reply(
+                reply, before_text, scope,
+                # 用户明确要求压缩时，允许局部补丁合并句子（句数减少）；
+                # 其余指令仍要求句数不变，锁住局部边界。
+                allow_sentence_reduction=declared_compression(_instruction),
+            )
         except PatchError as exc:
             # 直接失败，**不回退整段重写**：回退会重新打开压缩的口子，而且
             # 「成功的整段重写」与「局部改写」在正文上不可区分。失败保证
