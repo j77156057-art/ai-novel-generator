@@ -766,11 +766,23 @@ def patch_project(
             response.headers["X-Bible-Warnings-Count"] = str(len(warnings))
     # 自动提炼要判断「之前有没有参考语料」：setattr 之后旧值就没了，先留一份。
     old_refs = list(proj.reference_novel_ids or [])
+    old_genre = proj.genre
     for field, value in updates.items():
         setattr(proj, field, value)
     db.commit()
     db.refresh(proj)
     _maybe_auto_distill(db, proj, updates, old_refs)
+    # 工作台/项目设置里直接改题材，同样要补方法包调研——否则这个入口永远
+    # 拿不到专属方法包，只有走过向导的题材才有。
+    new_genre = str(proj.genre or "").strip()
+    if new_genre and new_genre != str(old_genre or "").strip():
+        try:
+            from app.methods import auto as pack_auto
+
+            pack_auto.maybe_start(db, proj, new_genre, reason="project-patch")
+        except Exception:  # noqa: BLE001 —— 自动调研是增强，不能拖垮项目更新
+            logger.warning(
+                "项目改题材后流派方法包调研启动失败 project=%s", proj.id)
     return proj
 
 

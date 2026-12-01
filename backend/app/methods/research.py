@@ -319,10 +319,15 @@ def _search_block(db: Session, genre: str) -> tuple[str, list[str], list[str]]:
         if bundle.error:
             warnings.append(f"联网检索失败：{bundle.error}")
             continue
-        blocks.append(service.format_prompt_block(bundle))
-        for item in bundle.results:
-            if item.url and not _is_offtopic(item.url) and item.url not in urls:
-                urls.append(item.url)
+        # 付费/自建渠道也走同一套过滤：商店/电商页既不该进提示词，也不该
+        # 被当成来源。此前这里直接拼 `format_prompt_block`，过滤只覆盖免费源，
+        # 换成 Tavily 之类渠道时蒸汽朋克仍会被 Steam 商店页污染。
+        block, found = _free_block(query, list(bundle.results))
+        if block:
+            blocks.append(block)
+            for url in found:
+                if url not in urls:
+                    urls.append(url)
     if not blocks and not warnings:
         warnings.append("没有检索到可用网页，本次只能依据模型已有知识归纳")
     return "\n\n".join(blocks), urls[:10], list(dict.fromkeys(warnings))

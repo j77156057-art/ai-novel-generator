@@ -174,6 +174,71 @@ def test_maybe_start_skips_when_pack_exists(db, project):
     assert auto.maybe_start(db, project, "种田流") is False
 
 
+def test_existing_draft_does_not_research_again(db, project):
+    custom.save(db, _pack(), status="draft")
+    assert auto.maybe_start(db, project, "种田流") is False
+    # 不重复烧模型，但给本项目补一条提示，第二个用到同流派的项目也能一键启用
+    rows = db.query(AssistantMessage).filter(
+        AssistantMessage.kind == "genre_pack_draft"
+    ).all()
+    assert len(rows) == 1
+    assert rows[0].payload["pack_id"] == "farming"
+
+
+def test_existing_draft_hint_is_idempotent(db, project):
+    custom.save(db, _pack(), status="draft")
+    auto.maybe_start(db, project, "种田流")
+    auto.maybe_start(db, project, "种田流")
+    rows = db.query(AssistantMessage).filter(
+        AssistantMessage.kind == "genre_pack_draft"
+    ).all()
+    assert len(rows) == 1
+
+
+# ---------------------------------------------------------------------------
+# A7：「先不用」按项目持久化，刷新后不再重复弹
+# ---------------------------------------------------------------------------
+
+
+def test_pending_draft_listed_then_dismissed(db, project):
+    from app.assistant_store import record_message
+    from app.routers import assistant_wizard as wz
+
+    custom.save(db, _pack(), status="draft")
+    record_message(
+        db, project.id, role="assistant", kind="genre_pack_draft",
+        text="草稿已生成", payload={"pack_id": "farming", "title": "种田流"},
+        dedupe_key="genre_pack_draft:farming",
+    )
+    assert [d["pack_id"] for d in wz._pending_pack_drafts(db, project.id)] == ["farming"]
+
+    wz.dismiss_pack_draft(project.id, "farming", db)
+    # 清掉身份映射，确认「忽略」是真的落库了，不是只在当前会话生效。
+    db.expire_all()
+    assert wz._pending_pack_drafts(db, project.id) == []
+
+
+def test_dismiss_is_idempotent(db, project):
+    from app.routers import assistant_wizard as wz
+
+    # 从未提示过：幂等返回，不报错
+    first = wz.dismiss_pack_draft(project.id, "farming", db)
+    assert first["ok"] is True and first["dismissed"] is False
+
+
+def test_enabled_pack_no_longer_listed(db, project):
+    from app.assistant_store import record_message
+    from app.routers import assistant_wizard as wz
+
+    custom.save(db, _pack(), status="draft")
+    record_message(
+        db, project.id, role="assistant", kind="genre_pack_draft",
+        text="草稿已生成", payload={"pack_id": "farming"}, dedupe_key="gpd:farming",
+    )
+    custom.set_status(db, "farming", "active")
+    assert wz._pending_pack_drafts(db, project.id) == []
+
+
 # ---------------------------------------------------------------------------
 # A6：写后质量补一次
 # ---------------------------------------------------------------------------
@@ -193,21 +258,40 @@ def _add_generation(db, project, segment_no, quality):
 
 def test_quality_failed_detects_passed_false(db, project):
     _add_generation(db, project, 1, {"passed": False})
-    assert auto.quality_failed(db, [1]) is True
+    assert auto.quality_failed(db, project.id, [1]) is True
 
 
 def test_quality_failed_detects_degenerate(db, project):
     _add_generation(db, project, 1, {"passed": True, "repetition": {"verdict": "degenerate"}})
-    assert auto.quality_failed(db, [1]) is True
+    assert auto.quality_failed(db, project.id, [1]) is True
 
 
 def test_quality_failed_false_when_ok(db, project):
     _add_generation(db, project, 1, {"passed": True, "repetition": {"verdict": "ok"}})
-    assert auto.quality_failed(db, [1]) is False
+    assert auto.quality_failed(db, project.id, [1]) is False
 
 
 def test_quality_failed_ignores_missing_rows(db, project):
-    assert auto.quality_failed(db, [99]) is False
+    assert auto.quality_failed(db, project.id, [99]) is False
+
+
+def test_quality_failed_does_not_cross_projects(db):
+    """段号只在项目内唯一：别的项目第 1 段不合格，不能把本项目第 1 段判成不合格。"""
+    p1 = Project(title="项目一", genre="种田流")
+    p2 = Project(title="项目二", genre="种田流")
+    db.add_all([p1, p2])
+    db.commit()
+    db.refresh(p1)
+    db.refresh(p2)
+    _add_generation(db, p1, 1, {"passed": False})
+    _add_generation(db, p2, 1, {"passed": True})
+    assert auto.quality_failed(db, p1.id, [1]) is True
+    assert auto.quality_failed(db, p2.id, [1]) is False
+
+
+def test_quality_failed_requires_project_id(db, project):
+    _add_generation(db, project, 1, {"passed": False})
+    assert auto.quality_failed(db, 0, [1]) is False
 
 
 def test_maybe_start_after_quality_triggers(db, project, monkeypatch):

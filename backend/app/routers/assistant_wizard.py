@@ -838,7 +838,11 @@ def list_notices(project_id: int, db: Session = Depends(get_db)) -> dict:
 
 
 def _pending_pack_drafts(db: Session, project_id: int) -> list[dict[str, Any]]:
-    """本项目提示过、但仍是 draft 的方法包（供前端渲染「一键启用」）。"""
+    """本项目提示过、但仍是 draft 的方法包（供前端渲染「一键启用」）。
+
+    `payload.dismissed=True` 的（用户点过「先不用」）不再返回：这个标记按项目
+    记在对话消息上，所以刷新后也不会反复弹同一张卡。
+    """
     from app.methods import custom
 
     try:
@@ -856,6 +860,8 @@ def _pending_pack_drafts(db: Session, project_id: int) -> list[dict[str, Any]]:
     seen: set[str] = set()
     for row in rows:
         payload = row.payload if isinstance(row.payload, dict) else {}
+        if payload.get("dismissed"):
+            continue
         pack_id = str(payload.get("pack_id") or "").strip()
         if not pack_id or pack_id in seen:
             continue
@@ -871,6 +877,39 @@ def _pending_pack_drafts(db: Session, project_id: int) -> list[dict[str, Any]]:
             "message": row.text,
         })
     return out
+
+
+@router.post("/{project_id}/genre-pack-drafts/{pack_id}/dismiss")
+def dismiss_pack_draft(
+    project_id: int, pack_id: str, db: Session = Depends(get_db)
+) -> dict:
+    """「先不用」：把这张草稿卡按项目标成已忽略，刷新后不再反复弹。
+
+    只改对话消息上的标记，**不动方法包本身**——草稿仍在「项目资产 → 流派
+    方法包」页可见可随时启用。
+    """
+    _require_project(db, project_id)
+    rows = db.scalars(
+        select(AssistantMessage).where(
+            AssistantMessage.project_id == project_id,
+            AssistantMessage.kind == "genre_pack_draft",
+        )
+    ).all()
+    hit_ids: list[int] = []
+    for item in rows:
+        payload = dict(item.payload or {})
+        if str(payload.get("pack_id") or "").strip() != pack_id:
+            continue
+        if payload.get("dismissed"):
+            continue
+        payload["dismissed"] = True
+        item.payload = payload
+        hit_ids.append(item.id)
+    if not hit_ids:
+        # 没有可忽略的记录（已启用 / 已删除 / 从未提示）：幂等返回，不报错。
+        return {"ok": True, "dismissed": False}
+    db.commit()
+    return {"ok": True, "dismissed": True, "id": hit_ids[-1]}
 
 
 @router.post("/{project_id}/notices/{notice_id}/ack")
@@ -1190,18 +1229,25 @@ def _advance(
                 )
                 distill_note = "\n\n（提炼没能立即启动，可稍后在工作台重新发起。）"
 
-    # 题材答完：内置包与已启用自定义包都没命中这个流派时，后台自动联网研究
-    # 一份方法包草稿（只出草稿，用户在对话里点「启用」才生效）。
-    # 失败/超时只记日志，绝不影响作答本身。
-    if step == "genre":
+    # 题材一旦落定（直接答 genre / 一句话预填 / 「别问了」默认补齐）：
+    # 没有专属方法包就在后台联网研究一份草稿。用「genre 变了」而不是
+    # 「step == genre」判断，否则预填和默认补齐两条路径都漏触发。
+    genre_now = str(answers.get("genre") or "").strip()
+    research_note = ""
+    if genre_now and genre_now != str(old_genre or "").strip():
         try:
             from app.methods import auto as pack_auto
 
-            pack_auto.maybe_start(db, project, str(value or ""), reason="genre")
+            if pack_auto.maybe_start(db, project, genre_now, reason="genre"):
+                # 研究要几十秒，先把「在做什么」告诉作者，别让它看起来没反应。
+                research_note = (
+                    f"\n\n（这个流派还没有专属写法包，我已在后台联网研究"
+                    f"「{genre_now}」，好了会在对话里给你一份草稿，确认后启用。）"
+                )
         except Exception:  # noqa: BLE001 —— 自动调研是增强，不能拖垮引导
             logger.warning("流派方法包自动调研启动失败 project=%s", project.id)
 
-    out = _state(db, project, session, ack=ack + distill_note)
+    out = _state(db, project, session, ack=ack + distill_note + research_note)
     _record_question(db, project.id, session, out.get("question"))
     return out
 
@@ -1308,6 +1354,17 @@ def say(
         session.step_key = "cards" if "cards" in order else "confirm"
         db.commit()
         db.refresh(session)
+        # 「别问了」这条路径不经过 `_advance`：题材若是这次按默认补齐的，
+        # 同样要补一次方法包调研。
+        genre_now = str(answers.get("genre") or "").strip()
+        if genre_now:
+            try:
+                from app.methods import auto as pack_auto
+
+                pack_auto.maybe_start(db, project, genre_now, reason="genre")
+            except Exception:  # noqa: BLE001 —— 自动调研是增强
+                logger.warning(
+                    "流派方法包自动调研启动失败 project=%s", project.id)
         if session.step_key == "cards" and not _bible_characters(project):
             _build_bible(db, project, answers)
             db.refresh(project)

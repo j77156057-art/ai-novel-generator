@@ -97,6 +97,20 @@ def _already_known(db: Session, genre: str) -> bool:
         return False
 
 
+def _existing_draft(db: Session, genre: str):
+    """已有记录且仍是 draft 时返回该行；否则 None（已启用/停用都算用过）。"""
+    row = None
+    try:
+        row = custom.get(db, research.slug_for(genre))
+        if row is None:
+            row = custom.find_by_title(db, genre)
+    except Exception:  # noqa: BLE001
+        return None
+    if row is not None and row.status == "draft":
+        return row
+    return None
+
+
 def needs_research(db: Session, genre: str) -> bool:
     """是否值得为这个流派自动研究一份方法包。"""
     name = (genre or "").strip()
@@ -201,6 +215,15 @@ def maybe_start(db: Session, project: Any, genre: str, *, reason: str = "genre")
     if _recently_failed(name):
         return False
     if not needs_research(db, name):
+        # 库里已经有这个流派的草稿（可能是别的项目研究出来的）：不给本项目
+        # 重复烧模型，但补一条「一键启用」提示——否则用同一流派的第二个项目
+        # 永远看不到任何提示，只能自己去方法包页翻。
+        draft = _existing_draft(db, name)
+        if draft is not None and getattr(project, "id", None):
+            try:
+                _record_draft_message(db, int(project.id), draft)
+            except Exception:  # noqa: BLE001 —— 提示是增强
+                logger.warning("流派方法包草稿提示写入失败 genre=%s", name)
         return False
     with _LOCK:
         if name in _INFLIGHT:
@@ -219,8 +242,13 @@ def maybe_start(db: Session, project: Any, genre: str, *, reason: str = "genre")
     return True
 
 
-def quality_failed(db: Session, segment_nos: list[int]) -> bool:
-    """这些已落库段里是否有质量不达标的（`passed=False` 或复读退化）。"""
+def quality_failed(db: Session, project_id: int, segment_nos: list[int]) -> bool:
+    """这些已落库段里是否有质量不达标的（`passed=False` 或复读退化）。
+
+    **必须按 project 过滤**：`segment_no` 只在项目内唯一，项目 A 的第 1 段
+    不合格不代表项目 B 的第 1 段也不合格。漏掉这一层会让任意项目在同一段号
+    上误触发调研。
+    """
     import json
 
     from sqlalchemy import select
@@ -228,10 +256,13 @@ def quality_failed(db: Session, segment_nos: list[int]) -> bool:
     from app.models import Generation
 
     ids = [int(n) for n in segment_nos if n]
-    if not ids:
+    if not ids or not project_id:
         return False
     rows = db.scalars(
-        select(Generation).where(Generation.segment_no.in_(ids))
+        select(Generation).where(
+            Generation.project_id == int(project_id),
+            Generation.segment_no.in_(ids),
+        )
     ).all()
     for row in rows:
         try:
@@ -257,7 +288,7 @@ def maybe_start_after_quality(
     genre = str(getattr(project, "genre", "") or "").strip()
     if not genre:
         return False
-    if not quality_failed(db, segment_nos):
+    if not quality_failed(db, int(getattr(project, "id", 0) or 0), segment_nos):
         return False
     return maybe_start(db, project, genre, reason="quality")
 

@@ -1007,9 +1007,17 @@ async function enablePackDraft(turn: Turn): Promise<void> {
   }
 }
 
-/** 先不用：只把这张气泡收起来，草稿仍留在「流派方法包」页可随时启用。 */
-function dismissPackDraft(turn: Turn): void {
+/** 先不用：把这张气泡收起来，并记到后端（刷新后不再弹同一张卡）。 */
+async function dismissPackDraft(turn: Turn): Promise<void> {
+  const draft = turn.packDraft;
   turn.packDraft = null;
+  if (!draft) return;
+  try {
+    await api.dismissGenrePackDraft(projectId, draft.pack_id);
+  } catch {
+    // 标记失败不影响本次收起；下一轮轮询会重新出现，用户可再点一次。
+    seenPackDrafts.delete(draft.pack_id);
+  }
 }
 
 /** 把一条通知变成助手气泡（内容由后端渲染好，前端不拼数字）。 */
@@ -1321,6 +1329,7 @@ function restoreTurns(items: WizardMessage[]): boolean {
       if (noticeId) void api.ackWizardNotice(projectId, noticeId).catch(() => {});
     } else if (m.kind === "genre_pack_draft") {
       const p = (m.payload || {}) as Record<string, unknown>;
+      if (p.dismissed) continue; // 用户点过「先不用」：历史回放也不再画这张卡
       const packId = String(p.pack_id || "").trim();
       if (packId && seenPackDrafts.has(packId)) {
         // 轮询已经画过这张草稿卡：历史回放不重复画第二条。

@@ -307,6 +307,29 @@ def generate(body: GenerateBody, db: Session = Depends(get_db)) -> dict:
     }
 
 
+def _maybe_research_after_stream(db: Session, project_id: int, segment_no) -> None:
+    """流式 done 之后：质量不达标 + 该流派仍无专属包 → 后台补一次调研。
+
+    `segment_no` 缺失（老引擎/异常事件）时直接跳过，不猜段号。
+    """
+    try:
+        seg = int(segment_no) if segment_no is not None else 0
+    except (TypeError, ValueError):
+        return
+    if not seg:
+        return
+    try:
+        from app.methods import auto as pack_auto
+
+        proj = db.get(Project, project_id)
+        if proj is None:
+            return
+        pack_auto.maybe_start_after_quality(db, proj, [seg])
+    except Exception:  # noqa: BLE001 —— 自动调研是增强，不能拖垮已完成的流
+        logging.getLogger(__name__).warning(
+            "流式写后流派方法包调研启动失败 project=%s seg=%s", project_id, seg)
+
+
 @router.post("/generate-stream")
 def generate_stream(body: GenerateBody, db: Session = Depends(get_db)):
     """流式续写：SSE(text/event-stream) 逐块下发，长文首字即显、不干等。
@@ -364,6 +387,7 @@ def generate_stream(body: GenerateBody, db: Session = Depends(get_db)):
             ):
                 if ev.get("type") == "done":
                     ev = {**ev, "outline": outline_notice}
+                    _maybe_research_after_stream(sdb, project_id, ev.get("segment_no"))
                 yield f"data: {_json.dumps(ev, ensure_ascii=False)}\n\n"
         except (LengthBlocked, chapter_labels.ChapterIdentityError) as exc:
             # 阻断也按 SSE 事件下发：前端能拿到 blocked 明细，而不是只看到断流。

@@ -1567,6 +1567,13 @@ export const api = {
       jsonInit("POST", {}),
     ),
 
+  /** 「先不用」自动调研出的方法包草稿：按项目标成已忽略，刷新后不再弹。 */
+  dismissGenrePackDraft: (projectId: number, packId: string) =>
+    request<{ ok: boolean; dismissed: boolean; id?: number }>(
+      `/assistant/wizard/${projectId}/genre-pack-drafts/${encodeURIComponent(packId)}/dismiss`,
+      jsonInit("POST", {}),
+    ),
+
   /**
    * 对话记录（跨退出存活）：进入助手时用它重建历史气泡。
    *

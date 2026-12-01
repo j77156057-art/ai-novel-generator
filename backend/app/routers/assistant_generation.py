@@ -1007,6 +1007,17 @@ def assistant_invoke_generation(
             run.finished_at = _now_utc()
             run.model = writer_model
             db.commit()
+            # 写正文后质量不达标、且该流派仍无专属方法包 → 后台补一次调研。
+            # 与工作台/向导走同一入口，避免「换个入口就没有这个能力」。
+            try:
+                from app.methods import auto as pack_auto
+
+                pack_auto.maybe_start_after_quality(
+                    db, project, [int(result["segment_no"])]
+                )
+            except Exception:  # noqa: BLE001 —— 自动调研是增强，不能影响已成功的结果
+                logger.warning(
+                    "助手写后流派方法包调研启动失败 project=%s", project.id)
             # AI 腔反馈闭环（旁路）：主流程已落库；闭环只读本次正文、写记忆
             # 并微调下次生成的输入，自带事务与异常兜底，失败不影响本次成功。
             segment_out = _segment_out(gen)
