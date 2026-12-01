@@ -1212,15 +1212,20 @@ export interface RegenerateStreamDoneMeta {
   /**
    * 叙事归档树（后端 `done` 实际发射的 `summary_tree`，dict）。
    * 旧后端不返回 → undefined → 不提示（保守，不误报）。
-   * 注意：regen 路径不发射 `style_warning`（未做文风距离计算）；`rewrite_info` 仅作 AI 腔告警信号（命中时 `alert:true`、不重写），见 `engine.py` 的 `regenerate_segment_stream`。
+   * 注意：regen 路径不发射 `style_warning`（未做文风距离计算）；`rewrite_info`
+   * 现在既可能是告警也可能是自动重写留痕，语义见 `rewrite_info` 字段注释。
    */
   summary_tree?: Record<string, unknown>;
   /**
-   * 零成本 AI 腔告警（后端 `done` 实际发射的 `rewrite_info`，dict | None）。
-   * regen 路径只检测 + 告警、不做自动重写：命中时 `alert:true` 且 `rewritten_chars:null`。
+   * AI 腔检测 / 自动重写信息（后端 `done` 实际发射的 `rewrite_info`，dict | None）。
+   * 无指令的「重新生成」会自动重写：命中后 `rewritten_chars` 非 null；
+   * 若改写后仍未达标则同时带 `alert:true`（前端提示「已改，但还有问题」）。
+   * 带用户指令的重写不自动改：仅 `alert:true` 且 `rewritten_chars:null`。
    * 旧后端不返回 → undefined → 不提示（保守，不误报）。
    */
   rewrite_info?: Record<string, unknown> | null;
+  /** 自动重写轮留痕（第几轮、拒因、剩余问题）；旧后端不返回 → undefined。 */
+  rewrite_rounds?: Record<string, unknown>[];
   /** 本章实际收到的章纲回执（缺纲/跳过项）；旧后端不返回 → undefined。 */
   outline?: GenerationOutlineNotice;
   /** 对白口语体检（后端 `done` 实际发射的 `dialogue_colloquial`，dict | None）。 */

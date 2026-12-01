@@ -597,7 +597,10 @@ def main() -> int:
           len(done) == 1 and done[0]["segment_no"] == 3, str(done))
 
     # —— 前情必须只含「该段之前」的内容 ——
-    user_regen = fp4.seen_user[-1] if fp4.seen_user else ""
+    # 2026-12 起重生成会自动重写（命中的话会再调一次流式），所以不能取
+    # seen_user[-1]；改为找「带前情块的生成 prompt」，重写 prompt 不含前情。
+    user_regen = next(
+        (u for u in reversed(fp4.seen_user) if "[近情·段 1]" in u), "")
     check("重生成的前情只含目标段**之前**的段（不含 段3 自己）",
           "[近情·段 1]" in user_regen and "[近情·段 3]" not in user_regen,
           str([ln for ln in user_regen.splitlines() if ln.startswith("[近情")]))

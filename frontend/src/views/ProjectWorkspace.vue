@@ -3574,17 +3574,20 @@ function applyGenKg(kg?: KgStatus) {
 // 「安静地生成完了」，而不知道系统刚做了什么、或有什么该他决定。这里把最后一
 // 公里补上，三条语义刻意分开说，不合并成一句泛泛的「质量提示」：
 //
-//   ① 续写 done.rewrite_info.rewritten_chars 非 null
-//      → 命中 AI 腔 / 反向禁忌，且**已被自动重写**（info 级：事情已经处理完了，
-//        用户需要的是「知道发生过」，不是「快去处理」）。
-//   ② 重生成 done.rewrite_info.alert === true 且 rewritten_chars === null
-//      → 检测到嫌疑、**没有**重写（warn 级：是否动手留给用户决定）。
-//   ③ 续写 done.style_warning 非 null
+//   ① done.rewrite_info.rewritten_chars 非 null 且无 alert
+//      → 命中 AI 腔 / 反向禁忌，且**已被自动重写并达标**（info 级：事情已经
+//        处理完了，用户需要的是「知道发生过」，不是「快去处理」）。
+//   ② done.rewrite_info.alert === true 且 rewritten_chars 非 null
+//      → 已自动改写，但复核后仍有未解决的问题（warn 级：说明改过、还差什么）。
+//   ③ done.rewrite_info.alert === true 且 rewritten_chars === null
+//      → 检测到嫌疑、**没有**重写（带用户指令的重写仍只告警，warn 级：
+//        是否动手留给用户决定）。
+//   ④ 续写 done.style_warning 非 null
 //      → 文风偏离参考档案（warn 级，文案直接用后端写好的 message，
 //        那是后端已算好 percentile / worst 特征后拼的可读句，前端不重复造）。
 //
-// 两条 done 形状不同：regen 路径**不发** style_warning，故 regen 只走 ②；
-// 反过来 generate 路径不会带 `alert:true` 却不重写（重写失败时后端返回 None）。
+// 两条 done 形状不同：regen 路径**不发** style_warning，故 regen 走 ①②③ 或静默；
+// generate 路径不会带 `alert:true`（重写失败时后端返回 None）。
 // 旧后端不返回这些键 → undefined / null → 一条都不显示，保守、不误报。
 // ===========================================================================
 
@@ -3745,8 +3748,12 @@ function pushQuality(notice: QualityNotice): void {
 }
 
 /**
- * 续写与重生成共用 `rewrite_info` 这个键，但语义靠 `rewritten_chars` / `alert`
- * 两个字段区分 —— 必须分头判，不能只看「有没有这个字段」。
+ * 续写与重生成共用 `rewrite_info` 这个键，语义靠 `alert` / `rewritten_chars`
+ * 组合区分，必须分头判：
+ *
+ *   ① 重写过（rewritten_chars 非 null）且已达标（无 alert）→ 已完成，只留痕；
+ *   ② 重写过但仍有残留问题（alert + rewritten_chars 非 null）→ 告警但说明已改过；
+ *   ③ 只检测未重写（alert + rewritten_chars === null）→ 交回用户决定。
  */
 function applyRewriteInfo(
   rewriteInfo: Record<string, unknown> | null | undefined,
@@ -3759,8 +3766,8 @@ function applyRewriteInfo(
   const rewritten = pickNum(rewriteInfo, "rewritten_chars");
   const alert = rewriteInfo["alert"] === true;
 
-  if (rewritten !== null) {
-    // 形态①：已经重写过了 —— 只留痕，不催用户做事
+  if (rewritten !== null && !alert) {
+    // 形态①：已经重写且达标 —— 只留痕，不催用户做事
     const facts = [seg];
     if (original !== null) facts.push(`原文 ${original} 字`);
     facts.push(`改写后 ${rewritten} 字`);
@@ -3768,15 +3775,31 @@ function applyRewriteInfo(
       key: `rw-${segmentNo}`,
       level: "info",
       title: "已自动重写",
-      body: "本段检出 AI 腔 / 反向禁忌写法，已自动改写后再保存 —— 上面展示的就是改写后的正文。",
+      body: "本段检出 AI 腔 / 硬指标问题，已自动改写后再保存 —— 上面展示的就是改写后的正文。",
       facts,
       detailLabel: "命中的改写依据",
       details: reasons,
     });
     return;
   }
+  if (alert && rewritten !== null) {
+    // 形态②：已经自动改写过，但仍有问题没修完 —— 说清「改过」和「还差什么」
+    const facts = [seg];
+    if (original !== null) facts.push(`原文 ${original} 字`);
+    facts.push(`改写后 ${rewritten} 字`);
+    pushQuality({
+      key: `rw-${segmentNo}`,
+      level: "warn",
+      title: "已自动改写，但仍有问题",
+      body: "本段已按 AI 腔与硬指标自动改写并保存，但复核后仍有未解决的问题。可以手动润色，或再「重新生成」一次。",
+      facts,
+      detailLabel: "仍未解决的问题",
+      details: reasons,
+    });
+    return;
+  }
   if (alert) {
-    // 形态②：只告警不重写（regen 路径）—— 要不要处理，交回给用户
+    // 形态③：只告警不重写（带用户指令的重写）—— 要不要处理，交回给用户
     const facts = [seg];
     if (original !== null) facts.push(`原文 ${original} 字`);
     pushQuality({

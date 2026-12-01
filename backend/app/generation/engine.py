@@ -8358,31 +8358,91 @@ def regenerate_segment_stream(
         if merge_final.get("merged"):
             summary = provider.summarize(text)
 
-    # —— 零成本 AI 腔检测 + 告警（方案 b：只检测、不自动重写）——
-    # 复用 _should_rewrite 的纯计数判据（与续写路径口径一致，零 LLM 调用、不加载语料）。
-    # 命中即带 rewrite_info 告警信号，提示「本段可能残留 AI 腔，未自动修」。
-    # 故意不做自动重写：重写 B 路会全量加载语料（undo §8.1 的节省），留作后续 opt-in（方案 c）。
+    # —— AI 腔检测 + 自动重写（2026-12-02）——
+    # 判据与续写路径完全同源：32 模式 + AI 腔规则库 + 硬指标闸门（零 LLM）。
     # 放在并段之后：量的是「即将落库的正文」，否则并段刚清掉的极短对白段
     # 还会留在告警里，用户看到的结论与实际正文对不上。
     _regen_narrative = _style_narrative(db, project)
     _regen_forbidden = (_regen_narrative or {}).get("forbidden") or {}
     rewrite_info = None
-    _need_rewrite, _reasons = _should_rewrite(text, _regen_forbidden)
-    # 重生成是用户显式改稿，不自动再重写；但闸门结果必须随告警一起返回，
-    # 否则用户看到的“AI 腔告警”会漏掉句长/段长/问号这三类硬指标。
+    rewrite_rounds: list[dict] = []
+    length_path: dict = {}
+    _catalog_refs = _catalog_reference_texts(db, project)
+    _need_rewrite, _reasons = _should_rewrite(
+        text, _regen_forbidden, reference_texts=_catalog_refs)
+    _catalog_reasons = _catalog_rewrite_reasons(text, _catalog_refs)
+    if _catalog_reasons:
+        _need_rewrite = True
+        _reasons = _reasons + _catalog_reasons
     _regen_gate = generation_gate(
         text, max_chars, gate_limits=gate_limits_meta.get("chapter_limits")
     )
     if not _regen_gate["passed"]:
         _need_rewrite = True
         _reasons = _reasons + _regen_gate["reasons"]
+
+    # —— 自动重写轮 ——
+    # 只在「用户没有给改写指令」时自动修：工作台「重新生成」是对同一段重新抽稿，
+    # 抽出来的 AI 腔/硬指标问题与续写同源，理应在落库前修好。
+    # 带指令的重写（助手重写卡）不跑：用户已明确指定改法（例如「压短」），
+    # 再按闸门自动改回去会与指令打架——那条路仍只告警，把决定交回用户。
+    # 局部补丁同样不跑：它按契约逐字保留未修改的正文。
+    _rewrite_applied = False
+    if not local_patch and not _instruction and _need_rewrite:
+        text_before_rewrite = text
+        yield {"type": "stage", "stage": "post", "label": "按 AI 腔与硬指标自动重写"}
+        # 与初稿同一份注入：锁定名单进 system，物品持有块进 user（重写会替换正文，
+        # 不带就会让注入只作用于被丢弃的稿子）。
+        _item_holding = _item_holding_text(db, project, segment_no) or None
+        text, summary, _round_info, rewrite_rounds, length_path = _rewrite_rounds(
+            db, project,
+            {"constraints": constraints, "item_holding_block": _item_holding},
+            provider, text, summary, _regen_forbidden, {},
+            max_chars=max_chars,
+            chapter_range=label,
+            gate_limits=gate_limits_meta.get("chapter_limits"),
+        )
+        # 重写会重新排版，可能新造极短纯对白段：落库前再并一次（与续写同序）。
+        text, merge_after_rewrite = merge_ultra_short_dialogue(
+            text, names=list(appeared_names or []),
+            spc_cap=_merge_spc_cap(gate_limits_meta),
+            allow_dialogue_merge=not is_short_project(project),
+            require_zero=_ultra_short_gate_requires_zero(),
+        )
+        if merge_after_rewrite.get("merged"):
+            merge_final = merge_after_rewrite
+            summary = provider.summarize(text)
+        if text != text_before_rewrite:
+            _rewrite_applied = True
+            rewrite_info = {
+                **(_round_info or {}),
+                "original_chars": len(text_before_rewrite),
+                "rewritten_chars": len(text),
+            }
+        # 重写后复检：还剩什么如实告警，不再二次重写（与续写「无改善即停」同口径）。
+        _need_rewrite, _reasons = _should_rewrite(
+            text, _regen_forbidden, reference_texts=_catalog_refs)
+        _catalog_reasons = _catalog_rewrite_reasons(text, _catalog_refs)
+        if _catalog_reasons:
+            _need_rewrite = True
+            _reasons = _reasons + _catalog_reasons
+        _regen_gate = generation_gate(
+            text, max_chars, gate_limits=gate_limits_meta.get("chapter_limits")
+        )
+        if not _regen_gate["passed"]:
+            _need_rewrite = True
+            _reasons = _reasons + _regen_gate["reasons"]
+        yield {"type": "stage", "stage": "post", "label": "重算摘要与图谱"}
+
     if _need_rewrite:
         rewrite_info = {
             "alert": True,
             "reasons": _reasons,
             "style_gate": _regen_gate,
             "original_chars": len(before_text),
-            "rewritten_chars": len(text),
+            # 没有自动改写时必须是 null：前端据此区分「告警但没改」与「改过但仍未达标」。
+            "rewritten_chars": len(text) if _rewrite_applied else None,
+            "rounds": rewrite_rounds,
         }
 
     # 段数下限兜底（局部补丁跳过，避免改动未修改的排版）。
@@ -8410,7 +8470,13 @@ def regenerate_segment_stream(
             provider, text, max_chars,
             dialogue_floor=(
                 (gate_limits_meta.get("chapter_limits") or {}).get("对白字占比") or {}
-            ).get("min"))
+            ).get("min"),
+            # 重写轮刚压过且失败时只再试一次：同提示重复两次没有收益。
+            max_attempts=(
+                1 if length_path.get("path") == "compression"
+                and not length_path.get("compression_accepted") else 2
+            ),
+        )
         if final_length_info.get("applied"):
             summary = provider.summarize(text)
 
@@ -8436,6 +8502,11 @@ def regenerate_segment_stream(
     quality["paragraph_floor"] = paragraph_info
     quality["merge_final"] = merge_final
     quality["final_length"] = final_length_info
+    # 重写轮留痕（与续写路径同键）：第几轮、拒因、剩余问题。
+    quality["rewrite_rounds"] = rewrite_rounds
+    if any(r.get("failed") for r in rewrite_rounds):
+        warnings.append(
+            "重写轮失败，终稿退回重生成稿（详见 quality.rewrite_rounds）")
     # 对白口语体检（与续写同口径，只报告不判罚）。
     _attach_colloquial_report(text, quality, warnings)
     if separator_info.get("applied"):
@@ -8567,6 +8638,8 @@ def regenerate_segment_stream(
         "summary": summary,
         "summary_tree": tree_stats,
         "rewrite_info": rewrite_info,
+        # 自动重写轮留痕（与续写 done 同键）：第几轮、拒因、剩余问题。
+        "rewrite_rounds": rewrite_rounds,
         # 本次重写要求是否真的进了发出的 prompt（供 API/测试事后核对；
         # 空指令恒为 False）。正文已落库，此标记只描述提示词，不改文本。
         "instruction_injected": instruction_injected,
