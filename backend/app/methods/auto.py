@@ -193,6 +193,9 @@ def _record_draft_message(db: Session, project_id: int, row: Any) -> None:
             "pack_id": row.pack_id,
             "title": pack.get("title") or row.pack_id,
             "sections": list(sections.keys()),
+            # 正文一起带上：对话里能直接展开读全文再决定启用，不用跳去
+            # 「流派方法包」页。单包上限 6000 字，不会撑爆消息表。
+            "bodies": {str(k): str(v) for k, v in sections.items()},
             "source_urls": urls[:10],
         },
         dedupe_key=f"genre_pack_draft:{row.pack_id}",

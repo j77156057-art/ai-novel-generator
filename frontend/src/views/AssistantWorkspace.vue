@@ -1020,6 +1020,30 @@ async function dismissPackDraft(turn: Turn): Promise<void> {
   }
 }
 
+/**
+ * 草稿小节展开状态：`pack_id::小节名` → 是否展开。
+ *
+ * 默认全收起：一个包 7-8 节、每节几百字，全展开会把对话流撑得很长。
+ * 用 `pack_id` 而不是 turn.key 做键，刷新回放后展开状态仍能对上同一份草稿。
+ */
+const openPackSections = ref<Set<string>>(new Set());
+
+function _packSectionKey(turn: Turn, name: string): string {
+  return `${turn.packDraft?.pack_id || ""}::${name}`;
+}
+
+function isPackSectionOpen(turn: Turn, name: string): boolean {
+  return openPackSections.value.has(_packSectionKey(turn, name));
+}
+
+function togglePackSection(turn: Turn, name: string): void {
+  const key = _packSectionKey(turn, name);
+  const next = new Set(openPackSections.value);
+  if (next.has(key)) next.delete(key);
+  else next.add(key);
+  openPackSections.value = next;
+}
+
 /** 把一条通知变成助手气泡（内容由后端渲染好，前端不拼数字）。 */
 async function consumeNotice(n: WizardNotice): Promise<void> {
   if (seenNotices.has(n.id)) return;
@@ -1341,6 +1365,9 @@ function restoreTurns(items: WizardMessage[]): boolean {
           pack_id: packId,
           title: String(p.title || packId),
           sections: Array.isArray(p.sections) ? (p.sections as string[]) : [],
+          bodies: (p.bodies && typeof p.bodies === "object")
+            ? (p.bodies as Record<string, string>)
+            : undefined,
           source_urls: Array.isArray(p.source_urls) ? (p.source_urls as string[]) : [],
           message: m.text,
         };
@@ -3807,7 +3834,7 @@ onMounted(async () => {
             </div>
           </div>
 
-          <!-- 自动调研出的流派方法包草稿：一键启用 / 先不用 -->
+          <!-- 自动调研出的流派方法包草稿：可展开读全文，再决定启用 -->
           <div v-if="turn.packDraft" class="wz-notice genre_pack_draft">
             <p class="wz-notice-next">
               方法包草稿：{{ turn.packDraft.title }}
@@ -3817,8 +3844,35 @@ onMounted(async () => {
                 >，{{ turn.packDraft.source_urls.length }} 条来源</template>）
               </span>
             </p>
-            <p v-if="turn.packDraft.sections.length" class="faint" style="font-size: var(--fs-xs)">
-              {{ turn.packDraft.sections.join(" · ") }}
+            <div v-if="turn.packDraft.sections.length" class="wz-pack-sections">
+              <div
+                v-for="name in turn.packDraft.sections"
+                :key="name"
+                class="wz-pack-section"
+              >
+                <button
+                  class="wz-pack-toggle"
+                  :aria-expanded="isPackSectionOpen(turn, name)"
+                  @click="togglePackSection(turn, name)"
+                >
+                  <span class="wz-pack-caret">{{ isPackSectionOpen(turn, name) ? "▾" : "▸" }}</span>
+                  {{ name }}
+                </button>
+                <p v-if="isPackSectionOpen(turn, name)" class="wz-pack-body">
+                  {{ turn.packDraft.bodies?.[name] || "（这一节没有正文）" }}
+                </p>
+              </div>
+            </div>
+            <p v-if="turn.packDraft.source_urls.length" class="faint" style="font-size: var(--fs-xs)">
+              来源：
+              <a
+                v-for="(u, i) in turn.packDraft.source_urls"
+                :key="u"
+                :href="u"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="wz-pack-src"
+              >[{{ i + 1 }}]</a>
             </p>
             <div class="row tight">
               <button
@@ -4801,6 +4855,50 @@ onMounted(async () => {
 }
 .wz-notice.genre_pack_draft {
   border-left: 3px solid var(--accent);
+}
+/* 草稿小节：默认收起，点标题展开读全文 */
+.wz-pack-sections {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: var(--gap-sm) 0;
+}
+.wz-pack-section {
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+}
+.wz-pack-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 4px 6px;
+  border: 0;
+  background: transparent;
+  color: var(--fg);
+  font-size: var(--fs-sm);
+  text-align: left;
+  cursor: pointer;
+}
+.wz-pack-toggle:hover {
+  background: var(--bg-hover, rgba(0, 0, 0, 0.04));
+}
+.wz-pack-caret {
+  color: var(--fg-muted);
+  font-size: var(--fs-xs);
+}
+.wz-pack-body {
+  margin: 0;
+  padding: 2px 6px 8px 20px;
+  color: var(--fg-muted);
+  font-size: var(--fs-sm);
+  line-height: 1.7;
+  white-space: pre-wrap;
+}
+.wz-pack-src {
+  margin-right: 4px;
+  color: var(--accent);
+  text-decoration: none;
 }
 .wz-notice-next {
   margin: 0 0 var(--gap-sm);

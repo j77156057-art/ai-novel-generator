@@ -220,6 +220,93 @@ def _assemble(packs: list[dict[str, Any]], moment: str, budget: int) -> str:
     return "\n".join(blocks)
 
 
+def explain_merge(
+    genre: str | None,
+    moment: str,
+    *,
+    family: str | None = None,
+    budget: int | None = None,
+    extra_packs: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """解释「这一刻到底用了哪些包、哪些小节被谁盖掉了」。
+
+    ## 为什么需要
+
+    `_assemble` 按小节名去重，同名小节只取得分更高那个包的版本。这个规则
+    本身是对的，但**用户看不到**：两个包都写了「写正文纪律」时，低分那个
+    被静默丢弃，作者会以为自己的包没生效。这里把同一份判定过程复述一遍，
+    只读、不改任何行为。
+
+    返回：
+      - `packs`：参与合并的包（按得分顺序），含 `used` / `dropped` 小节名
+      - `conflicts`：`{小节名: [被丢弃的包标题, ...]}`——同名小节被谁盖掉
+      - `truncated`：是否因预算截断
+      - `fallback`：是否走了兜底包
+    """
+    limit = int(budget or _manifest().get("budget_chars") or DEFAULT_BUDGET_CHARS)
+    matched = match_packs(genre, family, extra_packs=extra_packs)
+    fallback = False
+    if not matched:
+        if not str(genre or "").strip():
+            return {"packs": [], "conflicts": {}, "truncated": False,
+                    "fallback": False, "budget": limit}
+        fb = _fallback_pack()
+        matched = [fb] if fb else []
+        fallback = bool(fb)
+
+    used = 0
+    claimed: set[str] = set()
+    truncated = False
+    packs_out: list[dict[str, Any]] = []
+    conflicts: dict[str, list[str]] = {}
+    for pack in matched:
+        wanted = (pack.get("moments") or {}).get(moment) or []
+        sections = pack.get("sections")
+        if not isinstance(sections, dict):
+            sections = _pack_sections(str(pack.get("file") or ""))
+        title = str(pack.get("title") or pack.get("id") or "题材方法")
+        entry = {
+            "id": str(pack.get("id") or ""),
+            "title": title,
+            "custom": bool(pack.get("custom")),
+            "used": [],
+            "dropped": [],
+        }
+        if not wanted or not sections:
+            packs_out.append(entry)
+            continue
+        header = f"【{title}·{MOMENT_LABELS.get(moment, moment)}方法】"
+        block_used = len(header)
+        for name in wanted:
+            key = str(name)
+            body = sections.get(key)
+            if not body:
+                continue
+            if key in claimed:
+                entry["dropped"].append(key)
+                conflicts.setdefault(key, []).append(title)
+                continue
+            chunk = f"◆ {key}\n{body}"
+            if used + block_used + len(chunk) + 1 > limit:
+                truncated = True
+                break
+            entry["used"].append(key)
+            block_used += len(chunk) + 1
+            claimed.add(key)
+        if entry["used"]:
+            used += block_used + 1
+        packs_out.append(entry)
+        if truncated:
+            break
+    return {
+        "packs": packs_out,
+        "conflicts": conflicts,
+        "truncated": truncated,
+        "fallback": fallback,
+        "budget": limit,
+    }
+
+
 def load_method_pack(
     genre: str | None,
     moment: str,
@@ -273,6 +360,7 @@ __all__ = [
     "MOMENT_LABELS",
     "DEFAULT_BUDGET_CHARS",
     "available_packs",
+    "explain_merge",
     "load_method_pack",
     "match_packs",
 ]

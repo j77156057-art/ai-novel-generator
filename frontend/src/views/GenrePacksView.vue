@@ -16,7 +16,7 @@ import { useRoute } from "vue-router";
 import { api } from "@/api/client";
 import { errorText as textOf } from "@/utils/errors";
 import ProjectNav from "@/components/ProjectNav.vue";
-import type { GenreMethodPack } from "@/api/types";
+import type { GenreMethodPack, GenrePackMergeExplain } from "@/api/types";
 
 defineOptions({ name: "GenrePacksView" });
 
@@ -113,6 +113,42 @@ async function remove(pack: GenreMethodPack) {
   }
 }
 
+// ------------------------------------------------------------------
+// 合并诊断：这一刻到底用了哪些包、哪些小节被谁盖掉
+// ------------------------------------------------------------------
+//
+// 合并规则是「同名小节只取得分更高那个包的版本」。规则本身没错，但被丢弃
+// 的那份此前完全不可见——作者会以为自己的包没生效。这里只读复述一遍判定。
+
+const explainGenre = ref("");
+const explainMoment = ref("draft");
+const explainBusy = ref(false);
+const explainError = ref("");
+const explain = ref<GenrePackMergeExplain | null>(null);
+
+const MOMENTS: { value: string; label: string }[] = [
+  { value: "concept", label: "构思" },
+  { value: "outline", label: "排纲" },
+  { value: "draft", label: "写正文" },
+  { value: "review", label: "审稿" },
+  { value: "revise", label: "大修" },
+];
+
+async function runExplain() {
+  const name = explainGenre.value.trim();
+  if (!name || explainBusy.value) return;
+  explainBusy.value = true;
+  explainError.value = "";
+  explain.value = null;
+  try {
+    explain.value = await api.explainGenrePacks(name, explainMoment.value);
+  } catch (err) {
+    explainError.value = textOf(err);
+  } finally {
+    explainBusy.value = false;
+  }
+}
+
 onMounted(load);
 </script>
 
@@ -205,6 +241,62 @@ onMounted(load);
       </li>
     </ul>
   </section>
+
+  <section class="card">
+    <h2>合并诊断</h2>
+    <p class="muted">
+      多个包同时命中时，同名小节只取得分更高那个包的版本。这里告诉你
+      某个流派在某一刻到底用了哪些包、哪些小节被谁盖掉了。
+    </p>
+    <div class="row">
+      <input
+        v-model="explainGenre"
+        class="input"
+        placeholder="流派名，例如：规则怪谈"
+        :disabled="explainBusy"
+        @keyup.enter="runExplain"
+      />
+      <select v-model="explainMoment" class="input select" :disabled="explainBusy">
+        <option v-for="m in MOMENTS" :key="m.value" :value="m.value">{{ m.label }}</option>
+      </select>
+      <button class="btn" :disabled="explainBusy || !explainGenre.trim()" @click="runExplain">
+        {{ explainBusy ? "查询中…" : "查看" }}
+      </button>
+    </div>
+    <p v-if="explainError" class="error">{{ explainError }}</p>
+
+    <div v-if="explain" class="explain">
+      <p v-if="explain.fallback" class="muted">
+        没有专属包命中，本次走的是通用兜底包。
+      </p>
+      <p v-else-if="!explain.packs.length" class="muted">
+        这一刻没有任何包命中（题材为空时不兜底）。
+      </p>
+      <ul v-else class="pack-list">
+        <li v-for="p in explain.packs" :key="p.id" class="pack-item">
+          <div>
+            <strong>{{ p.title }}</strong>
+            <span v-if="p.custom" class="badge active">自定义</span>
+            <p class="muted">
+              生效小节：{{ p.used.join("、") || "—" }}
+            </p>
+            <p v-if="p.dropped.length" class="muted dropped">
+              被前面同名小节盖掉：{{ p.dropped.join("、") }}
+            </p>
+          </div>
+        </li>
+      </ul>
+      <p v-if="Object.keys(explain.conflicts).length" class="muted">
+        冲突明细：
+        <span v-for="(winners, name) in explain.conflicts" :key="name" class="conflict">
+          「{{ name }}」被 {{ winners.join("、") }} 占用
+        </span>
+      </p>
+      <p v-if="explain.truncated" class="muted">
+        超出 {{ explain.budget }} 字预算，后面的小节已省略。
+      </p>
+    </div>
+  </section>
 </template>
 
 <style scoped>
@@ -253,6 +345,22 @@ onMounted(load);
   display: flex;
   gap: 8px;
   align-items: flex-start;
+}
+.select {
+  flex: 0 0 auto;
+  width: auto;
+}
+.explain {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px dashed var(--border, #d8d8d8);
+}
+.dropped {
+  color: #a15c00;
+}
+.conflict {
+  display: inline-block;
+  margin-right: 8px;
 }
 .badge {
   margin-left: 8px;

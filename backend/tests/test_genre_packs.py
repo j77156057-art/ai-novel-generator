@@ -186,6 +186,94 @@ def test_validate_allows_one_meta_section_among_writing_ones():
 
 
 # ---------------------------------------------------------------------------
+# G3b：质量自检——只有形容词、没有可执行动作的小节
+# ---------------------------------------------------------------------------
+
+_VAGUE = (
+    "这一节要特别注意氛围的营造，把握节奏的张力，体现人物的深度与层次，"
+    "让情节更加丰富生动，做到引人入胜、扣人心弦，恰到好处地展现核心主题。"
+)
+
+#: 可执行小节（有数量约束 / 硬禁令），长度满足 40 字下限。
+_CONCRETE_PACE = (
+    "每章最多 2 个小爽点，不超过三句铺垫；每次爽点之后必须降温，"
+    "写清损坏、账单、伤亡或怀疑，否则下一轮爽点会失灵。"
+)
+_CONCRETE_TRAP = (
+    "禁止临时掏出新道具；禁止让配角替主角做决定；"
+    "禁止用巧合解决已经铺垫过的冲突；禁止在最后一章才交代代价。"
+)
+
+
+def test_validate_rejects_mostly_vague_sections():
+    """过半小节只有形容词 → 判不合格（存进库等于没方法包）。"""
+    pack = _pack(sections={
+        "氛围": _VAGUE,
+        "节奏": _VAGUE,
+        "人物": _VAGUE,
+    })
+    with pytest.raises(ValueError, match="空泛"):
+        research.validate_pack(pack, genre="种田流")
+
+
+def test_validate_accepts_concrete_sections():
+    """有数量约束 / 硬禁令的小节不算空泛。"""
+    pack = _pack(
+        sections={
+            "爽点节奏": _CONCRETE_PACE,
+            "常见雷点": _CONCRETE_TRAP,
+            "核心循环": "第一步接单，第二步拆解，第三步付出代价，第四步留余波。"
+                        "四拍里必须有一拍是社交，不能全靠拧螺丝。",
+        },
+        moments={"concept": ["核心循环"], "draft": ["爽点节奏", "常见雷点"]},
+    )
+    out = research.validate_pack(pack, genre="种田流")
+    assert len(out["sections"]) == 3
+
+
+def test_validate_allows_minority_vague_sections():
+    """少数几节偏空泛仍可用：其余小节是好的，不该整包作废。"""
+    pack = _pack(
+        sections={
+            "爽点节奏": _CONCRETE_PACE,
+            "常见雷点": _CONCRETE_TRAP,
+            "氛围": _VAGUE,
+        },
+        moments={"draft": ["爽点节奏", "常见雷点", "氛围"]},
+    )
+    out = research.validate_pack(pack, genre="种田流")
+    assert len(out["sections"]) == 3
+
+
+def test_vague_sections_lists_offenders():
+    pack = {
+        "sections": {
+            "爽点节奏": _CONCRETE_PACE,
+            "氛围": _VAGUE,
+        }
+    }
+    assert research.vague_sections(pack) == ["氛围"]
+
+
+def test_research_warns_about_minority_vague_sections(db, monkeypatch):
+    """少数空泛小节不拦，但要在 warnings 里点名，让作者知道哪节要补。"""
+    _fake_search(monkeypatch)
+    pack = _pack(
+        sections={
+            "爽点节奏": _CONCRETE_PACE,
+            "常见雷点": _CONCRETE_TRAP,
+            "氛围": _VAGUE,
+        },
+        moments={"draft": ["爽点节奏", "常见雷点", "氛围"]},
+    )
+    result = research.research_genre_pack(
+        db, "种田流", provider=_FakeProvider(json.dumps(pack, ensure_ascii=False))
+    )
+    assert result["ok"] is True
+    assert any("偏空泛" in w and "氛围" in w for w in result["warnings"])
+
+
+# ---------------------------------------------------------------------------
 # G4 / G5：研究草稿
 # ---------------------------------------------------------------------------
 
@@ -356,3 +444,53 @@ def test_api_available_includes_builtin_and_custom(db):
     ids = {p["id"] for p in router_mod.list_available(db)["packs"]}
     assert "infinite_flow" in ids
     assert "farming" in ids
+
+
+# ---------------------------------------------------------------------------
+# G7：合并诊断——同名小节被谁盖掉
+# ---------------------------------------------------------------------------
+
+
+def test_explain_reports_used_sections(db):
+    custom.save(db, _pack(), status="active")
+    out = router_mod.explain_merge("种田流", "draft", db)
+    titles = [p["title"] for p in out["packs"]]
+    assert "种田流" in titles
+    farming = next(p for p in out["packs"] if p["title"] == "种田流")
+    assert "写正文纪律" in farming["used"]
+    assert out["conflicts"] == {}
+
+
+def test_explain_reports_conflict_winner(db):
+    """两个包都声明「写正文纪律」：低分那个被盖掉，且要能说清是谁盖的。"""
+    custom.save(db, _pack(), status="active")
+    # 内置无限流包也声明了「写正文纪律」，且关键词命中「副本」得分更高
+    out = router_mod.explain_merge("无限流 种田流", "draft", db)
+    assert "写正文纪律" in out["conflicts"]
+    winners = out["conflicts"]["写正文纪律"]
+    assert winners, "冲突必须记录赢家"
+    # 被盖掉的那份要出现在某个包的 dropped 里
+    dropped = [k for p in out["packs"] for k in p["dropped"]]
+    assert "写正文纪律" in dropped
+
+
+def test_explain_rejects_unknown_moment(db):
+    from fastapi import HTTPException
+
+    with pytest.raises(HTTPException) as exc:
+        router_mod.explain_merge("种田流", "not_a_moment", db)
+    assert exc.value.status_code == 400
+
+
+def test_explain_fallback_flag(db):
+    """没有专属包命中时走兜底包，要如实标注。"""
+    out = router_mod.explain_merge("完全没听过的流派xyz", "draft", db)
+    assert out["fallback"] is True
+    assert [p["id"] for p in out["packs"]] == ["generic"]
+
+
+def test_explain_empty_genre_has_no_fallback(db):
+    """空题材不兜底：没填题材不等于题材未知。"""
+    out = router_mod.explain_merge("", "draft", db)
+    assert out["fallback"] is False
+    assert out["packs"] == []

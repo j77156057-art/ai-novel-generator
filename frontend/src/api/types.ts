@@ -2675,11 +2675,31 @@ export interface WizardNoticeListResponse {
 export interface GenrePackDraft {
   pack_id: string;
   title: string;
-  /** 小节名列表（正文不在这里，启用后由后端加载）。 */
+  /** 小节名列表（正文见 `bodies`）。 */
   sections: string[];
+  /** 小节名 → 正文：对话里可展开读全文再决定启用。 */
+  bodies?: Record<string, string>;
   source_urls: string[];
   /** 后端已渲染好的人话说明。 */
   message: string;
+}
+
+/** GET /genre-packs/explain：这一刻用了哪些包、哪些小节被谁盖掉。 */
+export interface GenrePackMergeExplain {
+  packs: {
+    id: string;
+    title: string;
+    custom: boolean;
+    /** 实际进了提示词的小节名。 */
+    used: string[];
+    /** 因同名被前面包盖掉的小节名。 */
+    dropped: string[];
+  }[];
+  /** 小节名 → 盖掉它的包标题列表。 */
+  conflicts: Record<string, string[]>;
+  truncated: boolean;
+  fallback: boolean;
+  budget: number;
 }
 
 export interface WizardAnswerRequest {

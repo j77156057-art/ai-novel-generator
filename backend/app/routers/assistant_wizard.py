@@ -869,10 +869,13 @@ def _pending_pack_drafts(db: Session, project_id: int) -> list[dict[str, Any]]:
         pack = custom.get(db, pack_id)
         if pack is None or pack.status != "draft":
             continue
+        full = custom.row_to_pack(pack)
         out.append({
             "pack_id": pack_id,
             "title": pack.title or pack_id,
-            "sections": list((custom.row_to_pack(pack).get("sections") or {}).keys()),
+            "sections": list((full.get("sections") or {}).keys()),
+            # 正文一起给：前端可展开读全文再决定启用（与对话消息同源）。
+            "bodies": {str(k): str(v) for k, v in (full.get("sections") or {}).items()},
             "source_urls": list(payload.get("source_urls") or [])[:10],
             "message": row.text,
         })

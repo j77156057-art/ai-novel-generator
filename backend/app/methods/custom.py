@@ -111,6 +111,15 @@ def available(db: Session) -> list[dict[str, Any]]:
     return loader.available_packs(extra_packs=active_packs(db))
 
 
+def explain(
+    db: Session, genre: str | None, moment: str, *, family: str | None = None
+) -> dict[str, Any]:
+    """解释这一刻的合并结果：用了哪些包、哪些小节被谁盖掉。"""
+    return loader.explain_merge(
+        genre, moment, family=family, extra_packs=active_packs(db)
+    )
+
+
 def list_all(db: Session) -> list[dict[str, Any]]:
     """列出全部自定义包（含 draft / disabled），按更新时间倒序。"""
     rows = db.scalars(
@@ -189,6 +198,7 @@ __all__ = [
     "active_packs",
     "available",
     "delete",
+    "explain",
     "find_by_title",
     "get",
     "list_all",

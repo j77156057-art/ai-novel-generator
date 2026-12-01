@@ -78,6 +78,7 @@ import type {
   ForeshadowPlanResponse,
   ForeshadowPatchRequest,
   GenreMethodPack,
+  GenrePackMergeExplain,
   GenrePackResearchResponse,
   GenrePackStatus,
   GenerateLoopResult,
@@ -1952,6 +1953,12 @@ export const api = {
 
   listAvailableGenrePacks: () =>
     request<{ packs: GenreMethodPack[] }>("/genre-packs/available"),
+
+  /** 解释这一刻用了哪些包、哪些小节被谁盖掉（只读诊断）。 */
+  explainGenrePacks: (genre: string, moment = "draft") =>
+    request<GenrePackMergeExplain>(
+      `/genre-packs/explain?genre=${encodeURIComponent(genre)}&moment=${encodeURIComponent(moment)}`,
+    ),
 
   /** 联网研究一个流派，返回草稿（不落库）。 */
   researchGenrePack: (genre: string) =>

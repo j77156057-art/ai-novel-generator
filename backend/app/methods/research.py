@@ -59,6 +59,29 @@ _META_SECTION_WORDS: tuple[str, ...] = (
     "登记", "说明", "备注", "附录", "免责",
 )
 
+#: 「可执行」标记：小节正文里至少要出现一个，否则只是形容词堆砌。
+#:
+#: 为什么用这几个词而不是「写/设/给」这类泛动词：后者几乎每节都有
+#: （「写正文纪律」本身就带「写」），判不出好坏。真正能区分「可执行」与
+#: 「空泛」的是**数量约束**（三条/每章/至少/不超过/上限）和**硬禁令**
+#: （禁止/必须/不要）——它们让作者知道具体做到什么程度。
+_CONCRETE_MARKERS: tuple[str, ...] = (
+    "禁止", "必须", "不要", "至少", "不超过", "控制在", "上限", "下限",
+    "每章", "每段", "每场", "每次", "每轮", "第一步", "第二步",
+    "一二三", "两", "三", "四", "五", "六", "七", "八", "九", "十",
+    "0", "1", "2", "3", "4", "5", "6", "7", "8", "9",
+)
+
+#: 空泛形容词：只描述「好」而不说「怎么做」。
+_VAGUE_WORDS: tuple[str, ...] = (
+    "重要", "关键", "核心", "注意", "把握", "体现", "展现", "营造",
+    "氛围", "张力", "深度", "层次", "丰富", "生动", "细腻", "精彩",
+    "引人入胜", "扣人心弦", "淋漓尽致", "恰到好处", "相得益彰",
+)
+
+#: 空泛词密度阈值（每 100 字出现几次）。超过且没有可执行标记就判不合格。
+_VAGUE_DENSITY_MAX = 2.0
+
 #: 明显与「小说流派」无关的站点：命中即丢弃该条检索结果。
 #:
 #: 实测（2026-12-01，蒸汽朋克）：免费源把「蒸汽朋克」当成 Steam 平台，
@@ -117,6 +140,9 @@ _USER_TMPL = """流派：{genre}
 - 只写「怎么写」的纪律，不写剧情。
 - 小节名必须是写法主题，**不要**出现「检索」「来源」「边界」「缺口」
   「复核」「结论」这类描述你自己工作过程的词。
+- 每节必须**可执行**：写清数量约束（「每章最多 2 个爽点」「不超过三句」）、
+  硬禁令（「禁止临时掏出新道具」）或步骤顺序（「先…再…最后…」）。
+  只写「要有张力」「营造氛围」「注意节奏」这类形容词会被判不合格。
 - 检索摘要若明显跑题（例如搜「蒸汽朋克」却全是游戏商店页），
   就只依据你已有的通用知识写，不要把这些跑题内容写进方法包。
 """
@@ -154,6 +180,35 @@ def slug_for(genre: str) -> str:
 
 def _clean_text(value: Any) -> str:
     return str(value or "").strip()
+
+
+def _is_vague(body: str) -> bool:
+    """这一节是不是「只有形容词、没有可执行动作」。
+
+    判据（两条同时成立才判空泛）：
+    1. 没有任何可执行标记（数量约束 / 硬禁令 / 步骤序号）；
+    2. 空泛形容词密度超过 `_VAGUE_DENSITY_MAX`（每 100 字）。
+
+    只判一条会误伤：纯禁令小节（「禁止把齿轮当贴纸撒」）没有数字但可执行；
+    带数字的泛泛而谈（「三个重要方面」）有数字但仍是空话——所以两条都要看。
+    """
+    text = body or ""
+    if not text:
+        return True
+    if any(marker in text for marker in _CONCRETE_MARKERS):
+        return False
+    hits = sum(text.count(word) for word in _VAGUE_WORDS)
+    if not hits:
+        return False
+    return (hits * 100.0 / max(1, len(text))) > _VAGUE_DENSITY_MAX
+
+
+def vague_sections(pack: dict[str, Any]) -> list[str]:
+    """列出「空泛、不可执行」的小节名（诊断 / 前端提示用）。"""
+    sections = pack.get("sections") or {}
+    if not isinstance(sections, dict):
+        return []
+    return [str(k) for k, v in sections.items() if _is_vague(str(v or ""))]
 
 
 def validate_pack(payload: Any, *, genre: str = "") -> dict[str, Any]:
@@ -216,6 +271,16 @@ def validate_pack(payload: Any, *, genre: str = "") -> dict[str, Any]:
     total = sum(len(v) for v in sections.values())
     if total > MAX_TOTAL_CHARS:
         raise ValueError(f"方法包总字数 {total} 超过上限 {MAX_TOTAL_CHARS}")
+    # 质量自检：过半小节只有形容词、没有可执行动作 → 判不合格。
+    # 这种包存进库后，模型收到的是一堆「要营造氛围、要有张力」，
+    # 与没有方法包几乎等价，却占掉提示词预算。
+    vague = [k for k, v in sections.items() if _is_vague(v)]
+    if len(vague) * 2 >= len(sections):
+        raise ValueError(
+            "小节内容太空泛（" + "、".join(vague[:3]) + "…），"
+            "没有可执行动作；请写清数量约束（如「每章最多 2 个爽点」）、"
+            "硬禁令（如「禁止临时掏出新道具」）或步骤顺序"
+        )
 
     raw_moments = payload.get("moments")
     if not isinstance(raw_moments, dict):
@@ -398,6 +463,14 @@ def research_genre_pack(
     pack["source_urls"] = urls
     if not urls:
         warnings.append("没有检索到可引用的网页来源，请人工复核内容")
+    # 质量自检只做**提示**，不在这里拦：`validate_pack` 已经挡掉「过半空泛」，
+    # 少数几节偏空泛仍可用（其余小节是好的），让作者自己决定要不要改。
+    vague = vague_sections(pack)
+    if vague:
+        warnings.append(
+            "这几节偏空泛、可能不好执行：" + "、".join(vague[:5])
+            + "（可启用后手工补，或重新研究一次）"
+        )
     return {"ok": True, "pack": pack, "warnings": list(dict.fromkeys(warnings))}
 
 
@@ -407,4 +480,5 @@ __all__ = [
     "research_genre_pack",
     "slug_for",
     "validate_pack",
+    "vague_sections",
 ]

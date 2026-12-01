@@ -54,6 +54,27 @@ def list_available(db: Session = Depends(get_db)) -> dict:
     return {"packs": custom.available(db)}
 
 
+@router.get("/explain")
+def explain_merge(
+    genre: str, moment: str = "draft", db: Session = Depends(get_db)
+) -> dict:
+    """解释「这个流派在这一刻到底用了哪些包、哪些小节被谁盖掉」。
+
+    合并规则是「同名小节只取得分更高那个包的版本」。规则本身没错，但被丢弃
+    的那份此前完全不可见——作者会以为自己的包没生效。这里只读复述一遍判定。
+    """
+    from app.methods import loader
+
+    if moment not in loader.MOMENTS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"未知时刻 {moment!r}，可选：{'、'.join(loader.MOMENTS)}",
+        )
+    from app.wizard_story import family_of_genre
+
+    return custom.explain(db, genre, moment, family=family_of_genre(genre))
+
+
 @router.post("/research")
 def research_pack(body: ResearchBody, db: Session = Depends(get_db)) -> dict:
     """联网研究一个流派，返回方法包草稿（不落库）。"""
