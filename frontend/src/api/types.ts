@@ -2506,6 +2506,33 @@ export interface WizardSessionView {
   can_back: boolean;
   /** 规划器最近一次重排的理由；没有规划过就是空串。 */
   plan_reason?: string;
+  /** 调试面板：agent 的编排决策快照（只读，不参与流程）。 */
+  plan?: WizardPlanDebug;
+}
+
+/** agent 编排决策的只读快照。 */
+export interface WizardPlanDebug {
+  /** 规划器开关是否打开。 */
+  enabled: boolean;
+  /** agent = 走过模型编排；deterministic = 熔断后回落确定性序列；空 = 还没规划过。 */
+  mode: "" | "agent" | "deterministic";
+  calls: number;
+  failures: number;
+  /** 最近一次决策。 */
+  last: {
+    op?: string | null;
+    route?: string[] | null;
+    skip?: string[] | null;
+    field?: string | null;
+    failures?: number | null;
+    reason?: string | null;
+  } | null;
+  /** 模型原始 trace（含被拒原因）。 */
+  trace: Record<string, unknown> | null;
+  /** 当前生效的流程改写。 */
+  order: string[];
+  skip: string[];
+  custom: { key?: string; field?: string; question?: string; after?: string }[];
 }
 
 export interface WizardCommitSegment {

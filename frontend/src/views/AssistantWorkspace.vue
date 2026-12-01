@@ -47,6 +47,7 @@ import ChapterOpeningPicker from "@/components/ChapterOpeningPicker.vue";
 import InlineChapterCard from "@/components/InlineChapterCard.vue";
 import AssistantDistillProgress from "@/components/AssistantDistillProgress.vue";
 import WizardStepCard from "@/components/WizardStepCard.vue";
+import WizardPlanDebug from "@/components/WizardPlanDebug.vue";
 import WritingProgressAside from "@/components/WritingProgressAside.vue";
 import WritingPanel from "@/components/WritingPanel.vue";
 import { useLlmConfig } from "@/composables/useLlmConfig";
@@ -3962,6 +3963,13 @@ onMounted(async () => {
             @skip="skipStep(turn)"
             @back="backStep(turn)"
             @goto="(step) => gotoStep(turn, step)"
+          />
+
+          <!-- agent 编排决策：只读调试面板，挂在当前题卡下面 -->
+          <WizardPlanDebug
+            v-if="turn.wizard && turn.key === lastWizardTurnKey"
+            :plan="wizard?.plan || null"
+            :current-step="wizard?.step_key || ''"
           />
         </div>
 

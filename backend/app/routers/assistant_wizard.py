@@ -442,17 +442,35 @@ def _card_stats_from_bible(bible: dict) -> dict[str, Any]:
 
 def _session_view(session: AssistantWizardSession) -> dict[str, Any]:
     plan = session.plan or {}
+    overrides = session.overrides or {}
     return {
         "id": session.id,
         "kind": session.kind,
         "step_key": session.step_key,
         "status": session.status,
         "answers": session.answers or {},
-        "overrides": session.overrides or {},
+        "overrides": overrides,
         "result": session.result or None,
         "can_back": bool(flow.prev_step(session.history or [], session.step_key)),
         # 规划器最近一次重排的理由（供界面可选展示；没有规划过就是空串）。
         "plan_reason": str((plan.get("last") or {}).get("reason") or ""),
+        # 调试面板：agent 到底做了什么编排决策。只读快照，不参与流程。
+        "plan": {
+            "enabled": str(getattr(settings, "wizard_planner_mode", "off")).lower() == "on",
+            #: agent = 走过模型编排；deterministic = 熔断后回落确定性序列；
+            #: 空 = 还没规划过。
+            "mode": str(plan.get("mode") or ""),
+            "calls": int(plan.get("calls") or 0),
+            "failures": int(plan.get("failures") or 0),
+            #: 最近一次决策：op / route / skip / field / reason / failures。
+            "last": plan.get("last") or None,
+            #: 模型原始 trace（含被拒原因），排查失败时用。
+            "trace": plan.get("last_trace") or None,
+            #: 当前生效的流程改写（模型路线最终落成的样子）。
+            "order": list(overrides.get("order") or []),
+            "skip": list(overrides.get("skip") or []),
+            "custom": list(overrides.get("custom") or []),
+        },
     }
 
 
@@ -643,6 +661,11 @@ def _maybe_plan(
     plan["last"] = {
         "op": trace.get("op"),
         "route": trace.get("route"),
+        # skip / field / failures 一起留在 last 里：调试面板要看全量决策，
+        # 只留 route 会让「为什么这题没问」无从判断。
+        "skip": trace.get("skip"),
+        "field": trace.get("field"),
+        "failures": trace.get("failures"),
         "reason": trace.get("reason"),
     }
     before = dict(session.overrides or {})
