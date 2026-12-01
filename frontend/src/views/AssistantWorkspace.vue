@@ -902,6 +902,25 @@ function statusOf(err: unknown): number | null {
 
 /** 当前引导会话（服务端落库，刷新可续）。 */
 const wizard = ref<WizardSessionView | null>(null);
+/**
+ * 「编排说明」面板开关：普通作者默认看不到技术细节，只有排查时才打开。
+ * 持久化在 localStorage，刷新/重启后保持上次选择。
+ */
+const PLAN_DEBUG_KEY = "ai-novel:wizard-plan-debug";
+const showPlanDebug = ref(false);
+try {
+  showPlanDebug.value = localStorage.getItem(PLAN_DEBUG_KEY) === "1";
+} catch {
+  // 隐私模式 / 禁用存储：保持默认关闭，不影响主流程
+}
+function togglePlanDebug() {
+  showPlanDebug.value = !showPlanDebug.value;
+  try {
+    localStorage.setItem(PLAN_DEBUG_KEY, showPlanDebug.value ? "1" : "0");
+  } catch {
+    // 存不了就只在本次会话生效
+  }
+}
 const wizardBusy = ref(false);
 const runBusy = ref(false);
 /** 角色卡生成中的 key：all / missing / 具体角色名；null = 空闲。 */
@@ -3724,6 +3743,14 @@ onMounted(async () => {
             title="打开右侧写作面板：看全文、就地修改、调整生成参数"
             @click="openWritingPanelPlain"
           >写作面板</button>
+          <button
+            class="link-btn secondary"
+            :class="{ on: showPlanDebug }"
+            :title="showPlanDebug
+              ? '隐藏自动编排说明'
+              : '显示自动编排说明（默认关闭，排查用）'"
+            @click="togglePlanDebug"
+          >{{ showPlanDebug ? "隐藏编排" : "编排说明" }}</button>
           <button class="link-btn secondary ctx-toggle" @click="ctxOpen = true">上下文</button>
           <!-- 窄屏左栏是抽屉，记忆入口必须留在抬头，否则要开抽屉才能进 -->
           <button class="link-btn secondary memory-toggle" @click="toggleMemory">记忆 {{ memories.length }}</button>
@@ -3965,9 +3992,9 @@ onMounted(async () => {
             @goto="(step) => gotoStep(turn, step)"
           />
 
-          <!-- agent 编排决策：只读调试面板，挂在当前题卡下面 -->
+          <!-- agent 编排决策：只读调试面板，默认关闭；抬头「编排说明」开关才显示 -->
           <WizardPlanDebug
-            v-if="turn.wizard && turn.key === lastWizardTurnKey"
+            v-if="showPlanDebug && turn.wizard && turn.key === lastWizardTurnKey"
             :plan="wizard?.plan || null"
             :current-step="wizard?.step_key || ''"
           />
@@ -5396,6 +5423,8 @@ onMounted(async () => {
 /* 抬头里的主次：写下一章是主操作（accent），其余入口降为次要色 */
 .chat-top-meta .link-btn.secondary { color: var(--fg-muted); }
 .chat-top-meta .link-btn.secondary:hover { color: var(--accent-ink); }
+/* 编排说明开关打开时保持高亮，让人知道面板已显示 */
+.chat-top-meta .link-btn.secondary.on { color: var(--accent-ink); }
 /* 窄屏优先保住抬头主信息：会话标题与字数标签让位，避免「上下文」被挤成两行 */
 @media (max-width: 1200px) {
   .chat-top .chat-session { display: none; }
