@@ -83,6 +83,26 @@ def test_normalize_without_reference_keeps_own_majority():
     eng.dispose()
 
 
+def test_normalize_without_reference_anchors_to_book_history():
+    """自由生成没有参考语料：用本书已写章节的引号形态定锚，别逐章翻。
+
+    实测（2026-12-01）：第 1–3 章「」、第 4 章“”，同一本书两种引号。
+    """
+    eng, s = _session()
+    proj = Project(title="t")
+    s.add(proj)
+    s.commit()
+    s.refresh(proj)
+    s.add(Generation(project_id=proj.id, segment_no=1, text="他说：「走。」" * 20))
+    s.commit()
+
+    got, info = normalize_to_reference(s, proj, "他说：“走。”", novel_ids=[])
+    assert info["target_style"] == "corner", info
+    assert got == "他说：「走。」", got
+    s.close()
+    eng.dispose()
+
+
 def test_voice_check_recognizes_corner_quotes():
     from app.generation.engine import _dialogue_voice_check
 

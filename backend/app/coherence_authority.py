@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import re
+from typing import Any
 
 from sqlalchemy import select
 
@@ -388,24 +389,56 @@ def _check_unknown_speakers(entities: dict[int, KgEntity], plot_bible: dict | No
     return findings
 
 
+def _ability_names(raw: Any) -> set[str]:
+    """能力字段 → 名称集合。兼容字符串、字符串列表、``{名称, 说明}`` 列表。"""
+    if isinstance(raw, str):
+        raw = [x for x in re.split(r"[、,，;；/\s]+", raw) if x]
+    names: set[str] = set()
+    if isinstance(raw, (list, tuple)):
+        for item in raw:
+            if isinstance(item, dict):
+                value = item.get("名称") or item.get("name")
+                if value:
+                    names.add(str(value).strip())
+            elif item:
+                names.add(str(item).strip())
+    return {name for name in names if name}
+
+
 def _ability_schema(plot_bible: dict | None) -> dict[str, set[str]]:
-    """从角色卡提取「角色 → 已授予能力」。没有该结构返回空 dict。"""
+    """从角色卡提取「角色 → 已授予能力」。没有该结构返回空 dict。
+
+    认两种结构：
+
+    - 扁平 ``character.skills / abilities / 功法 / 技能 / 能力``（历史数据、
+      接口手写卡）；
+    - 引导生成的 ``character.card.能力`` 分组（``武器 / 功法 / 能力`` 列表）。
+      不认这一层，所有向导生成的角色卡都会落进 ``capability_schema_missing``，
+      K4 等于永远跳过。
+
+    只取「功法 / 能力」：``武器`` 常是手机、钥匙这类公共道具，拿去比「谁用过
+    什么」会大量误报。
+    """
     bible = plot_bible if isinstance(plot_bible, dict) else {}
     out: dict[str, set[str]] = {}
     for card in bible.get("characters") or []:
         if not isinstance(card, dict) or not card.get("name"):
             continue
         name = str(card["name"]).strip()
-        raw = (
+        granted = _ability_names(
             card.get("skills") or card.get("abilities")
             or card.get("功法") or card.get("技能") or card.get("能力")
         )
-        if isinstance(raw, str):
-            raw = [x for x in re.split(r"[、,，;；/\s]+", raw) if x]
-        if isinstance(raw, list):
-            granted = {str(x).strip() for x in raw if str(x).strip()}
-            if granted:
-                out[name] = granted
+        body = card.get("card")
+        if isinstance(body, dict):
+            group = body.get("能力")
+            if isinstance(group, dict):
+                granted |= _ability_names(group.get("功法"))
+                granted |= _ability_names(group.get("能力"))
+            else:
+                granted |= _ability_names(group)
+        if granted:
+            out[name] = granted
     return out
 
 

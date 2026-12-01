@@ -256,6 +256,34 @@ def test_compound_sentence_prefills_and_skips_answered_steps(db_session):
     assert "已记下" in (body.get("ack") or ""), body.get("ack")
 
 
+def test_meta_dump_sentence_is_not_premise_or_world():
+    """整句规格（人称/篇幅/更新）不能同时塞进核心冲突与世界观约束。
+
+    实测（2026-12-01）：作者在世界观题上说「主角叫陈默，异能是「回溯三秒」，
+    第一人称，热血但克制，全书 300 万字，日更，单段 3000 字左右」，
+    这句话既成了 state.world 又成了 state.premise，项目简介里出现两行废话。
+    """
+    text = (
+        "主角叫陈默，异能是「回溯三秒」，第一人称，热血但克制，"
+        "全书 300 万字，日更，单段 3000 字左右。"
+    )
+    assert story.looks_like_meta_dump(text) is True
+
+    sig = story.read_signals(text, KEYS, tuple(flow.STYLE_HINTS))
+    assert "premise" not in sig, sig
+    prefilled = story.prefill({}, sig)
+    assert "premise" not in prefilled, prefilled
+    assert "world" not in prefilled, prefilled
+    # 该吸收的其他信息仍然吸收，不因为打回这一步就丢掉。
+    assert prefilled.get("protagonist", "").startswith("陈默"), prefilled
+    assert "回溯三秒" in (prefilled.get("power") or ""), prefilled
+    assert "3000" in str(prefilled.get("length") or ""), prefilled
+
+    out = _parse("world", text)
+    assert out["kind"] == "clarify", out
+    assert out.get("absorb") is True, out
+
+
 # ---------------------------------------------------------------------------
 # S8：端到端 —— 一句话开始，最终落到设定与大纲
 # ---------------------------------------------------------------------------
@@ -340,6 +368,8 @@ def test_end_to_end_from_one_sentence_to_premise_and_bible(db_session):
     assert result.get("bible"), result
     assert "premise" in (result.get("applied") or []), result
     assert "target_length" in (result.get("applied") or []), result
+    # 向导只写剧情圣经、不排逐章章纲：回执必须说清开写前还差这一步。
+    assert "章纲" in (result.get("message") or ""), result.get("message")
 
 
 # ---------------------------------------------------------------------------

@@ -405,6 +405,39 @@ def _extract_protagonist(text: str) -> str | None:
     return name
 
 
+#: 一句话里常见的「规格」信息：人称、篇幅、更新、单段字数。这些话说明
+#: 书怎么排，不说明故事本身，不能拿去当核心冲突或世界观约束。
+_META_INFO_MARKERS = (
+    "第一人称", "第三人称", "双视角", "多视角", "快节奏", "慢热",
+    "全书", "总字数", "篇幅", "每段", "单段", "每章", "日更", "周更", "月更",
+    "万字",
+)
+
+#: 真正够格当核心冲突的信号：有冲突、目标或悬念，而不只是罗列设定。
+_CONFLICT_WORDS = (
+    "却被", "但是", "为了", "想要", "必须", "阴谋", "复仇", "失踪", "调查",
+    "相爱", "对抗", "背叛", "发现", "秘密", "真相", "危机", "困境", "阻止",
+    "揭开", "寻找", "追查", "守护", "夺回", "逃出", "活下去",
+)
+
+
+def looks_like_meta_dump(text: str) -> bool:
+    """整句几乎只交代书的规格（人称/篇幅/更新/单段字数），没交代故事。
+
+    实测（2026-12-01，三百万字长篇实测）：作者一句「主角叫陈默，异能是
+    「回溯三秒」，第一人称，热血但克制，全书 300 万字，日更，单段 3000 字
+    左右」被同时当成核心冲突和世界观约束，项目简介里出现两行一样的废话。
+    规格该由 length / scale 等专门步骤吸收，不能挤进故事字段。
+    """
+    t = _norm(text)
+    if not t:
+        return False
+    hits = sum(1 for marker in _META_INFO_MARKERS if marker in t)
+    if hits < 2:
+        return False
+    return not any(word in t for word in _CONFLICT_WORDS)
+
+
 def _extract_premise(text: str) -> str | None:
     """够长、且像在讲剧情/人物处境，才当成核心冲突。"""
     t = (text or "").strip()
@@ -422,11 +455,10 @@ def _extract_premise(text: str) -> str | None:
     )
     if m:
         return m.group(1).strip(" ，,")
-    story_words = (
-        "主角", "故事", "剧情", "世界", "阴谋", "复仇", "失踪", "调查",
-        "相爱", "对抗", "背叛", "为了", "却被", "发现", "秘密", "真相",
-    )
-    if len(norm) >= 50 or any(w in t for w in story_words):
+    # 纯规格句（人称/篇幅/更新）不是冲突：宁可留空，等主角/冲突步骤再问。
+    if looks_like_meta_dump(t):
+        return None
+    if len(norm) >= 50 or any(w in t for w in _CONFLICT_WORDS):
         return t[:500]
     return None
 

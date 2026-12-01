@@ -576,27 +576,56 @@ def draft_chapter_outline(
         )
     user = "\n".join(parts)
 
-    def call():
-        return model_json(provider, draft_system, user,
+    def build_call(feedback: str = ""):
+        prompt = user
+        if feedback:
+            prompt = (
+                f"{user}\n\n【上一次起草未通过校验，必须修正后重写】\n{feedback}"
+                "\n要求：不要新造专名；引号里只放权威文本里已有的名词；"
+                "描述性语句不要加引号。"
+            )
+        return model_json(provider, draft_system, prompt,
                           lambda raw: _parse_draft(raw, count), attempts=3)
 
-    entries, failures = _model_call("起草章纲", call)
+    entries, failures = _model_call("起草章纲", build_call)
     if entries is None:
         raise HTTPException(
             status_code=502,
             detail={"error": "draft_failed", "attempts": failures},
         )
 
-    draft_entries = [
-        {"chapter": body.from_chapter + index, "entry": text}
-        for index, text in enumerate(entries)
-    ]
+    def to_entries(texts: list[str]) -> list[dict]:
+        return [
+            {"chapter": body.from_chapter + index, "entry": text}
+            for index, text in enumerate(texts)
+        ]
+
+    draft_entries = to_entries(entries)
     report = validate_chapter_range(
         draft_entries,
         from_chapter=body.from_chapter,
         to_chapter=body.to_chapter,
         **_validation_kwargs(db, project),
     )
+    # 校验不过就带错误回灌一次：AI 起草的章纲里常有「引号包住普通描述」这类
+    # 误报源，直接返回 ok=false 会让作者对着一个改不动的草稿页干瞪眼。
+    # 重写一轮通常就能过；仍不过就如实返回，让作者手工改。
+    if not report["ok"]:
+        feedback = "；".join(
+            str(e.get("message") or "") for e in (report.get("errors") or [])[:6]
+        )
+        retry, _ = _model_call("起草章纲（按校验反馈重写）",
+                               lambda: build_call(feedback))
+        if retry:
+            retry_entries = to_entries(retry)
+            retry_report = validate_chapter_range(
+                retry_entries,
+                from_chapter=body.from_chapter,
+                to_chapter=body.to_chapter,
+                **_validation_kwargs(db, project),
+            )
+            if retry_report["ok"]:
+                draft_entries, report = retry_entries, retry_report
     return {
         "project_id": project.id,
         "status": "draft",

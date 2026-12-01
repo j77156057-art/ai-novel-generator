@@ -320,6 +320,23 @@ def test_short_mode_keeps_different_speakers_separate():
     assert info["merged"] == 0
 
 
+def test_merge_does_not_attribute_reply_to_previous_speaker():
+    """前一段已经有引号时，极短对白是另一个回合，不能补最近的人名。
+
+    实测第 3 章：陆鸣问「他让你上那儿去？」，紧接着陈默答「嗯。」，
+    并段后被写成「陆鸣说：「嗯。」」——读者会以为陆鸣自问自答。
+    """
+    from app.style.consistency import merge_ultra_short_dialogue
+
+    text = (
+        "陆鸣愣住，手机举在半空，「观测站？就那个给你做评级的地方？」\n\n"
+        "「嗯。」"
+    )
+    merged, _info = merge_ultra_short_dialogue(text, names=["陆鸣", "陈默"])
+    assert "陆鸣说：「嗯。」" not in merged, merged
+    assert "「嗯。」" in merged, merged
+
+
 def test_merge_can_clear_hard_zero_even_over_spc_cap():
     """连载闸门要求极短纯对白段为 0 时，允许越过软指标 spc 上限把它们并掉。
 

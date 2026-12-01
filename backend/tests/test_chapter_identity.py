@@ -301,6 +301,19 @@ check_true("撞章错误可读", "第44章" in r.json()["detail"])
 r = client.post("/api/generate", json={"project_id": pid_a, "chapter_range": "第44章"})
 check("非法入参 400", r.status_code, 400)
 
+# 5d-2 模型渠道超时 → 503 可重试（不是 500）
+def _timeout_generate(*args, **kwargs):
+    raise RuntimeError("CommandCode chat 调用失败: The read operation timed out")
+
+
+gen_router.generate_next_segment = _timeout_generate
+r = client.post("/api/generate", json={"project_id": pid_a, "chapter_range": "46"})
+check("渠道超时 503", r.status_code, 503)
+_timeout_detail = (r.json().get("detail") or {})
+check("渠道超时错误码", _timeout_detail.get("error"), "llm_unavailable")
+check_true("渠道超时可重试", _timeout_detail.get("retryable") is True)
+gen_router.generate_next_segment = fake_generate
+
 # 5e /generate-stream：不传 → 推导
 pid_b = make_project("入口B", labels=["第43章《题43》"])
 r = client.post("/api/generate-stream", json={"project_id": pid_b})

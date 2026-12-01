@@ -204,6 +204,10 @@ def project_holdings(*, project_id: int, book: int | None, result: dict,
         return {**stats, "holdings": {}}
     path = generated_db or _default_generated_db()
     con = generated_store.connect(path)
+    # 建表/补列/补索引必须幂等跑一遍：旧库可能只有 kg_item_group /
+    # kg_item_surface（迁移脚本当时只建了这两张），少了 kg_item_holding
+    # 时每条投影都会报 no such table，批抽却被标 success。
+    generated_store.ensure_schema(con)
     try:
         for p in pairs:
             try:

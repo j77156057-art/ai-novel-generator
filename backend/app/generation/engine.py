@@ -4429,9 +4429,16 @@ def _retry_empty_draft(provider, system: str, user: str,
         prov = provider.variant(thinking_off=True, max_tokens=131072)
     except Exception:  # noqa: BLE001 —— 老 provider 不接 variant 就用原实例
         prov = provider
+    # 有的渠道（实测 command-code + deepseek 推理模型）不接受「关思考」，
+    # 整段回复只有 <think> 推理、没有正文，剥完就是空串。再明说一次：
+    # 直接给正文，不要任何思考/解释。仍拿不到就当空稿，由调用方拒绝落库。
+    direct_user = (
+        f"{user}\n\n【只输出正文】不要思考过程，不要解释，不要标题说明；"
+        "从第一句小说正文直接开始。"
+    )
     try:
         got = _chat_with_retry(
-            prov, system, user, constraints=constraints,
+            prov, system, direct_user, constraints=constraints,
             stop_sequences=get_section_stop_sequences(),
         )
     except Exception:  # noqa: BLE001 —— 重试失败不吞掉上层已判定的空稿错误

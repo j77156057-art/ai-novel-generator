@@ -1419,11 +1419,28 @@ def say(
         }
 
     if parsed["kind"] == "clarify":
+        message = parsed["message"] + long_note
+        # 这一步没听懂，但同一句里可能带了**其他步骤**的信息（「主角叫陈默，
+        # 异能是回溯三秒，第一人称，全书 300 万字」在世界观题上被打回时，
+        # 主角/异能/篇幅仍然有效）。吸收后再追问，用户不用重复说一遍。
+        if parsed.get("absorb"):
+            prefill, tags = _story_prefill(step, body.text, answers)
+            if prefill or tags:
+                _apply_prefill(answers, prefill, tags, step)
+                session.answers = answers
+                db.commit()
+                db.refresh(session)
+                cap = dict(prefill)
+                if tags:
+                    cap["genre_tags"] = tags
+                captured = story.captured_summary(cap)
+                if captured:
+                    message = message + " " + captured
         _record_user(db, project.id, session, body.text)
-        _record_reply(db, project.id, session, parsed["message"] + long_note)
+        _record_reply(db, project.id, session, message)
         return {
             "mode": "clarify",
-            "message": parsed["message"] + long_note,
+            "message": message,
             "question": question,
             "session": _session_view(session),
         }
@@ -1810,6 +1827,13 @@ def _commit(
     else:
         raise HTTPException(status_code=400, detail="还没有选择方向")
 
+    # 向导只写剧情圣经，不排逐章章纲；开写前把这一步说明白，别让作者
+    # 点生成才发现缺章纲（409 workflow_needs_outline）。
+    if result.get("stage") in {"outline", "ready"}:
+        hint = _chapter_outline_hint(project)
+        if hint:
+            result["message"] = str(result.get("message") or "") + hint
+
     # 本轮自定义问题（字段已在 wizard_flow 白名单校验过）落到项目真实字段。
     for item in (session.overrides or {}).get("custom") or []:
         field = str(item.get("field") or "")
@@ -1865,10 +1889,30 @@ def _commit_message(
         else:
             parts.append("角色卡这次没生成成功（不影响大纲，可稍后重试）。")
     if stage == "outline":
-        parts.append("大纲已经生成，确认后再开写。")
+        parts.append("整体大纲（剧情圣经）已经生成。")
     elif stage == "ready":
         parts.append("点下面的按钮就开始写。")
     return "".join(parts)
+
+
+def _chapter_outline_hint(project: Project) -> str:
+    """提交后提醒「还差逐章章纲」（短篇不需要；已有章纲不提醒）。
+
+    向导提交只生成剧情圣经，不排逐章章纲；而生成接口的工序链闸门要求
+    `project.outline` 非空。不把这一步说清楚，作者会以为「确认完就能直接写」，
+    点生成却收到 409（workflow_needs_outline）。
+    """
+    from app.generation.chapter_outline import chapter_status, normalize_outline
+    from app.generation.engine import is_short_project
+
+    if is_short_project(project):
+        return ""
+    if chapter_status(normalize_outline(project.outline), 1) == "confirmed":
+        return ""
+    return (
+        "开写前还差一步：逐章章纲还没排。去项目工作台把前几章的「章节大纲」"
+        "排好（AI 可以先起草，你确认后再应用），之后就能开始生成正文。"
+    )
 
 
 def _start_distill(db: Session, project: Project, tier: str, bg: BackgroundTasks) -> dict:

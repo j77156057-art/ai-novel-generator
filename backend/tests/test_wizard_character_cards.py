@@ -281,7 +281,7 @@ def test_commit_message_reports_card_count_and_collisions() -> None:
                           {"generated": 7, "collisions": 1, "names": []})
     assert "7 个角色生成角色卡" in msg
     assert "1 处声纹撞车" in msg
-    assert "大纲已经生成" in msg
+    assert "整体大纲（剧情圣经）已经生成" in msg
 
 
 def test_commit_message_silent_when_no_characters() -> None:

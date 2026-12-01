@@ -852,6 +852,18 @@ def parse(
     if ctrl:
         return {"kind": "clarify", "message": control_message(step, ctrl)}
 
+    # 世界观题收到整句规格（人称/篇幅/更新）：这不是约束，不推进、不落库；
+    # 同一句里的其他信息由 say() 通过 absorb 预填吸收后，再问一句具体的。
+    if step == "world" and story.looks_like_meta_dump(t):
+        return {
+            "kind": "clarify",
+            "absorb": True,
+            "message": (
+                "这句更像人物和篇幅设定，不算世界观约束。再说一句这个世界"
+                "必须守住的规则吧：时代落点、力量来源与禁忌、科技上限之类。"
+            ),
+        }
+
     match = _match(step, t, answers, ctx, question)
     if match is not None:
         value, label = match

@@ -128,11 +128,41 @@ def reference_quote_style(db, novel_ids) -> str | None:
     return style if style in _PAIR_STYLES else None
 
 
+def _book_quote_style(db, project) -> str | None:
+    """没有参考书时，用**本书已写正文**的主导形态做锚点。
+
+    实测（2026-12-01，三百万字长篇）：项目没有参考语料，逐章各自取「本章
+    主导形态」导致第 1–3 章是「」、第 4 章变成“”，同一本书引号来回翻。
+    已写章节就是这本书的事实，拿最早几段定一次，后续章节跟它走。
+    """
+    project_id = getattr(project, "id", None)
+    if db is None or project_id is None:
+        return None
+    from app.models import Generation
+
+    try:
+        rows = db.execute(
+            select(Generation.text)
+            .where(Generation.project_id == int(project_id),
+                   Generation.text.is_not(None))
+            .order_by(Generation.segment_no, Generation.id)
+            .limit(3)
+        ).all()
+    except Exception:  # noqa: BLE001 —— 读不到历史正文不能拖垮生成
+        return None
+    text = "".join(str(r[0] or "") for r in rows)
+    style = detect_quote_style(text)
+    return style if style in _PAIR_STYLES else None
+
+
 def normalize_to_reference(db, project, text: str, novel_ids=None) -> tuple[str, dict]:
     """按参考书口径统一本文引号；返回 `(正文, 留痕)`。"""
     ids = list(novel_ids if novel_ids is not None
                else (getattr(project, "reference_novel_ids", None) or []))
     ref = reference_quote_style(db, ids)
+    if ref is None:
+        # 自由生成没有参考语料：用本书已写正文定锚，避免章节之间来回翻。
+        ref = _book_quote_style(db, project)
     target = ref or detect_quote_style(text)
     info = {
         "reference_style": ref,

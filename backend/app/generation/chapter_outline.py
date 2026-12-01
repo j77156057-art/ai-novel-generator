@@ -65,6 +65,13 @@ _SAME_TIME_MARKERS = re.compile(r"与此同时|同一时间|同时|当天|同日
 #: 不是权威物件；把它当专名会让每条 AI 草稿都误报。
 _QUOTED = re.compile(r"[「“]([^」”]{1,40})[」”]")
 
+#: 引号内出现这些标点，说明引的是**一句话/一段文件内容**，不是专名。
+#:
+#: 实测（2026-12-01，都市异能）：AI 起草的章纲写「评级单上仍是“萌动初期，
+#: 回溯三秒，触发不稳”」，整句被当成权威外专名，5 章章纲全部无法应用。
+#: 引号里的专名是名词性短语，不会带句读；带句读的一律不当专名。
+_QUOTED_PROSE_PUNCT = "，。！？；：、…—"
+
 #: 物件后缀。只做字面命中，不是中文分词；因此只给 warning，不硬拦。
 #: 多字后缀放前面，正则按长度降序拼装。
 _OBJECT_SUFFIXES = (
@@ -528,6 +535,9 @@ def validate_chapter_range(
                 term = match.group(1).strip()
                 quoted_spans.append((match.start(), match.end()))
                 if len(term) < 2:
+                    continue
+                # 引的是句子/文件内容（带句读），不是专名：跳过硬校验。
+                if any(ch in term for ch in _QUOTED_PROSE_PUNCT):
                     continue
                 if _in_authority(term, authority_text, kg_list):
                     continue

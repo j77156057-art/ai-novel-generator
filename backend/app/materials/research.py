@@ -845,6 +845,10 @@ def _clean_queries(
         query = _normalize_query(raw)
         if not query:
             continue
+        # 1–2 字的裸词太泛（「便利」「民间」「都市」只会命中词典/百科页，
+        # 实测每个词都在浪费一次检索与十几秒），丢掉后由主题词与规则兜底补足。
+        if len(re.sub(r"\s+", "", query)) < 3:
+            continue
         if any(term in query for term in blocked):
             continue
         if _LOCATION_NOUN_RE.search(query):

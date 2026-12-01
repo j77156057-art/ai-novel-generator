@@ -88,6 +88,29 @@ def _project(path, result=None, batch=None) -> dict:
         generated_db=str(path))
 
 
+def test_projection_creates_missing_holding_table(tmp_path):
+    """旧 generated.db 可能只有组/写法两张表（迁移留下的半成品）。
+
+    实测（2026-12-01，项目 47 第 2 段）：投影每条都报
+    ``OperationalError: no such table: kg_item_holding``。投影自己开的连接
+    必须先幂等建表，否则「抽取成功、持有层永远不增长」。
+    """
+    path = pathlib.Path(tmp_path) / "generated.db"
+    con = store.connect(path)
+    con.executescript(store._GROUP_SCHEMA)  # 只有组/写法，故意不建持有表
+    con.close()
+
+    stats = _project(path)
+
+    assert stats["errors"] == []
+    assert stats["holdings"] == {"inserted": 1}
+    con = store.connect(path, readonly=True)
+    try:
+        assert _count(con, "kg_item_holding") == 1
+    finally:
+        con.close()
+
+
 # ---------------------------------------------------------------------------
 # 1. 真写：组 / 写法 / 持有段 / 故事旁注
 # ---------------------------------------------------------------------------

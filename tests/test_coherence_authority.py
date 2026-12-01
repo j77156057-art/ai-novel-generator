@@ -296,6 +296,34 @@ def test_k4_without_schema_reports_reason(db):
     assert any(n["reason"] == "capability_schema_missing" for n in report["notes"])
 
 
+def test_k4_reads_wizard_nested_card_abilities(db):
+    """向导生成的角色卡把能力放在 card.能力.能力 里，K4 必须认这一层。
+
+    不认的话所有向导卡都会落进 capability_schema_missing，K4 等于永远跳过。
+    武器（手机/钥匙这类公共道具）仍然不参与，避免「谁用过手机」式误报。
+    """
+    proj = _project(db, plot_bible={
+        "characters": [
+            {"name": "张三", "card": {"能力": {
+                "武器": [{"名称": "橡胶棍", "说明": "x"}],
+                "功法": [],
+                "能力": [{"名称": "御剑术", "说明": "x"}],
+                "能力上限": ["不能飞"],
+            }}},
+            {"name": "李四", "card": {"能力": {
+                "能力": [{"名称": "拳法", "说明": "x"}],
+            }}},
+        ]
+    })
+    report = run_authority_checks(db, proj, "李四施展御剑术。", 1)
+    ability = [f for f in report["findings"] if f["check"] == "authority_ability"]
+    assert ability and ability[0]["evidence"][0]["ability"] == "御剑术"
+    assert not any(n["reason"] == "capability_schema_missing" for n in report["notes"])
+
+    report2 = run_authority_checks(db, proj, "李四拿出橡胶棍。", 1)
+    assert not [f for f in report2["findings"] if f["check"] == "authority_ability"]
+
+
 def test_k5_outline_spoiler(db):
     proj = _project(db, outline=["少年入城", "夜探王府：张三与李四交手"])
     _entity(db, proj, "张三", "character")

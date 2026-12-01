@@ -271,6 +271,22 @@ def generate(body: GenerateBody, db: Session = Depends(get_db)) -> dict:
         # 档案预检失败（未蒸馏）等可操作错误：409 + 明确指引，
         # 而不是 500 或把请求挂死在同步蒸馏上
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        # 模型渠道把超时/断连包成 RuntimeError（见 llm/provider.py）。不要回
+        # 500——页面只会显示 Internal Server Error，作者不知道「没写进去、
+        # 能不能重试」。明确成 503 + retryable。
+        detail = str(exc)
+        if "chat 调用失败" in detail or "timed out" in detail.lower():
+            raise HTTPException(
+                status_code=503,
+                detail={
+                    "error": "llm_unavailable",
+                    "message": ("模型渠道超时或断开，本次没有写入正文；"
+                                "等一两分钟再点生成，连续失败请换渠道。"),
+                    "retryable": True,
+                },
+            ) from exc
+        raise
     finally:
         _end_generation(proj.id)
     # 写正文后质量不达标、且该流派仍无专属方法包 → 后台补一次调研（只出草稿）。

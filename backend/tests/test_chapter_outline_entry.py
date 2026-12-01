@@ -251,6 +251,27 @@ def test_quoted_term_found_in_premise_passes():
                 if e["code"] == "authority_quoted_term_unknown"]
 
 
+def test_quoted_sentence_is_not_a_terminology_error():
+    """引号里是一句话（带句读）时不算专名——实测 5 章章纲全被它误拦。"""
+    report = validate_chapter_range(
+        [{"chapter": 44, "entry":
+          "第44章：评级单上仍是“萌动初期，回溯三秒，触发不稳”，身份栏写着体校生。"}],
+        from_chapter=44, to_chapter=44, outline=[], premise=_PREMISE,
+    )
+    assert not [e for e in report["errors"]
+                if e["code"] == "authority_quoted_term_unknown"]
+
+
+def test_quoted_short_noun_still_blocked():
+    """短的名词性引号仍要硬拦（不能被上一条放水）。"""
+    report = validate_chapter_range(
+        [{"chapter": 44, "entry": "第44章：他拿起「听诊器」离开。"}],
+        from_chapter=44, to_chapter=44, outline=[], premise=_PREMISE,
+    )
+    assert [e for e in report["errors"]
+            if e["code"] == "authority_quoted_term_unknown"]
+
+
 def test_quoted_term_found_in_kg_passes():
     report = validate_chapter_range(
         [{"chapter": 44, "entry": "第44章：他拿起「听诊器」。"}],

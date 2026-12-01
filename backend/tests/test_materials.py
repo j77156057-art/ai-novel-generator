@@ -184,6 +184,21 @@ def test_carrier_queries_are_capped():
     assert "风水 龙脉 勘探" in cleaned
 
 
+def test_generic_two_char_queries_are_dropped():
+    """1–2 字的裸词会检索到词典/百科，实测白白浪费检索与时间。"""
+    cleaned = research._clean_queries(
+        ["便利", "民间", "民俗", "都市", "民间借贷催收话术", "高利贷利滚利算法"],
+        surface=[],
+        theme="都市异能",
+        needs=[],
+        limit=20,
+        blocked_terms=[],
+    )
+    for generic in ("便利", "民间", "民俗", "都市"):
+        assert generic not in cleaned, cleaned
+    assert "民间借贷催收话术" in cleaned, cleaned
+
+
 def test_is_fiction_result():
     assert research.is_fiction_result(
         "灵气大盗修仙传完整版在线免费阅读", "", "https://fanqienovel.com/x"

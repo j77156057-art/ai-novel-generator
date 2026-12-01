@@ -453,7 +453,14 @@ def is_pure_dialogue_paragraph(para: str) -> bool:
 
 
 def _speaker_from(para: str, names: list[str]) -> str:
-    """从相邻叙述段里取一个已知角色名做归属；取不到就返回空串（不臆造人名）。"""
+    """从相邻叙述段里取一个已知角色名做归属；取不到就返回空串（不臆造人名）。
+
+    段落里**已经有引号**时不补人名：极短对白是另一个回合，最近的具名角色
+    不一定是说话人。实测第 3 章把陈默的「嗯。」补成了「陆鸣说：「嗯。」」——
+    陆鸣刚问完一句，读者会以为陆鸣在自问自答。宁可不归属。
+    """
+    if any(ch in para for ch in _QUOTE_CHARS):
+        return ""
     for name in sorted(names, key=len, reverse=True):
         if name and name in para:
             return name
