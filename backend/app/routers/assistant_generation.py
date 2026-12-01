@@ -1090,6 +1090,10 @@ def assistant_invoke_generation(
             raise RuntimeError("重生成结束但未能取回目标段")
         _record_generation_evidence(db, run_id, gen, text)
         writer_model = _writer_model_label()
+        # 对外报的字数必须是**落库正文**的字数：流式拼接的 `text` 是模型原稿，
+        # 落库前还有确定性后处理（并段把空行分隔收成单换行、引号归一、字数守卫）。
+        # 实测（2026-12-02）：原稿 1541 字，并段后落库 1482 字，回答却报 1541。
+        stored_text = gen.text or ""
         run.status = "success"
         run.finished_at = _now_utc()
         run.model = writer_model
@@ -1116,13 +1120,13 @@ def assistant_invoke_generation(
         if (instruction or "").strip() and not instruction_injected:
             answer = (
                 f"已重写第 {body.segment_no} 段"
-                f"（{len(text)} 字，Writer 模型 {writer_model}），"
+                f"（{len(stored_text)} 字，Writer 模型 {writer_model}），"
                 "但你的重写要求没能进入这次生成，建议重试这一段。"
             )
         else:
             answer = (
                 f"已按你的指令重写第 {body.segment_no} 段"
-                f"（{len(text)} 字，Writer 模型 {writer_model}）。"
+                f"（{len(stored_text)} 字，Writer 模型 {writer_model}）。"
             )
         return {
             "answer": answer,
@@ -1130,7 +1134,7 @@ def assistant_invoke_generation(
             "action": body.action,
             "writer_model": writer_model,
             "segment": segment_out,
-            "chars": len(text),
+            "chars": len(stored_text),
             "summary": done.get("summary") or "",
             "summary_tree": done.get("summary_tree") or {},
             # 指令是否真的进了发出的 prompt（空指令恒为 False，与改前一致）。
