@@ -4930,6 +4930,131 @@ def _dialogue_floor_rewrite_once(provider, text: str, floor: float,
     return text, info
 
 
+def _subject_ba_rewrite_once(provider, text: str, name: str,
+                             max_chars: int | None) -> tuple[str, dict]:
+    """「X把…」句式过多时的**逐句**定向改写（只换开头方式，不动情节）。
+
+    为什么只改句子、不改整章：整章重写会连带改掉已经达标的分布（实测重写轮
+    一次缩到 2365 字、一次涨到 5639 字）。这里只挑「以 X 把 开头」的叙述句，
+    让模型换一种开头（动作、物件、旁人反应、把字句改被动/受事前置），
+    其余正文逐字不动。
+
+    接受条件（全部满足才换稿）：
+    1. 整章字数在原文 90%–110% 之间，且不超过篇幅硬上限；
+    2. 「X把」句数严格减少；
+    3. 对白字占比不明显缩水（不低于原文的 90%）。
+    任何异常/失败都保留原文。
+    """
+    targets = stylometry.subject_ba_sentences(text, name)
+    info = {"name": name, "before": len(targets), "applied": False,
+            "reason": None, "attempts": []}
+    if len(targets) < stylometry.SUBJECT_BA_ALERT_MIN:
+        info["reason"] = "below_threshold"
+        return text, info
+    if not bool(getattr(settings, "subject_ba_rewrite_enabled", True)):
+        info["reason"] = "开关关闭"
+        return text, info
+
+    limit = length_limits(max_chars)
+    lo = max(1, int(len(text) * 0.90))
+    hi = min(int(limit["max"]), max(lo + 1, int(len(text) * 1.10)))
+    before_dialogue = stylometry.dialogue_char_count(text)
+
+    try:
+        prov = provider.variant(thinking_off=True, max_tokens=131072)
+    except Exception:  # noqa: BLE001
+        prov = provider
+
+    system = "你是中文小说编辑，只负责改写指定句子的开头方式，不改情节。"
+    last: dict = {"applied": False, "reason": "未执行"}
+    total_replaced = 0
+    # 多轮：每轮只改一批（首轮 8 句，之后全量），改到低于告警线或不再减少为止。
+    # 单轮全量会让模型在长句表上偷懒（实测 11 句只改 8 句），分批更稳。
+    for pass_no in range(1, 4):
+        remaining = stylometry.subject_ba_sentences(text, name)
+        if len(remaining) < stylometry.SUBJECT_BA_ALERT_MIN:
+            break
+        take = 8 if pass_no == 1 else len(remaining)
+        sel = remaining[:take]
+        blocks = "\n".join(f"【{k + 1}】{s}" for k, s in enumerate(sel))
+        strict = "" if pass_no == 1 else (
+            f"\n\n【重试】上一次不合格（{last.get('reason')}）。"
+            "这次必须逐句给出改写结果，序号与原文一一对应。")
+        user = f"""下面这些句子都以「{name}把」开头，连续出现 {len(remaining)} 次，
+读起来像动作流水账。请**逐句**改写，只换开头方式：
+
+{blocks}
+
+要求：
+1. 每句只改开头与语序，**事件、动作结果、人物、物件一律不变**；
+2. 换着用这些开头：动作本身（「单子折好，{name}……」）、物件（「笔搁下，……」）、
+   旁人反应、受事前置（「单子被{name}折好」）、时间/地点状语；
+3. 不要新增人物、不要新增事件、不要合并或拆分句子；
+4. 每句改写后长度与原文相差不超过 30%；
+5. 只输出改写后的句子，用【序号】开头，序号与上面一致；不要解释。{strict}"""
+        try:
+            try:
+                reply = (prov.chat(system, user, temperature=0.4) or "").strip()
+            except TypeError:
+                reply = (prov.chat(system, user) or "").strip()
+        except Exception as exc:  # noqa: BLE001
+            last = {"applied": False, "reason": f"调用失败 {type(exc).__name__}"}
+            info["attempts"].append(last)
+            continue
+
+        reply = _strip_thinking(reply)
+        pieces = _parse_floor_blocks(reply)
+        if not pieces:
+            last = {"applied": False, "reason": "改写结果无法解析"}
+            info["attempts"].append(last)
+            continue
+
+        got = text
+        replaced = 0
+        for k, sent in enumerate(sel):
+            piece = (pieces.get(k + 1) or "").strip()
+            if not piece or piece == sent:
+                continue
+            # 逐句替换：同一句可能出现多次，每次只换第一处，避免误伤。
+            if sent in got:
+                got = got.replace(sent, piece, 1)
+                replaced += 1
+        if replaced == 0:
+            last = {"applied": False, "reason": "没有可用改写"}
+            info["attempts"].append(last)
+            continue
+
+        after_targets = stylometry.subject_ba_sentences(got, name)
+        if len(after_targets) >= len(remaining):
+            last = {"applied": False,
+                    "reason": f"「{name}把」句数未减少（{len(remaining)} → {len(after_targets)}）"}
+            info["attempts"].append(last)
+            continue
+        if len(got) < lo or len(got) > hi:
+            last = {"applied": False,
+                    "reason": f"整章字数越界 {len(got)}（允许 {lo}–{hi}）"}
+            info["attempts"].append(last)
+            continue
+        if stylometry.dialogue_char_count(got) < before_dialogue * 0.9:
+            last = {"applied": False, "reason": "对白被删减"}
+            info["attempts"].append(last)
+            continue
+
+        text = got
+        total_replaced += replaced
+        info.update({"applied": True, "after": len(after_targets),
+                     "replaced": total_replaced, "passes": pass_no})
+        logging.getLogger(__name__).info(
+            "「%s把」定向改写第 %s 轮：%s → %s 句（project %s）",
+            name, pass_no, len(remaining), len(after_targets),
+            getattr(provider, "model", None),
+        )
+    if info.get("applied"):
+        return text, info
+    info.update({"reason": last.get("reason")})
+    return text, info
+
+
 def _parse_floor_blocks(reply: str) -> dict[int, str]:
     """解析模型返回的逐段改写结果。
 
@@ -6095,11 +6220,16 @@ def _attach_colloquial_report(text: str, quality: dict, warnings: list[str]) -> 
     nar = stylometry.narrative_repetition_report(text)
     quality["narrative_repetition"] = nar
     # 两项都给阈值：低于阈值不打扰，超过才提示（真机 3.5k 字「周德海把」15 次）。
-    if nar.get("subject_ba_max", 0) >= 8:
+    if nar.get("subject_ba_max", 0) >= stylometry.SUBJECT_BA_ALERT_MIN:
         name, count = nar["subject_ba_top"][0]
-        warnings.append(
-            f"叙述句式重复：「{name}把…」出现 {count} 次，读起来像动作流水账；"
+        applied = bool((quality.get("subject_ba_rewrite") or {}).get("applied"))
+        tail = (
+            "已做定向改写（见 quality.subject_ba_rewrite）。"
+            if applied else
             "建议换用动作、物件或对白开头。"
+        )
+        warnings.append(
+            f"叙述句式重复：「{name}把…」出现 {count} 次，读起来像动作流水账；{tail}"
         )
     if nar.get("wear_total", 0) >= 6:
         warnings.append(
@@ -6235,6 +6365,7 @@ class _RefinedDraft:
     dialogue_floor_info: dict | None
     voice_check: dict
     voice_info: dict
+    subject_ba_info: dict | None
     replay_check: dict | None
     replay_info: dict | None
     era_meta: dict
@@ -6596,6 +6727,19 @@ def _refine_draft(
             summary = provider.summarize(text)
             voice_check = voice_info.get("after") or _dialogue_voice_check(project, text)
 
+    # 「X把…」句式定向改写（2026-12-01）：同一主语以「X把」开头的叙述句过多时，
+    # 只改这些句子的开头方式，其余正文逐字不动。放在声纹改写之后、复述闸门之前：
+    # 它只动叙述句开头，不会新造对白，也不影响声纹统计。
+    subject_ba_info = None
+    if not fast_mode:
+        nar_rep = stylometry.narrative_repetition_report(text)
+        if nar_rep.get("subject_ba_max", 0) >= stylometry.SUBJECT_BA_ALERT_MIN:
+            top_name = nar_rep["subject_ba_top"][0][0]
+            text, subject_ba_info = _subject_ba_rewrite_once(
+                provider, text, top_name, max_chars)
+            if subject_ba_info.get("applied"):
+                summary = provider.summarize(text)
+
     # 复述闸门（写后）：本章开头若在重演上一章场景，只改开头一次。
     # 判据不命中（绝大多数章）时零模型调用；改写不达标保留原稿。
     replay_check = None
@@ -6702,6 +6846,7 @@ def _refine_draft(
         dialogue_floor_info=dialogue_floor_info,
         voice_check=voice_check,
         voice_info=voice_info,
+        subject_ba_info=subject_ba_info,
         replay_check=replay_check,
         replay_info=replay_info,
         era_meta=era_meta,
@@ -6802,6 +6947,7 @@ def _assemble_quality(
     quality["style_corrections"] = refined.style_fix
     quality["dialogue_voice_check"] = refined.voice_check
     quality["voice_rewrite"] = refined.voice_info
+    quality["subject_ba_rewrite"] = refined.subject_ba_info
     quality["replay_guard"] = {
         "check": refined.replay_check, "rewrite": refined.replay_info,
     }

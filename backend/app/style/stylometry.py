@@ -491,10 +491,30 @@ def _narrative_only(text: str) -> str:
     return out
 
 
+def _mask_dialogue(text: str) -> str:
+    """按**位置**把引号内对白替换成等长占位，保留句子边界。
+
+    与 `_narrative_only` 的区别：后者用 `str.replace` 删内文，同一句话在叙述里
+    也出现时会被一起删掉（`秦铁山把门带上。“秦铁山把门带上。”` 两句全没了）。
+    这里只按区间掩码，叙述句原样保留。
+    """
+    src = text or ""
+    chars = list(src)
+    for a, b in _dialogue_ranges(src):
+        for i in range(a + 1, min(b, len(chars))):
+            chars[i] = "\u3000"
+    return "".join(chars)
+
+
 #: 旧物磨损类细节（真机 3.5k 字里出现过 8 处，每个道具都配一次磨损说明）。
 _WEAR_WORDS = ("磨得", "磨出", "发白", "起毛", "发亮", "掉漆", "起毛边")
 #: 「主语 + 把」：AI 腔最典型的流水账句式（真机「周德海把…」3.5k 字 15 次）。
 _SUBJECT_BA = re.compile(r"([\u4e00-\u9fff]{2,3})把")
+#: 句首锚定版：只认「整句以 2–3 个汉字 + 把 开头」的句子，用于定向改写定位。
+_SUBJECT_BA_HEAD = re.compile(r"^([\u4e00-\u9fff]{2,3})把")
+#: 「主语＋把」告警线：同一主语出现这么多次就提示/触发定向改写。
+#: 真机 3.5k 字「周德海把」15 次；实测 8 次起读起来已像动作流水账。
+SUBJECT_BA_ALERT_MIN = 8
 #: 道具「回溯句」标记：每样东西都配一段来历（谁给的／哪年刻的／出事前留下的）。
 #: 真机 project 30 在 3.3k 字里出现 7 处，其余篇 0–3 处——这是「事事有回响」的
 #: 可测代理，不是语言毛病。
@@ -502,6 +522,25 @@ _BACKSTORY_MARKERS = (
     "当年", "那年", "以前", "小时候", "谁给", "刻着", "刻了",
     "不记得", "骂过", "从小", "出事前", "留给", "烧给",
 )
+
+
+def subject_ba_sentences(text: str, name: str) -> list[str]:
+    """挑出「以 `name` + 把 开头」的叙述句（定向改写的定位依据）。
+
+    只认**句首**：`周德海把单子折好。` 命中；`他看见周德海把单子折好。`
+    不命中——后者主语不是周德海，改它会把别人的动作改错。
+    对白内的句子不参与（台词是角色声音，不该按叙述习惯改）。
+    """
+    target = (name or "").strip()
+    if not target:
+        return []
+    nar = _mask_dialogue(text or "")
+    out: list[str] = []
+    for sent in split_sentences(nar):
+        m = _SUBJECT_BA_HEAD.match(sent)
+        if m and m.group(1) == target:
+            out.append(sent)
+    return out
 
 
 def narrative_repetition_report(text: str) -> dict:
