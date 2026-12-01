@@ -8317,10 +8317,36 @@ def regenerate_segment_stream(
             if dialogue_floor_info.get("applied"):
                 summary = provider.summarize(text)
 
+    # 时代自检在重生成路径同样生效：默认 report，只在显式 rewrite 时改 text。
+    _, era_prompt_meta, _, power_meta = _guard_blocks(project)
+    era_before = text
+    text, era_meta = _apply_era_guard(
+        text, project, provider, segment_no, reminders
+    )
+    if text != era_before:
+        summary = provider.summarize(text)
+
+    # 极短纯对白段：重生成同样必须做确定性并段（与正常生成同口径）。
+    # 实测（2026-12-02 第 5 章重生成）：模型改出 20.9% 极短纯对白段，
+    # 旧重生成路径「不做最终并段」，硬指标判不过也只能带着告警落库。
+    merge_final = None
+    if not local_patch:
+        text, merge_final = merge_ultra_short_dialogue(
+            text,
+            names=list(appeared_names or []),
+            spc_cap=_merge_spc_cap(gate_limits_meta),
+            allow_dialogue_merge=not is_short_project(project),
+            require_zero=_ultra_short_gate_requires_zero(),
+        )
+        if merge_final.get("merged"):
+            summary = provider.summarize(text)
+
     # —— 零成本 AI 腔检测 + 告警（方案 b：只检测、不自动重写）——
     # 复用 _should_rewrite 的纯计数判据（与续写路径口径一致，零 LLM 调用、不加载语料）。
     # 命中即带 rewrite_info 告警信号，提示「本段可能残留 AI 腔，未自动修」。
     # 故意不做自动重写：重写 B 路会全量加载语料（undo §8.1 的节省），留作后续 opt-in（方案 c）。
+    # 放在并段之后：量的是「即将落库的正文」，否则并段刚清掉的极短对白段
+    # 还会留在告警里，用户看到的结论与实际正文对不上。
     _regen_narrative = _style_narrative(db, project)
     _regen_forbidden = (_regen_narrative or {}).get("forbidden") or {}
     rewrite_info = None
@@ -8338,22 +8364,11 @@ def regenerate_segment_stream(
             "alert": True,
             "reasons": _reasons,
             "style_gate": _regen_gate,
-            "original_chars": len(text),
-            "rewritten_chars": None,
+            "original_chars": len(before_text),
+            "rewritten_chars": len(text),
         }
 
-    # 时代自检在重生成路径同样生效：默认 report，只在显式 rewrite 时改 text。
-    _, era_prompt_meta, _, power_meta = _guard_blocks(project)
-    era_before = text
-    text, era_meta = _apply_era_guard(
-        text, project, provider, segment_no, reminders
-    )
-    if text != era_before:
-        summary = provider.summarize(text)
-
     # 段数下限兜底（局部补丁跳过，避免改动未修改的排版）。
-    # 重生成路径不做最终并段，留痕为 None。
-    merge_final = None
     paragraph_info = None
     if not local_patch:
         min_paras = (
