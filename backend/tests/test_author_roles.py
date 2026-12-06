@@ -1,0 +1,298 @@
+# -*- coding: utf-8 -*-
+"""作者 → 大纲/写手 分化的编排规则。"""
+from __future__ import annotations
+
+import pathlib
+import sys
+from types import SimpleNamespace
+
+BACKEND = pathlib.Path(__file__).resolve().parents[1]
+if str(BACKEND) not in sys.path:
+    sys.path.insert(0, str(BACKEND))
+
+from app.agents.author import (  # noqa: E402
+    _has_chapter_outline,
+    _parse_json_object,
+    generate_full_outline,
+    run_assistant_agent,
+    run_author_agent,
+    run_outline_agent,
+)
+
+
+def test_has_chapter_outline_str_and_dict():
+    project = SimpleNamespace(outline=[
+        "第1章《开端》：……",
+        {"chapter": 2, "title": "第二章"},
+    ])
+    assert _has_chapter_outline(project, 1)
+    assert _has_chapter_outline(project, 2)
+    assert not _has_chapter_outline(project, 3)
+
+
+def test_outline_blocks_without_any_outline():
+    project = SimpleNamespace(outline=[])
+    result = run_outline_agent(None, project, None)
+    assert result["status"] == "blocked"
+
+
+def test_outline_ok_when_chapter_exists():
+    project = SimpleNamespace(outline=["第5章《X》：……"])
+    result = run_outline_agent(None, project, None, chapter_range="第5章")
+    assert result["status"] == "ok"
+
+
+def test_outline_blocks_when_extend_fails(monkeypatch):
+    import app.agents.plan_extension as plan_extension
+
+    monkeypatch.setattr(
+        plan_extension, "extend_plan",
+        lambda *a, **k: {"status": "failed", "message": "章纲没写好"},
+    )
+    project = SimpleNamespace(outline=["第1章《开端》：……"])
+    result = run_outline_agent(None, project, None, chapter_range="第2章")
+    assert result["status"] == "blocked"
+    assert "章纲没写好" in result["reason"]
+
+
+def test_author_stops_before_writer_when_outline_blocked(monkeypatch):
+    import app.agents.author as author
+
+    called = {"writer": False}
+
+    def _fake_writer(*args, **kwargs):
+        called["writer"] = True
+        return {"role": "writer", "status": "ok"}
+
+    monkeypatch.setattr(author, "run_writer_agent", _fake_writer)
+    project = SimpleNamespace(outline=[])
+    result = run_author_agent(
+        None, project, None, chapter_range="第1章", auto_rework=False)
+    assert result["status"] == "blocked"
+    assert called["writer"] is False
+    assert result["writer"] is None
+
+
+class _DB:
+    def commit(self):
+        pass
+
+
+class _Provider:
+    def __init__(self, reply):
+        self.reply = reply
+
+    def chat(self, system, user, **kwargs):
+        return self.reply
+
+
+def _project(outline=None):
+    return SimpleNamespace(
+        outline=outline or [], plot_bible={}, title="测试书", genre="都市",
+        premise="测试设定", target_length=3000, generation_length=1000,
+    )
+
+
+def test_parse_json_object_strips_code_fence():
+    assert _parse_json_object('```json\n{"a": 1}\n```') == {"a": 1}
+
+
+def test_full_outline_generates_and_persists():
+    import json
+
+    payload = {
+        "logline": "主线",
+        "characters": [{"name": "甲", "role": "主角"}],
+        "events": [
+            {"chapter": 1, "title": "开端", "summary": "开始"},
+            {"chapter": 2, "title": "冲突", "summary": "冲突"},
+            {"chapter": 3, "title": "转折", "summary": "转折"},
+        ],
+        "timeline": [{"chapter": 1, "in_story_time": "第一天", "event": "开始"}],
+    }
+    project = _project()
+    result = generate_full_outline(
+        _DB(), project, _Provider(json.dumps(payload, ensure_ascii=False)),
+        chapters=3)
+    assert result["status"] == "generated"
+    assert len(project.outline) == 3
+    assert project.outline[0].startswith("第1章")
+    assert project.plot_bible["outline_agent"]["characters"][0]["name"] == "甲"
+
+
+def test_full_outline_reports_missing_chapters():
+    import json
+
+    payload = {"events": [{"chapter": 1, "title": "开端", "summary": "开始"}]}
+    project = _project()
+    result = generate_full_outline(
+        _DB(), project, _Provider(json.dumps(payload)), chapters=3)
+    assert result["status"] == "incomplete"
+    assert result["missing"] == [2, 3]
+
+
+def test_full_outline_skips_existing_without_force():
+    project = _project(outline=["第1章《旧》：旧稿"])
+    result = generate_full_outline(_DB(), project, _Provider("{}"))
+    assert result["status"] == "skipped"
+    assert project.outline == ["第1章《旧》：旧稿"]
+
+
+def test_assistant_passes_clean_result():
+    review = run_assistant_agent(
+        None, None,
+        outline={"status": "ok"},
+        writer={"text": "正文", "quality": {"passed": True, "continuity_high": 0}},
+    )
+    assert review["status"] == "pass"
+    assert review["rework"] is None
+
+
+def test_assistant_fails_on_outline_blocked():
+    review = run_assistant_agent(
+        None, None,
+        outline={"status": "blocked", "reason": "没有大纲"},
+        writer={"text": "正文", "quality": {"passed": True}},
+    )
+    codes = {item["code"] for item in review["issues"]}
+    assert "OUTLINE_BLOCKED" in codes
+    assert review["status"] == "fail"
+
+
+def test_assistant_fails_on_style_and_continuity():
+    review = run_assistant_agent(
+        None, None,
+        outline={"status": "ok"},
+        writer={"text": "正文", "quality": {"passed": False, "continuity_high": 1}},
+    )
+    codes = {item["code"] for item in review["issues"]}
+    assert {"STYLE_GATE", "CONTINUITY"} <= codes
+    assert review["rework"]["scope"] == "full"
+
+
+def test_assistant_fails_on_empty_body():
+    review = run_assistant_agent(
+        None, None,
+        outline={"status": "ok"},
+        writer={"text": "", "quality": {"passed": True}},
+    )
+    assert "EMPTY_BODY" in {item["code"] for item in review["issues"]}
+
+
+def test_author_includes_assistant_review_without_body(monkeypatch):
+    import app.agents.author as author
+
+    monkeypatch.setattr(
+        author, "run_writer_agent",
+        lambda *a, **k: {
+            "role": "writer", "status": "ok", "chars": 2, "text": "正文",
+            "quality": {"passed": True, "continuity_high": 0},
+        },
+    )
+    project = SimpleNamespace(outline=["第1章《开端》：事件"])
+    result = run_author_agent(None, project, None, chapter_range="第1章")
+    assert result["status"] == "pass"
+    assert result["assistant"]["status"] == "pass"
+    assert "text" not in result["writer"]
+
+
+def test_author_auto_replans_outline_when_missing(monkeypatch):
+    import app.agents.author as author
+
+    monkeypatch.setattr(
+        author, "run_outline_agent",
+        lambda *a, **k: {"role": "outline", "status": "blocked", "reason": "没有大纲"},
+    )
+    monkeypatch.setattr(
+        author, "generate_full_outline",
+        lambda *a, **k: {"role": "outline", "status": "generated", "chapters": 3},
+    )
+    monkeypatch.setattr(
+        author, "run_writer_agent",
+        lambda *a, **k: {
+            "role": "writer", "status": "ok", "chars": 2, "text": "正文",
+            "quality": {"passed": True, "continuity_high": 0},
+        },
+    )
+    project = SimpleNamespace(outline=[])
+    result = run_author_agent(None, project, None, chapter_range="第1章")
+    assert result["status"] == "pass"
+    assert result["rework_rounds"] == 1
+    assert result["manual_required"] is False
+
+
+def test_author_marks_body_issue_for_manual(monkeypatch):
+    import app.agents.author as author
+
+    monkeypatch.setattr(
+        author, "run_outline_agent",
+        lambda *a, **k: {"role": "outline", "status": "ok"},
+    )
+    monkeypatch.setattr(
+        author, "run_writer_agent",
+        lambda *a, **k: {
+            "role": "writer", "status": "ok", "chars": 2, "text": "正文",
+            "quality": {"passed": False, "continuity_high": 0},
+        },
+    )
+    project = SimpleNamespace(outline=["第1章《开端》：事件"])
+    result = run_author_agent(None, project, None, chapter_range="第1章")
+    assert result["status"] == "fail"
+    assert result["rework_rounds"] == 0
+    assert result["manual_required"] is True
+
+
+def test_writer_quality_falls_back_to_committed_generation(monkeypatch):
+    """`generate_next_segment` 不回传 quality 时，写手按落库行取闸门结论。
+
+    否则 `_quality_brief({})` 永远给 passed=False，助理会误报 STYLE_GATE。
+    """
+    import json as _json
+
+    import app.agents.author as author
+    import app.generation.engine as engine
+
+    quality = {
+        "passed": True,
+        "style_gate": {"passed": True},
+        "continuity_check": {"high": 0},
+        "deslop": {"rewrite": {"applied": True}},
+    }
+
+    class _Row:
+        quality_json = _json.dumps(quality)
+
+    class _Result:
+        def scalars(self):
+            return self
+
+        def first(self):
+            return _Row()
+
+    class _WriterDB:
+        def execute(self, stmt):
+            return _Result()
+
+    monkeypatch.setattr(
+        engine, "generate_next_segment",
+        lambda *a, **k: {"text": "正文", "segment_no": 3},
+    )
+    result = author.run_writer_agent(
+        _WriterDB(), SimpleNamespace(id=7), None, chapter_range="第3章")
+    assert result["quality"]["passed"] is True
+    assert result["quality"]["continuity_high"] == 0
+    assert result["quality"]["deslop_rewrite"] is True
+
+
+def test_author_can_disable_auto_rework(monkeypatch):
+    import app.agents.author as author
+
+    monkeypatch.setattr(
+        author, "run_outline_agent",
+        lambda *a, **k: {"role": "outline", "status": "blocked", "reason": "没有大纲"},
+    )
+    project = SimpleNamespace(outline=[])
+    result = run_author_agent(
+        None, project, None, chapter_range="第1章", auto_rework=False)
+    assert result["status"] == "blocked"
+    assert result["rework_rounds"] == 0

@@ -156,6 +156,23 @@ TABLE: tuple[ModelThinking, ...] = (
         evidence="2026-11-01 实测：max_tokens=64 时 finish_reason=length、正文 0 字；"
                  "「能不能显式关掉」**未实测**",
     ),
+    # ── Command Code 网关 ──────────────────────────────────────────
+    ModelThinking(
+        provider="command-code",
+        model_prefix="deepseek/deepseek-v4.1-flash",
+        # 2026-12-06 实测：`reasoning_effort` 认 off/low/medium/high，
+        # 且 `off` 能**真正关掉**思考（reasoning_tokens=0）。
+        thinking=THINK_TUNABLE,
+        budget_shared_with_thinking=True,
+        thinks_less_when_configured=True,
+        levels=("off", "low", "medium", "high"),
+        note="支持 reasoning_effort（off/low/medium/high）。off 实测能真正关掉思考，"
+             "写正文建议 off 或 high；**不传该字段时渠道默认档会吃满预算**"
+             "（实测 65536 token 全花在思考上、正文 0 字）",
+        evidence="2026-12-06 实测（2500 字续写）：off ⇒ reasoning_tokens=0、正文 3477 字；"
+                 "medium ⇒ 309、2742 字；high ⇒ 162、3712 字；"
+                 "不传字段 ⇒ reasoning_tokens=65536、正文 0 字（finish=length）",
+    ),
     # ── 通用 OpenAI 兼容渠道（按模型名认厂商）────────────────────
     ModelThinking(
         provider="openai",
@@ -303,6 +320,10 @@ def budget_floor(provider: str, model: str = "", *,
         return None
     if row.thinking == THINK_TUNABLE:
         effort_value = (effort or "").strip().lower()
+        # `off` 是「真的关掉了」：思考不占预算，不需要地板。
+        # （command-code 的 deepseek-v4.1-flash 实测 off ⇒ reasoning_tokens=0）
+        if effort_value == "off":
+            return None
         # 档位把思考压下来了才算「思考少」
         if row.thinks_less_when_configured and effort_value in ("low", "medium", "high"):
             return FLOOR_THINKS_LESS

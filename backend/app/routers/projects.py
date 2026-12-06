@@ -16,7 +16,14 @@ from app.db import get_db
 from app.generation.engine import _style_info
 from app.kg.build import build_graph
 from app.kg.queries import get_character, get_graph, get_reminders
-from app.models import DistillRun, Generation, Project, StyleDistill
+from app.models import (
+    AuthorRun,
+    DistillRun,
+    Generation,
+    OutlineRun,
+    Project,
+    StyleDistill,
+)
 from app.schemas import ProjectCreate, ProjectOut, ProjectPatch, StrictRequest
 from app.style.jobs import (
     create_distill_run,
@@ -62,6 +69,35 @@ class PlanExtensionRequest(StrictRequest):
     count: int = 1
 
 
+class FullOutlineRequest(StrictRequest):
+    """`POST /api/projects/{id}/outline/full` 的请求体。"""
+
+    #: 计划章节数；空 = 按 target_length / generation_length 推算。
+    chapters: int | None = None
+    #: 已有大纲时是否覆盖（默认 False，不静默冲掉作者已确认的规划）。
+    force: bool = False
+
+
+class ArtifactReworkRequest(StrictRequest):
+    """`POST /api/projects/{id}/artifacts/rework` 的请求体。"""
+
+    #: 指定数据包；空 = 取该项目最新一版。
+    artifact_id: int | None = None
+
+
+class AuthorRunRequest(StrictRequest):
+    """`POST /api/projects/{id}/author/run` 的请求体。"""
+
+    #: 章标签（如「第3章」）；空 = 按「下一章」推导（短篇为段模式）。
+    chapter_range: str | None = None
+    #: 单章字数预算；空 = 项目默认 generation_length。
+    max_chars: int | None = None
+    #: 大纲类失败是否自动重规划（默认开）。
+    auto_rework: bool = True
+    #: 自动重规划轮数上限（默认 1）。
+    max_rework_rounds: int = 1
+
+
 @router.post("/{project_id}/plan-extension")
 def extend_project_plan(
     project_id: int,
@@ -87,6 +123,186 @@ def extend_project_plan(
             status_code=400,
             detail=str(result.get("message") or "扩展规划失败"),
         )
+    return result
+
+
+@router.post("/{project_id}/outline/full")
+def generate_full_outline_endpoint(
+    project_id: int,
+    body: FullOutlineRequest,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+) -> dict:
+    """大纲 Agent：一次性生成全书大纲 / 人物 / 事件 / 时间线（异步任务）。
+
+    模型调用是分钟级长任务，这里只登记 `OutlineRun` 并立刻返回 job_id；
+    前端轮询 `GET .../outline/jobs/{job_id}` 看进度与结果。
+
+    已有大纲且未 `force` → 直接 `skipped`，不建任务、不浪费额度。
+    """
+    from app.agents.outline_jobs import (
+        create_outline_run,
+        run_outline_job,
+    )
+
+    proj = db.get(Project, project_id)
+    if proj is None:
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
+
+    outline = proj.outline if isinstance(proj.outline, list) else []
+    if outline and not body.force:
+        return {"status": "skipped", "chapters": len(outline)}
+
+    run = create_outline_run(db, project_id, body.chapters, body.force)
+    background_tasks.add_task(
+        run_outline_job, run.id, project_id, body.chapters, body.force
+    )
+    return {"status": "pending", "job_id": run.id}
+
+
+@router.get("/{project_id}/outline/jobs/{job_id}")
+def get_outline_job(
+    project_id: int,
+    job_id: int,
+    db: Session = Depends(get_db),
+) -> dict:
+    """轮询全量大纲任务的状态与结果。"""
+    from app.agents.outline_jobs import outline_run_to_dict
+
+    run = db.get(OutlineRun, job_id)
+    if run is None or run.project_id != project_id:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    return outline_run_to_dict(run)
+
+
+@router.post("/{project_id}/author/run")
+def run_author_endpoint(
+    project_id: int,
+    body: AuthorRunRequest,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+) -> dict:
+    """作者 Agent：大纲 → 写手 → 助理终审（异步任务）。
+
+    编排是分钟级长任务（写手一章实测 20 分钟），这里只登记 `AuthorRun`
+    并立刻返回 job_id；前端轮询 `GET .../author/jobs/{job_id}`。
+
+    与 `/generate` 的区别：那条只跑写手，这条会先确保章纲存在、写完后
+    再由助理终审，并把三段结论一起回传。
+    """
+    from app.agents.author_jobs import create_author_run, run_author_job
+
+    proj = db.get(Project, project_id)
+    if proj is None:
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
+
+    run = create_author_run(db, project_id, body.chapter_range, body.max_chars)
+    background_tasks.add_task(
+        run_author_job,
+        run.id,
+        project_id,
+        body.chapter_range,
+        body.max_chars,
+        body.auto_rework,
+        body.max_rework_rounds,
+    )
+    return {"status": "pending", "job_id": run.id}
+
+
+@router.get("/{project_id}/author/jobs/{job_id}")
+def get_author_job(
+    project_id: int,
+    job_id: int,
+    db: Session = Depends(get_db),
+) -> dict:
+    """轮询作者编排任务的状态与结果。"""
+    from app.agents.author_jobs import author_run_to_dict
+
+    run = db.get(AuthorRun, job_id)
+    if run is None or run.project_id != project_id:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    return author_run_to_dict(run)
+
+
+@router.get("/{project_id}/assistant-reviews")
+def list_assistant_reviews(
+    project_id: int,
+    limit: int = Query(20, ge=1, le=200),
+    db: Session = Depends(get_db),
+) -> dict:
+    """助理终审历史（最新在前）。
+
+    回答「这章为什么被判 fail、要返修哪里」：每行带问题清单与返修建议，
+    与 `generations` 通过 `generation_id` 关联。
+    """
+    from app.models import AssistantReview
+
+    proj = db.get(Project, project_id)
+    if proj is None:
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
+
+    rows = db.scalars(
+        select(AssistantReview)
+        .where(AssistantReview.project_id == project_id)
+        .order_by(AssistantReview.id.desc())
+        .limit(limit)
+    ).all()
+
+    def _load(raw: str | None):
+        if not raw:
+            return None
+        try:
+            return json.loads(raw)
+        except (TypeError, ValueError):
+            return None
+
+    return {
+        "items": [
+            {
+                "id": row.id,
+                "generation_id": row.generation_id,
+                "segment_no": row.segment_no,
+                "chapter_range": row.chapter_range,
+                "verdict": row.verdict,
+                "score": row.score,
+                "issues": _load(row.issues_json) or [],
+                "rework": _load(row.rework_json),
+                "round_no": row.round_no,
+                "created_at": row.created_at.isoformat() if row.created_at else None,
+            }
+            for row in rows
+        ]
+    }
+
+
+@router.post("/{project_id}/artifacts/rework")
+def rework_distill_artifact(
+    project_id: int,
+    body: ArtifactReworkRequest,
+    db: Session = Depends(get_db),
+) -> dict:
+    """按审核回执里的维度问题，对蒸馏数据包做定向重蒸 + 重新审核。"""
+    proj = db.get(Project, project_id)
+    if proj is None:
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
+
+    from app.agents.artifact_review import execute_artifact_rework
+    from app.models import DistillArtifact
+    from app.style.narrative import resolve_distill_provider
+
+    artifact = None
+    if body.artifact_id is not None:
+        artifact = db.get(DistillArtifact, body.artifact_id)
+        if artifact is None:
+            raise HTTPException(status_code=404, detail="数据包不存在")
+        if artifact.project_id != project_id:
+            raise HTTPException(status_code=400, detail="数据包不属于这个项目")
+
+    result = execute_artifact_rework(
+        db, proj, resolve_distill_provider(), artifact=artifact)
+    if result.get("status") == "failed":
+        raise HTTPException(
+            status_code=400, detail=result.get("rerun", {}).get("reason") or "返修失败")
     return result
 
 

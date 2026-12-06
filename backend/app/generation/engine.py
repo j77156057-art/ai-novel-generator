@@ -60,6 +60,22 @@ from app.generation.scope_guard import (
     detect_length_drop,
     detect_scope_mismatch,
 )
+from app.generation.punct_guard import normalize_semicolons
+from app.generation.simile_guard import (
+    simile_check,
+    simile_rewrite_once,
+)
+from app.generation.time_anchor import (
+    time_anchor_check,
+    time_anchor_rewrite_once,
+)
+from app.generation.continuity_guard import (
+    ContinuityBlocked,
+    build_ledger as build_continuity_ledger,
+    check_continuity,
+    continuity_rewrite_once,
+    render_ledger_block as render_continuity_block,
+)
 from app.generation.story_cards import render_for_project as _render_story_cards
 from app.generation.structure_check import StructureBlocked, check_structure
 from app.generation.timeline import (
@@ -111,6 +127,10 @@ from app.models import (
 )
 from app.retrieval.search import hybrid_search
 from app.style import stylometry
+from app.style.deterministic_repair import (
+    bible_character_names,
+    normalize_pronoun_speaker,
+)
 from app.style.quotes import normalize_to_reference
 from app.style.consistency import (
     ARCHIVE_BLOCK_PERCENTILES,
@@ -198,6 +218,17 @@ def _draft_completion_max_rounds() -> int:
     except (TypeError, ValueError):
         rounds = _DRAFT_COMPLETION_MAX_ROUNDS
     return max(0, rounds)
+
+
+def _chapter_length_cap_enabled() -> bool:
+    """整章是否仍受字数硬上限约束。
+
+    2026-12-04 用户口径：**整章不卡字数**——超上限只记录长度偏离，不再压缩、
+    不再拦落库、也不再为了压字数去改写。需要恢复旧行为时把
+    `settings.chapter_length_cap_enabled` 设为 True。
+    """
+    value = getattr(settings, "chapter_length_cap_enabled", None)
+    return False if value is None else bool(value)
 
 
 #: 流式初稿留痕的字段集（顺序固定，缺一项就写 null）。
@@ -976,6 +1007,20 @@ def _ultra_short_gate_requires_zero() -> bool:
         return float(row.get("max") or 0.0) <= 0.0
     except (TypeError, ValueError):
         return False
+
+
+def _ultra_short_gate_max_ratio() -> float | None:
+    """当前闸门允许的「极短纯对白段占比」上限（>0 才返回）。
+
+    有参考语料时上限由档案推出（如 0.032）。`merge_ultra_short_dialogue` 用它在
+    超限时强制并段、降到上限以内即停，避免「只告警、带着硬违规落库」。
+    """
+    row = active_gate_limits().get("极短纯对白段占比") or {}
+    try:
+        value = float(row.get("max") or 0.0)
+    except (TypeError, ValueError):
+        return None
+    return value if 0.0 < value < 1.0 else None
 
 
 def _dialogue_optional(project) -> bool:
@@ -1806,28 +1851,15 @@ def _merge_segment_into_graph(db, project_id: int, text: str, segment_no: int) -
     stats = merge_segment_into_kg(db, project_id, text, segment_no)
 
     # v3.0 独立 Judge Agent：只读 v3.0 KG 表，覆盖哨兵没做的瞬移/预知/秘密外泄/
-    # 时间穿越/伏笔超期/语言一致性。与哨兵并列（都只标红不改正文），失败同样不阻断。
-    # 合并说明：master 侧本函数是「内联四步 + judge」，HEAD 侧已把四步收归
-    # `merge_segment_into_kg` 唯一入口（7416114）。这里保留单一入口，只把
-    # master 的 judge 一步叠加在上——否则合并会把「只更一半」的旧路径带回来。
-    try:
-        from app.kg.judge import judge_segment, save_judge_findings
-
-        # 事件表有书维度：项目挂两本书时只审当前书的事件，避免别书事件串进来。
-        proj = db.get(Project, project_id)
-        judge_res = judge_segment(db, project_id, text, segment_no,
-                                  novel_id=(proj.active_novel_id if proj else None))
-        # findings 必须落库（与哨兵同纪律）：只放单次响应里的告警，用户没盯着
-        # 就永远丢了，事后无法复核。落库失败不阻断生成。
-        try:
-            save_judge_findings(db, project_id, judge_res.get("findings", []),
-                                segment_no=segment_no,
-                                novel_id=(proj.active_novel_id if proj else None))
-        except Exception:  # noqa: BLE001
-            pass
-        stats["judge"] = judge_res
-    except Exception as exc:  # noqa: BLE001
-        stats["judge"] = {"error": str(exc)[:100], "findings": []}
+    # 时间穿越/伏笔超期/语言一致性。与哨兵并列（都只标红不改正文）。
+    # 2026-12-05：Judge 后台化——它零 LLM 但要做全表查询，且结果只进告警表、
+    # 不参与下一章前情，没有理由让用户同步等。
+    proj = db.get(Project, project_id)
+    _schedule_async_kg_judge(
+        project_id, segment_no, text,
+        proj.active_novel_id if proj else None,
+    )
+    stats["judge"] = {"queued": True}
 
     return stats
 
@@ -2164,6 +2196,265 @@ def _replay_prior_rows(db, project: Project, chapter: int | None,
             "outline": outline,
         }
     return [by_key[i] for i in sorted(by_key)][-max(1, limit):]
+
+
+def _continuity_chapters(
+    db,
+    project: Project,
+    *,
+    before_chapter: int | None = None,
+    before_segment: int | None = None,
+) -> list[dict]:
+    """取连续性台账要用的已落库章节正文（当前章之前，按章号正序）。
+
+    与复述闸门的 `_replay_prior_rows(limit=2)` 不同：台账要跨全书看趋势，
+    不能只取最近两章，否则「第 12 章闺女 / 第 13 章姐」这种远距离冲突
+    永远碰不到一起。
+    """
+    if db is None:
+        return []
+    try:
+        rows = db.execute(
+            select(Generation.segment_no, Generation.chapter_range,
+                   Generation.text)
+            .where(Generation.project_id == project.id)
+            .order_by(Generation.segment_no)
+        ).all()
+    except Exception:  # noqa: BLE001 —— 台账读不到不能拖垮生成
+        logging.getLogger(__name__).warning(
+            "continuity history skipped（project %s）",
+            getattr(project, "id", None), exc_info=True)
+        return []
+    out: dict[int, dict] = {}
+    for seg_no, label, text in rows:
+        if not str(text or "").strip():
+            continue
+        chapter = _chapter_ordinal(label)
+        key = chapter if chapter is not None else int(seg_no)
+        if before_chapter is not None and chapter is not None \
+                and chapter >= int(before_chapter):
+            continue
+        if before_segment is not None and int(seg_no) >= int(before_segment):
+            continue
+        out[key] = {"chapter": key, "text": text}
+    return [out[i] for i in sorted(out)]
+
+
+def _continuity_known_names(db, project: Project) -> list[str]:
+    """台账识别人名用：剧情圣经角色 + 已抽取的 KG 角色（只读 generated 层）。"""
+    names: set[str] = set()
+    for item in ((project.plot_bible or {}).get("characters") or []):
+        if isinstance(item, dict) and str(item.get("name") or "").strip():
+            names.add(str(item["name"]).strip())
+    try:
+        rows = db.execute(
+            select(KgEntity.canonical_name)
+            .where(KgEntity.project_id == project.id,
+                   KgEntity.kind == "character")
+        ).all()
+        names.update(str(r[0]).strip() for r in rows if str(r[0] or "").strip())
+    except Exception:  # noqa: BLE001
+        pass
+    return sorted(names)
+
+
+def _continuity_prompt_block(
+    db,
+    project: Project,
+    *,
+    before_chapter: int | None = None,
+    before_segment: int | None = None,
+) -> str:
+    """把已写章节折成写前提示块；关闭或空库返回空串。"""
+    if not bool(getattr(settings, "continuity_guard_enabled", True)) \
+            or not bool(getattr(settings, "continuity_guard_prompt_enabled", True)):
+        return ""
+    chapters = _continuity_chapters(
+        db, project, before_chapter=before_chapter,
+        before_segment=before_segment)
+    if not chapters:
+        return ""
+    try:
+        ledger = build_continuity_ledger(
+            chapters, known_names=_continuity_known_names(db, project),
+            canon_overrides=(project.plot_bible or {}).get(
+                "continuity_overrides"))
+        return render_continuity_block(ledger)
+    except Exception:  # noqa: BLE001 —— 台账是增强，失败不阻断生成
+        logging.getLogger(__name__).warning(
+            "continuity prompt block failed（project %s）",
+            getattr(project, "id", None), exc_info=True)
+        return ""
+
+
+def _continuity_ledger(
+    db,
+    project: Project,
+    *,
+    chapter: int | None,
+    before_segment: int | None = None,
+) -> tuple[dict | None, str | None]:
+    """构建连续性台账 + 上一章正文；无历史或异常时返回 `(None, None)`。"""
+    chapters = _continuity_chapters(
+        db, project, before_chapter=chapter, before_segment=before_segment)
+    if not chapters:
+        return None, None
+    try:
+        ledger = build_continuity_ledger(
+            chapters, known_names=_continuity_known_names(db, project),
+            canon_overrides=(project.plot_bible or {}).get(
+                "continuity_overrides"))
+        return ledger, chapters[-1]["text"]
+    except Exception:  # noqa: BLE001 —— 台账是增强，失败不阻断生成
+        logging.getLogger(__name__).warning(
+            "continuity ledger failed（project %s）",
+            getattr(project, "id", None), exc_info=True)
+        return None, None
+
+
+def _run_continuity_check(
+    db,
+    project: Project,
+    text: str,
+    chapter: int | None,
+    *,
+    before_segment: int | None = None,
+) -> dict | None:
+    """写后检查：只写 `quality_json.continuity_check`，不改正文。"""
+    if not bool(getattr(settings, "continuity_guard_enabled", True)):
+        return None
+    ledger, prior = _continuity_ledger(
+        db, project, chapter=chapter, before_segment=before_segment)
+    if ledger is None:
+        return None
+    try:
+        return check_continuity(text, ledger, chapter=chapter,
+                                prior_text=prior)
+    except Exception:  # noqa: BLE001
+        logging.getLogger(__name__).warning(
+            "continuity check failed（project %s）",
+            getattr(project, "id", None), exc_info=True)
+        return None
+
+
+def _deslop_guard(
+    db,
+    project: Project,
+    provider,
+    text: str,
+    *,
+    max_chars: int | None,
+    chapter: int | None,
+) -> tuple[str, dict | None]:
+    """去 AI 味：report 只记录标记句；rewrite 只改被标记的句子。"""
+    if not bool(getattr(settings, "deslop_enabled", True)):
+        return text, None
+    mode = str(getattr(settings, "deslop_mode", "report") or "report").lower()
+    if mode not in ("report", "rewrite"):
+        mode = "report"
+    try:
+        from app.generation import deslop_guard
+
+        reference_texts = _catalog_reference_texts(db, project)
+        report = deslop_guard.build_report(text, reference_texts)
+        gaze_max = int(getattr(settings, "deslop_gaze_max", 6) or 6)
+        force_gaze = int(report.get("gaze_count") or 0) > gaze_max
+        info = {
+            "mode": mode,
+            "hits": report["hits"],
+            "score": report["score"],
+            "gaze_count": report.get("gaze_count"),
+            "force_gaze": force_gaze,
+            "rules": report["rules"][:8],
+            "flagged": report["flagged"][:8],
+            "rewrite": None,
+        }
+        if mode != "rewrite" or not report["flagged"]:
+            return text, info
+        min_hits = int(getattr(settings, "deslop_min_hits", 3) or 3)
+        if not force_gaze and report["hits"] < min_hits:
+            info["skipped"] = f"hits {report['hits']} < {min_hits}"
+            return text, info
+        candidate, rewrite = deslop_guard.deslop_rewrite_once(
+            provider, text, report["flagged"], max_chars,
+            reference_texts=reference_texts,
+            force_gaze=force_gaze, gaze_max=gaze_max)
+        info["rewrite"] = rewrite
+        if rewrite.get("applied"):
+            text = candidate
+        return text, info
+    except Exception:  # noqa: BLE001 —— 去 AI 味失败不阻断生成
+        logging.getLogger(__name__).warning(
+            "deslop guard skipped（project %s）",
+            getattr(project, "id", None), exc_info=True)
+        return text, None
+
+
+def _apply_continuity_guard(
+    db,
+    project: Project,
+    provider,
+    text: str,
+    *,
+    chapter: int | None,
+    max_chars: int | None,
+    segment_no: int,
+    label: str,
+    before_segment: int | None = None,
+    fast_mode: bool = False,
+) -> tuple[str, dict | None]:
+    """按 `continuity_guard_mode` 执行：report 只报告 / rewrite 先改再拦 / block 直接拦。
+
+    返回 `(text, info)`；`info` 会写进 `quality_json.continuity_guard`。
+    命中且无法修复时抛 `ContinuityBlocked`，本章不落库。
+    """
+    if chapter is None or not bool(
+            getattr(settings, "continuity_guard_enabled", True)):
+        return text, None
+    mode = str(getattr(settings, "continuity_guard_mode", "rewrite")
+               or "report").strip().lower()
+    if mode not in ("report", "rewrite", "block"):
+        mode = "report"
+    ledger, prior = _continuity_ledger(
+        db, project, chapter=chapter, before_segment=before_segment)
+    if ledger is None:
+        return text, None
+    try:
+        check = check_continuity(text, ledger, chapter=chapter,
+                                 prior_text=prior)
+    except Exception:  # noqa: BLE001 —— 检查故障不阻断生成
+        logging.getLogger(__name__).warning(
+            "continuity guard check failed（project %s）",
+            getattr(project, "id", None), exc_info=True)
+        return text, None
+
+    info = {
+        "mode": mode,
+        "enforced": mode in ("rewrite", "block"),
+        "initial_high": int(check.get("high") or 0),
+        "final_high": int(check.get("high") or 0),
+        "rewrite": None,
+        "check": check,
+    }
+    # 快速模式不额外调模型：只检测，命中 high 仍按 rewrite/block 的口径阻断。
+    if info["enforced"] and info["initial_high"] > 0 \
+            and mode == "rewrite" and not fast_mode:
+        candidate, rewrite_info = continuity_rewrite_once(
+            provider, text, check, ledger,
+            max_chars=max_chars, chapter=chapter, prior_text=prior)
+        info["rewrite"] = rewrite_info
+        if rewrite_info.get("applied"):
+            text = candidate
+            check = rewrite_info.get("check") or check_continuity(
+                text, ledger, chapter=chapter, prior_text=prior)
+            info["check"] = check
+            info["final_high"] = int(check.get("high") or 0)
+
+    if info["enforced"] and info["final_high"] > 0:
+        raise ContinuityBlocked(
+            segment_no=segment_no, label=label, check=check,
+            rewrite=info.get("rewrite"))
+    return text, info
 
 
 def _run_progress_ledger(db, project: Project, text: str,
@@ -3032,10 +3323,21 @@ def _commit_segment(db, project: Project, text: str, summary: str,
             ))
     # 篇幅硬上限：压缩轮（`_rewrite_rounds` 末尾）跑完仍超 120% ⇒ 不落正式正文。
     # 下限（<80%）仍按既有口径只留痕，不在这里拦——本次只补上限这一侧。
-    length_evidence = _length_block_evidence(project, text, quality)
+    length_evidence = (
+        _length_block_evidence(project, text, quality)
+        if _chapter_length_cap_enabled() else None
+    )
     if length_evidence is not None:
         raise LengthBlocked(
             segment_no=segment_no, label=label, evidence=length_evidence)
+    # 连续性阻断兜底：正常生成已在 `_refine_draft` 抛过；这里覆盖绕开
+    # `_refine_draft` 的旁路调用，保证 rewrite/block 模式下 high 冲突不落库。
+    guard = (quality or {}).get("continuity_guard") or {}
+    continuity = (quality or {}).get("continuity_check") or {}
+    if guard.get("enforced") and int(continuity.get("high") or 0) > 0:
+        raise ContinuityBlocked(
+            segment_no=segment_no, label=label, check=continuity,
+            rewrite=guard.get("rewrite"))
     gen = Generation(
         project_id=project.id,
         segment_no=segment_no,
@@ -4472,12 +4774,16 @@ def _truncation_regen_attempts() -> int:
 
 
 def _regenerate_if_truncated(provider, text: str, finish_reason: str | None,
-                             regenerate) -> tuple[str, dict]:
+                             regenerate, regen_provider=None) -> tuple[str, dict]:
     """初稿被 `finish_reason=length` 截断时，优先重生成；预算不足才降级。
 
     `regenerate` 是**无副作用的重生成回调**（复用同一 prompt）。之所以不在
     截断稿上直接压缩：压缩只会把断头稿按比例缩短，断在半路的剧情不会自己接上，
     却被当成正常章落库（第 31 章实测 5,926 → 4,084 即此路径）。
+
+    `regen_provider`：重生成实际使用的 provider（调用方通常传
+    `thinking_off=True` 的变体——截断说明思考吃掉了预算，关思考再生成一次
+    更可能拿到完整正文）。读 `finish_reason` 必须读**它**，不能读初稿那个。
 
     返回 `(采用的正文, 留痕 dict)`。留痕字段：
     - `draft_finish_reason` / `draft_truncated_by_tokens`：初稿是否撞 token 上限；
@@ -4508,7 +4814,9 @@ def _regenerate_if_truncated(provider, text: str, finish_reason: str | None,
             info["degrade_reason"] = "regeneration_failed"
             break
         info["regenerated"] = True
-        info["regen_finish_reason"] = getattr(provider, "last_finish_reason", None)
+        info["regen_finish_reason"] = getattr(
+            regen_provider or provider, "last_finish_reason", None
+        )
         if info["regen_finish_reason"] != "length":
             info["accepted_regenerated"] = True
             return candidate, info
@@ -4544,8 +4852,24 @@ def _retry_empty_draft(provider, system: str, user: str,
         )
     except Exception:  # noqa: BLE001 —— 重试失败不吞掉上层已判定的空稿错误
         logging.getLogger(__name__).warning("空稿重试失败", exc_info=True)
+        got = ""
+    text = _strip_thinking(got or "").strip()
+    if text:
+        return text
+    # 非流式兜底仍拿不到：部分渠道会把整段大 prompt 的一次性请求直接重置
+    # （实测 command-code，第 15 章连续三次 ConnectionReset）。再走一次流式，
+    # 分块建连能扛住同样体量的上下文；仍失败才交给调用方拒绝落库。
+    try:
+        chunks: list[str] = []
+        for piece in prov.stream_chat(
+            system, direct_user, constraints=constraints,
+            stop_sequences=get_section_stop_sequences(),
+        ):
+            chunks.append(piece or "")
+        return _strip_thinking("".join(chunks)).strip()
+    except Exception:  # noqa: BLE001 —— 流式兜底失败同样不掩盖空稿
+        logging.getLogger(__name__).warning("空稿流式兜底失败", exc_info=True)
         return ""
-    return _strip_thinking(got or "").strip()
 
 
 def _stream_with_retry(provider, system: str, user: str, **kwargs):
@@ -4611,13 +4935,15 @@ def _stream_draft_events(
     for kind, piece in source:
         if kind == "reasoning":
             if reasoning_chars == 0:
-                yield {"type": "stage", "stage": "thinking", "label": "模型思考中"}
+                yield {"type": "stage", "stage": "thinking",
+                       "label": "模型思考中", "percent": 10}
             reasoning_chars += len(piece)
             # text 给「作者 Agent」展示思考内容；chars 保留给旧前端做计数。
             yield {"type": "reasoning", "chars": reasoning_chars, "text": piece}
             continue
         if not pieces:
-            yield {"type": "stage", "stage": "writing", "label": "流式撰写中"}
+            yield {"type": "stage", "stage": "writing",
+                   "label": "流式撰写中", "percent": 14}
         if on_chunk is not None:
             on_chunk()
         pieces.append(piece)
@@ -4732,18 +5058,28 @@ def _rewrite_prompt(text: str, reasons: list[str], forbidden: dict | None,
             + constraint_text
         )
     if preserve_note:
-        # 带指令的受限重写：用户已经定了改法，这里只允许修表达，不能把用户
-        # 要求的改动（压短的篇幅、调整的视角/语气、增删的场景）再改回去。
+        # 带指令的重写：用户已经定了改法，不能把用户要求的改动改回去。
+        # style_only 只修表达；full 还要同时修硬指标（篇幅/段落分布），
+        # 所以措辞必须允许「在保留用户要求的前提下修上面列出的问题」。
         note = (preserve_note or "").strip()
         if len(note) > 200:
             note = note[:200] + "…"
-        system += (
-            "\n\n【本次只做表达修正】用户已对这段提出过改写要求："
-            f"{note}\n"
-            "你只修上面列出的表达问题；不得撤回或改写用户要求的改动"
-            "（已经压短的篇幅不要再拉长，已经调整的视角、语气、场景保持原样），"
-            "不得增删剧情事件与人物。"
-        )
+        if style_only:
+            system += (
+                "\n\n【本次只做表达修正】用户已对这段提出过改写要求："
+                f"{note}\n"
+                "你只修上面列出的表达问题；不得撤回或改写用户要求的改动"
+                "（已经压短的篇幅不要再拉长，已经调整的视角、语气、场景保持原样），"
+                "不得增删剧情事件与人物。"
+            )
+        else:
+            system += (
+                "\n\n【保留用户要求并修正问题】用户已对这段提出过改写要求："
+                f"{note}\n"
+                "在保留这些改动（篇幅方向、视角、语气、场景、事件）的前提下，"
+                "同时修正上面列出的问题（含字数上限与段落分布等硬指标）；"
+                "不得新增剧情事件与人物。"
+            )
     lim = length_limits(max_chars)
     cur_hanzi = hanzi_count(text)
     # C（2026-11-13）：取消「不得多于当前字数」。碎段要修好，唯一有效手段是
@@ -5196,6 +5532,415 @@ def _subject_ba_rewrite_once(provider, text: str, name: str,
     return text, info
 
 
+#: 节奏校正关注的特征（与档案同一口径）。
+_RHYTHM_KEYS = ("句长均值", "句号密度", "长句占比", "省略号密度", "感叹号密度")
+
+
+def _rhythm_bands(profile: dict | None) -> dict:
+    """从参考档案取节奏五项的 p10/p50/p90（优先 3000 字 medium 桶）。"""
+    buckets = (profile or {}).get("buckets") or {}
+    for name in ("medium", "short", "long"):
+        feat = (buckets.get(name) or {}).get("feat") or {}
+        if feat:
+            return feat
+    return {}
+
+
+def _rhythm_gaps(vec: dict, bands: dict) -> list[tuple[str, float, dict, str]]:
+    """列出节奏五项里落在参考带之外的项。"""
+    gaps: list[tuple[str, float, dict, str]] = []
+    for key in _RHYTHM_KEYS:
+        f = bands.get(key)
+        v = vec.get(key)
+        if not isinstance(f, dict) or v is None:
+            continue
+        p10, p90 = f.get("p10"), f.get("p90")
+        if p10 is None or p90 is None:
+            continue
+        if v < p10:
+            gaps.append((key, float(v), f, "low"))
+        elif v > p90:
+            gaps.append((key, float(v), f, "high"))
+    return gaps
+
+
+def _rhythm_score(text: str, bands: dict) -> tuple[float, dict, list]:
+    """节奏贴合度（0–100）与偏差项：落在 p10–p90 记 100，越界按比例折算。"""
+    vec = stylometry.features(text, unit_chars=3000)
+    gaps = _rhythm_gaps(vec, bands)
+    scores: list[float] = []
+    for key in _RHYTHM_KEYS:
+        f = bands.get(key)
+        v = vec.get(key)
+        if not isinstance(f, dict) or v is None:
+            continue
+        p10, p90 = f.get("p10"), f.get("p90")
+        if p10 is None or p90 is None:
+            continue
+        if p10 <= v <= p90:
+            scores.append(100.0)
+        elif v < p10:
+            scores.append(100.0 * v / p10 if p10 > 0 else 100.0)
+        else:
+            scores.append(100.0 * p90 / v if p90 > 0 else 0.0)
+    score = sum(scores) / len(scores) if scores else 100.0
+    return score, vec, gaps
+
+
+def _strict_style_score(vec: dict, bands: dict) -> float:
+    """20 项与档案中位的相对贴合度（0–100）：越接近 p50 分越高，越界按偏差扣分。"""
+    scores: list[float] = []
+    for key, f in bands.items():
+        if not isinstance(f, dict):
+            continue
+        v = vec.get(key)
+        p50, p90 = f.get("p50"), f.get("p90")
+        if v is None or p50 is None:
+            continue
+        if p50 <= 0:
+            scores.append(100.0 if v <= (p90 or 0) else 0.0)
+        else:
+            scores.append(max(0.0, 100.0 * (1 - abs(v - p50) / p50)))
+    return sum(scores) / len(scores) if scores else 100.0
+
+
+#: 防过冲：这些项从带内越到带外（不论方向）就拒绝本次改写。
+#: 省略号/感叹号也在内：实测模型会靠「把句号改成省略号」降句号密度，
+#: 结果省略号冲到 21/千字（参考上界 12.7），属于换一种方式偏离。
+_RHYTHM_OVERSHOOT_KEYS = (
+    "句长均值", "句号密度", "长句占比", "省略号密度", "感叹号密度",
+    "逗号密度", "段长CV", "对白段占比", "句长CV",
+)
+
+
+def _rhythm_instruction(gaps: list[tuple[str, float, dict, str]]) -> str:
+    """把偏差项写成模型可执行的句读调整要求（带参考区间，只谈句读）。"""
+    lines: list[str] = []
+    for key, value, f, _side in gaps:
+        p10 = float(f.get("p10") or 0)
+        p50 = float(f.get("p50") or 0)
+        p90 = float(f.get("p90") or 0)
+        if key == "句长均值":
+            lines.append(
+                f"- 句长均值 {value:.1f} 字，目标 {p50:.1f} 字（参考区间 "
+                f"{p10:.1f}–{p90:.1f}，**不得超过 {p90:.1f}**）：把同一场景里连续的短句"
+                "并成长句，用逗号、分号分层，不要一句一断。")
+        elif key == "句号密度":
+            lines.append(
+                f"- 句号密度 {value:.1f}/千字，目标 {p50:.1f}（参考区间 "
+                f"{p10:.1f}–{p90:.1f}，**不得低于 {p10:.1f}**）：减少句号，"
+                "相邻短句改由逗号、分号或破折号连接。")
+        elif key == "长句占比":
+            lines.append(
+                f"- 长句（≥31 字）占比 {value:.1%}，目标 {p50:.1%}（参考区间 "
+                f"{p10:.1%}–{p90:.1%}，**不得超过 {p90:.1%}**）：补齐成分递进的长句，"
+                "不是靠堆逗号凑长度。")
+        elif key == "省略号密度":
+            lines.append(
+                f"- 省略号密度 {value:.1f}/千字，目标 {p50:.1f}（参考区间 "
+                f"{p10:.1f}–{p90:.1f}）：对白里的迟疑、话没说完可以用「……」，"
+                "不要全改成句号。")
+        elif key == "感叹号密度":
+            lines.append(
+                f"- 感叹号密度 {value:.1f}/千字，目标 {p50:.1f}（参考区间 "
+                f"{p10:.1f}–{p90:.1f}）：情绪爆发、喊话、急切的台词该用感叹号就用。")
+    return "\n".join(lines)
+
+
+def _rhythm_max_attempts() -> int:
+    """节奏校正最多几轮：默认 2（整章一轮 + 越界后带证据小步再试一轮）。"""
+    value = getattr(settings, "rhythm_rewrite_max_attempts", None)
+    try:
+        n = int(value) if value is not None else 2
+    except (TypeError, ValueError):
+        n = 2
+    return max(1, min(3, n))
+
+
+def _rhythm_call_retries() -> int:
+    """同一轮内模型调用失败后的原地重试次数（默认 1，0–2）。
+
+    只修「调用失败」（超时/RuntimeError），不改判据：今天第 12、14 章的
+    第二轮都是模型调用失败直接作废，语义上本可以再给一次机会。
+    """
+    value = getattr(settings, "rhythm_call_retries", None)
+    try:
+        n = int(value) if value is not None else 1
+    except (TypeError, ValueError):
+        n = 1
+    return max(0, min(2, n))
+
+
+def _rhythm_reject_evidence(prior: dict) -> str:
+    """把上一轮被否决的原因与越界项写成下一轮的小步修正依据。"""
+    lines = [f"上一轮否决原因：{prior.get('reason')}"]
+    for key, before, after, p10, p90, _msg in prior.get("violations") or []:
+        if key.endswith("占比"):
+            lines.append(
+                f"- {key}：原文 {before:.1%} → 上一轮 {after:.1%}"
+                f"（允许 {p10:.1%}–{p90:.1%}）")
+        else:
+            lines.append(
+                f"- {key}：原文 {before:.2f} → 上一轮 {after:.2f}"
+                f"（允许 {p10:.2f}–{p90:.2f}）")
+    lines.append("这一轮以【原文】为底稿，只做小步修正：差距项每项只改一点，"
+                 "被点名的指标改完必须留在区间内；宁可少改，也不许越过任何上下界。")
+    return "\n".join(lines)
+
+
+def _rhythm_rewrite_once(db, project: Project, provider, text: str,
+                         max_chars: int | None) -> tuple[str, dict]:
+    """节奏校正：只调句读与长短句，把节奏五项拉回参考带。
+
+    与「整章重写」不同，这里不允许改情节/人物/对白含义，也不许合并段落；
+    改完按节奏五项贴合度验收，不变好或字数/对白/段数异常就保留原文。
+    只在普通模式调用（快速模式会跳过整条文风校正链）。
+    """
+    info: dict = {"applied": False, "reason": None, "attempts": []}
+    if not bool(getattr(settings, "rhythm_rewrite_enabled", True)):
+        info["reason"] = "开关关闭"
+        return text, info
+    bands = _rhythm_bands(_style_profile(db, project))
+    if not bands:
+        info["reason"] = "没有参考档案"
+        return text, info
+
+    before_score, before_vec, gaps = _rhythm_score(text, bands)
+    before_strict = _strict_style_score(before_vec, bands)
+    info.update({
+        "before_score": round(before_score, 1),
+        "before_strict": round(before_strict, 1),
+        "before": {k: round(float(before_vec.get(k) or 0), 3) for k in _RHYTHM_KEYS},
+        "gaps": [[k, round(v, 3), side] for k, v, _f, side in gaps],
+    })
+    if before_score >= 85 or len(gaps) < 2:
+        info["reason"] = "节奏已接近参考带"
+        return text, info
+
+    # 2026-12-04 用户口径：整章不卡字数，节奏改写也不再用字数区间否决候选。
+    before_paras = len(stylometry.paragraphs(text))
+    before_dialogue = stylometry.dialogue_char_count(text)
+    short_band = bands.get("短句占比") or {}
+    short_p10 = float(short_band.get("p10") or 0.10)
+    short_p90 = float(short_band.get("p90") or 0.20)
+    # 省略号/感叹号硬上限：模型会靠「把句号改成……/！」来降句号密度，
+    # 第 12、15 章实测把省略号冲到 20+/千字（上界 12.7），候选稿因此被否决。
+    _kchars = max(1.0, len(text) / 1000.0)
+    ell_now = text.count("…")
+    excl_now = text.count("！")
+    ell_band = bands.get("省略号密度") or {}
+    excl_band = bands.get("感叹号密度") or {}
+    ell_p90 = ell_band.get("p90")
+    excl_p90 = excl_band.get("p90")
+    ell_cap = ell_now
+    excl_cap = excl_now
+    if ell_p90 is not None:
+        ell_cap = max(ell_now, int(math.ceil(float(ell_p90) * _kchars)))
+    if excl_p90 is not None:
+        excl_cap = max(excl_now, int(math.ceil(float(excl_p90) * _kchars)))
+    ell_p90_text = f"{float(ell_p90):.2f}" if ell_p90 is not None else "—"
+    excl_p90_text = f"{float(excl_p90):.2f}" if excl_p90 is not None else "—"
+
+    def _band_line(key: str, unit: str, as_percent: bool = False) -> str:
+        f = bands.get(key) or {}
+        p10, p50, p90 = f.get("p10"), f.get("p50"), f.get("p90")
+        if p10 is None or p50 is None or p90 is None:
+            return ""
+        if as_percent:
+            return (f"- {key}：{p10:.1%}–{p90:.1%}（中位 {p50:.1%}）")
+        return f"- {key}：{p10:.2f}–{p90:.2f}{unit}（中位 {p50:.2f}）"
+
+    global_bands = "\n".join(
+        line for line in (
+            _band_line("句长均值", " 字"),
+            _band_line("长句占比", "", True),
+            _band_line("句号密度", "/千字"),
+            _band_line("省略号密度", "/千字"),
+            _band_line("感叹号密度", "/千字"),
+            _band_line("短句占比", "", True),
+        ) if line
+    )
+
+    try:
+        prov = provider.variant(thinking_off=True, max_tokens=131072)
+    except Exception:  # noqa: BLE001
+        prov = provider
+
+    system = (
+        "你是中文小说文字编辑。只调整句读与长短句，不改情节、人物与对白内容。"
+    )
+    rules = f"""请只做句读与长短句调整，输出修改后的完整正文。
+
+必须遵守：
+1. 不新增、不删除任何情节、人物、物件或对白内容；对白的意思一个字都不能变；
+2. 不合并、不拆分段落；段落顺序不变；
+3. 只把同一场景里连续的短句并成长句（用逗号、分号、破折号分层），减少句号；
+4. 对白里的迟疑、话没说完可以用「……」，情绪爆发处可以用感叹号；
+5. 不要为了凑长句写书面腔或堆砌形容词；
+6. **不许靠堆逗号制造长句**：逗号密度不要越出参考上界，段落长短不要忽长忽短；
+7. 只输出正文，不要解释、不要加标题或代码块。
+
+【目标区间：必须同时满足，不能只修一项】
+{global_bands}
+- 字数不限：需要合并或展开句子时按节奏走，不要为凑字数增写新情节
+- 保留约 {short_p10:.0%} 的短句（≤4 字），不要把所有短句都合并；
+- 省略号字符总数不得超过 {ell_cap} 个（原文现有 {ell_now} 个，「……」算 2 个；
+  参考上界 {ell_p90_text}/千字）；
+- 感叹号总数不得超过 {excl_cap} 个（原文现有 {excl_now} 个；参考上界 {excl_p90_text}/千字）；
+- 不要删除原有的省略号和感叹号；**也不许用「……」或「！」顶替句号**——降低句号
+  密度只能靠合并短句、改用逗号/分号/破折号。
+
+当前差距：
+{_rhythm_instruction(gaps)}"""
+
+    # 第一轮整章改；被越界/未改善否决后，把证据回喂，小步再试一轮（默认共 2 轮）。
+    prior: dict | None = None
+    for attempt in range(1, _rhythm_max_attempts() + 1):
+        user = "下面这段正文的句读节奏与参考书不符。\n\n" + rules
+        if prior is not None:
+            user += "\n\n【上一轮被否决】\n" + _rhythm_reject_evidence(prior)
+        user += f"\n\n【原文】\n{text}"
+        # 调用失败（超时/RuntimeError）原地重试；仍失败才换下一轮语义尝试。
+        reply = ""
+        err = None
+        for call_try in range(1 + _rhythm_call_retries()):
+            try:
+                try:
+                    reply = (prov.chat(system, user, temperature=0.3) or "").strip()
+                except TypeError:
+                    reply = (prov.chat(system, user) or "").strip()
+                err = None
+                break
+            except Exception as exc:  # noqa: BLE001
+                err = exc
+                info.setdefault("call_retries", []).append({
+                    "attempt": attempt,
+                    "call_try": call_try + 1,
+                    "error": type(exc).__name__,
+                })
+        if err is not None:
+            info["reason"] = f"调用失败 {type(err).__name__}"
+            info["attempts"].append({"attempt": attempt, "reason": info["reason"]})
+            prior = {"reason": info["reason"], "violations": []}
+            continue
+
+        new = _strip_thinking(reply).strip()
+        if not new:
+            info["reason"] = "模型返回空正文"
+            return text, info
+        after_paras = len(stylometry.paragraphs(new))
+        if not (before_paras * 0.95 <= after_paras <= before_paras * 1.10):
+            info["reason"] = f"段数变化过大 {before_paras} → {after_paras}"
+            info["attempts"].append({"attempt": attempt, "reason": info["reason"]})
+            prior = {"reason": info["reason"], "violations": []}
+            continue
+        if stylometry.dialogue_char_count(new) < before_dialogue * 0.9:
+            info["reason"] = "对白被删减"
+            info["attempts"].append({"attempt": attempt, "reason": info["reason"]})
+            prior = {"reason": info["reason"], "violations": []}
+            continue
+        if not analyze_repetition(new).metrics.ends_complete:
+            info["reason"] = "改写稿疑似未收尾"
+            info["attempts"].append({"attempt": attempt, "reason": info["reason"]})
+            prior = {"reason": info["reason"], "violations": []}
+            continue
+
+        after_score, after_vec, _ = _rhythm_score(new, bands)
+        after_strict = _strict_style_score(after_vec, bands)
+        info.update({
+            "after_score": round(after_score, 1),
+            "after_strict": round(after_strict, 1),
+            "after": {k: round(float(after_vec.get(k) or 0), 3) for k in _RHYTHM_KEYS},
+        })
+        info["attempts"].append({
+            "attempt": attempt,
+            "chars": len(new),
+            "rhythm": round(after_score, 1),
+            "strict": round(after_strict, 1),
+        })
+        # 近似越界容错：整体严格度明显提升（≥3 分）时，上下界各放宽 2%。
+        # 第 19 章句号 24.10 对下界 24.22（差 0.12）、第 21 章句长 CV 0.80 对
+        # 上界 0.79（差 0.01）都因此被否——1% 对这类 0.1–0.5 的抖动仍偏紧。
+        strict_gain = after_strict - before_strict
+        tol = 0.02 if strict_gain >= 3.0 else 0.0
+        if tol:
+            info.setdefault("near_miss", []).append({
+                "attempt": attempt,
+                "strict_gain": round(strict_gain, 1),
+                "tolerance": tol,
+            })
+
+        reason = None
+        if after_score <= before_score + 2:
+            reason = f"节奏未改善（{before_score:.1f} → {after_score:.1f}）"
+        # 整体必须变好，不只是节奏五项变好——否则会把「短句碎」换成「逗号长句堆」。
+        elif after_strict <= before_strict + 0.5:
+            reason = (
+                f"整体贴合度未提升（{before_strict:.1f} → {after_strict:.1f}）")
+
+        # 防过冲：带内的项不允许被改到带外（句长/长句不许超上界，句号不许跌破下界）。
+        violations: list[tuple] = []
+        if reason is None:
+            seen: set[str] = set()
+            for key in _RHYTHM_OVERSHOOT_KEYS:
+                f = bands.get(key)
+                if not isinstance(f, dict):
+                    continue
+                p10, p90 = f.get("p10"), f.get("p90")
+                b, a = before_vec.get(key), after_vec.get(key)
+                if p10 is None or p90 is None or b is None or a is None:
+                    continue
+                if b <= p90 and a > p90 and a > p90 * (1 + tol):
+                    violations.append((
+                        key, b, a, p10, p90,
+                        f"{key}越过上界（{b:.2f} → {a:.2f} > {p90:.2f}）"))
+                    seen.add(key)
+                elif b >= p10 and a < p10 and a < p10 * (1 - tol):
+                    violations.append((
+                        key, b, a, p10, p90,
+                        f"{key}跌破下界（{b:.2f} → {a:.2f} < {p10:.2f}）"))
+                    seen.add(key)
+
+            # 下限防回退：短句/省略号/感叹号不能被「合并短句/改标点」清到参考下界以下。
+            # 分两种情况拦：原本在界上、改完跌下去；或原本已低、这次又明显更低（再降 10%）。
+            for key in ("短句占比", "省略号密度", "感叹号密度"):
+                if key in seen:
+                    continue
+                f = bands.get(key)
+                if not isinstance(f, dict):
+                    continue
+                p10 = f.get("p10")
+                b, a = before_vec.get(key), after_vec.get(key)
+                if p10 is None or a is None:
+                    continue
+                floor = float(p10) * 0.9
+                if float(a) >= floor:
+                    continue
+                if b is None or float(b) >= floor or float(a) < float(b) * 0.9:
+                    violations.append((
+                        key, float(b or 0.0), float(a), float(p10),
+                        float(f.get("p90") or p10),
+                        f"{key}清到参考下界以下（{float(a):.3f} < {floor:.3f}）"))
+            if violations:
+                reason = violations[0][-1]
+
+        if reason is not None:
+            info["reason"] = reason
+            info["attempts"][-1]["reason"] = reason
+            prior = {"reason": reason, "violations": violations}
+            continue
+
+        info["applied"] = True
+        logging.getLogger(__name__).info(
+            "节奏校正采纳：节奏 %.1f → %.1f，整体 %.1f → %.1f（project %s，第 %d 轮）",
+            before_score, after_score, before_strict, after_strict,
+            getattr(project, "id", None), attempt,
+        )
+        return new, info
+
+    return text, info
+
+
 def _parse_floor_blocks(reply: str) -> dict[int, str]:
     """解析模型返回的逐段改写结果。
 
@@ -5491,7 +6236,7 @@ def _rewrite_rounds(
     # 压缩轮不受 grew_too_much / 段均规则约束；仍超限则如实返回，由落库侧判 failed。
     # 短篇豁免：2.5× 硬上限内直接接受（超限只告警），不为压字数多烧一次调用。
     path = "direct" if not rounds else "rewrite"
-    if char_count(text) > limit["max"] and not _short_oversize_accepted(
+    if _chapter_length_cap_enabled() and char_count(text) > limit["max"] and not _short_oversize_accepted(
         project, text, max_chars
     ):
         path = "compression"
@@ -5625,6 +6370,114 @@ def _schedule_async_audit_kg(db, project_id: int) -> None:
 
     t = threading.Thread(target=_run, daemon=True, name=f"audit-kg-{project_id}")
     t.start()
+
+
+def _schedule_async_kg_judge(
+    project_id: int, segment_no: int, text: str, novel_id: int | None
+) -> None:
+    """v3.0 Judge 审计后台化（fire-and-forget）。
+
+    Judge 只读 KG 表产告警、不改正文，也不参与下一章前情组装；放在同步链里
+    等于让用户白等一次全表查询。失败静默，与 `_schedule_async_audit_kg` 同纪律。
+    """
+    import threading
+    from app.db import SessionLocal
+
+    def _run():
+        s = SessionLocal()
+        try:
+            from app.kg.judge import judge_segment, save_judge_findings
+
+            res = judge_segment(s, project_id, text, segment_no, novel_id=novel_id)
+            try:
+                save_judge_findings(
+                    s, project_id, res.get("findings", []),
+                    segment_no=segment_no, novel_id=novel_id,
+                )
+            except Exception:  # noqa: BLE001 —— 告警落库失败不影响审计本身
+                pass
+            s.commit()
+        except Exception:  # noqa: BLE001
+            s.rollback()
+            logging.getLogger(__name__).warning(
+                "judge 后台审计失败 (project %s, seg %s)",
+                project_id, segment_no, exc_info=True,
+            )
+        finally:
+            s.close()
+
+    threading.Thread(
+        target=_run, daemon=True, name=f"kg-judge-{project_id}-{segment_no}"
+    ).start()
+
+
+def _schedule_async_roll_branch(
+    project_id: int, state, written: int, chapter_based: bool
+) -> None:
+    """支线滚动后台化（fire-and-forget）。
+
+    `roll_branch` 命中信号时会调 LLM 规划支线，是最不该让用户同步等的落库后
+    步骤；`state` 是纯数据快照（`state_from_dict` 产物），跨线程安全。
+    """
+    import threading
+    from app.db import SessionLocal
+
+    def _run():
+        s = SessionLocal()
+        try:
+            proj = s.get(Project, project_id)
+            if proj is None:
+                return
+            from app.generation.branch import roll_branch
+            from app.llm.provider import get_llm_provider
+
+            roll_branch(
+                s, proj, state, get_llm_provider(), written,
+                last_branch_written=None, chapter_based=chapter_based,
+            )
+            s.commit()
+        except Exception:  # noqa: BLE001
+            s.rollback()
+            logging.getLogger(__name__).warning(
+                "支线滚动后台失败 (project %s)", project_id, exc_info=True,
+            )
+        finally:
+            s.close()
+
+    threading.Thread(
+        target=_run, daemon=True, name=f"roll-branch-{project_id}"
+    ).start()
+
+
+def _schedule_async_summary_rollup(project_id: int) -> None:
+    """落库后的 L2/L3 摘要滚上后台化（fire-and-forget）。
+
+    滚上只在封卷时才真的发 LLM 请求，不封卷时是零调用的树遍历；而且下一章
+    装配上下文前还会再跑一次 `_rollup_summary_tree`（幂等），所以放后台不会
+    让下一章缺前情。失败静默。
+    """
+    import threading
+    from app.db import SessionLocal
+
+    def _run():
+        s = SessionLocal()
+        try:
+            proj = s.get(Project, project_id)
+            if proj is None:
+                return
+            from app.llm.provider import get_llm_provider
+
+            _rollup_summary_tree(s, proj, get_llm_provider())
+        except Exception:  # noqa: BLE001
+            logging.getLogger(__name__).warning(
+                "摘要滚上后台失败 (project %s)", project_id, exc_info=True,
+            )
+        finally:
+            s.close()
+
+    threading.Thread(
+        target=_run, daemon=True, name=f"summary-rollup-{project_id}"
+    ).start()
 
 #: 时间线最少段数。`target_length // generation_length` 在目标字数小于单段预算时
 #: 会算出 1，时间线退化为「全书一个节点」——模型只有一次演出机会，必然把整条
@@ -6029,9 +6882,27 @@ def _load_timeline_state_for_branch(db, project: Project, written_segments: int)
     )
 
 
-#: 证据化 judge 只看正文末尾这么多字符：退出条件通常在后半段落实，
-#: 全章塞进去会让一次判定多出数千字符的段落坐标表；超出部分不影响结论。
-_JUDGE_TEXT_CHARS = 2000
+#: 证据化 judge 的正文窗口：单章通常整段送检（8000 字符以内）。
+#: 超出时按头/中/尾采样——**不能只看结尾**：第 10 章的退出条件证据
+#: （「每月」划掉改「每半月」）在 3162 字正文的第 526 字，旧实现只送最后
+#: 2000 字，判定器根本没看到划改动作，误判 unknown。
+_JUDGE_TEXT_CHARS = 8000
+
+
+def _judge_text_window(text: str, limit: int = _JUDGE_TEXT_CHARS) -> str:
+    """判定器输入：整段优先；超长时头/中/尾三段采样，避免只看结尾。"""
+    if len(text) <= limit:
+        return text
+    part = max(1, limit // 3)
+    mid_start = max(0, (len(text) - part) // 2)
+    tail = max(1, limit - 2 * part)
+    return (
+        text[:part]
+        + "\n……（中略）……\n"
+        + text[mid_start:mid_start + part]
+        + "\n……（中略）……\n"
+        + text[-tail:]
+    )
 
 
 def _judge_verdict(judge: dict) -> bool | None:
@@ -6059,6 +6930,40 @@ def _judge_evidence(judge: dict) -> dict:
     }
 
 
+def _aux_provider(writer_provider):
+    """辅助 LLM 调用（素材检索 / 节点判定）尽量走快渠道，失败回退写手。
+
+    背景（2026-12-02 实测）：第 11 章整章 41.5 分钟，其中素材工具轮两次
+    撞上写手渠道读超时，节点判定也跑在慢写手上。这类调用不需要写作能力，
+    用 assistant 渠道（glm-4-flash，低延迟）即可，写手渠道只留给正文。
+
+    三条安全边界：
+    1. 只替换「真实渠道 provider」——默认写手单例，或运行时热覆盖构建的
+       `app.llm.*` provider；测试替身 / 调用方自带对象原样返回，避免测试
+       被静默换成真实渠道；
+    2. assistant 渠道构建失败、或返回离线兜底（LocalFallback），一律回退；
+    3. 任何异常都回退——辅助调用不能影响正文生成。
+    """
+    try:
+        from app.llm.provider import get_llm_provider
+
+        # 运行时热覆盖会把 writer 换成新构建的 provider（与 get_llm_provider()
+        # 不是同一个对象）；只认单例会让「素材轮/判定仍跑慢渠道」在生产复发。
+        if (writer_provider is not get_llm_provider()
+                and not type(writer_provider).__module__.startswith("app.llm")):
+            return writer_provider
+        from app.llm.registry import get_provider_registry
+
+        aux = get_provider_registry().get("assistant")
+        if aux is None or aux is writer_provider:
+            return writer_provider
+        if type(aux).__name__ == "LocalFallbackLLMProvider":
+            return writer_provider
+        return aux
+    except Exception:  # noqa: BLE001 —— 辅助渠道不可用就用写手
+        return writer_provider
+
+
 def _judge_and_advance(
     db,
     project: Project,
@@ -6083,10 +6988,9 @@ def _judge_and_advance(
     out = {"called": False, "judge": None, "forced": False, "advanced": False, "skipped": True}
     if not project.outline:
         return out
-    judge_text = (
-        recent_text[-_JUDGE_TEXT_CHARS:]
-        if len(recent_text) > _JUDGE_TEXT_CHARS else recent_text
-    )
+    # 判定窗口：整段优先，超长按头/中/尾采样（旧实现只取末尾 2000 字，
+    # 中段落实的退出条件会被漏看）。
+    judge_text = _judge_text_window(recent_text)
 
     if chapter_based:
         progress_after, _ = _timeline_progress(db, project)
@@ -6558,12 +7462,20 @@ class _RefinedDraft:
     subject_ba_info: dict | None
     replay_check: dict | None
     replay_info: dict | None
+    time_check: dict | None
+    time_info: dict | None
+    simile_check: dict | None
+    simile_info: dict | None
+    punct_info: dict | None
     era_meta: dict
     merge_final: dict
     paragraph_info: dict
     quote_final: dict
     final_length_info: dict | None
     char_set_info: dict
+    continuity_info: dict | None = None
+    continuity_check: dict | None = None
+    deslop_info: dict | None = None
 
 
 def _character_scope(
@@ -6692,6 +7604,8 @@ def _prepare_generation(
         db, project, ctx["reminders"],
         chapter=chapter, chapter_based=chapter_based, node_prompt=node_prompt,
     )
+    # 时间锚点闸门要读本章章纲（权威时间）；ctx 是两条链路共用的载荷。
+    ctx["chapter_outline"] = chapter_outline
     # user 尾部的锁定名单也要按同一口径收窄，否则 system 说「未列出不要出场」、
     # 尾部 constraints 又把全量名字念一遍，两条约束继续打架。
     if eligible_chars is not None:
@@ -6747,6 +7661,11 @@ def _prepare_generation(
         short_part=short_part,
         is_final=is_final,
     )
+    continuity_block = "" if is_short else _continuity_prompt_block(
+        db, project,
+        before_chapter=chapter if chapter_based else None,
+        before_segment=None if chapter_based else written + 1,
+    )
     user = build_user_prompt(
         ctx["prior_summaries"],
         ctx["rag_context"],
@@ -6761,6 +7680,7 @@ def _prepare_generation(
         node_prompt=node_prompt,
         kg_slice=ctx.get("kg_slice") or None,
         item_holding_block=ctx.get("item_holding_block") or None,
+        continuity_block=continuity_block or None,
         chapter_outline=None if is_short else chapter_outline,
         min_chars=prompt_min_chars,
         advance_block=None if is_short else _advance_block(db, project, chapter),
@@ -6825,6 +7745,7 @@ def _complete_draft(
         spc_cap=merge_cap,
         allow_dialogue_merge=allow_dialogue_merge,
         require_zero=_ultra_short_gate_requires_zero(),
+        force_ratio=_ultra_short_gate_max_ratio(),
     )
     return text, provider.summarize(text), completion_info, merge_info
 
@@ -6869,6 +7790,9 @@ def _refine_draft(
         gate_limits=gate_limits_meta.get("chapter_limits"),
         round_cap=1 if fast_mode else None,
     )
+    # 摘要延迟到正文定稿后再算一次：中间每一步都重算会串行多烧 5～10 次
+    # 模型调用（每次 5～20 秒），而中间摘要没有任何下游读取方。
+    summary_dirty = False
 
     # 重写轮会重新排版，可能新造「整段只有引号、≤4 汉字」的对白段（第 5 章实测
     # 终稿 0.092，而首轮本来是 0）。确定性并段必须在重写之后再跑一次，否则它
@@ -6877,6 +7801,7 @@ def _refine_draft(
         text, names=list(appeared_names or []), spc_cap=merge_cap,
         allow_dialogue_merge=allow_dialogue_merge,
         require_zero=_ultra_short_gate_requires_zero(),
+        force_ratio=_ultra_short_gate_max_ratio(),
     )
 
     # 批 6：文风形态校正链（改写 → 形态 → 归属 → 省略号 → beat → 照搬）。
@@ -6896,13 +7821,13 @@ def _refine_draft(
             text, dialogue_floor_info = _dialogue_floor_rewrite_once(
                 provider, text, float(dialogue_floor), max_chars)
             if dialogue_floor_info.get("applied"):
-                summary = provider.summarize(text)
+                summary_dirty = True
 
         text, style_fix = _apply_style_corrections(
             db, project, provider, text, novel_ids=novel_ids)
     if any((style_fix.get(k) or {}).get("applied") for k in (
             "rewrite_info", "form_info", "attr_info", "ell_info", "beat_info")):
-        summary = provider.summarize(text)
+        summary_dirty = True
 
     # 声纹检查 + 定向重写（v24）：归属校正会把台词统一盖成「X道：」，这里按角色
     # 统计台词，发现有人只报信息/没有声纹，就让模型只改对白与引出方式再试一次。
@@ -6914,7 +7839,7 @@ def _refine_draft(
         text, voice_info = _voice_rewrite_once(
             db, project, provider, text, voice_check, max_chars, chapter_range)
         if voice_info.get("applied"):
-            summary = provider.summarize(text)
+            summary_dirty = True
             voice_check = voice_info.get("after") or _dialogue_voice_check(project, text)
 
     # 「X把…」句式定向改写（2026-12-01）：同一主语以「X把」开头的叙述句过多时，
@@ -6928,7 +7853,31 @@ def _refine_draft(
             text, subject_ba_info = _subject_ba_rewrite_once(
                 provider, text, top_name, max_chars)
             if subject_ba_info.get("applied"):
-                summary = provider.summarize(text)
+                summary_dirty = True
+
+    # 比喻密度闸门：只有超出档案 p90 才触发，只改含比喻的句子。节奏校正只动句读，
+    # 这一项（用词习惯）必须单独处理；p90 以内不动，避免删掉正常的比喻。
+    simile_check_info = None
+    simile_info = None
+    if not fast_mode:
+        _bands = _rhythm_bands(_style_profile(db, project))
+        simile_check_info = simile_check(text, _bands)
+        if simile_check_info.get("exceeded"):
+            text, simile_info = simile_rewrite_once(
+                provider, text, simile_check_info, _bands, max_chars)
+            if simile_info.get("applied"):
+                summary_dirty = True
+
+    # 节奏校正（普通模式）：句长/句号/长句/省略号/感叹号与参考带偏差过大时，
+    # 只调句读与长短句。快速模式跳过（它就是省掉这类模型校正换速度）。
+    rhythm_info = None
+    if not fast_mode:
+        text, rhythm_info = _rhythm_rewrite_once(
+            db, project, provider, text, max_chars)
+        if rhythm_info.get("applied"):
+            summary_dirty = True
+        # 采纳与否都留痕：被否决时前端/质量回执能看到具体原因（防过冲/未改善）。
+        style_fix = {**(style_fix or {}), "rhythm": rhythm_info}
 
     # 复述闸门（写后）：本章开头若在重演上一章场景，只改开头一次。
     # 判据不命中（绝大多数章）时零模型调用；改写不达标保留原稿。
@@ -6941,7 +7890,21 @@ def _refine_draft(
             text, replay_info = replay_rewrite_once(
                 provider, text, replay_check, replay_prior, max_chars)
             if replay_info.get("applied"):
-                summary = provider.summarize(text)
+                summary_dirty = True
+
+    # 时间锚点闸门（写后）：开头「第二天」这类表述若与上一章/章纲矛盾，
+    # 只改开头几段的时间表述；不达标保留原稿。快速模式跳过模型改写。
+    time_check = None
+    time_info = None
+    if replay_prior and not fast_mode:
+        time_check = time_anchor_check(
+            text, [r.get("text") or "" for r in replay_prior],
+            ctx.get("chapter_outline") or "")
+        if time_check.get("conflict"):
+            text, time_info = time_anchor_rewrite_once(
+                provider, text, time_check, max_chars)
+            if time_info.get("applied"):
+                summary_dirty = True
 
     # 时代越界自检：默认 report（只扫描、落 meta，不改正文）。
     # 显式 rewrite 模式下才可能改 text；改过就重算摘要，避免摘要与正文脱节。
@@ -6950,13 +7913,14 @@ def _refine_draft(
         text, project, provider, written + 1, ctx["reminders"]
     )
     if text != era_before:
-        summary = provider.summarize(text)
+        summary_dirty = True
 
     # 声纹/复述等改写可能新造「整段只有引号」的极短对白段，落库前再并一次。
     text, merge_final = merge_ultra_short_dialogue(
         text, names=list(appeared_names or []), spc_cap=merge_cap,
         allow_dialogue_merge=allow_dialogue_merge,
         require_zero=_ultra_short_gate_requires_zero(),
+        force_ratio=_ultra_short_gate_max_ratio(),
     )
 
     # 段数下限兜底：只差一两段时按句末切分，不为一个排版指标再调模型。
@@ -6970,13 +7934,14 @@ def _refine_draft(
     # 最终引号口径：声纹/复述等 LLM 改写可能又漂回「」，落库前再统一一次。
     text, quote_final = normalize_to_reference(db, project, text, novel_ids)
     if quote_final.get("applied"):
-        summary = provider.summarize(text)
+        summary_dirty = True
 
     # 最终字数守卫：并段/切分等后处理可能把正文顶过上限，落库前再压一次。
     # 短篇在 2.5× 内豁免（见 `_short_oversize_accepted`），不为字数多烧调用。
     final_length_info = None
     if (
-        char_count(text) > int(length_limits(max_chars)["max"])
+        _chapter_length_cap_enabled()
+        and char_count(text) > int(length_limits(max_chars)["max"])
         and not _short_oversize_accepted(project, text, max_chars)
     ):
         text, final_length_info = _enforce_length_cap(
@@ -6991,7 +7956,20 @@ def _refine_draft(
             ),
         )
         if final_length_info.get("applied"):
-            summary = provider.summarize(text)
+            summary_dirty = True
+
+    # 去 AI 味（2026-12）：report 只记录标记句；rewrite 只改被标记的句子。
+    # 放在定稿摘要之前：改完正文再统一出摘要，避免多一次串行调用。
+    deslop_info = None
+    if not fast_mode:
+        text, deslop_info = _deslop_guard(
+            db, project, provider, text,
+            max_chars=max_chars,
+            chapter=_chapter_ordinal(chapter_range))
+
+    # 摘要只在正文定稿前算一次：中间每一步都重算会串行多烧 5～10 次模型调用。
+    if summary_dirty:
+        summary = provider.summarize(text)
 
     # 短篇繁简兜底：模型偶尔写繁体（請/說/這），提示词无法百分百约束；
     # 落库前确定性转简体，正文与摘要一起转，避免读者看到繁简混排。
@@ -7025,6 +8003,25 @@ def _refine_draft(
     if separator_info.get("applied"):
         char_set_info = {**char_set_info, "applied": True, "scene_separators": separator_info}
 
+    # 分号校正（确定性）：参考语料 0.07/千字，生成侧常拿它当逗号（第 21 章 7.11）。
+    # 只动标点，不改字词；超上限的分号按后接成分改成句号或逗号。
+    text, punct_info = normalize_semicolons(
+        text, names=list(appeared_names or []))
+
+    # 连续性守卫（写后、落库前）：report 只留痕；rewrite 先定向改写，
+    # 仍有 high 才抛 `ContinuityBlocked`；block 不改写直接拦。
+    continuity_info = None
+    text, continuity_info = _apply_continuity_guard(
+        db, project, provider, text,
+        chapter=_chapter_ordinal(chapter_range),
+        max_chars=max_chars,
+        segment_no=written + 1,
+        label=chapter_range or f"段{written + 1}",
+        fast_mode=fast_mode,
+    )
+    if ((continuity_info or {}).get("rewrite") or {}).get("applied"):
+        summary = provider.summarize(text)
+
     return _RefinedDraft(
         text=text,
         summary=summary,
@@ -7039,12 +8036,20 @@ def _refine_draft(
         subject_ba_info=subject_ba_info,
         replay_check=replay_check,
         replay_info=replay_info,
+        time_check=time_check,
+        time_info=time_info,
+        simile_check=simile_check_info,
+        simile_info=simile_info,
+        punct_info=punct_info,
         era_meta=era_meta,
         merge_final=merge_final,
         paragraph_info=paragraph_info,
         quote_final=quote_final,
         final_length_info=final_length_info,
         char_set_info=char_set_info,
+        continuity_info=continuity_info,
+        continuity_check=(continuity_info or {}).get("check"),
+        deslop_info=deslop_info,
     )
 
 
@@ -7123,7 +8128,8 @@ def _assemble_quality(
     # 落库前对**最终正文**再量一次闸门（重写后可能已修好，也可能仍不达标）。
     # 这是观测与告警口径，不改正文；是否重写在上面已经决定过了。
     gate_final = generation_gate(
-        text, max_chars, gate_limits=gate_limits_meta.get("chapter_limits")
+        text, max_chars, gate_limits=gate_limits_meta.get("chapter_limits"),
+        enforce_length=_chapter_length_cap_enabled(),
     )
     quality["style_gate"] = gate_final
     # 短篇篇幅放宽：超出 1.2× 硬上限不再拦截落库（见 length_guard），但必须留一条
@@ -7177,6 +8183,33 @@ def _assemble_quality(
     quality["replay_guard"] = {
         "check": refined.replay_check, "rewrite": refined.replay_info,
     }
+    quality["time_anchor"] = {
+        "check": refined.time_check, "rewrite": refined.time_info,
+    }
+    # 去 AI 味：只留痕；是否改正文由 `deslop_mode` 在 `_refine_draft` 决定。
+    quality["deslop"] = refined.deslop_info
+    # 连续性守卫（2026-12）：人物关系/金额/物件/规则/时空的跨章冲突。
+    # `_refine_draft` 已在落库前跑过同一套检查；这里优先复用它的终检结果，
+    # 旧逻辑只作为旁路兜底（不改正文；冲突证据可在质量回执里直接看到）。
+    _continuity_guard = refined.continuity_info or {}
+    quality["continuity_check"] = (
+        refined.continuity_check
+        or _continuity_guard.get("check")
+        or _run_continuity_check(db, project, text, chapter)
+    )
+    quality["continuity_guard"] = (
+        {k: v for k, v in _continuity_guard.items() if k != "check"}
+        or {
+            "mode": "report", "enforced": False,
+            "initial_high": (quality["continuity_check"] or {}).get("high", 0),
+            "final_high": (quality["continuity_check"] or {}).get("high", 0),
+            "rewrite": None,
+        }
+    )
+    quality["simile_rewrite"] = {
+        "check": refined.simile_check, "rewrite": refined.simile_info,
+    }
+    quality["punct_check"] = refined.punct_info
     quality["quote_final"] = refined.quote_final
     quality["dialogue_floor"] = refined.dialogue_floor_info
     quality["paragraph_floor"] = refined.paragraph_info
@@ -7325,7 +8358,7 @@ def _after_commit(
     # 失败/不确定/节点没 exit → 走段数预算兜底，逻辑照旧。
     # 正式开篇（fresh_start）没有时间线状态，跳过节点判定。
     node_judge = None if fresh_start else _judge_and_advance(
-        db, project, provider, text, written,
+        db, project, _aux_provider(provider), text, written,
         progress_before=timeline_written,
         chapter_based=chapter_based,
     )
@@ -7368,16 +8401,17 @@ def _after_commit(
     if fresh_start:
         branch_info = None
     else:
-        from app.generation.branch import roll_branch as _roll_branch
+        # 2026-12-05：支线滚动后台化——命中信号时会调 LLM 规划支线，不该让
+        # done 事件等它。state 是只读快照（`state_from_dict` 产物），跨线程安全。
+        _branch_state = _load_timeline_state_for_branch(db, project, written)
+        _schedule_async_roll_branch(
+            project.id, _branch_state, _post_commit_written, chapter_based)
+        branch_info = {"queued": True}
 
-        _new_state, branch_info = _roll_branch(
-            db, project, _load_timeline_state_for_branch(db, project, written),
-            provider, _post_commit_written, last_branch_written=None,
-            chapter_based=chapter_based,
-        )
-
-    # 摘要在**段落库之后**才滚上：滚上失败不会牵连已写成的段
-    tree_stats = _rollup_summary_tree(db, project, provider)
+    # 摘要在**段落库之后**才滚上：滚上失败不会牵连已写成的段。
+    # 2026-12-05：后台化——下一章装配上下文前会再跑一次（幂等），不必阻塞 done。
+    _schedule_async_summary_rollup(project.id)
+    tree_stats = {"queued": True}
 
     # 文风告警：percentile 低于阈值时提示用户，不阻断、不自动重写
     style_warning = _style_warning(text, _style_profile(db, project))
@@ -7530,7 +8564,7 @@ def _generate_next_segment_once(
 
         brief_blocks = _collect_material_pack(
             db, project, written + 1,
-            provider=provider, brief_blocks=brief_blocks,
+            provider=_aux_provider(provider), brief_blocks=brief_blocks,
             allow_tool_round=not fast_mode,
             used_ids=material_ids,
         )
@@ -7546,12 +8580,19 @@ def _generate_next_segment_once(
     # v15：初稿撞 `max_tokens`（finish_reason=length）时**优先重生成**，
     # 不在断头稿上直接压缩——压缩只会按比例缩短，断在半路的剧情不会自己接上。
     draft_finish_reason = getattr(provider, "last_finish_reason", None)
+    # 截断说明思考把输出预算吃掉了；重生成关思考，避免同一条路再撞一次。
+    regen_provider = provider
+    try:
+        regen_provider = provider.variant(thinking_off=True)
+    except Exception:  # noqa: BLE001 —— 老 provider 不接 variant 就用原实例
+        regen_provider = provider
     text, truncation_info = _regenerate_if_truncated(
         provider, text, draft_finish_reason,
         lambda: _chat_with_retry(
-            provider, system, draft_user, constraints=ctx["constraints"],
+            regen_provider, system, draft_user, constraints=ctx["constraints"],
             stop_sequences=_stop_sequences_for(project),
         ),
+        regen_provider=regen_provider,
     )
     # 空稿（reasoning 吃光预算、正文 0 字）不重试就会落一条空段：
     # 既污染摘要链，又让下一次生成的「前情」出现空条目。
@@ -7779,7 +8820,8 @@ def _generate_next_segment_stream_once(
     剔除 plot_bible 全字段 + premise。commit 段后调 `_judge_and_advance`
     （与同步版同口径）—— yield 一个 `node_judge` 事件。
     """
-    yield {"type": "stage", "stage": "prepare", "label": "装配上下文"}
+    yield {"type": "stage", "stage": "prepare",
+           "label": "装配上下文", "percent": 3}
 
     # 装配上下文 + 拼提示词：与同步版共用同一份实现（见 _prepare_generation）。
     prep = _prepare_generation(
@@ -7827,7 +8869,7 @@ def _generate_next_segment_stream_once(
 
         brief_blocks = _collect_material_pack(
             db, project, written + 1,
-            provider=provider, brief_blocks=brief_blocks,
+            provider=_aux_provider(provider), brief_blocks=brief_blocks,
             allow_tool_round=True,
             used_ids=material_ids,
         )
@@ -7836,7 +8878,8 @@ def _generate_next_segment_stream_once(
             "本书素材包注入失败，本章按无素材继续", exc_info=True)
     draft_user = user + _material_suffix(brief_blocks)
     pieces: list[str] = []
-    yield {"type": "stage", "stage": "model", "label": "等待模型首字"}
+    yield {"type": "stage", "stage": "model",
+           "label": "等待模型首字", "percent": 7}
     yield from _stream_draft_events(
         _stream_events_with_retry(
             provider, system, draft_user, constraints=ctx["constraints"],
@@ -7844,7 +8887,8 @@ def _generate_next_segment_stream_once(
         ),
         pieces,
     )
-    yield {"type": "stage", "stage": "post", "label": "重算摘要与图谱"}
+    yield {"type": "stage", "stage": "post",
+           "label": "补全篇幅与生成摘要", "percent": 55}
     # 初稿流刚结束就取：后续补完/重写走非流式 chat，不会覆盖这份留痕。
     # 取不到（非 OpenAI 兼容 provider / 测试桩）就是 None → 落库写 null。
     draft_stream_stats = getattr(provider, "last_stream_stats", None)
@@ -7852,12 +8896,19 @@ def _generate_next_segment_stream_once(
     # v15：与同步版同口径。流式路径的重生成改用**非流式**调用（复用同一 prompt），
     # 否则前端会看到两份正文；终稿仍然只有一份（落库以重生成稿为准）。
     draft_finish_reason = getattr(provider, "last_finish_reason", None)
+    # 截断说明思考把输出预算吃掉了；重生成关思考，避免同一条路再撞一次。
+    regen_provider = provider
+    try:
+        regen_provider = provider.variant(thinking_off=True)
+    except Exception:  # noqa: BLE001 —— 老 provider 不接 variant 就用原实例
+        regen_provider = provider
     text, truncation_info = _regenerate_if_truncated(
         provider, text, draft_finish_reason,
         lambda: _chat_with_retry(
-            provider, system, draft_user, constraints=ctx["constraints"],
+            regen_provider, system, draft_user, constraints=ctx["constraints"],
             stop_sequences=_stop_sequences_for(project),
         ),
+        regen_provider=regen_provider,
     )
     # 空稿重试（与同步版同口径）：流式已经下发过 chunk 时正文不会是空的；
     # 真出现空稿说明一个 chunk 都没吐，重试后的正文一次性补发给前端。
@@ -7900,6 +8951,10 @@ def _generate_next_segment_stream_once(
         )
 
     # 重写轮 + 确定性校正链（与同步版共用实现；顺序见 _refine_draft docstring）。
+    # 这一段是正文流完之后最慢的部分（普通模式会串行调多次模型），单独报阶段，
+    # 让前端轨迹显示「正在校正」而不是看起来卡死。
+    yield {"type": "stage", "stage": "post",
+           "label": "文风与声纹校正", "percent": 65}
     refined = _refine_draft(
         db, project, ctx, provider, text, summary,
         forbidden=forbidden,
@@ -7920,6 +8975,8 @@ def _generate_next_segment_stream_once(
     summary = refined.summary
 
     # 终稿度量与留痕（与同步版共用实现；流式多一项 draft_stream）。
+    yield {"type": "stage", "stage": "post",
+           "label": "计算质量与保存正文", "percent": 88}
     quality, warnings, repetition = _assemble_quality(
         db, project, text,
         max_chars=max_chars,
@@ -7953,6 +9010,8 @@ def _generate_next_segment_stream_once(
     )
 
     # 落库后的簿记（与同步版共用；流式必须吞掉簿记异常，正文已落库）。
+    yield {"type": "stage", "stage": "post",
+           "label": "更新图谱与剧情节点", "percent": 95}
     after = _after_commit(
         db, project, provider, text,
         gen=gen, segment_no=segment_no, quality=quality,
@@ -8099,6 +9158,11 @@ def _build_generation_prompts(
         work_type=getattr(project, "work_type", "serial"),
         is_final=short_is_final,
     )
+    continuity_block = "" if short else _continuity_prompt_block(
+        db, project,
+        before_chapter=chapter if chapter is not None else None,
+        before_segment=before_segment if chapter is None else None,
+    )
     user = build_user_prompt(
         l1_chain(tree),
         [],  # 重生成不带 RAG 素材：避免把「参考语料」的语感混进重写，保持与原段同源
@@ -8114,6 +9178,7 @@ def _build_generation_prompts(
             before_segment if before_segment is not None
             else (_next_segment_no(db, project.id) - 1),
         ) or None,
+        continuity_block=continuity_block or None,
         instruction_suffix=instruction,
         # 重写：用原文长度替换续写预算（80%–120%），避免「续写 ≥max_chars*0.8」
         # 与「重写要贴近原文篇幅」两条预算互相打架。
@@ -8135,6 +9200,53 @@ def _build_generation_prompts(
     return system, user, max_chars
 
 
+def _regen_rewrite_mode(instruction: str | None, style_need: bool,
+                        gate_passed: bool) -> str | None:
+    """重生成/助手重写该跑哪种自动重写轮。
+
+    - 没有用户指令：表达问题或硬指标不过 → `full`（硬指标一起修）。
+    - 有用户指令：**硬指标不过仍走 `full`**（带 `preserve_note` 保留用户
+      要求的内容方向）。此前一律走 `style_only`，硬指标只进告警不参与修复，
+      实测带指令重写可产出 4946 字（上限 3600）、极短纯对白段 21.8% 的正文，
+      且不会被拦——这正是「改了但没守住标准」的来源。
+    - 有指令且硬指标已过：只修表达 → `style_only`，不把用户定的篇幅/结构
+      方向改回去。
+    """
+    has_instruction = bool((instruction or "").strip())
+    if not gate_passed:
+        return "full"
+    if not style_need:
+        return None
+    return "style_only" if has_instruction else "full"
+
+
+def _rewrite_shrunk_evidence(before_text: str, text: str,
+                             instruction: str | None) -> dict | None:
+    """重写把正文写短到地板以下时返回拦截证据；否则 None。
+
+    用户口径（2026-12-02）：重写**可以写多，不能写少**；写多了作者自己拆。
+    因此上限不再自动压缩/拦截，下限仍失败关闭：
+    - 普通重写：不得低于原文 92%；
+    - 用户**明确要求压缩**（`declared_compression`）：跌幅由用户负责，不拦；
+    - 原文不足 100 字（碎片/测试段）不判，避免误伤。
+    """
+    if declared_compression(instruction):
+        return None
+    before = char_count(before_text)
+    if before < 100:
+        return None
+    ratio = 0.92
+    now = char_count(text)
+    if now >= int(before * ratio):
+        return None
+    return {
+        "chars": now,
+        "before_chars": before,
+        "floor_ratio": ratio,
+        "floor_chars": int(before * ratio),
+    }
+
+
 def regenerate_segment_stream(
     db,
     project: Project,
@@ -8148,6 +9260,7 @@ def regenerate_segment_stream(
     selected_scope: dict | None = None,
     chapter_label: str | None = None,
     foreshadow_mode: str = "manual",
+    fast_mode: bool = False,
 ):
     """重生成单段（流式）：删除目标段旧内容、依前文摘要链重生成插回、重建摘要链。
 
@@ -8175,10 +9288,13 @@ def regenerate_segment_stream(
     `chapter_label`（2026-11-15）：调用方已解析好的章标签，只**改标签**不改段号。
     为 None 时保留目标段原标签（原本是段标签则维持 `段N`，不擅自换章号）；
     非 None 时用它覆盖，并据此选节点/算证据窗口。
+    `fast_mode`（2026-12-03）：与 `/generate-stream` 同口径——跳过复述重写与
+    对白下限兜底的模型调用，重写轮限 1 次；确定性并段/段数/引号/字数守卫保留。
     """
     from app.llm.provider import get_llm_provider
 
-    yield {"type": "stage", "stage": "prepare", "label": "装配上下文"}
+    yield {"type": "stage", "stage": "prepare",
+           "label": "装配上下文", "percent": 3}
 
     # 档案预检：重生成同样不该把请求挂死在同步蒸馏上
     _require_distill_ready(db, project)
@@ -8373,7 +9489,8 @@ def regenerate_segment_stream(
         yield {"type": "chunk", "text": text}
     else:
         try:
-            yield {"type": "stage", "stage": "model", "label": "等待模型首字"}
+            yield {"type": "stage", "stage": "model",
+                   "label": "等待模型首字", "percent": 7}
             fn = getattr(provider, "stream_chat_events", None)
             source = (
                 fn(system, user, constraints=constraints)
@@ -8386,7 +9503,8 @@ def regenerate_segment_stream(
                 # 每块正文到达时刷新快照租约心跳（SnapshotLease 内部节流，20s 一次）。
                 on_chunk=(lambda: lease.touch(db)) if lease is not None else None,
             )
-            yield {"type": "stage", "stage": "post", "label": "重算摘要与图谱"}
+            yield {"type": "stage", "stage": "post",
+                   "label": "重算摘要与图谱", "percent": 55}
         except BaseException as exc:  # noqa: BLE001 —— 含客户端断开（GeneratorExit）
             # 快照留痕：模型报错/超时/客户端中断都置 failed，正文一行没动。
             # 不做这两行的话，残留的 pending 会变成一条没有心跳的租约，该段要等
@@ -8428,15 +9546,28 @@ def regenerate_segment_stream(
         if replay_prior:
             replay_check = scene_replay_check(
                 text, [r.get("text") or "" for r in replay_prior])
-            if replay_check.get("replay"):
+            if replay_check.get("replay") and not fast_mode:
                 text, replay_info = replay_rewrite_once(
                     provider, text, replay_check, replay_prior, max_chars)
                 if replay_info.get("applied"):
                     summary = provider.summarize(text)
 
-    # 对白下限兜底（局部补丁跳过：它逐字保留未修改的正文）。
+    # 时间锚点闸门（重生成路径）：整段重写同样可能把开头写成更早的一天。
+    time_check = None
+    time_info = None
+    if replay_prior and not local_patch and not fast_mode:
+        time_check = time_anchor_check(
+            text, [r.get("text") or "" for r in replay_prior],
+            chapter_outline or "")
+        if time_check.get("conflict"):
+            text, time_info = time_anchor_rewrite_once(
+                provider, text, time_check, max_chars)
+            if time_info.get("applied"):
+                summary = provider.summarize(text)
+
+    # 对白下限兜底（局部补丁跳过：它逐字保留未修改的正文；快速模式同样跳过）。
     dialogue_floor_info = None
-    if not local_patch:
+    if not local_patch and not fast_mode:
         floor = (
             (gate_limits_meta.get("chapter_limits") or {}).get("对白字占比") or {}
         ).get("min")
@@ -8466,6 +9597,7 @@ def regenerate_segment_stream(
             spc_cap=_merge_spc_cap(gate_limits_meta),
             allow_dialogue_merge=not is_short_project(project),
             require_zero=_ultra_short_gate_requires_zero(),
+            force_ratio=_ultra_short_gate_max_ratio(),
         )
         if merge_final.get("merged"):
             summary = provider.summarize(text)
@@ -8500,10 +9632,11 @@ def regenerate_segment_stream(
     # 局部补丁不跑：它按契约逐字保留未修改的正文。
     _rewrite_mode: str | None = None
     if not local_patch:
-        if not _instruction and (_style_need or not _regen_gate["passed"]):
-            _rewrite_mode = "full"
-        elif _instruction and _style_need:
-            _rewrite_mode = "style_only"
+        # 带指令时硬指标不过也走 full（preserve_note 保留用户要求的内容方向），
+        # 否则只修表达；无指令时表达/硬指标任一不过都走 full。
+        _rewrite_mode = _regen_rewrite_mode(
+            _instruction, _style_need, _regen_gate["passed"]
+        )
 
     _rewrite_applied = False
     if _rewrite_mode:
@@ -8515,6 +9648,7 @@ def regenerate_segment_stream(
                 "按文风问题自动重写（保留你的指令）" if _style_only
                 else "按 AI 腔与硬指标自动重写"
             ),
+            "percent": 65,
         }
         # 与初稿同一份注入：锁定名单进 system，物品持有块进 user（重写会替换正文，
         # 不带就会让注入只作用于被丢弃的稿子）。
@@ -8531,8 +9665,9 @@ def regenerate_segment_stream(
             chapter_range=label,
             gate_limits=gate_limits_meta.get("chapter_limits"),
             style_only=_style_only,
-            preserve_note=_instruction if _style_only else None,
+            preserve_note=_instruction or None,
             shrink_floor=_shrink_floor,
+            round_cap=1 if fast_mode else None,
         )
         # 重写会重新排版，可能新造极短纯对白段：落库前再并一次（与续写同序）。
         text, merge_after_rewrite = merge_ultra_short_dialogue(
@@ -8540,6 +9675,7 @@ def regenerate_segment_stream(
             spc_cap=_merge_spc_cap(gate_limits_meta),
             allow_dialogue_merge=not is_short_project(project),
             require_zero=_ultra_short_gate_requires_zero(),
+            force_ratio=_ultra_short_gate_max_ratio(),
         )
         if merge_after_rewrite.get("merged"):
             merge_final = merge_after_rewrite
@@ -8563,7 +9699,41 @@ def regenerate_segment_stream(
         _regen_gate = generation_gate(
             text, max_chars, gate_limits=gate_limits_meta.get("chapter_limits")
         )
-        yield {"type": "stage", "stage": "post", "label": "重算摘要与图谱"}
+        yield {"type": "stage", "stage": "post",
+               "label": "重算摘要与图谱", "percent": 78}
+
+    # 比喻密度闸门：重生成同样生效（超出档案 p90 才改，只动含比喻的句子）。
+    simile_check_info = None
+    simile_info = None
+    if not local_patch and not fast_mode:
+        _bands = _rhythm_bands(_style_profile(db, project))
+        simile_check_info = simile_check(text, _bands)
+        if simile_check_info.get("exceeded"):
+            text, simile_info = simile_rewrite_once(
+                provider, text, simile_check_info, _bands, max_chars)
+            if simile_info.get("applied"):
+                summary = provider.summarize(text)
+
+    # 节奏校正（普通模式）：重生成同样把句读拉回参考带；快速模式跳过。
+    rhythm_info = None
+    if not local_patch and not fast_mode:
+        text, rhythm_info = _rhythm_rewrite_once(
+            db, project, provider, text, max_chars)
+        if rhythm_info.get("applied"):
+            summary = provider.summarize(text)
+
+    # 篇幅补写（重生成）：glm-4-flash 这类模型单次输出约 1800 字，重写 3200 字
+    # 的旧章会直接撞 92% 地板。`_complete_short_draft` 用「从断点接着写」把缺口
+    # 分轮补上，并有复述/退化护栏；只在明显低于原文时触发。
+    completion_info = None
+    if not local_patch:
+        completion_target = max(
+            int(max_chars or 0), char_count(before_text) or 0)
+        text, completion_info = _complete_short_draft(
+            provider, text, completion_target,
+            min_ratio=0.92, stop_ratio=0.96, constraints=constraints)
+        if completion_info.get("triggered"):
+            summary = provider.summarize(text)
 
     # 最终告警：表达层 + 硬指标（与改动前同口径，只会少不会多）。
     _need_rewrite = _style_need
@@ -8600,22 +9770,31 @@ def regenerate_segment_stream(
         if quote_final.get("applied"):
             summary = provider.summarize(text)
 
-    # 最终字数守卫（局部补丁跳过：不能因为超长去改用户只改一句的原文）。
+    # 最终篇幅：**上限不再自动压缩/拦截**（用户口径：可以写多，写多了作者自己拆）。
+    # 只记录是否超预算，供回执展示；不再为「超长」额外调压缩模型。
     final_length_info = None
-    if not local_patch and char_count(text) > int(length_limits(max_chars)["max"]):
-        text, final_length_info = _enforce_length_cap(
-            provider, text, max_chars,
-            dialogue_floor=(
-                (gate_limits_meta.get("chapter_limits") or {}).get("对白字占比") or {}
-            ).get("min"),
-            # 重写轮刚压过且失败时只再试一次：同提示重复两次没有收益。
-            max_attempts=(
-                1 if length_path.get("path") == "compression"
-                and not length_path.get("compression_accepted") else 2
-            ),
-        )
-        if final_length_info.get("applied"):
-            summary = provider.summarize(text)
+    if not local_patch:
+        cap = int(length_limits(max_chars)["max"])
+        now_chars = char_count(text)
+        final_length_info = {
+            "cap": cap, "before": now_chars, "after": now_chars,
+            "attempts": 0, "applied": False,
+            "still_over": now_chars > cap,
+        }
+
+    # 下限失败关闭：重写可以写多、不能写少。低于地板（普通 92%，用户明确
+    # 要求压缩时 85%）就不保存，旧正文不动——否则一次重写能把 3000 字压成
+    # 2000 字（2026-12-02 实测 2877→2017）。
+    if not local_patch:
+        shrunk = _rewrite_shrunk_evidence(before_text, text, _instruction)
+        if shrunk:
+            from app.generation.length_guard import LengthShrunk
+
+            raise LengthShrunk(
+                segment_no=segment_no,
+                label=label or f"段{segment_no}",
+                evidence=shrunk,
+            )
 
     # 场景分隔线兜底（重生成路径）：重生成直接写 Generation.text，不走
     # `_commit_segment`；不在这里清，重生成会把 markdown 的 `---` 重新带回落库正文。
@@ -8624,18 +9803,66 @@ def regenerate_segment_stream(
     if not local_patch:
         text, separator_info = _strip_scene_separators(text)
 
+    # 分号校正（重生成路径）：与续写同口径，只动标点、不改字词。
+    punct_info = None
+    if not local_patch:
+        text, punct_info = normalize_semicolons(
+            text, names=list(appeared_names or []))
+
+    # 连续性守卫（重生成路径）：与续写同一条口径——report 只留痕；
+    # rewrite 先定向改写、仍有 high 才拦；block 直接拦。
+    # 局部补丁只检测不执行：用户明确要求改某句时，守卫不能和指令打架。
+    continuity_info = None
+    if local_patch:
+        continuity_check = _run_continuity_check(
+            db, project, text, chapter, before_segment=segment_no)
+    else:
+        text, continuity_info = _apply_continuity_guard(
+            db, project, provider, text,
+            chapter=chapter,
+            max_chars=max_chars,
+            segment_no=segment_no,
+            label=label or f"段{segment_no}",
+            before_segment=segment_no,
+            fast_mode=fast_mode,
+        )
+        continuity_check = (continuity_info or {}).get("check")
+        if continuity_check is None:
+            continuity_check = _run_continuity_check(
+                db, project, text, chapter, before_segment=segment_no)
+        if ((continuity_info or {}).get("rewrite") or {}).get("applied"):
+            summary = provider.summarize(text)
+
     # 复读闸门（P3 · I3）：落库前算好，两条子路径都必须带同一份报告。
     # 重写路径不合并 KG，所以这里没有「跳过 KG」的动作（详见方案稿 §3.2）。
     # 篇幅判据：这是改写既有段落，跌幅归 detect_length_drop，本字段
     # 返回 not_applicable，不报「篇幅不足」。
+    yield {"type": "stage", "stage": "post",
+           "label": "计算质量与保存正文", "percent": 88}
     quality, repetition, warnings = _quality_check(text, is_rewrite=True)
     _attach_ai_flavor_report(db, project, text, quality, warnings)
     quality["style_gate"] = generation_gate(
-        text, max_chars, gate_limits=gate_limits_meta.get("chapter_limits")
+        text, max_chars, gate_limits=gate_limits_meta.get("chapter_limits"),
+        enforce_length=_chapter_length_cap_enabled(),
     )
     quality["replay_guard"] = {"check": replay_check, "rewrite": replay_info}
+    quality["time_anchor"] = {"check": time_check, "rewrite": time_info}
+    quality["continuity_check"] = continuity_check
+    quality["continuity_guard"] = (
+        {k: v for k, v in (continuity_info or {}).items() if k != "check"}
+        or {
+            "mode": "report", "enforced": False,
+            "initial_high": (continuity_check or {}).get("high", 0),
+            "final_high": (continuity_check or {}).get("high", 0),
+            "rewrite": None,
+        }
+    )
+    quality["simile_rewrite"] = {"check": simile_check_info, "rewrite": simile_info}
+    quality["punct_check"] = punct_info
     quality["quote_info"] = quote_info
     quality["quote_final"] = quote_final
+    if rhythm_info is not None:
+        quality["rhythm_rewrite"] = rhythm_info
     quality["dialogue_floor"] = dialogue_floor_info
     quality["paragraph_floor"] = paragraph_info
     quality["merge_final"] = merge_final
@@ -8734,6 +9961,8 @@ def regenerate_segment_stream(
             raise
 
     kg_stats = None
+    yield {"type": "stage", "stage": "post",
+           "label": "更新图谱与摘要", "percent": 95}
     try:
         from app.kg.build import rebuild_generated_kg
 
@@ -8803,6 +10032,17 @@ def regenerate_segment_stream(
         "repetition": repetition,
         # 复述闸门：检测结果与是否采纳了开头重写（局部补丁路径恒为 None）。
         "replay_guard": {"check": replay_check, "rewrite": replay_info},
+        # 时间锚点闸门：开头时间与上一章/章纲冲突时的检测与改写留痕。
+        "time_anchor": {"check": time_check, "rewrite": time_info},
+        # 连续性守卫：冲突检查与定向改写留痕（局部补丁路径只检测）。
+        "continuity": {
+            "check": continuity_check,
+            "guard": quality["continuity_guard"],
+        },
+        # 比喻密度闸门：超出档案上界时的检测与定向改写留痕。
+        "simile_rewrite": {"check": simile_check_info, "rewrite": simile_info},
+        # 分号校正：超参考上限的分号改句号/逗号的留痕。
+        "punct_check": punct_info,
         "length": (quality or {}).get("length"),
         "summary_style": (quality or {}).get("summary_style"),
         # 与续写路径同键：重生成后的对白口语 / 叙述句式体检。
@@ -9936,6 +11176,10 @@ def _apply_style_corrections(
         db, project, text, provider, profile=profile, novel_ids=ids)
     text, diag["attr_info"] = _maybe_correct_attribution(
         db, project, text, provider, novel_ids=ids)
+    # 称呼一致性（确定性）：归属校正可能把说话人写成「对方/那人」，这里
+    # 在有唯一具名角色的场景里换回名字。放在归属校正之后、其余校正之前。
+    text, diag["pronoun_info"] = normalize_pronoun_speaker(
+        text, bible_character_names(project))
     text, diag["ell_info"] = _maybe_correct_ellipsis(
         db, project, text, provider, novel_ids=ids)
     text, diag["beat_info"] = _maybe_insert_beats(

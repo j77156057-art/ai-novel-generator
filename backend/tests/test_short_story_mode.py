@@ -424,6 +424,52 @@ def test_traditional_chars_converted_to_simplified():
     assert info2["applied"] is False
 
 
+def test_force_ratio_merges_until_gate_limit_not_zero():
+    """闸门上限 > 0 时按占比合并：超限才并，降到上限以内立刻停（2026-12-03）。
+
+    真机项目 50 第 1 章：极短纯对白段 7.1%，上限 3.2%，旧逻辑只告警；
+    新逻辑允许并入单句叙述段，但不清到 0，避免把「单句段」峰全部吃掉。
+    """
+    from app.style import stylometry
+    from app.style.consistency import (
+        hanzi_count, is_pure_dialogue_paragraph, merge_ultra_short_dialogue,
+    )
+
+    text = "\n".join([
+        "他拿起手机。屏幕亮了一下。",
+        "“喂。”",
+        "他收起手机。窗外的雨还在下。",
+        "“七十四。”",
+        "他抬起头。屋里很静。",
+        "雨点打在玻璃上。他数了三下。",
+        "楼道里有人走过。脚步声远了。",
+        "他坐回去。椅子响了一声。",
+        "手机又亮了。他没接。",
+        "窗外更暗了。雨还没停。",
+    ])
+
+    def _ultra(t: str) -> list[str]:
+        return [
+            p for p in stylometry.paragraphs(t)
+            if is_pure_dialogue_paragraph(p) and hanzi_count(p) <= 4
+        ]
+
+    merged, info = merge_ultra_short_dialogue(text, force_ratio=0.15)
+    # 起始 2/10 = 0.2 > 0.15：至少并一次；并一次后 1/9 ≈ 0.111 ≤ 0.15，立刻停。
+    assert info["merged"] == 1
+    assert info["stopped_at_ratio"] >= 1
+    assert len(_ultra(merged)) == 1
+
+
+def test_force_ratio_leaves_compliant_text_untouched():
+    from app.style.consistency import merge_ultra_short_dialogue
+
+    text = "他拿起手机。屏幕亮了一下。\n“喂。”\n他收起手机。窗外的雨还在下。"
+    kept, info = merge_ultra_short_dialogue(text, force_ratio=0.5)
+    assert info["merged"] == 0
+    assert kept == text
+
+
 def test_strip_embedded_latin_fragments():
     from app.generation.char_set import strip_embedded_latin
 

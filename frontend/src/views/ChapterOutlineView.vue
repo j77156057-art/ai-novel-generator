@@ -87,6 +87,76 @@ const draftConfirm = ref(false);
 const resetTimeline = ref(false);
 const applying = ref(false);
 
+// —— 大纲 Agent：一次性生成全书大纲（会写库，非草稿） ——
+const fullChapters = ref("");
+const generatingFull = ref(false);
+const fullResult = ref<{
+  status: string;
+  chapters?: number;
+  characters?: number;
+  missing?: number[];
+  reason?: string;
+} | null>(null);
+
+async function generateFullOutline() {
+  const hasOutline = (data.value?.entries ?? []).some(
+    (entry) => entry.status === "confirmed",
+  );
+  if (
+    hasOutline &&
+    !window.confirm("这会覆盖现有章纲并重写人物/事件旁路数据，确定继续？")
+  ) {
+    return;
+  }
+  generatingFull.value = true;
+  fullResult.value = null;
+  flash.value = null;
+  try {
+    const raw = Number.parseInt(fullChapters.value || "", 10);
+    const created = await api.generateFullOutline(projectId.value, {
+      chapters: Number.isFinite(raw) && raw > 0 ? raw : undefined,
+      force: hasOutline,
+    });
+    if (created.status === "skipped") {
+      flash.value = { kind: "warn", text: "已有大纲，未覆盖" };
+      return;
+    }
+    const jobId = created.job_id;
+    if (!jobId) throw new Error("任务创建失败，请重试");
+
+    // 分钟级任务：后台跑，前端按 2 秒轮询；最多等 30 分钟。
+    let job = await api.getFullOutlineJob(projectId.value, jobId);
+    let attempts = 0;
+    while (job.status === "pending" || job.status === "running") {
+      if (++attempts > 900) throw new Error("任务超时，请稍后刷新页面查看结果");
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+      job = await api.getFullOutlineJob(projectId.value, jobId);
+    }
+    if (job.status === "failed") {
+      throw new Error(job.error || "全书大纲生成失败");
+    }
+
+    const res = job.result ?? {};
+    fullResult.value = { ...res, status: res.status ?? "generated" };
+    if (res.status === "incomplete") {
+      flash.value = {
+        kind: "warn",
+        text: `生成了 ${res.chapters ?? 0} 章，缺第 ${(res.missing || []).join("、")} 章`,
+      };
+    } else {
+      flash.value = {
+        kind: "ok",
+        text: `全书大纲已生成：${res.chapters ?? 0} 章 / ${res.characters ?? 0} 个人物`,
+      };
+    }
+    await load();
+  } catch (err) {
+    flash.value = { kind: "err", text: describeError(err) };
+  } finally {
+    generatingFull.value = false;
+  }
+}
+
 const counts = computed(() => {
   const entries = data.value?.entries ?? [];
   let confirmed = 0;
@@ -635,6 +705,42 @@ onActivated(() => {
           </div>
         </div>
       </details>
+    </section>
+
+    <section v-if="!isShort" class="card">
+      <div class="card-title">大纲 Agent（一次性生成全书）</div>
+      <div class="range-row">
+        <div class="field grow">
+          <label for="full-chapters">章节数（留空 = 按目标字数自动算）</label>
+          <input
+            id="full-chapters"
+            v-model="fullChapters"
+            class="input"
+            type="number"
+            min="1"
+            placeholder="例如 60"
+          />
+        </div>
+        <button
+          type="button"
+          class="btn primary"
+          :disabled="generatingFull"
+          @click="generateFullOutline"
+        >
+          {{ generatingFull ? "生成中…（可能几分钟）" : "生成全书大纲" }}
+        </button>
+      </div>
+      <p class="hint">
+        一次调用产出完整章节、人物、事件、时间线，并直接写入项目；已有章纲会先弹窗确认。
+        生成完成后本页自动刷新。
+      </p>
+      <p v-if="fullResult" class="note">
+        结果：{{ fullResult.status }} · {{ fullResult.chapters ?? 0 }} 章 ·
+        {{ fullResult.characters ?? 0 }} 个人物
+        <span v-if="(fullResult.missing || []).length">
+          · 缺第 {{ (fullResult.missing || []).join("、") }} 章
+        </span>
+      </p>
     </section>
 
     <section v-if="!isShort" class="card">

@@ -277,11 +277,17 @@ def _thinking_off_allowed(model: str) -> bool:
 
 
 def _lowest_effort(model: str) -> str | None:
-    """关不掉思考时能退到的最低档（MiniMax-M3.1 → `low`）；无档位定义返回 None。"""
+    """关不掉思考时能退到的最低档（MiniMax-M3.1 → `low`）；无档位定义返回 None。
+
+    `off` 优先：command-code 的 deepseek-v4.1-flash 实测 `reasoning_effort=off`
+    能真正关掉思考（reasoning_tokens=0），比 low 更彻底。
+    """
     row = _thinking_row(model)
     if row is None:
         return None
     levels = tuple(row.levels or ())
+    if "off" in levels:
+        return "off"
     for level in ("low", "medium", "high"):
         if level in levels:
             return level
@@ -1545,9 +1551,14 @@ class CommandCodeChatProvider(OpenAICompatibleChatProvider):
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
         "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
     )
+    #: 该渠道认的思考档位（2026-12-06 实测：off/low/medium/high 均被接受，
+    #: `none` 之类会 400 `Invalid option: expected one of "off"|"low"|...`）。
+    _EFFORT_LEVELS = ("off", "low", "medium", "high", "xhigh", "max")
 
     def __init__(self, api_key: str | None = None, base_url: str | None = None,
                  model: str | None = None, models: list[str] | None = None,
+                 reasoning_effort: str | None = None,
+                 thinking_off: bool | None = None,
                  **kwargs) -> None:
         key = api_key or os.environ.get(self.KEY_ENV) or ""
         if not key:
@@ -1555,14 +1566,53 @@ class CommandCodeChatProvider(OpenAICompatibleChatProvider):
                 f"{self.KEY_ENV} 未设置：Command Code 的 key 只从环境变量读，"
                 "不接受硬编码或写进配置文件。"
             )
+        # 思考档：**必须显式下发**。2026-12-06 实测：不传 `reasoning_effort` 时
+        # 渠道默认档会把 max_tokens 全花在 reasoning 上（65536 token ⇒ 正文 0 字，
+        # finish_reason=length）；传 `off` 则 reasoning_tokens=0、正文正常。
+        # 因此这里**兜底给 high**（与平台 DEFAULT_THINKING 同档）：任何调用方
+        # 忘了传档位，也不会再出现「思考吃满预算、正文为空」。
+        extra: dict = {}
+        effort = (reasoning_effort or "").strip().lower()
+        if thinking_off:
+            effort = "off"
+        elif not effort:
+            effort = "high"
+        if effort in self._EFFORT_LEVELS:
+            extra["reasoning_effort"] = effort
+        else:
+            logging.getLogger(__name__).warning(
+                "CommandCode 不认档位 %r（可选 %s），已回退 high",
+                effort, "/".join(self._EFFORT_LEVELS),
+            )
+            extra["reasoning_effort"] = "high"
         super().__init__(
             key,
             base_url or self.DEFAULT_BASE_URL,
             model or self.DEFAULT_MODEL,
             models=models,
+            extra_body=extra,
             extra_headers={"User-Agent": self._BROWSER_UA},
             **kwargs,
         )
+
+    def variant(self, *, thinking_off: bool = False, max_tokens: int | None = None):
+        """关思考 = `reasoning_effort=off`（本渠道实测有效，reasoning_tokens=0）。
+
+        不沿用父类的 `thinking: {"type": "disabled"}`：本渠道认的是
+        `reasoning_effort`，发 `thinking` 字段不会生效（实测仍会思考）。
+        也不走父类的 `_thinking_row` 全局前缀匹配——那张表不区分渠道，
+        `deepseek-v4.1-flash` 在 opencode-go 与 command-code 下行为不同。
+        """
+        import copy as _copy
+
+        new = _copy.copy(self)
+        extra = dict(self.extra_body or {})
+        if thinking_off:
+            extra["reasoning_effort"] = "off"
+        new.extra_body = extra
+        if max_tokens is not None:
+            new.max_tokens = max_tokens
+        return new
 
 
 class GenericOpenAIChatProvider(OpenAICompatibleChatProvider):
@@ -1807,6 +1857,11 @@ def _build_channel_provider(
     # 为什么限定 `provider is None`：显式传 provider 的调用方是 KG 批抽，它的
     # 预算由 kg_extract_* 独立控制，不读 writer 的地板开关与思考档。
     is_writer = provider is None
+    if is_writer and first_byte_timeout is None:
+        # Writer 路径也要有首字节上限：否则服务端「接了连接但一个字节都不给」
+        # 要等满 total_timeout（960s）才报错。2026-12-06 第 31 章实测一次
+        # 归属校正分块调用零字节挂满 961s，占整章 46% 的耗时。
+        _timeouts["first_byte_timeout"] = int(settings.writer_first_byte_timeout)
     floor_on = bool(settings.writer_budget_floor) if is_writer else True
     max_tokens = settings.writer_max_tokens
     if is_writer and floor_on:
@@ -1906,11 +1961,13 @@ def _build_channel_provider(
             or os.environ.get(CommandCodeChatProvider.KEY_ENV, "").strip()
         )
         if key:
+            _think = _writer_think(settings.command_code_model)
             return CommandCodeChatProvider(
                 key,
                 settings.command_code_base_url,
                 settings.command_code_model,
                 models=settings.command_code_model_list,
+                reasoning_effort=_think.get("reasoning_effort"),
                 max_tokens=max_tokens,
                 **_timeouts,
             )
@@ -2169,6 +2226,14 @@ def _thinking_kwargs(provider: str, model: str, thinking: str) -> dict:
             return {"reasoning_effort": value}
         return {}
 
+    if prov == "command-code":
+        # Command Code 网关：`reasoning_effort` 认 off/low/medium/high/xhigh/max，
+        # 且 `off` 实测能真正关掉思考（reasoning_tokens=0）。
+        # **必须显式下发**：不传字段时渠道默认档会把预算全花在思考上。
+        if value in ("off", "low", "medium", "high", "xhigh", "max"):
+            return {"reasoning_effort": value}
+        return {}
+
     if value == "off":
         # 能关的：老 M3（类里本来默认就关）与通用兼容渠道（DeepSeek）。
         # opencode-go 也收进来：它渠道层默认就关，显式「off」应得到同一结果，
@@ -2272,6 +2337,8 @@ def build_provider(provider: str, api_key: str, model: str, base_url: str = "",
         # key 可空：类内部会读环境变量 COMMAND_CODE_GOAT_KEY。
         url = base_url or settings.command_code_base_url
         return CommandCodeChatProvider(api_key or None, url, model, models=[model],
+                                       reasoning_effort=reasoning_effort,
+                                       thinking_off=thinking_off,
                                        max_tokens=max_tokens, timeout=timeout,
                                        stream_timeout=stream_timeout,
                                        total_timeout=total_timeout)

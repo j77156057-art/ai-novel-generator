@@ -156,3 +156,30 @@ def test_empty_draft_retry_recovers_and_gives_up():
     got = _retry_empty_draft(_ChatProvider("补出来的正文"), "s", "u")
     assert got == "补出来的正文"
     assert _retry_empty_draft(_ChatProvider(""), "s", "u") == ""
+
+
+class _StreamFallbackProvider:
+    """非流式返回空、流式才吐正文：模拟大 prompt 被整段请求重置的渠道。"""
+
+    def __init__(self, pieces: list[str]):
+        self.pieces = pieces
+        self.stream_calls = 0
+
+    def variant(self, **_kwargs):
+        return self
+
+    def chat(self, _system, _user, **_kwargs):
+        raise ConnectionResetError("整段请求被重置")
+
+    def stream_chat(self, _system, _user, **_kwargs):
+        self.stream_calls += 1
+        for piece in self.pieces:
+            yield piece
+
+
+def test_empty_draft_retry_falls_back_to_streaming():
+    from app.generation.engine import _retry_empty_draft
+
+    provider = _StreamFallbackProvider(["补出", "来的", "正文"])
+    assert _retry_empty_draft(provider, "s", "u") == "补出来的正文"
+    assert provider.stream_calls == 1

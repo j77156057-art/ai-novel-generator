@@ -768,6 +768,41 @@ class ChapterDraftReview(Base):
     )
 
 
+class AssistantReview(Base):
+    """助理 Agent 对一章的终审回执（只读记录，不改正文）。
+
+    为什么单独建表而不是塞进 `generations.quality_json`：终审是**编排层**的
+    结论（大纲 + 写手 + 助理三方），一次编排可能重规划后审两轮；而
+    `quality_json` 是写手单方的度量快照，两者生命周期不同。混在一起会让
+    「这章为什么被判 fail」需要先剥两层 JSON 才能回答。
+
+    状态机：无。每审一次插一行，历史全留（`review_history` 的持久化形态）。
+    """
+
+    __tablename__ = "assistant_reviews"
+
+    id = Column(Integer, primary_key=True)
+    project_id = Column(Integer, ForeignKey("projects.id"), nullable=False)
+    #: 被审的正文段（空 = 写手没产出正文，无从关联）。
+    generation_id = Column(Integer, ForeignKey("generations.id"), nullable=True)
+    segment_no = Column(Integer, nullable=True)
+    chapter_range = Column(String(32), nullable=True)
+    #: pass | fail
+    verdict = Column(String(16), nullable=False)
+    score = Column(Integer, nullable=False, default=0, server_default="0")
+    #: 问题清单（`[{code, severity, target, message}]`）。
+    issues_json = Column(Text, nullable=True)
+    #: 返修建议（`{scope, targets}`）；pass 时为 NULL。
+    rework_json = Column(Text, nullable=True)
+    #: 本次编排的第几轮（自动重规划后 >1）。
+    round_no = Column(Integer, nullable=False, default=1, server_default="1")
+    created_at = Column(DateTime, nullable=False, default=_utcnow)
+
+    __table_args__ = (
+        Index("ix_assistant_reviews_project", "project_id", "id"),
+    )
+
+
 class UserHabitProfile(Base):
     """作者本人的写作习惯档案（与蒸馏语料档案完全隔离）。
 
@@ -1159,6 +1194,73 @@ class PromptOverride(Base):
     # 多次降级后有多条 active=False）。唯一性由应用层在写事务里保证 ——
     # 见 prompt_overrides.set_active_override()：先降旧、再插新，同一事务内
     # 「至多一条 active」恒成立（读-改-写全程持有该行的写锁）。
+
+
+class OutlineRun(Base):
+    """一次「全量大纲生成」的后台任务行。
+
+    全量大纲是分钟级长任务（一次模型调用产出整本章节/人物/事件/时间线），
+    HTTP 请求挂不了这么久，所以与蒸馏一样拆成「登记任务 → 后台跑 → 前端轮询」。
+
+    状态机：`pending → running → success | failed`。`success` 里也包含
+    `incomplete`（章节有缺）与 `skipped`（已有大纲且未强制覆盖）——它们都是
+    「任务正常结束」，结论放在 `result_json` 里，不伪造失败。
+    """
+
+    __tablename__ = "outline_runs"
+
+    id = Column(Integer, primary_key=True)
+    project_id = Column(Integer, ForeignKey("projects.id"), nullable=False)
+    status = Column(String(16), nullable=False, default="pending")
+    #: 人话阶段名（如「正在生成全书大纲」），直接显示给用户。
+    stage = Column(String(255), nullable=True)
+    #: 请求的计划章节数（空 = 按目标字数推算）。
+    chapters = Column(Integer, nullable=True)
+    force = Column(Boolean, nullable=False, default=False, server_default="0")
+    #: 成功后的完整结果（章节数/人物数/缺失章等），轮询一次即可给结论。
+    result_json = Column(Text, nullable=True)
+    error = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=_utcnow, nullable=False)
+    started_at = Column(DateTime, nullable=True)
+    finished_at = Column(DateTime, nullable=True)
+
+    __table_args__ = (
+        Index("ix_outline_runs_project", "project_id", "id"),
+    )
+
+
+class AuthorRun(Base):
+    """一次「作者 Agent 编排」的后台任务行（大纲 → 写手 → 助理终审）。
+
+    与 `OutlineRun` 同一套模式：编排是分钟级长任务（写手一章实测 20 分钟），
+    HTTP 请求挂不住，所以拆成「登记任务 → 后台跑 → 前端轮询」。
+
+    状态机：`pending → running → success | failed`。`success` 只表示任务跑完，
+    **不代表终审通过**——终审结论（pass/fail、分数、问题清单、返修建议）
+    在 `result_json` 里，`manual_required` 为真时等人工处理。
+    """
+
+    __tablename__ = "author_runs"
+
+    id = Column(Integer, primary_key=True)
+    project_id = Column(Integer, ForeignKey("projects.id"), nullable=False)
+    status = Column(String(16), nullable=False, default="pending")
+    #: 人话阶段名（如「写手正在写第 3 章」），直接显示给用户。
+    stage = Column(String(255), nullable=True)
+    #: 本次编排的章标签（如「第3章」）；空 = 段模式（短篇）。
+    chapter_range = Column(String(32), nullable=True)
+    #: 单章字数预算（空 = 项目默认 generation_length）。
+    max_chars = Column(Integer, nullable=True)
+    #: 完整编排结果：outline / writer / assistant / review_history。
+    result_json = Column(Text, nullable=True)
+    error = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=_utcnow, nullable=False)
+    started_at = Column(DateTime, nullable=True)
+    finished_at = Column(DateTime, nullable=True)
+
+    __table_args__ = (
+        Index("ix_author_runs_project", "project_id", "id"),
+    )
 
 
 class DistillRun(Base):
@@ -2338,4 +2440,47 @@ class MaterialResearchJob(Base):
     __table_args__ = (
         Index("ix_material_job_project_status", "project_id", "status"),
         Index("ix_material_job_dedupe", "dedupe_key"),
+    )
+
+
+class DistillArtifact(Base):
+    """蒸馏 Agent 产出的 md 数据包索引（**文件系统为真相，本表只存版本与回执**）。
+
+    2026-12-05 架构：蒸馏完成后由打包器整理「总纲 / 小纲 / 人物卡 / 时间线 /
+    文风规则 / 证据索引」为可提交的 md 包，再由审核 Agent 出结构化回执。
+    文件目录是唯一真相，本表只记版本、路径、manifest 与审核结论，避免 md 与
+    DB 双写漂移；版本号单调递增，返修产生新版本而不是覆盖旧包。
+
+    `status` 状态机：packing → reviewing → passed / rework / failed。
+    `review` 是审核回执（verdict/score/issues/rework），reason 码见
+    `app.agents.artifact_review`。
+    """
+
+    __tablename__ = "distill_artifacts"
+
+    id = Column(Integer, primary_key=True)
+    project_id = Column(Integer, ForeignKey("projects.id"), nullable=False, index=True)
+    #: 产出包的那次蒸馏任务；手工重打包时可以为 NULL
+    distill_run_id = Column(
+        Integer, ForeignKey("distill_runs.id"), nullable=True, index=True
+    )
+    novel_id = Column(Integer, ForeignKey("raw_novels.id"), nullable=True, index=True)
+    #: 同一项目的包版本，从 1 开始单调递增（返修补丁也递增）
+    version = Column(Integer, nullable=False, default=1)
+    #: 包目录（文件系统绝对路径）
+    path = Column(String(512), nullable=False)
+    manifest_path = Column(String(512), nullable=True)
+    manifest = Column(JSON, nullable=True)
+    #: packing | reviewing | passed | rework | failed
+    status = Column(String(16), nullable=False, default="packing", index=True)
+    #: 审核回执（verdict / score / issues / rework）
+    review = Column(JSON, nullable=True)
+    review_round = Column(Integer, nullable=False, default=0, server_default="0")
+    error = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=_utcnow, nullable=False)
+    updated_at = Column(DateTime, default=_utcnow, onupdate=_utcnow, nullable=False)
+
+    __table_args__ = (
+        Index("ix_distill_artifact_project_version", "project_id", "version"),
+        Index("ix_distill_artifact_status", "project_id", "status"),
     )

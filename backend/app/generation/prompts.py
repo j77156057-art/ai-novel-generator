@@ -116,6 +116,17 @@ def _style_block(style_dims: dict | None) -> str:
     return "风格维度预设：\n" + "\n".join(items)
 
 
+def _archive_feature(style_profile: dict | None, key: str) -> dict | None:
+    """从档案桶里取某特征的 p10/p50/p90（优先 3000 字 medium 桶）。"""
+    buckets = (style_profile or {}).get("buckets") or {}
+    for name in ("medium", "short", "long"):
+        feat = (buckets.get(name) or {}).get("feat") or {}
+        row = feat.get(key)
+        if isinstance(row, dict):
+            return row
+    return None
+
+
 def _profile_block(style_profile: dict | None) -> str:
     """把参考语料的实测档案渲染成静态提示块。
 
@@ -1417,6 +1428,31 @@ def build_system_prompt(
             if narrative_mode == "original" else ""
         )
 
+    # 省略号/感叹号：默认「节制」，但参考书自己用得多时必须以档案数字为准，
+    # 否则提示词会把「贴近参考文风」和「去 AI 腔」写成互相打架的两条。
+    _ell = _archive_feature(style_profile, "省略号密度")
+    _exc = _archive_feature(style_profile, "感叹号密度")
+    _ell_v = float(_ell.get("mean") or _ell.get("p50") or 0) if _ell else 0.0
+    _exc_v = float(_exc.get("mean") or _exc.get("p50") or 0) if _exc else 0.0
+    if _ell_v >= 2:
+        ellipsis_rule = (
+            "- 省略号按参考书节奏：人物迟疑、话没说完、语气拖长时**可以**用「……」，"
+            f"全篇目标约 {_ell_v:.1f} 个/千字（参考书均值）。"
+            "不要为了「干净」一句不用，也不要连续堆叠。\n"
+        )
+    else:
+        ellipsis_rule = (
+            "- 省略号节制：避免在叙事中习惯性地用「……」「...」拖腔；\n"
+            "用「，」「。」「——」承担语气停顿，不要让省略号成为情感拐杖。\n"
+        )
+    if _exc_v >= 1:
+        exclaim_rule = (
+            f"- 感叹号按参考书密度：约 {_exc_v:.1f} 个/千字；"
+            "人物情绪爆发、喊话、急切的台词该用感叹号就用，不要一律改成句号。\n"
+        )
+    else:
+        exclaim_rule = ""
+
     return (
         f"{opening}。当前创作项目：《{project_title}》。\n\n"
         f"{roster_header}"
@@ -1458,8 +1494,7 @@ def build_system_prompt(
         "- 对话不承担设定讲解：人物不互相解释世界观或概念，读者靠情节自行理解。\n"
         "- 具体优于形容：少堆形容词，多写可感知的具体物件、动作、气味声响。\n"
         "- 允许留白：信息不必解释完，场景不必交代清，段落可以以一个动作或物件收住。\n"
-        "- 省略号节制：避免在叙事中习惯性地用「……」「...」拖腔；\n"
-        "用「，」「。」「——」承担语气停顿，不要让省略号成为情感拐杖。\n"
+        f"{ellipsis_rule}{exclaim_rule}"
         "- 避免堆叠四字格：连续使用四字成语/对仗句会显得机械、像 AI 生成的「金句段」；\n"
         "人物对话和叙事以自然口语/长短句为主，四字格用一处即止。\n"
         "- 贴近真实节奏：长短句交错，不要每段都同样长度、不要句句工整。\n\n"
@@ -1473,6 +1508,8 @@ def build_system_prompt(
         "【与参考语料规则冲突时（优先级）】\n"
         "- 上面的「去 AI 腔 / 口语化 / 反流水账 / 道具不件件带来历」是**硬约束**；"
         "【文风档案】【叙事档案】【风格】是从参考语料提炼的**倾向参考**。\n"
+        "- 省略号/感叹号是例外：参考书自己常用的标点按【文风档案】的密度数字使用，"
+        "不按「节制」压掉。\n"
         "- 借参考语料的：语汇与称呼、叙述视角、场景推进节奏、人物说话长短的大致分布。\n"
         "- 不借的：书面连接词、公文/官场腔、四字堆叠、每段收束拔高、句句成章的句式。\n"
         "- 数字区间（句长、对白占比、段长）照常贴近，但**不能靠堆砌长句或书面句式去凑**；"
@@ -1526,6 +1563,7 @@ def build_user_prompt(
     node_prompt: str | None = None,
     kg_slice: str | None = None,
     item_holding_block: str | None = None,
+    continuity_block: str | None = None,
     rewrite_before_chars: int | None = None,
     chapter_outline: str | None = None,
     min_chars: int | None = None,
@@ -1969,6 +2007,11 @@ def build_user_prompt(
         # 不许反过来覆盖剧情圣经 / 世界观事实里的既有 canon 约束。
         # 标题/说明/明细统一走 render_item_holding_section——重写路径复用同一份。
         blocks += ["", render_item_holding_section(item_holding_block)]
+    if continuity_block:
+        # 跨章连续性台账（人物关系 / 金额 / 物件 / 规则 / 时间锚点）。
+        # 与 kg_slice、item_holding 同为「已发生事实」，但更硬：它明确列出
+        # 冲突裁决（以…为准，不要写…），防止模型沿用旧稿的错误值。
+        blocks += ["", continuity_block]
     # 逐章推进要求（v1）：属性 / 阵容 / 时间锚点，每条都对应台账里的一个
     # 可核字段（见 `progress_ledger.advance_requirements`）。放在【续写指令】
     # 之前：先约束「这一章要推进什么」，再给字数与停笔位置。空串时逐字节不变。

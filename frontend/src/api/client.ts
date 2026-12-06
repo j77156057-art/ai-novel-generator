@@ -43,7 +43,9 @@ import type {
   AssistantSnapshotListResponse,
   AssistantVersionDiffResponse,
   AssistantVersionListResponse,
+  AssistantReviewRecord,
   AttachmentCleaningPreview,
+  AuthorRunResult,
   BookDigest,
   BookDigestListResponse,
   BookDigestStartRequest,
@@ -805,6 +807,7 @@ export const api = {
     onStage?: (stage: GenerationStageEvent) => void,
     chapterOpening?: string | null,
     foreshadowMode?: "auto" | "manual" | "off" | null,
+    fast?: boolean,
   ): Promise<void> =>
     streamSse(
       `${BASE}/generate-stream`,
@@ -814,6 +817,7 @@ export const api = {
           max_chars: maxChars ?? null,
           chapter_opening: chapterOpening ?? null,
           foreshadow_mode: foreshadowMode ?? "auto",
+          fast: fast ?? false,
         }),
         ...(signal ? { signal } : {}),
       },
@@ -837,6 +841,7 @@ export const api = {
     onReasoning?: (chars: number, text?: string) => void,
     onStage?: (stage: GenerationStageEvent) => void,
     foreshadowMode?: "auto" | "manual" | "off" | null,
+    fast?: boolean,
   ): Promise<void> =>
     streamSse(
       `${BASE}/regenerate-stream`,
@@ -846,6 +851,7 @@ export const api = {
           segment_no: segmentNo,
           max_chars: maxChars ?? null,
           foreshadow_mode: foreshadowMode ?? "auto",
+          fast: fast ?? false,
         }),
         ...(signal ? { signal } : {}),
       },
@@ -1764,6 +1770,67 @@ export const api = {
     request<ChapterOutlineDraftResponse>(
       `/projects/${projectId}/chapter-outline/draft`,
       jsonInit("POST", body),
+    ),
+
+  /** 大纲 Agent：登记异步任务（模型调用是分钟级，不阻塞请求）。 */
+  generateFullOutline: (
+    projectId: number,
+    body: { chapters?: number; force?: boolean } = {},
+  ) =>
+    request<{ status: string; job_id?: number; chapters?: number }>(
+      `/projects/${projectId}/outline/full`,
+      jsonInit("POST", body),
+    ),
+
+  /** 轮询全量大纲任务。 */
+  getFullOutlineJob: (projectId: number, jobId: number) =>
+    request<{
+      job_id: number;
+      status: string;
+      stage?: string | null;
+      error?: string | null;
+      result?: {
+        status?: string;
+        chapters?: number;
+        expected?: number;
+        missing?: number[];
+        characters?: number;
+        events?: number;
+        timeline?: number;
+        reason?: string;
+      } | null;
+    }>(`/projects/${projectId}/outline/jobs/${jobId}`),
+
+  /** 作者 Agent：登记异步编排任务（大纲 → 写手 → 助理终审）。 */
+  runAuthorAgent: (
+    projectId: number,
+    body: {
+      chapter_range?: string;
+      max_chars?: number;
+      auto_rework?: boolean;
+      max_rework_rounds?: number;
+    } = {},
+  ) =>
+    request<{ status: string; job_id: number }>(
+      `/projects/${projectId}/author/run`,
+      jsonInit("POST", body),
+    ),
+
+  /** 轮询作者编排任务。 */
+  getAuthorJob: (projectId: number, jobId: number) =>
+    request<{
+      job_id: number;
+      status: string;
+      stage?: string | null;
+      chapter_range?: string | null;
+      error?: string | null;
+      result?: AuthorRunResult | null;
+    }>(`/projects/${projectId}/author/jobs/${jobId}`),
+
+  /** 助理终审历史（最新在前）。 */
+  listAssistantReviews: (projectId: number, limit = 20) =>
+    request<{ items: AssistantReviewRecord[] }>(
+      `/projects/${projectId}/assistant-reviews?limit=${limit}`,
     ),
 
   // ---------- 设定卡（人物 / 场景 / 道具） ----------

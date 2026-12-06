@@ -49,6 +49,11 @@ writer:
   # off = 完全不抬，严格按上面的 max_tokens / timeout 执行。
   # 运行时可在「模型设置」页按角色切换，也可用 WRITER_BUDGET_FLOOR 覆盖默认。
   budget_floor: true
+  # 首字节阶段上限（秒）。服务端「接了连接但一个字节都不给」时，最多等这么久
+  # 就判失败，而不是拖到 total_timeout（960s）。
+  # 2026-12-06 第 31 章实测：一次归属校正分块调用零字节挂满 961s，占整章 46%。
+  # 取 300 的依据：同日 high 档流式首正文 90–114s，2.6 倍余量，不误杀慢调用。
+  first_byte_timeout: 300
 
 assistant:
   provider: "zhipu"      # 默认走智谱 GLM（中文诊断 / 检索增强）

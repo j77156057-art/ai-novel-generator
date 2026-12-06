@@ -27,8 +27,15 @@ def text_snapshot(
     text: str,
     max_chars: int | None = None,
     gate_limits: dict[str, dict[str, float]] | None = None,
+    *,
+    enforce_length: bool = True,
 ) -> dict[str, Any]:
-    """量一份正文的关键指标（只读，永不抛异常）。"""
+    """量一份正文的关键指标（只读，永不抛异常）。
+
+    `enforce_length` 必须与生成链路同口径：整章不卡字数时（默认）传 False，
+    否则返修后的段落会因为「超字数」被判 `gate_passed=False`，助理终审再读
+    这份质量结论就会误报 `STYLE_GATE`——返修反而把达标章判成不达标。
+    """
     src = text or ""
     paras = [p for p in stylometry.paragraphs(src) if p.strip()]
     non_space = len("".join(src.split())) or 1
@@ -37,7 +44,10 @@ def text_snapshot(
         if is_pure_dialogue_paragraph(p) and hanzi_count(p) <= 4
     )
     try:
-        gate = generation_gate(src, max_chars, gate_limits=gate_limits)
+        gate = generation_gate(
+            src, max_chars, gate_limits=gate_limits,
+            enforce_length=enforce_length,
+        )
     except Exception:  # noqa: BLE001 —— 验收不能因为闸门本身出错而中断
         gate = {"passed": True, "violations": [], "skipped": True}
     try:
@@ -67,10 +77,14 @@ def evaluate_repair(
     after: str,
     max_chars: int | None = None,
     gate_limits: dict[str, dict[str, float]] | None = None,
+    *,
+    enforce_length: bool = True,
 ) -> dict[str, Any]:
     """验收模型返修结果；``ok=False`` 时调用方应回滚到 ``before``。"""
-    old = text_snapshot(before, max_chars, gate_limits)
-    new = text_snapshot(after, max_chars, gate_limits)
+    old = text_snapshot(before, max_chars, gate_limits,
+                        enforce_length=enforce_length)
+    new = text_snapshot(after, max_chars, gate_limits,
+                        enforce_length=enforce_length)
     checks: list[dict[str, Any]] = []
 
     def add(name: str, ok: bool, detail: str) -> None:

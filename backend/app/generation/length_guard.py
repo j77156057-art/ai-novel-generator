@@ -43,6 +43,34 @@ class LengthBlocked(RuntimeError):
         }
 
 
+class LengthShrunk(RuntimeError):
+    """重写把正文写短到地板以下：这一段不保存，旧正文不动。
+
+    用户口径（2026-12-02）：重写**可以写多，不能写少**；写多了作者自己拆。
+    上限不再自动压缩/拦截，但「写少」必须失败关闭，否则一次重写就可能把
+    3000 字的章压成 2000 字。
+    """
+
+    def __init__(self, *, segment_no: int, label: str, evidence: dict):
+        self.segment_no = segment_no
+        self.label = label
+        self.evidence = evidence
+        super().__init__(
+            f"第 {segment_no} 段（{label}）没有保存：重写后 {evidence['chars']} 字，"
+            f"低于原文 {evidence['before_chars']} 字的地板 "
+            f"{evidence['floor_ratio']:.0%}"
+        )
+
+    def to_dict(self) -> dict:
+        return {
+            "status": "blocked",
+            "blocked_by": "length_under_floor",
+            "segment_no": self.segment_no,
+            "chapter_label": self.label,
+            **self.evidence,
+        }
+
+
 def _is_short(project) -> bool:
     return (
         str(getattr(project, "work_type", None) or "serial").strip().lower()

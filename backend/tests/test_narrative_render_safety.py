@@ -8,9 +8,44 @@ from app.style import entity_store
 from app.style.narrative import (
     RENDER_MODE_ORIGINAL,
     RENDER_PRESETS,
+    _rule_text_hash,
     describe_narrative,
+    select_rules_with_audit,
     strip_rule_evidence,
 )
+
+
+def test_shortlist_positions_survive_items_filtered_before_render():
+    """shortlist 下标按蒸馏时全量列表存；渲染前裁剪后必须按正文找回条目。"""
+    original = [
+        {"rule": f"把动作放在台词前（第{i}条）", "chapter_no": i}
+        for i in range(1, 6)
+    ]
+    shortlist = [
+        [0, _rule_text_hash(original[0]), 900, 80, 0, 3],
+        [4, _rule_text_hash(original[4]), 800, 70, 0, 2],
+    ]
+    profile = {"rule_shortlist": {"语序编排": shortlist}}
+    # 过滤掉第 2、3 条：原位置 4 的规则现在落在下标 2，位置快路径已错位。
+    filtered = [original[0], original[3], original[4]]
+    selected, _ = select_rules_with_audit(
+        filtered, 5, dim="语序编排", profile=profile
+    )
+    texts = [it["rule"] for it in selected]
+    assert any("第1条" in t for t in texts)
+    assert any("第5条" in t for t in texts)
+
+
+def test_shortlist_out_of_range_position_does_not_crash():
+    """条目被裁到比 shortlist 位置还短时，不能抛 IndexError。"""
+    profile = {"rule_shortlist": {"语序编排": [
+        [7, _rule_text_hash("已不存在的规则"), 900, 80, 0, 3],
+    ]}}
+    selected, _ = select_rules_with_audit(
+        [{"rule": "只剩这一条", "chapter_no": 1}],
+        5, dim="语序编排", profile=profile,
+    )
+    assert selected == []
 
 
 def test_strip_rule_evidence_removes_tail_quote():

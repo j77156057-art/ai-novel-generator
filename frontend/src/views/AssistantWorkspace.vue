@@ -191,6 +191,8 @@ interface ActionCard {
   progressReasoning?: number;
   /** 作者 Agent 当前阶段标签（旧后端不发 stage 时为 undefined）。 */
   progressStage?: string;
+  /** 真实进度 0–100（写作面板按阶段+字数算好后回传）。 */
+  progressPercent?: number;
   /** 从本机历史恢复的卡片：点开只查看，不自动重新生成。 */
   restored?: boolean;
 }
@@ -2501,6 +2503,7 @@ function onWritingProgress(payload: {
   reasoning: number;
   stage?: string;
   stageLabel?: string;
+  percent: number;
 }): void {
   const card = writingCard.value;
   if (!card || card.state !== "running") return;
@@ -2509,6 +2512,7 @@ function onWritingProgress(payload: {
   card.progressTarget = payload.target;
   card.progressReasoning = payload.reasoning;
   card.progressStage = payload.stageLabel;
+  card.progressPercent = payload.percent;
 }
 
 function onWritingUpdated(): void {

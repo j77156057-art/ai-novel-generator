@@ -361,3 +361,61 @@ def deterministic_repair(text: str) -> tuple[str, dict]:
         "quotes": quotes,
     }
     return out, info
+
+
+#: 「代词做段首说话人」：对方 / 那人 / 此人 + 后 14 字内出现说话动词。
+#: 只认段首，避免把「他看了对方一眼」这种宾语误判成说话人。
+_PRONOUN_SPEAKER_RE = re.compile(
+    r"^(对方|那人|此人)(?=[^\n]{0,14}(?:说|道|问|答|喊|叫|嚷|嘟囔|笑道|问道|说道))"
+)
+
+
+def bible_character_names(project) -> list[str]:
+    """从剧情圣经取角色名（确定性修复只认这些，不从正文猜名字）。"""
+    bible = getattr(project, "plot_bible", None)
+    chars = bible.get("characters") if isinstance(bible, dict) else None
+    out: list[str] = []
+    for card in chars or []:
+        name = str((card.get("name") if isinstance(card, dict) else card) or "").strip()
+        if name and name not in out:
+            out.append(name)
+    return out
+
+
+def normalize_pronoun_speaker(text: str, names, *,
+                              lookback: int = 8) -> tuple[str, dict]:
+    """把段首的「对方 / 那人 / 此人」说话人换回回看窗口里**唯一**的具名角色。
+
+    实测（2026-12-02 第 12 章）：同一场景已具名「陆鸣」，末尾却写成
+    「对方盯着我，问道……」，称呼前后不一致。
+
+    只处理「段首代词 + 后 14 字内有说话动词」；回看 `lookback` 段，若窗口里
+    恰好只出现**一个**已知角色才替换。0 个或 ≥2 个一律不动——宁可不改，
+    也不猜错人。
+    """
+    roster: list[str] = []
+    for item in names or []:
+        name = str(item or "").strip()
+        if len(name) >= 2 and name not in roster:
+            roster.append(name)
+    info = {"fixed": 0, "samples": [], "changed": False}
+    if not roster or not text:
+        return text, info
+    paras = text.split("\n")
+    for idx, para in enumerate(paras):
+        match = _PRONOUN_SPEAKER_RE.match(para)
+        if not match:
+            continue
+        window = "\n".join(paras[max(0, idx - lookback):idx])
+        found = [name for name in roster if name in window]
+        if len(found) != 1:
+            continue
+        name = found[0]
+        paras[idx] = para.replace(match.group(1), name, 1)
+        info["fixed"] += 1
+        if len(info["samples"]) < 5:
+            info["samples"].append([match.group(1), name, para[:40]])
+    if info["fixed"]:
+        info["changed"] = True
+        return "\n".join(paras), info
+    return text, info

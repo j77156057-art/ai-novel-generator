@@ -1139,6 +1139,8 @@ export interface GenerationStageEvent {
   type: "stage";
   stage: "prepare" | "model" | "thinking" | "writing" | "post";
   label: string;
+  /** 服务端给出的真实进度（0–100）；旧后端不带此字段。 */
+  percent?: number;
 }
 
 /**
@@ -3736,6 +3738,72 @@ export interface ChapterOutlineDraftResponse {
   validation: ChapterOutlineValidation;
   apply_requires_confirm: boolean;
   source_fingerprint: string;
+}
+
+/** 助理终审的一条问题（后端 `run_assistant_agent` 的 issues 项）。 */
+export interface AuthorReviewIssue {
+  code: string;
+  severity: "error" | "warn";
+  target: string;
+  message: string;
+}
+
+/** 助理终审回执。 */
+export interface AuthorReview {
+  role: "assistant";
+  status: "pass" | "fail";
+  score: number;
+  issues: AuthorReviewIssue[];
+  rework: { scope: "full" | "targeted"; targets: string[] } | null;
+}
+
+/** 助理终审历史的一条记录（`assistant_reviews` 行）。 */
+export interface AssistantReviewRecord {
+  id: number;
+  generation_id: number | null;
+  segment_no: number | null;
+  chapter_range: string | null;
+  verdict: "pass" | "fail";
+  score: number;
+  issues: AuthorReviewIssue[];
+  rework: { scope: "full" | "targeted"; targets: string[] } | null;
+  round_no: number;
+  created_at: string | null;
+}
+
+/** 作者 Agent 编排结果（大纲 / 写手 / 终审三段）。 */export interface AuthorRunResult {
+  role: "author";
+  status: string;
+  chapter_range?: string | null;
+  outline?: {
+    role?: string;
+    status?: string;
+    chapters?: number;
+    chapter?: number | null;
+    reason?: string;
+  } | null;
+  writer?: {
+    role?: string;
+    status?: string;
+    chars?: number;
+    quality?: {
+      passed?: boolean;
+      continuity_high?: number;
+      deslop_rewrite?: boolean | null;
+    };
+  } | null;
+  assistant?: AuthorReview | null;
+  /** 正文类失败后的自动返修结果（未触发时为 null）。 */
+  body_repair?: {
+    ok: boolean;
+    changed?: boolean;
+    deterministic_applied?: boolean;
+    rolled_back?: boolean;
+    error?: string;
+  } | null;
+  rework_rounds?: number;
+  review_history?: AuthorReview[];
+  manual_required?: boolean;
 }
 
 

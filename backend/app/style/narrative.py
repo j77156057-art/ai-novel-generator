@@ -3909,6 +3909,7 @@ def extract_narrative_profile(
     resume: bool = False,
     max_concurrent: int = _DEFAULT_MAX_CONCURRENT,
     with_kg_events: bool = False,
+    with_aux: bool = True,
 ) -> dict:
     """从参考语料提炼叙事档案。
 
@@ -3960,6 +3961,9 @@ def extract_narrative_profile(
     # 本档要提炼的维度（白名单子集）。全维度档下它就等于 NARRATIVE_DIMENSIONS。
     tier_dims = [d for d in NARRATIVE_DIMENSIONS if d in cfg.dimensions]
     has_dim = set(tier_dims)
+
+    class _AuxSkipped(Exception):
+        """辅助步骤被维度白名单或 `with_aux=False` 跳过（不是错误）。"""
 
     all_rules: dict[str, list[dict]] = {
         dim: [] for dim in tier_dims + ["文风漂移分析"]
@@ -4521,6 +4525,10 @@ def extract_narrative_profile(
                 est_total,
             )
         try:
+            # 维度级重蒸（with_aux=False）或档位不含该维度时跳过，
+            # 否则 `all_rules` 里没有这个键，写入时会 KeyError。
+            if not with_aux or CHARACTER_VOICE_DIMENSION not in has_dim:
+                raise _AuxSkipped
             # v6.6：从图谱取规范角色名 + 语料自证的简称映射。
             # 图谱的 character 节点含大量高频虚词（时间/任何/相信）与分词截断
             # （小落/安小/宫爵/南宫），清洗后才能当作规范名。
@@ -4588,6 +4596,8 @@ def extract_narrative_profile(
                 voice_audit = _audit_character_names(
                     provider, all_rules[CHARACTER_VOICE_DIMENSION]
                 )
+        except _AuxSkipped:
+            pass
         except Exception as exc:  # noqa: BLE001
             logging.getLogger(__name__).warning(
                 "角色声音提取失败 novel_id=%s: %s", nid, exc
@@ -4603,6 +4613,9 @@ def extract_narrative_profile(
                 est_total,
             )
         try:
+            # 维度级重蒸不需要 L2 角色档案：跳过。
+            if not with_aux:
+                raise _AuxSkipped
             # canonical 可能因角色声音阶段异常而未赋值，L2 必须自带兜底，
             # 否则一个维度失败会连带跳过角色档案。
             l2_canonical = canonical if isinstance(canonical, list) else []
@@ -4621,6 +4634,8 @@ def extract_narrative_profile(
                 max_characters=VOICE_MAIN_CHARACTERS,
                 audit=l2_audit,
             ))
+        except _AuxSkipped:
+            pass
         except Exception as exc:  # noqa: BLE001
             logging.getLogger(__name__).warning(
                 "L2 角色档案提取失败 novel_id=%s: %s", nid, exc
@@ -4636,6 +4651,9 @@ def extract_narrative_profile(
         drift_key = f"{_AUX_KEY_PREFIX}drift_{nid}"
         stored_drift = done_chunks.get(drift_key)
         try:
+            # 维度级重蒸不需要漂移分析：跳过，避免额外一次长调用。
+            if not with_aux:
+                raise _AuxSkipped
             # 空断点同样不算完成（撞墙时的空结论会让续跑永远缺这一条）。
             if stored_drift is not None and stored_drift.get("rules"):
                 # 上次已完成：跳过这一次 LLM 调用，回放存下来的漂移结论。
@@ -4718,6 +4736,8 @@ def extract_narrative_profile(
                             provider=getattr(provider, "label", None),
                             endpoint=getattr(provider, "base_url", None),
                         )
+        except _AuxSkipped:
+            pass
         except Exception as exc:  # noqa: BLE001
             logging.getLogger(__name__).warning(
                 "文风漂移分析失败 novel_id=%s: %s", nid, exc
@@ -6559,11 +6579,32 @@ def select_rules_with_audit(
     short = (profile.get("rule_shortlist") or {}).get(dim)
     if short and not audit:
         # 快速路径：只碰已排好序的前 200 条，不再为全维度算哈希。
+        #
+        # `rule_shortlist` 里的 `pos` 是**蒸馏当时** `rules[dim]` 的下标，
+        # 而渲染前的过滤（来源隔离、反向节奏剔除）会裁剪 `items`：
+        # 直接 `items[pos]` 会越界（IndexError）或整体错位取到别的规则。
+        # 先用「位置 + 正文哈希」校验是否仍对齐；任一不符就退回按
+        # `text_hash` 找回条目（被裁剪/改写过正文的跳过）。哈希只在降级时
+        # 对全维建一次表，正常路径仍只碰 shortlist 的 200 条。
+        aligned = all(
+            0 <= row[0] < len(items) and _rule_text_hash(items[row[0]]) == row[1]
+            for row in short
+        )
+        by_hash = None
+        if not aligned:
+            by_hash = {}
+            for it in items:
+                by_hash.setdefault(_rule_text_hash(it), it)
         for row in short:
             pos, text_hash, total_milli, evidence_int, flags, deciles = row
             if flags & _HARD_FILTER_MASK:
                 continue
-            item = items[pos]
+            if by_hash is None:
+                item = items[pos]
+            else:
+                item = by_hash.get(text_hash)
+                if item is None:
+                    continue
             weight = float(weights.get(text_hash, 1.0) or 1.0) if weights else 1.0
             entries.append({
                 "pos": pos,

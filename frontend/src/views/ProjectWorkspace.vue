@@ -19,6 +19,8 @@ import type {
   AssistantRollbackResult,
   AssistantSnapshot,
   AssistantSnapshotGroup,
+  AssistantReviewRecord,
+  AuthorRunResult,
   BibleForeshadow,
   DistillJob,
   ForeshadowEntry,
@@ -535,6 +537,20 @@ function saveForeshadowMode(): void {
 const streaming = ref(false);
 const streamedText = ref("");
 const liveBox = ref<HTMLElement | null>(null);
+// —— 作者 Agent：大纲 → 写手 → 助理终审（异步任务） ——
+const authorRunning = ref(false);
+const authorStage = ref("");
+const authorResult = ref<AuthorRunResult | null>(null);
+const reviewHistory = ref<AssistantReviewRecord[]>([]);
+
+async function loadReviewHistory() {
+  try {
+    const res = await api.listAssistantReviews(projectId, 10);
+    reviewHistory.value = res.items || [];
+  } catch {
+    reviewHistory.value = [];
+  }
+}
 const generations = ref<
   {
     id: number;
@@ -2624,8 +2640,66 @@ async function runGenerate() {
   }
 }
 
-async function runRegenerate(g: { id: number; segment_no: number }) {
+/**
+ * 作者 Agent：大纲 → 写手 → 助理终审（异步任务 + 轮询）。
+ *
+ * 与 `runGenerate` 的区别：那条只跑写手、正文流式回显；这条会先确保章纲
+ * 存在、写完后由助理终审，并把三段结论一起回传。写手一章实测 20 分钟，
+ * 所以走后台任务而不是 SSE。
+ */
+async function runAuthorAgent() {
   actionNotice.value = null;
+  authorResult.value = null;
+  authorRunning.value = true;
+  authorStage.value = "正在登记任务";
+  try {
+    const created = await api.runAuthorAgent(projectId, {
+      max_chars: generationLength.value,
+    });
+    const jobId = created.job_id;
+    if (!jobId) throw new Error("任务创建失败，请重试");
+
+    // 分钟级任务：2 秒轮询，最多等 120 分钟。
+    // 写手一章 20–25 分钟，终审 fail 后还会自动返修再写一轮，60 分钟不够。
+    let job = await api.getAuthorJob(projectId, jobId);
+    let attempts = 0;
+    while (job.status === "pending" || job.status === "running") {
+      authorStage.value = job.stage || "正在编排";
+      if (++attempts > 3600) throw new Error("任务超时，请稍后刷新页面查看结果");
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+      job = await api.getAuthorJob(projectId, jobId);
+    }
+    if (job.status === "failed") {
+      throw new Error(job.error || "作者编排失败");
+    }
+
+    authorResult.value = job.result ?? null;
+    const review = job.result?.assistant;
+    if (review?.status === "pass") {
+      actionNotice.value = {
+        kind: "ok",
+        text: `第 ${job.result?.chapter_range || "本"} 章已通过助理终审（${review.score} 分）`,
+      };
+    } else {
+      actionNotice.value = {
+        kind: "err",
+        text: `助理终审未通过（${review?.score ?? 0} 分）：${
+          (review?.issues || []).map((i) => i.message).join("；") || "需人工处理"
+        }`,
+      };
+    }
+    await loadGenerations();
+    refreshPriorIfOpen();
+    await loadReviewHistory();
+  } catch (err) {
+    showActionError("作者编排失败", err);
+  } finally {
+    authorRunning.value = false;
+    authorStage.value = "";
+  }
+}
+
+async function runRegenerate(g: { id: number; segment_no: number }) {  actionNotice.value = null;
   delete segmentSaved[g.id]; // 重新生成会覆盖正文，旧的「已保存」回执不再成立
   regenState.value[g.id] = { text: "", loading: true };
   genKgMsg.value = null; // 同上：本轮重生成的簿记结果覆盖上一轮提示
@@ -4127,6 +4201,7 @@ async function initialize() {
     restoreStep();
     if (generations.value.length) void loadPlan();
     void loadAlerts();
+    void loadReviewHistory();
     void resumeDistillJob();
     void loadStyleDistills();
     void api.getLlmConfig()
@@ -4148,6 +4223,7 @@ onActivated(() => {
     return;
   }
   void loadGenerations();
+  void loadReviewHistory();
   void resumeDistillJob();
   // 提案 / 快照 / 告警是只读列表，助手那边可能刚改过状态；一起轻量刷新。
   void loadProposals();
@@ -5701,10 +5777,67 @@ onUnmounted(() => {
           </div>
         </div>
         <div class="generation-actions">
-          <button class="btn primary" :disabled="streaming" @click="runGenerate">
+          <button class="btn primary" :disabled="streaming || authorRunning" @click="runGenerate">
             {{ streaming ? "正在续写" : `生成 ${chaptersPerGen} 段` }}
           </button>
+          <button
+            class="btn"
+            :disabled="streaming || authorRunning"
+            @click="runAuthorAgent"
+          >
+            {{ authorRunning ? authorStage || "作者编排中…" : "一键成章（含终审）" }}
+          </button>
           <button class="btn" :disabled="!generations.length" @click="runExport">导出 txt</button>
+        </div>
+        <div v-if="authorResult" class="author-run-result">
+          <div class="author-run-line">
+            大纲：{{ authorResult.outline?.status || "—" }}
+            <span v-if="authorResult.outline?.chapters">
+              · {{ authorResult.outline.chapters }} 章
+            </span>
+            ｜ 写手：{{ authorResult.writer?.chars ?? 0 }} 字
+            ｜ 终审：{{ authorResult.assistant?.status || "—" }}
+            <span v-if="authorResult.assistant">
+              （{{ authorResult.assistant.score }} 分）
+            </span>
+            <span v-if="authorResult.body_repair">
+              ｜ 自动返修：{{
+                authorResult.body_repair.ok
+                  ? authorResult.body_repair.changed
+                    ? "已改写并重审"
+                    : "无需改动"
+                  : "失败（" + (authorResult.body_repair.error || "未知原因") + "）"
+              }}
+            </span>
+          </div>
+          <ul
+            v-if="(authorResult.assistant?.issues || []).length"
+            class="author-run-issues"
+          >
+            <li
+              v-for="(issue, idx) in authorResult.assistant?.issues || []"
+              :key="idx"
+              :class="issue.severity"
+            >
+              [{{ issue.code }}] {{ issue.message }}
+            </li>
+          </ul>
+        </div>
+        <div v-if="reviewHistory.length" class="author-run-result">
+          <div class="author-run-line">最近终审记录</div>
+          <ul class="author-run-issues">
+            <li
+              v-for="item in reviewHistory"
+              :key="item.id"
+              :class="item.verdict === 'pass' ? 'ok' : 'error'"
+            >
+              {{ item.chapter_range || `段${item.segment_no ?? "?"}` }} ·
+              {{ item.verdict === "pass" ? "通过" : "未通过" }}（{{ item.score }} 分）
+              <span v-if="item.issues.length">
+                ：{{ item.issues.map((i) => i.message).join("；") }}
+              </span>
+            </li>
+          </ul>
         </div>
         <button class="btn ghost back-step" @click="goStep(5)">返回剧情构思</button>
         <div v-if="genKgMsg" :class="['notice', genKgLevel || 'info']" class="generation-notice">{{ genKgMsg }}</div>
@@ -7642,7 +7775,13 @@ onUnmounted(() => {
 .production-controls { min-width: 0; padding: 20px; border: 1px solid var(--border); border-top: 2px solid var(--accent); border-radius: var(--radius-lg); background: var(--bg-elev); box-shadow: var(--shadow-sm); }
 .generation-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 18px; }
 .reference-field { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--border); }
-.generation-actions { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; margin-top: 22px; }
+.generation-actions { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 8px; margin-top: 22px; }
+.author-run-result { margin-top: 12px; padding: 12px 14px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--bg-elev); }
+.author-run-line { font-size: var(--fs-xs); color: var(--fg-muted); line-height: 1.7; }
+.author-run-issues { margin: 8px 0 0; padding-left: 18px; font-size: var(--fs-xs); line-height: 1.7; }
+.author-run-issues .error { color: var(--danger, #c0392b); }
+.author-run-issues .warn { color: var(--warning, #b7791f); }
+.author-run-issues .ok { color: var(--success, #2f855a); }
 .back-step { margin-top: 8px; padding-left: 0; }
 .generation-notice { margin-top: 16px; }
 .manuscript-stage { position: relative; min-width: 0; min-height: 520px; display: flex; flex-direction: column; border: 1px solid var(--border); border-top: 3px solid var(--accent); border-radius: var(--radius-lg); background: var(--bg-elev); box-shadow: var(--shadow-sm); transition: border-color 220ms var(--ease-out-quart); overflow: hidden; }

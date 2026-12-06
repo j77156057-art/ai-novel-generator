@@ -480,7 +480,7 @@ def _para_sentence_count(para: str) -> int:
 def merge_ultra_short_dialogue(
     text: str, names: list[str] | None = None, max_hanzi: int | None = None,
     spc_cap: float | None = None, allow_dialogue_merge: bool = True,
-    require_zero: bool = False,
+    require_zero: bool = False, force_ratio: float | None = None,
 ) -> tuple[str, dict]:
     """把「整段只有引号、且 ≤ 极短上限汉字」的对白段**确定性并入相邻段**。
 
@@ -529,6 +529,17 @@ def merge_ultra_short_dialogue(
     （`forced_single_neighbor` 留痕）——硬闸门优先于软结构偏好；短篇的
     `allow_dialogue_merge=False` 仍不被越过（不同说话人并段会丢归属）。
 
+    ## 按占比上限合并（2026-12-03）
+
+    `force_ratio` 用于闸门上限**大于 0** 的连载项目（参考语料推出的上限，如 0.032）。
+    此前只有「上限 = 0」才触发强制合并，占比超限时只告警不处理（实测项目 50
+    第 1 章 7.1% > 3.2%，带着硬违规落库）。现在的规则：
+
+    1. 仍然优先并进多句叙述段 / 纯对白段，保住单句段峰；
+    2. 占比仍超 `force_ratio` 时，允许并入单句叙述段、并越过 `spc_cap`；
+    3. 一旦剩余极短段占比降到上限以内就**停止合并**（不像 `require_zero` 清到 0），
+       把结构代价限制在刚好达标。
+
     Args:
         text: 正文。
         names: 允许使用的角色名（通常传 `appeared_names`）；用于补归属。
@@ -537,6 +548,8 @@ def merge_ultra_short_dialogue(
         allow_dialogue_merge: 是否允许「纯对白段 + 纯对白段」直接拼接。
             短篇传 False：两个不同说话人的短对白并成一段会丢失归属、读者分不清
             谁在说话；宁可留几个极短对白段（只告警），也不破坏对话可读性。
+        require_zero: 闸门要求极短段为 0 时清到 0（连载无参考书退回值）。
+        force_ratio: 闸门允许的上限占比（如 0.032）；超过才强制合并，降到以内即停。
 
     Returns:
         `(新正文, 统计)`。统计只含计数与样本，不把整段正文塞进 quality_json。
@@ -548,6 +561,11 @@ def merge_ultra_short_dialogue(
     # 不向下放宽——否则 3–4 字的段会留下来继续判不过闸门，白跑一轮重写。
     limit = max(limit, ULTRA_SHORT_DIALOGUE_MAX_HANZI)
     cap = float(spc_cap) if isinstance(spc_cap, (int, float)) and spc_cap and spc_cap > 0 else None
+    force_target = (
+        float(force_ratio)
+        if isinstance(force_ratio, (int, float)) and 0 < float(force_ratio) < 1
+        else None
+    )
     # v20：句数用**全文**口径（`sentence_lens`），与闸门 `段均句数` 同一把尺。
     # 并段只减少段数、不改变全文句数，所以这个总数可以直接预测并完之后的段均，
     # 不会因为「按段切句把跨段的一句话数两次」而虚高。
@@ -572,6 +590,10 @@ def merge_ultra_short_dialogue(
         "forced_single_neighbor": 0,
         # require_zero 时越过 spc_cap 的次数（硬闸门例外，只记不判）。
         "ignored_spc_cap": 0,
+        # force_ratio 模式：目标上限、进入时的占比、达标即停的次数。
+        "force_ratio": force_target,
+        "ratio_before": None,
+        "stopped_at_ratio": 0,
         "samples": [],
     }
     if not paras:
@@ -579,16 +601,39 @@ def merge_ultra_short_dialogue(
         info["spc_after"] = None
         return text, info
 
+    ultra_flags = [
+        is_pure_dialogue_paragraph(p) and hanzi_count(p) <= limit for p in paras
+    ]
+    ultra_left = sum(1 for flag in ultra_flags if flag)
+    if paras:
+        info["ratio_before"] = round(ultra_left / len(paras), 4)
+
     known = [str(n) for n in (names or []) if n and len(str(n)) >= 2]
     out: list[str] = []
+    # 与 out 平行：该输出段是否仍是「极短纯对白段」。并进叙述段/另一对白段后
+    # 它就不再是单句引号段，必须同步置 False，否则占比会被高估、多并冤枉段。
+    out_ultra: list[bool] = []
+    pending_ultra = ultra_left  # paras[i:] 里还剩多少极短段（含当前段）
     i = 0
     while i < len(paras):
         p = paras[i]
-        ultra = is_pure_dialogue_paragraph(p) and hanzi_count(p) <= limit
+        ultra = ultra_flags[i]
         if not ultra:
             out.append(p)
+            out_ultra.append(False)
             i += 1
             continue
+
+        # 按闸门上限合并：剩余极短段占比已经达标就停，不为了排版继续吃结构。
+        ultra_remaining = sum(out_ultra) + pending_ultra
+        ratio_now = ultra_remaining / max(1, len(out) + (len(paras) - i))
+        over_ratio = force_target is not None and ratio_now > force_target
+        if (
+            force_target is not None and not require_zero and not over_ratio
+        ):
+            info["stopped_at_ratio"] += 1
+            out.extend(paras[i:])
+            break
 
         # 每并一次段数 -1、句数不变，段均句数只升不降：这一条越线，后面只会更越线，
         # 直接停止全部合并（剩余极短段交给重写轮）。
@@ -596,12 +641,13 @@ def merge_ultra_short_dialogue(
             cap is not None
             and total_sents / max(1, len(paras) - info["merged"] - 1) > cap
         )
-        if over_cap and not require_zero:
+        if over_cap and not (require_zero or over_ratio):
             info["stopped_by_spc_cap"] += 1
             out.extend(paras[i:])
             break
         if over_cap:
-            # 硬闸门要求极短段为 0：宁可让软指标 spc 略高，也不留判不过的段。
+            # 硬闸门要求极短段为 0，或占比已超上限：宁可让软指标 spc 略高，
+            # 也不留判不过的段。
             info["ignored_spc_cap"] += 1
 
         prev_p = out[-1] if out else None
@@ -623,13 +669,13 @@ def merge_ultra_short_dialogue(
             target = "prev"
         elif next_open:
             target = "next"
-        elif require_zero and (
+        elif (require_zero or over_ratio) and (
             (prev_p is not None and not prev_dlg)
             or (next_p is not None and not next_dlg)
         ):
-            # 硬闸门要求极短纯对白段为 0：允许并入**单句叙述段**。平时不这么做
-            # 是为了保住参考书双峰结构里的「单句段」峰；但闸门判 0 时，峰是软
-            # 指标、残留极短段是硬违规——这里让硬闸门优先，并在 info 里留痕。
+            # 硬闸门要求极短纯对白段为 0，或占比已超上限：允许并入**单句叙述段**。
+            # 平时不这么做是为了保住参考书双峰结构里的「单句段」峰；但闸门判不过
+            # 是硬违规——这里让硬闸门优先，并在 info 里留痕。
             prev_single_ok = prev_p is not None and not prev_dlg
             next_single_ok = next_p is not None and not next_dlg
             if prev_single_ok and next_single_ok:
@@ -653,20 +699,33 @@ def merge_ultra_short_dialogue(
                 info["attributed"] += 1
             else:
                 out[-1] = prev_p + p
+            out_ultra[-1] = False
+            pending_ultra -= 1
             i += 1
         elif target == "next":
             out.append(p + next_p)
+            out_ultra.append(False)
+            pending_ultra -= 1
             i += 2
         elif target == "prev_dlg":
             out[-1] = prev_p + p
+            out_ultra[-1] = False
+            pending_ultra -= 1
             i += 1
         elif target == "next_dlg":
             out.append(p + next_p)
+            out_ultra.append(False)
+            pending_ultra -= 1
+            # 纯对白段邻居本身可能也是极短段，一并消费掉。
+            if i + 1 < len(paras) and ultra_flags[i + 1]:
+                pending_ultra -= 1
             i += 2
         else:
             # 前后只剩单句叙述段（或无处可并）：不合并，保住参考书双峰结构里的
             # 「单句段」峰；该段由重写轮处理。
             out.append(p)
+            out_ultra.append(True)
+            pending_ultra -= 1
             info["skipped_single_neighbor"] += 1
             i += 1
             continue
@@ -1376,9 +1435,25 @@ def soft_deviations(metrics: dict[str, Any]) -> list[dict[str, Any]]:
     return out
 
 
+def _length_overage_record(chars: int, limit_len: dict[str, int]) -> dict[str, Any]:
+    """超字数留痕（`enforce_length` 决定进 violations 还是 length_warning）。"""
+    reason = (
+        f"正文总字数 {chars} 高于上限 {limit_len['max']}"
+        f"（目标 {limit_len['target']} 字的 {LENGTH_LIMIT_RATIO:g} 倍）"
+    )
+    return {
+        "metric": "正文字数",
+        "value": chars,
+        "limit": {"max": limit_len["max"]},
+        "reason": reason,
+    }
+
+
 def generation_gate(
     text: str, max_chars: int | None = None,
     gate_limits: dict[str, dict[str, float]] | None = None,
+    *,
+    enforce_length: bool = True,
 ) -> dict[str, Any]:
     """生成侧**单章**硬闸门：默认只判 `CHAPTER_GATE_METRICS` 两项结构项 + 长度硬闸。
 
@@ -1390,6 +1465,10 @@ def generation_gate(
     `max_chars ×1.2` 即违规，与文风指标并列进 `violations`、同样触发重写。
     `max_chars` 为 None 时回退项目默认 3,000。2026-11-17 前上限比汉字、
     下限比字符，同一份稿子两个数，120% 实际等效 151%，现统一到字符。
+
+    `enforce_length=False`（对应 `settings.chapter_length_cap_enabled=False`）：
+    超字数只写进 `length_warning` 留痕，**不进 violations、不影响 passed**——
+    与「整章不卡字数」口径一致；结构/文风硬指标仍照常判罚。
 
     `gate_limits` 缺省取 `active_gate_limits()`（由 engine 按参考语料章级分位设置）。
     v22 起 `段数` 下限在这里按 `max_chars` 目标字数现折算（`paragraph_floor_limits`），
@@ -1415,6 +1494,7 @@ def generation_gate(
         "violations": [],
         "reasons": [],
         "soft_deviations": [],
+        "length_warning": None,
         "judged_metrics": list(judge_limits.keys()),
     }
     try:
@@ -1433,18 +1513,13 @@ def generation_gate(
                 "文风指标按汉字统计，无法判定；只保留字数硬闸。"
             )
             if out["chars"] > limit_len["max"]:
-                reason = (
-                    f"正文总字数 {out['chars']} 高于上限 {limit_len['max']}"
-                    f"（目标 {limit_len['target']} 字的 {LENGTH_LIMIT_RATIO:g} 倍）"
-                )
-                out["violations"].append({
-                    "metric": "正文字数",
-                    "value": out["chars"],
-                    "limit": {"max": limit_len["max"]},
-                    "reason": reason,
-                })
-                out["reasons"].append(reason)
-                out["passed"] = False
+                record = _length_overage_record(out["chars"], limit_len)
+                if enforce_length:
+                    out["violations"].append(record)
+                    out["reasons"].append(record["reason"])
+                    out["passed"] = False
+                else:
+                    out["length_warning"] = record
             return out
         from app.style.narrative import build_deterministic_features
 
@@ -1529,18 +1604,14 @@ def generation_gate(
         out["metrics"] = metrics
         # 长度硬闸（v5）：正文字数超过目标 ×1.2 直接判违规，与文风指标同一份
         # violations / reasons，因此同样会触发重写。
+        # `enforce_length=False` 时只留痕：与「整章不卡字数」口径一致。
         if metrics["正文字数"] > limit_len["max"]:
-            reason = (
-                f"正文总字数 {metrics['正文字数']} 高于上限 {limit_len['max']}"
-                f"（目标 {limit_len['target']} 字的 {LENGTH_LIMIT_RATIO:g} 倍）"
-            )
-            out["violations"].append({
-                "metric": "正文字数",
-                "value": metrics["正文字数"],
-                "limit": {"max": limit_len["max"]},
-                "reason": reason,
-            })
-            out["reasons"].append(reason)
+            record = _length_overage_record(metrics["正文字数"], limit_len)
+            if enforce_length:
+                out["violations"].append(record)
+                out["reasons"].append(record["reason"])
+            else:
+                out["length_warning"] = record
         # 软档观测：只记录「偏离档案四分位带」的项，不影响 passed、不进重写。
         out["soft_deviations"] = soft_deviations(metrics)
         labels = {

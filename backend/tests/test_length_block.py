@@ -196,6 +196,16 @@ def test_gate_blocks_4000_chars_with_few_hanzi():
     assert gate["passed"] is False
 
 
+def test_length_overage_is_warning_when_cap_disabled():
+    """`chapter_length_cap_enabled=False` 时超字数只留痕，不进 violations。"""
+    gate = generation_gate(_mixed(4000), 3000, enforce_length=False)
+    assert gate["metrics"]["正文字数"] == 4000
+    assert all(v["metric"] != "正文字数" for v in gate["violations"])
+    assert gate["length_warning"]["value"] == 4000
+    assert gate["length_warning"]["limit"] == {"max": 3600}
+    assert "上限 3600" in gate["length_warning"]["reason"]
+
+
 def test_falls_back_to_project_budget_without_length_path():
     ev = engine._length_block_evidence(
         SimpleNamespace(generation_length=3000), _text(3601), None)
@@ -306,7 +316,9 @@ def test_final_length_cap_respects_max_attempts(monkeypatch):
     assert info["attempts"] == 2
 
 
-def test_commit_raises_and_persists_nothing(db, project):
+def test_commit_raises_and_persists_nothing(db, project, monkeypatch):
+    # 默认已改为「整章不卡字数」；这条测试锁的是开启硬上限时的旧行为。
+    monkeypatch.setattr(engine, "_chapter_length_cap_enabled", lambda: True)
     quality = {"length_path": {"path": "compression", "limit": 4800,
                                "compression_accepted": False}}
     with pytest.raises(engine.LengthBlocked) as ei:

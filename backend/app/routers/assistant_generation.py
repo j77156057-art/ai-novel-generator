@@ -74,6 +74,7 @@ from app.agents.prompt_overrides import (
 )
 from app.db import get_db
 from app.generation import chapter_labels
+from app.generation.continuity_guard import ContinuityBlocked
 from app.generation.engine import (
     _detect_ai_flavor,
     _should_rewrite,
@@ -837,7 +838,43 @@ def assistant_invoke_generation(
     分支还会把它下发给引擎，渲染成提示词里的【本次重写要求】指令区（2026-11-11），
     响应里的 `instruction_injected` 回报它是否真的出现在发出的 prompt 中。
     """
+    return _invoke_generation_impl(body, db, hold_lease=True)
+
+
+def _invoke_generation_impl(
+    body: AssistantInvokeGenerationRequest,
+    db: Session,
+    *,
+    hold_lease: bool = True,
+) -> dict | JSONResponse:
+    """实现体：`hold_lease=False` 供已持有租约的上层（自动返修）直接调用。
+
+    项目级租约（`app.generation.inflight`）与 `/generate`、作者编排共用：
+    同一项目同时只允许一个生成在跑。上层已持有租约时必须传 False，
+    否则会自锁——返修链路正是这种情况（作者编排持有租约后调返修）。
+    """
     project = _require_project(db, body.project_id)
+    if hold_lease:
+        from app.generation.inflight import try_begin
+
+        if not try_begin(project.id):
+            raise HTTPException(
+                status_code=409,
+                detail="该项目已有生成在进行中；请等当前生成结束后再试"
+                       "（同一项目不允许并发生成）",
+            )
+    try:
+        return _invoke_generation_body(body, db, project)
+    finally:
+        if hold_lease:
+            from app.generation.inflight import end
+
+            end(project.id)
+
+
+def _invoke_generation_body(
+    body: AssistantInvokeGenerationRequest, db: Session, project: Project
+) -> dict | JSONResponse:
     target: Generation | None = None
     snapshot = None
     # 用户从候选清单选定（或程序解析出）的区间；None = 整段重写。
@@ -1194,9 +1231,11 @@ def assistant_invoke_generation(
                         "segment_no": body.segment_no},
             ) from exc
         # 篇幅硬上限：压缩后仍超 120% → 422 + blocked 明细，正文一行未落。
-        from app.generation.length_guard import LengthBlocked
+        # 篇幅下限：重写写少到地板以下 → 同样 422，旧正文不动（用户口径：
+        # 可以写多、不能写少）。
+        from app.generation.length_guard import LengthBlocked, LengthShrunk
 
-        if isinstance(exc, LengthBlocked):
+        if isinstance(exc, (LengthBlocked, LengthShrunk, ContinuityBlocked)):
             raise HTTPException(
                 status_code=422, detail=exc.to_dict()) from exc
         # 时间线规划闸门：引擎已给出可解释的 409（needs_planning / needs_review），

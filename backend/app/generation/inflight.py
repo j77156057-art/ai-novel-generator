@@ -21,18 +21,30 @@ import time
 #: 租约 TTL（秒）：超过视为残留，可被新的生成接管。
 LEASE_SECONDS = 15 * 60
 
+#: 作者编排的租约 TTL：写手一章实测 20–25 分钟，15 分钟会在跑的过程中过期，
+#: 于是「生成」按钮又能点、并发写第二段——正是租约要防的事。
+AUTHOR_LEASE_SECONDS = 90 * 60
+
 _guard = threading.Lock()
-_inflight: dict[int, float] = {}
+#: project_id → (占位时刻, 该次租约的 TTL)。TTL 随租约存，`is_in_flight`
+#: 才能对长任务（作者编排）给出正确结论，而不是一律按 15 分钟判过期。
+_inflight: dict[int, tuple[float, float]] = {}
 
 
-def try_begin(project_id: int, *, now: float | None = None) -> bool:
-    """尝试占用项目；成功 True，已有未过期租约 False。"""
+def try_begin(
+    project_id: int, *, now: float | None = None, ttl: float | None = None
+) -> bool:
+    """尝试占用项目；成功 True，已有未过期租约 False。
+
+    `ttl` 缺省用 `LEASE_SECONDS`；作者编排传 `AUTHOR_LEASE_SECONDS`。
+    """
     ts = time.monotonic() if now is None else now
+    lease = float(ttl) if ttl is not None else float(LEASE_SECONDS)
     with _guard:
-        started = _inflight.get(project_id)
-        if started is not None and ts - started < LEASE_SECONDS:
+        current = _inflight.get(project_id)
+        if current is not None and ts - current[0] < current[1]:
             return False
-        _inflight[project_id] = ts
+        _inflight[project_id] = (ts, lease)
         return True
 
 
@@ -46,8 +58,8 @@ def is_in_flight(project_id: int, *, now: float | None = None) -> bool:
     """项目当前是否有未过期租约（只读判断）。"""
     ts = time.monotonic() if now is None else now
     with _guard:
-        started = _inflight.get(project_id)
-        return started is not None and ts - started < LEASE_SECONDS
+        current = _inflight.get(project_id)
+        return current is not None and ts - current[0] < current[1]
 
 
 def reset() -> None:

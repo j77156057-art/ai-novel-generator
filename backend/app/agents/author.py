@@ -1,0 +1,585 @@
+# -*- coding: utf-8 -*-
+"""作者 Agent 与它的两个下派角色：大纲 Agent / 写手 Agent。
+
+分工（2026-12-05 多 Agent 分化）：
+
+- **大纲 Agent**：只做规划。确保当前章的大纲/章纲存在，缺就补；
+  它不写正文，也不改设定。
+- **写手 Agent**：只写正文。调用既有生成引擎，不改大纲、不改设定。
+- **作者 Agent**：只编排与汇总。先大纲、后写手，把两段产物打包上报
+  给助理 Agent。
+
+纪律：大纲缺失或缺当前章章纲时，作者 Agent 直接 `blocked`，
+绝不让写手在没有章纲的情况下开写——那正是「第一章就完结」类漂移的入口。
+"""
+from __future__ import annotations
+
+import json
+import logging
+import re
+
+from sqlalchemy import select
+
+from app.models import Project
+
+
+def _chapter_ordinal(label: str | None) -> int | None:
+    if not label:
+        return None
+    import re
+
+    matched = re.search(r"第\s*(\d+)\s*章", str(label))
+    if matched:
+        return int(matched.group(1))
+    digits = re.search(r"\d+", str(label))
+    return int(digits.group(0)) if digits else None
+
+
+def _has_chapter_outline(project: Project, chapter: int) -> bool:
+    """`project.outline` 里是否已有该章条目（字符串或 dict 两种形态都认）。"""
+    for item in project.outline or []:
+        if isinstance(item, dict):
+            try:
+                if int(item.get("chapter") or item.get("chapter_no") or 0) == chapter:
+                    return True
+            except (TypeError, ValueError):
+                pass
+            text = json.dumps(item, ensure_ascii=False)
+        else:
+            text = str(item)
+        if f"第{chapter}章" in text:
+            return True
+    return False
+
+
+def _default_chapter_count(project: Project) -> int:
+    total = int(project.target_length or 0)
+    per = int(project.generation_length or 0) or 3000
+    if total:
+        return max(1, min(int(total / per), 200))
+    return len(project.outline or []) or 30
+
+
+def _build_full_outline_prompt(project: Project, chapters: int) -> tuple[str, str]:
+    existing = "\n".join(str(x)[:120] for x in (project.outline or [])[:5])
+    system = (
+        "你是小说大纲规划 agent。一次性输出完整、可执行的全书大纲；"
+        "只输出 JSON，不要解释、不要 Markdown。"
+    )
+    user = f"""为下面这部小说一次性产出完整大纲。
+
+标题：{project.title}
+题材：{project.genre or '未指定'}
+目标字数：{project.target_length or '未指定'}
+单章字数：{project.generation_length or 3000}
+计划章节数：{chapters}
+核心设定：{project.premise or '未提供'}
+已有前几章（如有，保持一致）：{existing or '无'}
+
+输出 JSON：
+{{
+  "logline": "一句话主线",
+  "characters": [{{"name": "", "role": "", "goal": "", "arc": "", "voice": ""}}],
+  "events": [{{"chapter": 1, "title": "", "summary": ""}}],
+  "timeline": [{{"chapter": 1, "in_story_time": "", "event": ""}}]
+}}
+
+要求：
+1. events 必须覆盖第 1 章到第 {chapters} 章，每章一条，summary 40~80 字，写清冲突与推进。
+2. characters 5~12 个，role 写身份/立场，arc 写变化，voice 写说话特征。
+3. timeline 与 events 对齐，标出故事内时间。
+4. 不要输出 JSON 以外的任何字符。"""
+    return system, user
+
+
+def _parse_json_object(raw: str) -> dict:
+    text = (raw or "").strip()
+    if text.startswith("```"):
+        text = re.sub(r"^```(?:json)?\s*", "", text)
+        text = re.sub(r"\s*```$", "", text)
+    start = text.find("{")
+    end = text.rfind("}")
+    if start < 0 or end <= start:
+        raise ValueError("模型没有返回 JSON 对象")
+    return json.loads(text[start:end + 1])
+
+
+def _chapter_key(line: str) -> int:
+    matched = re.search(r"第(\d+)章", line)
+    return int(matched.group(1)) if matched else 10 ** 9
+
+
+def generate_full_outline(
+    db,
+    project: Project,
+    provider,
+    *,
+    force: bool = False,
+    chapters: int | None = None,
+) -> dict:
+    """一次性生成全书大纲/人物/事件/时间线（不设 max_tokens）。
+
+    已有大纲且未 `force` 时**不覆盖**，返回 skipped——重规划是显式动作，
+    不能因为换模型或重试就静默冲掉作者已确认的规划。
+    """
+    if project.outline and not force:
+        return {
+            "role": "outline", "status": "skipped",
+            "reason": "已有大纲，未覆盖（force=True 才重规划）",
+            "chapters": len(project.outline),
+        }
+    count = max(1, int(chapters or _default_chapter_count(project)))
+    system, user = _build_full_outline_prompt(project, count)
+    raw = provider.chat(system, user)
+    payload = _parse_json_object(raw)
+    events = payload.get("events") or []
+    outline: list[str] = []
+    for item in events:
+        if not isinstance(item, dict):
+            continue
+        try:
+            chapter = int(item.get("chapter"))
+        except (TypeError, ValueError):
+            continue
+        outline.append(
+            f"第{chapter}章《{item.get('title') or ''}》：{item.get('summary') or ''}"
+        )
+    outline.sort(key=_chapter_key)
+    if not outline:
+        return {
+            "role": "outline", "status": "failed",
+            "reason": "模型没有产出章节事件",
+        }
+
+    project.outline = outline
+    bible = project.plot_bible if isinstance(project.plot_bible, dict) else {}
+    # 旁路键，不覆盖既有人设/关系；助理 Agent 审核时读这里。
+    project.plot_bible = {**bible, "outline_agent": payload}
+    db.commit()
+
+    present = {_chapter_key(line) for line in outline}
+    missing = [c for c in range(1, count + 1) if c not in present]
+    return {
+        "role": "outline",
+        "status": "generated" if not missing else "incomplete",
+        "chapters": len(outline),
+        "expected": count,
+        "missing": missing,
+        "characters": len(payload.get("characters") or []),
+        "events": len(events),
+        "timeline": len(payload.get("timeline") or []),
+    }
+
+
+def run_outline_agent(
+    db, project: Project, provider, *,
+    chapter_range: str | None = None,
+    mode: str = "ensure",
+    force: bool = False,
+    chapters: int | None = None,
+) -> dict:
+    """大纲 Agent：`mode="ensure"` 补当前章；`mode="full"` 一次性出全书大纲。"""
+    if mode == "full":
+        return generate_full_outline(
+            db, project, provider, force=force, chapters=chapters)
+    outline = project.outline if isinstance(project.outline, list) else []
+    if not outline:
+        return {
+            "role": "outline", "status": "blocked",
+            "reason": "项目还没有任何大纲，写手不能开写",
+        }
+    chapter = _chapter_ordinal(chapter_range)
+    if chapter is None:
+        return {
+            "role": "outline", "status": "ok",
+            "chapters": len(outline), "chapter": None,
+        }
+    if _has_chapter_outline(project, chapter):
+        return {
+            "role": "outline", "status": "ok",
+            "chapters": len(outline), "chapter": chapter,
+        }
+
+    from app.agents.plan_extension import extend_plan
+
+    result = extend_plan(db, project, provider, count=1)
+    if result.get("status") != "extended":
+        return {
+            "role": "outline", "status": "blocked",
+            "chapter": chapter,
+            "reason": result.get("message") or "章纲扩展失败",
+        }
+    return {
+        "role": "outline", "status": "extended",
+        "chapters": len(project.outline or []), "chapter": chapter,
+    }
+
+
+def _quality_brief(quality: dict) -> dict:
+    quality = quality or {}
+    continuity = quality.get("continuity_check") or {}
+    deslop = quality.get("deslop") or {}
+    gate = quality.get("style_gate") or {}
+    return {
+        "passed": bool(gate.get("passed")),
+        "continuity_high": int(continuity.get("high") or 0),
+        "deslop_rewrite": ((deslop.get("rewrite") or {}).get("applied")),
+    }
+
+
+def _committed_quality(db, project: Project, segment_no) -> dict:
+    """读刚落库那一代的 quality_json。
+
+    `generate_next_segment` 的返回值不含完整 quality（只回传 length/coherence
+    等摘录），写手 Agent 直接读 `result["quality"]` 会永远拿到空 dict，
+    `_quality_brief` 于是把 `passed` 记成 False——助理会在文风其实达标时误判
+    `STYLE_GATE`。这里按段号回查刚提交的 Generation 行，以落库记录为准。
+    """
+    if segment_no is None:
+        return {}
+    from sqlalchemy import select
+
+    from app.models import Generation
+
+    row = db.execute(
+        select(Generation)
+        .where(
+            Generation.project_id == project.id,
+            Generation.segment_no == segment_no,
+        )
+        .order_by(Generation.id.desc())
+    ).scalars().first()
+    if row is None:
+        return {}
+    try:
+        parsed = json.loads(row.quality_json or "{}")
+    except (TypeError, ValueError):
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def run_writer_agent(
+    db,
+    project: Project,
+    provider,
+    *,
+    chapter_range: str | None = None,
+    novel_ids: list[int] | None = None,
+    max_chars: int | None = None,
+    fast_mode: bool = False,
+    foreshadow_mode: str = "manual",
+) -> dict:
+    """写手 Agent：只写正文，复用既有生成引擎。"""
+    from app.generation.engine import generate_next_segment
+
+    result = generate_next_segment(
+        db, project,
+        novel_ids=novel_ids,
+        provider=provider,
+        max_chars=max_chars,
+        chapter_range=chapter_range,
+        fast_mode=fast_mode,
+        foreshadow_mode=foreshadow_mode,
+    )
+    quality = result.get("quality") or result.get("quality_json")
+    if not isinstance(quality, dict) or not quality:
+        quality = _committed_quality(db, project, result.get("segment_no"))
+    return {
+        "role": "writer", "status": "ok",
+        "chapter_range": chapter_range,
+        # 段号用于终审回执关联正文行（`assistant_reviews.generation_id`）。
+        "segment_no": result.get("segment_no"),
+        "chars": len(result.get("text") or ""),
+        "text": result.get("text") or "",
+        "quality": _quality_brief(quality) if isinstance(quality, dict) else {},
+    }
+
+
+def run_assistant_agent(
+    db, project: Project, *, outline: dict | None, writer: dict | None
+) -> dict:
+    """助理 Agent：对作者上报的「大纲 + 写手产物」做最终审核。
+
+    只出回执，不改正文、不改大纲。原因码：
+        OUTLINE_BLOCKED  大纲未通过或缺章
+        MISSING_CHAPTERS 大纲缺章（warn）
+        EMPTY_BODY       写手没产出正文
+        STYLE_GATE       文风硬指标未达标
+        CONTINUITY       连续性存在 high 冲突
+    """
+    issues: list[dict] = []
+
+    def _add(code: str, severity: str, target: str, message: str) -> None:
+        issues.append({
+            "code": code, "severity": severity,
+            "target": target, "message": message,
+        })
+
+    outline = outline or {}
+    outline_status = outline.get("status")
+    if outline_status in ("blocked", "failed"):
+        _add("OUTLINE_BLOCKED", "error", "outline",
+             outline.get("reason") or "大纲未通过")
+    elif outline_status == "incomplete":
+        missing = outline.get("missing") or []
+        _add("MISSING_CHAPTERS", "warn", "outline",
+             f"大纲缺 {len(missing)} 章：{missing[:10]}")
+
+    writer = writer or {}
+    text = writer.get("text") or ""
+    if not str(text).strip():
+        _add("EMPTY_BODY", "error", "body", "写手没有产出正文")
+    quality = writer.get("quality") or {}
+    if quality and not quality.get("passed", True):
+        _add("STYLE_GATE", "error", "body", "文风硬指标未达标")
+    if int(quality.get("continuity_high") or 0) > 0:
+        _add("CONTINUITY", "error", "body", "连续性存在 high 冲突")
+
+    errors = [i for i in issues if i["severity"] == "error"]
+    warns = [i for i in issues if i["severity"] != "error"]
+    score = max(0, 100 - 30 * len(errors) - 8 * len(warns))
+    verdict = "pass" if not errors else "fail"
+    targets = sorted({i["target"] for i in issues})
+    if verdict == "pass":
+        rework = None
+    elif len(errors) >= 2:
+        rework = {"scope": "full", "targets": targets}
+    else:
+        rework = {"scope": "targeted", "targets": targets}
+    return {
+        "role": "assistant", "status": verdict, "score": score,
+        "issues": issues, "rework": rework,
+    }
+
+
+def save_assistant_review(
+    db,
+    project: Project,
+    review: dict,
+    *,
+    writer: dict | None = None,
+    chapter_range: str | None = None,
+    round_no: int = 1,
+) -> None:
+    """把终审回执落库（`assistant_reviews`），失败只记日志、不影响编排。
+
+    终审是编排层结论，必须可追溯：前端要能回答「这章为什么 fail、要返修
+    哪里」，事后也要能查历史。写库失败不能让已经写好的正文白跑。
+    """
+    if db is None or project is None or not isinstance(review, dict):
+        return
+    try:
+        from app.models import AssistantReview, Generation
+
+        segment_no = (writer or {}).get("segment_no")
+        generation_id = None
+        if segment_no is not None:
+            row = db.execute(
+                select(Generation)
+                .where(
+                    Generation.project_id == project.id,
+                    Generation.segment_no == segment_no,
+                )
+                .order_by(Generation.id.desc())
+            ).scalars().first()
+            if row is not None:
+                generation_id = row.id
+        db.add(AssistantReview(
+            project_id=project.id,
+            generation_id=generation_id,
+            segment_no=segment_no,
+            chapter_range=chapter_range,
+            verdict=str(review.get("status") or "fail"),
+            score=int(review.get("score") or 0),
+            issues_json=json.dumps(review.get("issues") or [], ensure_ascii=False),
+            rework_json=(
+                json.dumps(review["rework"], ensure_ascii=False)
+                if review.get("rework") else None
+            ),
+            round_no=int(round_no),
+        ))
+        db.commit()
+    except Exception:  # noqa: BLE001 —— 留痕是增强，不能拖垮编排
+        logging.getLogger(__name__).warning("助理终审回执落库失败", exc_info=True)
+        try:
+            db.rollback()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _committed_text(db, project: Project, segment_no) -> str:
+    """读刚落库那一代的正文（返修后重新审核用）。"""
+    if segment_no is None:
+        return ""
+    from app.models import Generation
+
+    row = db.execute(
+        select(Generation)
+        .where(
+            Generation.project_id == project.id,
+            Generation.segment_no == segment_no,
+        )
+        .order_by(Generation.id.desc())
+    ).scalars().first()
+    return (row.text or "") if row is not None else ""
+
+
+def _auto_repair_body(
+    db, project: Project, segment_no: int, max_chars: int | None
+) -> dict:
+    """正文类终审失败后的自动返修（确定性修复 → 定向重写 → 验收回滚）。
+
+    复用 `auto_repair_segment` 的完整链路，不另写一套修复逻辑。失败只回传
+    错误，不抛——返修是增强，不能把已经写好的正文变成异常。
+    """
+    try:
+        from app.routers.auto_repair import AutoRepairBody, run_auto_repair
+
+        # 作者编排已持有项目级租约：走实现体，不再占一次（否则自锁）。
+        result = run_auto_repair(
+            project.id, int(segment_no),
+            AutoRepairBody(apply_deterministic=True, use_model=True),
+            db,
+        )
+        return {
+            "ok": True,
+            "changed": bool(result.get("changed")),
+            "deterministic_applied": bool(result.get("deterministic_applied")),
+            "rolled_back": bool(result.get("rolled_back")),
+            "acceptance": result.get("acceptance"),
+            "model": result.get("model"),
+        }
+    except Exception as exc:  # noqa: BLE001 —— 返修失败不推翻正文
+        logging.getLogger(__name__).warning("正文自动返修失败", exc_info=True)
+        return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+
+
+def run_author_agent(
+    db,
+    project: Project,
+    provider,
+    *,
+    chapter_range: str | None = None,
+    novel_ids: list[int] | None = None,
+    max_chars: int | None = None,
+    fast_mode: bool = False,
+    foreshadow_mode: str = "manual",
+    auto_rework: bool = True,
+    max_rework_rounds: int = 1,
+    outline_provider=None,
+) -> dict:
+    """作者 Agent：大纲 → 写手 → 助理终审；大纲类失败可自动返修。
+
+    正文类问题（文风/连续性/空正文）**不在本层自动重写**：那会新增一章而不是
+    重写当前章，必须走专用重生成流。本层只做大纲类返修（缺大纲/缺章）。
+
+    `outline_provider`：大纲 Agent 用的 provider（缺省沿用 `provider`）。
+    规划类任务与写正文的预算/渠道可以不同，路由层会分别取 assistant / writer。
+    """
+    planner = outline_provider or provider
+    outline = run_outline_agent(
+        db, project, planner, chapter_range=chapter_range)
+    rounds = 0
+    history: list[dict] = []
+
+    if outline.get("status") == "blocked":
+        if not auto_rework or max_rework_rounds <= 0:
+            return {
+                "role": "author", "status": "blocked",
+                "chapter_range": chapter_range,
+                "outline": outline, "writer": None, "assistant": None,
+                "rework_rounds": 0, "review_history": [],
+                "manual_required": True,
+            }
+        # 没有大纲：自动重规划一次全书大纲，再继续写手。
+        rounds += 1
+        outline = generate_full_outline(db, project, planner, force=True)
+        if outline.get("status") == "failed":
+            return {
+                "role": "author", "status": "blocked",
+                "chapter_range": chapter_range,
+                "outline": outline, "writer": None, "assistant": None,
+                "rework_rounds": rounds, "review_history": [],
+                "manual_required": True,
+            }
+
+    writer = run_writer_agent(
+        db, project, provider,
+        chapter_range=chapter_range, novel_ids=novel_ids,
+        max_chars=max_chars, fast_mode=fast_mode,
+        foreshadow_mode=foreshadow_mode,
+    )
+    review = run_assistant_agent(
+        db, project, outline=outline, writer=writer)
+    history.append(review)
+    save_assistant_review(
+        db, project, review, writer=writer,
+        chapter_range=chapter_range, round_no=rounds + 1,
+    )
+
+    while (
+        auto_rework
+        and review["status"] != "pass"
+        and rounds < max_rework_rounds
+    ):
+        codes = {item["code"] for item in review["issues"]}
+        if not (codes & {"OUTLINE_BLOCKED", "MISSING_CHAPTERS"}):
+            break
+        rounds += 1
+        outline = generate_full_outline(db, project, planner, force=True)
+        if outline.get("status") == "failed":
+            break
+        writer = run_writer_agent(
+            db, project, provider,
+            chapter_range=chapter_range, novel_ids=novel_ids,
+            max_chars=max_chars, fast_mode=fast_mode,
+            foreshadow_mode=foreshadow_mode,
+        )
+        review = run_assistant_agent(
+            db, project, outline=outline, writer=writer)
+        history.append(review)
+        save_assistant_review(
+            db, project, review, writer=writer,
+            chapter_range=chapter_range, round_no=rounds + 1,
+        )
+
+    # 正文类失败（文风/连续性）：走专用返修流，不重写整章。
+    # 大纲类失败已在上面处理；这里只处理「正文写出来了但没达标」。
+    body_repair: dict | None = None
+    if (
+        auto_rework
+        and review["status"] != "pass"
+        and writer.get("segment_no") is not None
+        and not ({i["code"] for i in review["issues"]}
+                 & {"OUTLINE_BLOCKED", "MISSING_CHAPTERS", "EMPTY_BODY"})
+    ):
+        body_repair = _auto_repair_body(
+            db, project, int(writer["segment_no"]), max_chars)
+        if body_repair.get("ok") and body_repair.get("changed"):
+            # 返修改的是同一段正文：重新取质量结论再审一次。
+            writer = {
+                **writer,
+                "text": _committed_text(db, project, writer["segment_no"]),
+                "quality": _quality_brief(
+                    _committed_quality(db, project, writer["segment_no"])),
+            }
+            review = run_assistant_agent(
+                db, project, outline=outline, writer=writer)
+            history.append(review)
+            save_assistant_review(
+                db, project, review, writer=writer,
+                chapter_range=chapter_range, round_no=rounds + 1,
+            )
+
+    # 正文全文只给助理审核用，不回传调用方，避免把整章塞进接口响应。
+    public_writer = {k: v for k, v in writer.items() if k != "text"}
+    return {
+        "role": "author", "status": review["status"],
+        "chapter_range": chapter_range,
+        "outline": outline, "writer": public_writer,
+        "assistant": review,
+        "body_repair": body_repair,
+        "rework_rounds": rounds,
+        "review_history": history,
+        "manual_required": review["status"] != "pass",
+    }

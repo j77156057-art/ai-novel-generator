@@ -52,6 +52,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Callable
@@ -318,10 +319,20 @@ def _chat_budgeted(
     **必须把 finish_reason 带回来**：`length` = 响应被输出上限拦腰截断，
     此时 JSON 必然不完整——要退让重抽，而不是把半截结果当成功。
     """
-    try:
-        scoped = provider.variant(max_tokens=max_tokens)
-    except (AttributeError, TypeError):
-        # 只有 duck-typed 的 provider（测试替身 / 极简实现）会走到这里。
+    # 摘要属于「抽事实」而不是「写正文」：思考 token 会挤占输出预算，
+    # 被 finish_reason=length 拦腰截断后又要翻倍重试（实测每片 72s→85s…）。
+    # 优先关思考；渠道不支持变体时逐级退回。
+    scoped = None
+    for kwargs in (
+        {"max_tokens": max_tokens, "thinking_off": True},
+        {"max_tokens": max_tokens},
+    ):
+        try:
+            scoped = provider.variant(**kwargs)
+            break
+        except (AttributeError, TypeError):
+            continue
+    if scoped is None:
         scoped = provider
     raw = scoped.chat(system, user)
     return raw, getattr(scoped, "last_finish_reason", None)
@@ -843,6 +854,187 @@ def enforce_evidence(
         stats["dropped"] / max(stats["kept"] + stats["dropped"], 1)
     )
     return new, stats
+
+
+#: 相似写法合并的频次上限：稀有写法不超过高频写法的 20% 才允许并入。
+#: 实测 `伊娜莎娃` / `伊莎那娃` 在同一本正文里是 8 / 102（7.8%）。
+_SIMILAR_ALIAS_MAX_COUNT_RATIO = 0.2
+
+
+def _is_similar_name_variant(a: str, b: str, counts: dict[str, int]) -> bool:
+    """两个名字是否是「同一译名的相似写法」。
+
+    判据（全部满足才合并，宁可漏并不可错并）：
+
+    1. 等长且 ≥4 字——中文两三字名太容易撞首尾，误并代价高；
+    2. 首字、末字相同；
+    3. 中间部分去重后至多差一个字（本用例 `娜莎` vs `莎那`，只差 1 个）；
+    4. 两个名字都在正文里出现过，且稀有写法 ≤ 高频写法的 20%。
+    """
+    if len(a) != len(b) or len(a) < 4 or not a or not b:
+        return False
+    if a[0] != b[0] or a[-1] != b[-1]:
+        return False
+    mid_a = set(a[1:-1])
+    mid_b = set(b[1:-1])
+    if not mid_a or not mid_b:
+        return False
+    if len(mid_a & mid_b) < len(mid_a) - 1:
+        return False
+    ca, cb = counts.get(a, 0), counts.get(b, 0)
+    if ca <= 0 or cb <= 0:
+        return False
+    return min(ca, cb) / max(ca, cb) <= _SIMILAR_ALIAS_MAX_COUNT_RATIO
+
+
+def _merge_character_records(base: dict, extra: dict) -> dict:
+    """把稀有写法的人物卡并入规范名卡片：补空、并集，不丢证据。"""
+    out = dict(base)
+
+    role_base = str(out.get("role") or "").strip()
+    role_extra = str(extra.get("role") or "").strip()
+    if role_extra and (not role_base or len(role_extra) > len(role_base)):
+        out["role"] = role_extra
+
+    # 弧线是「发生过的事」，两张卡各写一段时不能二选一——必须两段都留。
+    arc_base = str(out.get("arc") or "").strip()
+    arc_extra = str(extra.get("arc") or "").strip()
+    if arc_extra and not arc_base:
+        out["arc"] = arc_extra
+    elif arc_extra and arc_base and arc_extra not in arc_base:
+        out["arc"] = (
+            arc_extra if arc_base in arc_extra
+            else f"{arc_base.rstrip('。！？；;，,')}；{arc_extra}"
+        )
+
+    events = {
+        int(x) for x in (out.get("key_events") or [])
+        if isinstance(x, (int, float)) or str(x).isdigit()
+    }
+    events |= {
+        int(x) for x in (extra.get("key_events") or [])
+        if isinstance(x, (int, float)) or str(x).isdigit()
+    }
+    if events:
+        out["key_events"] = sorted(events)
+
+    relations: list[dict] = []
+    seen_rel: set[tuple[str, str]] = set()
+    for rel in [*(out.get("relations") or []), *(extra.get("relations") or [])]:
+        if not isinstance(rel, dict):
+            continue
+        key = (str(rel.get("name") or ""), str(rel.get("kind") or ""))
+        if key in seen_rel:
+            continue
+        seen_rel.add(key)
+        relations.append(rel)
+    if relations:
+        out["relations"] = relations
+
+    voice = dict(out.get("voice") or {}) if isinstance(out.get("voice"), dict) else {}
+    extra_voice = extra.get("voice") if isinstance(extra.get("voice"), dict) else {}
+    habits = list(dict.fromkeys([
+        *(voice.get("habits") or []),
+        *(extra_voice.get("habits") or []),
+    ]))
+    if habits:
+        voice["habits"] = habits
+    if voice.get("avg_len") is None and extra_voice.get("avg_len") is not None:
+        voice["avg_len"] = extra_voice["avg_len"]
+    if voice:
+        out["voice"] = voice
+
+    evidence: list[dict] = []
+    seen_ev: set[tuple[int, str]] = set()
+    for ev in [*(out.get("evidence") or []), *(extra.get("evidence") or [])]:
+        if not isinstance(ev, dict):
+            continue
+        key = (int(ev.get("chapter_no") or 0), str(ev.get("quote") or ""))
+        if key in seen_ev:
+            continue
+        seen_ev.add(key)
+        evidence.append(ev)
+    if evidence:
+        out["evidence"] = evidence
+    return out
+
+
+def _replace_alias_deep(value, alias_map: dict[str, str]):
+    """在摘要结构里替换别名；`quote` 是原文证据，必须逐字保留。"""
+    if isinstance(value, str):
+        for alias, canon in alias_map.items():
+            if alias in value:
+                value = value.replace(alias, canon)
+        return value
+    if isinstance(value, list):
+        return [_replace_alias_deep(v, alias_map) for v in value]
+    if isinstance(value, dict):
+        return {
+            k: (v if k == "quote" else _replace_alias_deep(v, alias_map))
+            for k, v in value.items()
+        }
+    return value
+
+
+def merge_similar_character_names(
+    digest: dict, chapters: dict[int, str]
+) -> tuple[dict, dict[str, str]]:
+    """把相似写法的人物卡并入正文高频的规范名，返回 `(新摘要, 别名映射)`。
+
+    只处理 `_is_similar_name_variant` 认下的对子（同首尾、等长 ≥4、
+    稀有度 ≤20%）；合并后：
+    - 人物卡补全 role/arc，并集 key_events / relations / evidence；
+    - 时间线、情境反应里的别名统一替换为规范名；
+    - `evidence.quote` 保持原文（证据必须逐字可核）。
+    """
+    characters = [
+        c for c in (digest.get("characters") or [])
+        if isinstance(c, dict) and c.get("name")
+    ]
+    if len(characters) < 2 or not chapters:
+        return digest, {}
+    corpus = "\n".join(chapters.values())
+    counts = {str(c["name"]): corpus.count(str(c["name"])) for c in characters}
+
+    by_name = {str(c["name"]): c for c in characters}
+    names = sorted(by_name)
+    alias_map: dict[str, str] = {}
+    for i, a in enumerate(names):
+        if a in alias_map or counts.get(a, 0) <= 0:
+            continue
+        for b in names[i + 1:]:
+            if b in alias_map or counts.get(b, 0) <= 0:
+                continue
+            if not _is_similar_name_variant(a, b, counts):
+                continue
+            canon, alias = (a, b) if counts[a] >= counts[b] else (b, a)
+            by_name[canon] = _merge_character_records(by_name[canon], by_name[alias])
+            alias_map[alias] = canon
+            logger.info(
+                "摘要人物别名合并：%s → %s（正文出现 %s / %s 次）",
+                alias, canon, counts.get(alias), counts.get(canon),
+            )
+    if not alias_map:
+        return digest, {}
+
+    # 保留原人物卡的先后顺序；被并掉的写法不再单独成卡。
+    merged_characters: list[dict] = []
+    added: set[str] = set()
+    for card in characters:
+        target = alias_map.get(str(card["name"]), str(card["name"]))
+        if target in added:
+            continue
+        added.add(target)
+        merged_characters.append(by_name[target])
+
+    merged = _replace_alias_deep(
+        {
+            **digest,
+            "characters": merged_characters,
+        },
+        alias_map,
+    )
+    return merged, alias_map
 
 
 # ====================================================================
@@ -1417,6 +1609,7 @@ def build_book_digest(
         block_chars = int(getattr(provider, "distill_block_chars", 0) or 0) or 20_000
         chunks = _chunk_chapters(chapters, block_chars)
         merged: dict[str, list] = {"timeline": [], "characters": [], "reactions": []}
+        failed_chunks: list[str] = []
         for idx, chunk in enumerate(chunks, start=1):
             label = f"第 {chunk[0][0]}~{chunk[-1][0]} 章"
             chunk_text = _render_book(chunk)
@@ -1424,21 +1617,44 @@ def build_book_digest(
             # 为什么：按整本书算 ⇒ 每个 5 万字的片都被要求给 200 条时间线，
             # 而片里根本没有那么多内容 ⇒ 模型硬凑（编）或撞输出预算（截断）。
             chunk_caps = digest_caps_for(provider, len(chunk_text))
-            try:
-                part, _used, _tight = _digest_entries(
-                    provider, chunk_text, chunk_caps, whole=False, chunk_label=label
-                )
-            except ValueError as exc:
-                logger.warning("摘要片解析失败（%s）：%s", label, exc)
+            part = None
+            last_exc = None
+            # 单片重试：662 片的整本摘要里，任何一片的网络超时都不该毁掉前面
+            # 所有成果（2026-12-05 实测第 26 片 read timeout 导致整本失败）。
+            for attempt in range(3):
+                try:
+                    part, _used, _tight = _digest_entries(
+                        provider, chunk_text, chunk_caps,
+                        whole=False, chunk_label=label,
+                    )
+                    last_exc = None
+                    break
+                except Exception as exc:  # noqa: BLE001 —— 解析/超时/渠道错误统一重试
+                    last_exc = exc
+                    logger.warning(
+                        "摘要片失败（%s，第 %s/3 次）：%s", label, attempt + 1, exc)
+                    if attempt < 2:
+                        time.sleep(min(5 * (attempt + 1), 15))
+            if part is None:
+                failed_chunks.append(label)
+                logger.warning("摘要片跳过（%s）：%s", label, last_exc)
                 continue
             for key in ("timeline", "characters", "reactions"):
                 merged[key].extend(part.get(key) or [])
             if progress is not None:
                 progress(f"摘要抽取 {idx}/{len(chunks)}（{label}）", idx, len(chunks))
+        if failed_chunks:
+            # 不能静默：失败的片可能正好含主线/主要人物，模式理由里要说清。
+            reason = f"{reason}（{len(failed_chunks)}/{len(chunks)} 片调用失败已跳过）"
         parsed = _merge_partials(merged, caps)
 
     enforced, evidence_stats = enforce_evidence(parsed, chapter_map)
+    # 相似写法归一：同一译名（同首尾、等长 ≥4、稀有度 ≤20%）只留正文高频的那个，
+    # 人物卡补全并合，时间线/反应里的别名一并替换（证据引文保持原文）。
+    enforced, name_aliases = merge_similar_character_names(enforced, chapter_map)
     names = _candidate_names(db, int(novel_id), chapter_map)
+    if name_aliases:
+        names = sorted({name_aliases.get(n, n) for n in names})
     # 主线候选 = 「涉及主要角色的事」⇒ 候选集依赖角色名单（先取角色，再取候选）。
     candidates = _candidate_events(chapter_map, main_characters=names)
     report = verify_digest(

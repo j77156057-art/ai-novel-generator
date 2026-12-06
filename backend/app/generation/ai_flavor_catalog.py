@@ -38,6 +38,7 @@
 from __future__ import annotations
 
 import re
+from collections import Counter
 from dataclasses import dataclass
 from typing import Iterable
 
@@ -241,6 +242,25 @@ RULES: tuple[Rule, ...] = (
     Rule("p_dialogue_jam", "同段多说话人对白", "prose", SEVERITY_MID,
          "dialogue_jam_count", threshold=5,
          hint="一段只放一个说话人的台词；连续对白必须换行，不要塞进同一段。"),
+    # ── 2026-12 人味探查：动作分镜 / 冒号揭示 / 对白访谈化 ─────────────
+    Rule("p_gaze", "凝视动作密集", "prose", SEVERITY_MID, "gaze_density",
+         threshold=2.5,
+         hint="「看着/盯着/看了一眼」全章限次；换别的动作、对白，或直接省略。"),
+    Rule("p_opening_repeat", "同主语句首重复", "prose", SEVERITY_MID,
+         "opening_repeat", threshold=4,
+         hint="相邻段不要都用「X把/X盯着/X没」开头；换主语、换句式，或直接写结果。"),
+    Rule("p_colon_reveal", "冒号揭示密集", "prose", SEVERITY_MID,
+         "colon_reveal", threshold=3,
+         hint="「他看了一眼手机：三点整」拆成两句；信息不要用冒号一次性倒出。"),
+    Rule("p_emotion_gesture", "情绪配动作", "prose", SEVERITY_MID,
+         "emotion_gesture", threshold=3,
+         hint="情绪有上下文撑着时可以直接写；不要每个情绪都配攥手/皱眉/咬唇。"),
+    Rule("p_dialogue_explain", "对白解释过满", "prose", SEVERITY_MID,
+         "dialogue_explain", threshold=3,
+         hint="对白少解释、多留空白；允许人物答非所问、打断、重复。"),
+    Rule("p_clue_dump", "线索一次给全", "prose", SEVERITY_MID,
+         "clue_dump_count", threshold=1,
+         hint="线索不要一次读完：让角色看错、漏掉，或先注意到无关细节。"),
     # ── 排序：分点、结论先行 ────────────────────────────────────────
     Rule("o_sequence", "首先/其次/最后", "order", SEVERITY_HIGH, "sequence_markers",
          threshold=2,
@@ -323,6 +343,42 @@ def _measure(rule: Rule, text: str) -> tuple[float, int]:
         return float(n), n
     if rule.metric == "dialogue_jam_count":
         n = _dialogue_jam_paragraphs(paras)
+        return float(n), n
+    if rule.metric == "gaze_density":
+        n = len(re.findall(r"看着|盯着|看了一眼|看了眼|望了|瞥了", text or ""))
+        return _density(n, text), n
+    if rule.metric == "opening_repeat":
+        starts: Counter = Counter()
+        for para in paras:
+            if para.startswith(("“", "「")) or len(para) < 4:
+                continue
+            starts[para[:4]] += 1
+        n = max(starts.values()) if starts else 0
+        return float(n), n
+    if rule.metric == "colon_reveal":
+        # 只看「冒号后不是引号」的裸冒号：叙述引出的对白（XX说：“…”）不算
+        # 信息倒出。也不依赖句子切分——引号跨句会把整句误伤。
+        n = len(re.findall(r"：(?![“「])", text or ""))
+        return float(n), n
+    if rule.metric == "emotion_gesture":
+        n = len(re.findall(
+            r"(?:很|非常|有些|有点|十分)[^。！？\n]{0,8}"
+            r"(?:怒|气|慌|怕|急|难过|高兴|冷|热)"
+            r"[^。！？\n]{0,12}(?:攥|捏|握|咬|皱眉|低头|后退|咽)",
+            text or ""))
+        return float(n), n
+    if rule.metric == "dialogue_explain":
+        n = len(re.findall(
+            r"“[^”]{0,40}(?:因为|所以|就是|意思是|也就是说)[^”]{0,40}”",
+            text or ""))
+        return float(n), n
+    if rule.metric == "clue_dump_count":
+        n = 0
+        for para in paras:
+            hits = len(re.findall(
+                r"小票|杯底|背面|日期|03:00|时间|写着|备注", para))
+            if hits >= 3:
+                n += 1
         return float(n), n
     if rule.metric == "sequence_markers":
         markers = {m.group(1) for m in _SEQUENCE_MARKERS.finditer(text or "")}
@@ -464,6 +520,15 @@ def prompt_block() -> str:
         "（看见/听见/闻到/触到）。\n"
         "- 一段只放一个说话人的台词；连续对白必须换行，不要把两个人的对话"
         "塞进同一段（「…」「…」）。\n"
+        "- 人味契约（比「别像 AI」更具体）：每章至少 2 处与主线无关的生活细节"
+        "或身体感受；至少 1 处对白答非所问/打断/重复；同一反应动作"
+        "（盯着/看了一眼/点头）全章不超过 2 次；少用冒号揭示，把信息拆成两句；"
+        "每个角色要有自己的句长和回避方式；结尾停在动作、物件或对白上，"
+        "不总结情绪、不升华；允许一段低信息密度的闲笔。\n"
+        "- 线索不要一次给全：至少让角色看错、漏掉，或先注意到无关细节；"
+        "不要把所有小票/日期排成一列一次读完。\n"
+        "- 角色不解释隐喻或主题：解释性台词改成动作、反问或不相干的话；"
+        "每章至少留一个永远不回收的闲笔（不是伏笔、不推动剧情）。\n"
         "- 例外：【叙事档案】明确把某种手法写成作者惯用技法（借喻自嘲、破折号拆穿内心、"
         "瞳孔反应代替回答）时，可以按档案的用法保留一次；仍不许按 AI 的密度堆叠"
         "（每段都用、每段升华、每段排比）。\n"

@@ -30,6 +30,7 @@ from app.generation import (
     generate_next_segment,
 )
 from app.generation.engine import _apply_gate_limits, _catalog_skeleton, _character_template_block, _narrative_entity_names, _style_info, _style_narrative, _style_profile, _style_source_ids, _next_segment_no, current_node_prompt, is_short_project, short_part_sizes, preflight_timeline_gate, _timeline_progress, _chapter_ordinal
+from app.generation.continuity_guard import ContinuityBlocked
 from app.generation.length_guard import LengthBlocked
 from app.generation.outline_notice import build_notice
 from app.generation.prompts import build_system_prompt, build_user_prompt, chapter_outline_entry
@@ -85,6 +86,9 @@ class RegenerateBody(StrictRequest):
     chapter_range: str | None = None
     # 伏笔节奏：off=不注入台账 / auto=按规划器现算 / manual=按台账作者设置。
     foreshadow_mode: str = "auto"
+    # 快速模式：跳过复述/对白下限等模型校正，重写轮限 1 次；
+    # 只保留确定性并段/段数/引号/字数守卫（与 /generate-stream 同口径）。
+    fast: bool = False
 
 
 class UpdateGenerationTextBody(StrictRequest):
@@ -263,7 +267,8 @@ def generate(body: GenerateBody, db: Session = Depends(get_db)) -> dict:
             chapter_opening=body.chapter_opening,
             foreshadow_mode=_foreshadow_mode(body.foreshadow_mode),
         )
-    except (LengthBlocked, chapter_labels.ChapterIdentityError) as exc:
+    except (LengthBlocked, chapter_labels.ChapterIdentityError,
+            ContinuityBlocked) as exc:
         # 两条生成侧硬判据：章身份解析失败 / 压缩后仍超篇幅上限 → 不落正文。
         # 422 带 blocked 明细（哪一段、原文、实测与上限），不是 500。
         raise HTTPException(status_code=422, detail=exc.to_dict()) from exc
@@ -405,7 +410,8 @@ def generate_stream(body: GenerateBody, db: Session = Depends(get_db)):
                     ev = {**ev, "outline": outline_notice}
                     _maybe_research_after_stream(sdb, project_id, ev.get("segment_no"))
                 yield f"data: {_json.dumps(ev, ensure_ascii=False)}\n\n"
-        except (LengthBlocked, chapter_labels.ChapterIdentityError) as exc:
+        except (LengthBlocked, chapter_labels.ChapterIdentityError,
+                ContinuityBlocked) as exc:
             # 阻断也按 SSE 事件下发：前端能拿到 blocked 明细，而不是只看到断流。
             yield f"data: {_json.dumps({'type': 'error', 'message': str(exc), **exc.to_dict()}, ensure_ascii=False)}\n\n"
         except Exception as exc:  # noqa: BLE001 - 把异常也作为 SSE 事件下发，前端可提示
@@ -485,6 +491,7 @@ def regenerate_stream(body: RegenerateBody, db: Session = Depends(get_db)):
                 snapshot_id=snapshot_id,
                 expected_before=expected_before,
                 foreshadow_mode=foreshadow_mode,
+                fast_mode=body.fast,
             ):
                 if outline_notice is not None and ev.get("type") == "done":
                     ev = {**ev, "outline": outline_notice}
@@ -493,7 +500,11 @@ def regenerate_stream(body: RegenerateBody, db: Session = Depends(get_db)):
             from app.agents.dialog.snapshot import fail_snapshot
 
             fail_snapshot(sdb, snapshot_id, type(exc).__name__)
-            yield f"data: {_json.dumps({'type': 'error', 'message': str(exc)}, ensure_ascii=False)}\n\n"
+            payload = {"type": "error", "message": str(exc)}
+            if isinstance(exc, ContinuityBlocked):
+                # 连续性阻断同样带结构化明细：哪条冲突、原文、台账要求。
+                payload.update(exc.to_dict())
+            yield f"data: {_json.dumps(payload, ensure_ascii=False)}\n\n"
         finally:
             sdb.close()
             _end_generation(project_id)
@@ -540,7 +551,8 @@ def generate_loop_endpoint(body: GenerateLoopBody, db: Session = Depends(get_db)
             segments=1 if short else body.segments, max_chars=body.max_chars,
             chapter_labels=[p["label"] for p in plans],
         )
-    except (LengthBlocked, chapter_labels.ChapterIdentityError) as exc:
+    except (LengthBlocked, chapter_labels.ChapterIdentityError,
+            ContinuityBlocked) as exc:
         # 前几段已按序落库，阻断段不落；回执里带 blocked 明细与段号。
         raise HTTPException(status_code=422, detail=exc.to_dict()) from exc
     except ValueError as exc:
@@ -1033,9 +1045,9 @@ def generation_status(project_id: int, db: Session = Depends(get_db)) -> dict:
     书。这里只回对账需要的四个字段，让卡片能显示「已确认 → 已落库 → 完成」
     的轨迹，而不是干等一句「执行中…」。
 
-    `running` 来自进程内租约（`app.generation.inflight`），只反映
-    `/generate` 等**走租约**的入口；助手同步调用没有租约，前端不能把它当成
-    「没在写」的判据。
+    `running` 来自进程内租约（`app.generation.inflight`），反映所有**走租约**
+    的入口：`/generate`、助手同步生成（`/api/assistant/invoke-generation`）、
+    自动返修与作者编排。四者共用同一把项目级锁，不会并发写正文。
     """
     if db.get(Project, project_id) is None:
         raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")

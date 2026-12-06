@@ -78,6 +78,8 @@ const emit = defineEmits<{
     stage?: string;
     /** 当前阶段的人话标签，如「模型思考」。 */
     stageLabel?: string;
+    /** 真实进度 0–100（优先用服务端给的 percent）。 */
+    percent: number;
   }): void;
 }>();
 
@@ -120,6 +122,8 @@ const genMode = ref<"continue" | "regenerate" | null>(null);
 /** 伏笔节奏开关：off=不注入 / auto=按规划器现算 / manual=按台账作者设置。 */
 type ForeshadowMode = "auto" | "manual" | "off";
 const FORESHADOW_MODE_KEY = "writer.foreshadowMode";
+//: 快速模式偏好：跳过文风/声纹等模型重写，只保留并段/字数/引号/闸门守卫。
+const FAST_MODE_KEY = "writer.fastMode";
 const foreshadowMode = ref<ForeshadowMode>(
   (() => {
     const saved = localStorage.getItem(FORESHADOW_MODE_KEY);
@@ -128,6 +132,11 @@ const foreshadowMode = ref<ForeshadowMode>(
 );
 function saveForeshadowMode(): void {
   localStorage.setItem(FORESHADOW_MODE_KEY, foreshadowMode.value);
+}
+/** 快速模式：默认关闭（普通模式质量更高）；勾选后只对「续写下一段」生效。 */
+const fastMode = ref(localStorage.getItem(FAST_MODE_KEY) === "1");
+function saveFastMode(): void {
+  localStorage.setItem(FAST_MODE_KEY, fastMode.value ? "1" : "0");
 }
 const streamText = ref("");
 /** 模型思考增量：chars 用于解释「为什么还没出字」，text 供作者查看内容。 */
@@ -172,6 +181,8 @@ const AGENT_STAGE_LABELS: Record<AgentStageKey, string> = {
 
 const agentSteps = ref<AgentStep[]>([]);
 const agentStage = ref<AgentStageKey | null>(null);
+/** 服务端在阶段事件里给的百分比；旧后端不带时为 0，前端按阶段兜底。 */
+const serverPercent = ref(0);
 
 const agentHeadline = computed(() => {
   const active = agentSteps.value.find((step) => step.state === "active");
@@ -192,7 +203,10 @@ function resetAgentSteps(): void {
 }
 
 /** 收到一个阶段事件：之前的阶段收尾，本阶段开始计时。 */
-function applyAgentStage(stage: string, label: string): void {
+function applyAgentStage(stage: string, label: string, percent?: number): void {
+  if (typeof percent === "number" && Number.isFinite(percent)) {
+    serverPercent.value = Math.max(serverPercent.value, Math.min(99, percent));
+  }
   const key = stage as AgentStageKey;
   const idx = AGENT_STAGE_ORDER.indexOf(key);
   if (idx < 0) return;
@@ -233,6 +247,7 @@ function finishAgentSteps(failed: boolean, note: string): void {
     };
   });
   if (!failed) agentStage.value = null;
+  if (!failed) serverPercent.value = 100;
   emitProgress();
 }
 
@@ -273,6 +288,43 @@ const genTargetChars = computed(() => {
   return Math.max(300, Number(project.value?.generation_length) || 3000);
 });
 
+/** 各阶段的服务端兜底百分比（后端未带 percent 时用）。 */
+const AGENT_STAGE_BASE: Record<AgentStageKey, number> = {
+  prepare: 3,
+  model: 7,
+  thinking: 10,
+  writing: 14,
+  post: 55,
+};
+
+/**
+ * 真实进度条：
+ * - 有服务端 percent 就用它；
+ * - 撰写阶段按「已收到字数 / 目标字数」在 14–54% 内推进；
+ * - 后处理阶段很长，按当前步骤已耗时每分钟 +1%，封顶到 99%，等 done 再 100。
+ * 不伪造未发生的步骤，也不会在正文没写完时先跑满。
+ */
+const genPercent = computed(() => {
+  if (!generating.value) return 0;
+  const stage = agentStage.value;
+  const base = stage
+    ? Math.max(serverPercent.value, AGENT_STAGE_BASE[stage])
+    : serverPercent.value;
+  if (stage === "writing") {
+    const ratio =
+      genTargetChars.value > 0 ? streamChars.value / genTargetChars.value : 0;
+    return Math.min(54, Math.max(base, 14 + Math.round(40 * Math.min(1, ratio))));
+  }
+  if (stage === "post") {
+    const active = agentSteps.value.find((step) => step.state === "active");
+    const creep = active?.startedAt
+      ? Math.min(8, Math.floor((genNow.value - active.startedAt) / 60000))
+      : 0;
+    return Math.min(99, base + creep);
+  }
+  return Math.min(99, base);
+});
+
 function emitProgress(): void {
   // 撰写阶段的步内细节就是实时字数：让轨迹与进度条读同一份数据。
   const writingStep = agentSteps.value.find((step) => step.key === "writing");
@@ -286,6 +338,7 @@ function emitProgress(): void {
     reasoning: reasoningChars.value,
     stage: agentStage.value ?? undefined,
     stageLabel: agentHeadline.value,
+    percent: genPercent.value,
   });
 }
 
@@ -661,7 +714,7 @@ async function detectGaps(): Promise<GapItem[]> {
   gapChecking.value = true;
   try {
     const proj = project.value;
-    const [t, k, cardsRes, foreRes, jobsRes, workerRes, bgRes, outlineRes] =
+    const [t, k, cardsRes, foreRes, jobsRes, workerRes, scopeRes, bgRes, outlineRes] =
       await Promise.all([
         api.getTimeline(props.projectId).catch(() => null),
         // 体检只看生成正文这一侧：参考语料图谱不能用来判断「正文缺图谱」。
@@ -670,6 +723,7 @@ async function detectGaps(): Promise<GapItem[]> {
         api.listForeshadows(props.projectId).catch(() => null),
         api.listDistillJobs(props.projectId, 1).catch(() => null),
         api.kgV3WorkerStatus(props.projectId).catch(() => null),
+        api.kgV3BookScope(props.projectId).catch(() => null),
         api.getBackground(props.projectId).catch(() => null),
         api.listChapterOutline(props.projectId).catch(() => null),
       ]);
@@ -685,6 +739,12 @@ async function detectGaps(): Promise<GapItem[]> {
     const outlinePath = `${projectPath}/outline`;
     const kgPath = `${projectPath}/kg`;
     const refs = proj?.reference_novel_ids ?? [];
+    // 图谱有两套存储：旧版 kg_nodes/kg_edges 与 v3 kg_entities/kg_relations。
+    // 正文关系边靠规则抽取（要求同句共现 + 关系词），前几章常常抽不出边；
+    // v3 侧已有关联时不能据此判成「图谱缺关系边」。
+    const v3Relations = scopeRes?.relations?.in_scope ?? 0;
+    const v3Entities = scopeRes?.entities?.in_scope ?? 0;
+    const hasV3Graph = v3Relations > 0 || v3Entities > 0;
     const out: GapItem[] = [];
 
     // ---------- 基础设定 ----------
@@ -821,13 +881,13 @@ async function detectGaps(): Promise<GapItem[]> {
         kind: "auto", action: "plan_timeline",
       });
     }
-    if (segments.value.length && k && !k.nodes.length && !k.edges.length) {
+    if (segments.value.length && k && !k.nodes.length && !k.edges.length && !hasV3Graph) {
       pushGap(out, {
         key: "kg", group: "派生", title: "图谱为空",
         detail: `已有 ${segments.value.length} 段正文，可从正文重建人物/关系/事件图谱。`,
         kind: "auto", action: "rebuild_kg",
       });
-    } else if (segments.value.length >= 2 && k && k.nodes.length && !k.edges.length) {
+    } else if (segments.value.length >= 2 && k && k.nodes.length && !k.edges.length && !hasV3Graph) {
       pushGap(out, {
         key: "kg_edges", group: "派生", title: "图谱没有任何关系边",
         detail: `有 ${k.nodes.length} 个节点但 0 条边，多半是抽取不完整；可重建一次。`,
@@ -852,7 +912,12 @@ async function detectGaps(): Promise<GapItem[]> {
         kind: "jump", path: projectPath,
       });
     }
-    if (refs.length && !(proj?.reference_cutoffs?.length)) {
+    // 只有「接着参考书写」才需要原文边界；原创项目参考书只学写法，全书可见。
+    if (
+      refs.length &&
+      proj?.continuation_novel_id &&
+      !(proj?.reference_cutoffs?.length)
+    ) {
       pushGap(out, {
         key: "reference_cutoffs", group: "文风", title: "参考书未设阅读边界",
         detail: "角色对话/续写会读到整本参考书，可能剧透；去项目页填写「故事进行到第几章」。",
@@ -1024,6 +1089,7 @@ async function runContinue(): Promise<void> {
   genError.value = "";
   genFix.value = null;
   resetAgentSteps();
+  serverPercent.value = 0;
   const landedRef = ref<{ segment_no: number; chars: number } | null>(null);
   const controller = new AbortController();
   genController = controller;
@@ -1045,9 +1111,13 @@ async function runContinue(): Promise<void> {
         if (text) reasoningText.value += text;
       },
       (ev) => {
-        applyAgentStage(ev.stage, ev.label);
+        applyAgentStage(ev.stage, ev.label, ev.percent);
       },
+      // 第 8 个参数是 chapter_opening；之前把伏笔值错传到这里，
+      // 导致「伏笔」下拉实际没生效、还把 "auto" 当成了开场方式。
+      null,
       foreshadowMode.value,
+      fastMode.value,
     );
     finishAgentSteps(false, genNote.value || "生成完成");
     const landed = landedRef.value;
@@ -1097,6 +1167,7 @@ async function runRegenerate(): Promise<void> {
   genNote.value = "";
   genError.value = "";
   resetAgentSteps();
+  serverPercent.value = 0;
   const landedRef = ref<{ segment_no: number; chars: number } | null>(null);
   const controller = new AbortController();
   genController = controller;
@@ -1119,9 +1190,10 @@ async function runRegenerate(): Promise<void> {
         if (text) reasoningText.value += text;
       },
       (ev) => {
-        applyAgentStage(ev.stage, ev.label);
+        applyAgentStage(ev.stage, ev.label, ev.percent);
       },
       foreshadowMode.value,
+      fastMode.value,
     );
     finishAgentSteps(false, genNote.value || "重生成完成");
     const landed = landedRef.value;
@@ -1443,6 +1515,20 @@ watch(
                 <option value="off">不需要</option>
               </select>
             </label>
+            <label
+              class="faint wp-foreshadow-mode"
+              :title="fastMode
+                ? '快速模式：跳过文风/声纹等模型重写，重写轮限 1 次；保留并段/字数/引号/闸门守卫'
+                : '普通模式：正文写完后会做文风/声纹校正，质量更高但更慢'"
+            >
+              快速
+              <input
+                type="checkbox"
+                v-model="fastMode"
+                :disabled="generating"
+                @change="saveFastMode"
+              />
+            </label>
             <button
               class="btn sm"
               type="button"
@@ -1571,6 +1657,19 @@ watch(
                       <span class="tag accent">写作流程</span>
                       <b class="wp-agent-title">{{ agentHeadline }}</b>
                       <span class="faint mono">{{ genWaitSeconds }} 秒</span>
+                    </div>
+                    <div
+                      class="wp-progress"
+                      role="progressbar"
+                      :aria-valuenow="genPercent"
+                      aria-valuemin="0"
+                      aria-valuemax="100"
+                    >
+                      <div class="wp-progress-fill" :style="{ width: `${genPercent}%` }"></div>
+                    </div>
+                    <div class="wp-progress-meta">
+                      <span class="mono">{{ genPercent }}%</span>
+                      <span class="faint">{{ agentHeadline }}</span>
                     </div>
                     <ol class="wp-agent-steps" aria-label="写作流程执行轨迹">
                       <li
@@ -2202,6 +2301,24 @@ watch(
   align-items: center;
   gap: 8px;
   font-size: var(--fs-2xs);
+}
+.wp-progress {
+  height: 8px;
+  border-radius: 999px;
+  background: var(--bg-sunken);
+  overflow: hidden;
+}
+.wp-progress-fill {
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, var(--accent), var(--ok, #2f9e6e));
+  transition: width 0.4s ease;
+}
+.wp-progress-meta {
+  display: flex;
+  justify-content: space-between;
+  font-size: var(--fs-2xs);
+  color: var(--fg-muted);
 }
 .wp-agent-title { font-weight: 600; }
 .wp-agent-steps {

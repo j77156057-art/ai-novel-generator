@@ -20,6 +20,8 @@ from app.generation import engine  # noqa: E402
 
 def _prepare(monkeypatch, *, skip_oversize: bool) -> dict[str, int]:
     calls = {"rewrite": 0, "compress": 0}
+    # 默认已改为「整章不卡字数」；本文件锁的是仍开启硬上限时的旧调度。
+    monkeypatch.setattr(engine, "_chapter_length_cap_enabled", lambda: True)
     monkeypatch.setattr(
         engine, "settings",
         SimpleNamespace(

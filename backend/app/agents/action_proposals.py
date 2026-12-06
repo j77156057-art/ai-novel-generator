@@ -464,10 +464,16 @@ def _exec_replan_timeline(db: Any, project: Any, proposal: Any, *,
 def _exec_invoke_generation(db: Any, project: Any, proposal: Any, *,
                             actor: str | None = None,
                             background_tasks: Any = None) -> dict[str, Any]:
-    """调动生成：写下一段正文（引擎那一套，不另起逻辑）。"""
+    """调动生成：写下一段正文（引擎那一套，不另起逻辑）。
+
+    与 `/generate`、助手同步生成、自动返修、作者编排共用同一把项目级租约
+    （`app.generation.inflight`）：批准动作提案同样会写正文，不占租约就会
+    和别的入口并发写两段。
+    """
     from app.agents.workflow import generation_block
     from app.generation import chapter_labels
     from app.generation.engine import generate_next_segment
+    from app.generation.inflight import end, try_begin
     # **动作提案不是后门**：生成同样要过工序链闸门。
     # 少了这一步，「有未批的修改 / 提示词体检不过 / 没有大纲」这些拦截
     # 就能从「批准一条动作提案」绕过去 —— 那正是闸门要防的事。
@@ -476,39 +482,47 @@ def _exec_invoke_generation(db: Any, project: Any, proposal: Any, *,
         raise ActionProposalError(
             'generation_blocked',
             str(block.get('message') or '工序链还没走完，先把上面的问题处理掉。'))
-    body = proposal.body_json if isinstance(proposal.body_json, dict) else {}
-    # 与助手入口同口径：先分配章号，再写正文；解析失败直接抛，不回落段号。
-    plan = chapter_labels.resolve(db, project, None)
+    if not try_begin(project.id):
+        raise ActionProposalError(
+            'generation_busy',
+            '该项目已有生成在进行中；请等当前生成结束后再试'
+            '（同一项目不允许并发生成）。')
     try:
-        result = generate_next_segment(
-            db, project, max_chars=body.get('max_chars'),
-            chapter_range=plan['label'])
-    except Exception as exc:  # noqa: BLE001 —— 转成动作域错误，由路由统一映射
-        from fastapi import HTTPException
+        body = proposal.body_json if isinstance(proposal.body_json, dict) else {}
+        # 与助手入口同口径：先分配章号，再写正文；解析失败直接抛，不回落段号。
+        plan = chapter_labels.resolve(db, project, None)
+        try:
+            result = generate_next_segment(
+                db, project, max_chars=body.get('max_chars'),
+                chapter_range=plan['label'])
+        except Exception as exc:  # noqa: BLE001 —— 转成动作域错误，由路由统一映射
+            from fastapi import HTTPException
 
-        detail = (
-            exc.detail
-            if isinstance(exc, HTTPException) and isinstance(exc.detail, dict)
-            else {}
-        )
-        status = str(detail.get('status') or '')
-        if status == 'plan_exhausted':
-            raise ActionProposalError(
-                status,
-                '这一版的剧情点已经全部写完，不能再续写；'
-                '请先到时间线页扩展规划。',
-            ) from exc
-        if status in {'needs_planning', 'needs_review'}:
-            raise ActionProposalError(
-                status,
-                '剧情计划还没生成好，暂时不能续写；请先到时间线页重规划。'
-                if status == 'needs_planning' else
-                '当前剧情点预算已用尽、退出条件未证实；'
-                '请先检查正文或调整计划/预算后再继续。',
-            ) from exc
-        if isinstance(exc, ValueError):
-            raise ActionProposalError('generation_failed', str(exc)) from exc
-        raise
+            detail = (
+                exc.detail
+                if isinstance(exc, HTTPException) and isinstance(exc.detail, dict)
+                else {}
+            )
+            status = str(detail.get('status') or '')
+            if status == 'plan_exhausted':
+                raise ActionProposalError(
+                    status,
+                    '这一版的剧情点已经全部写完，不能再续写；'
+                    '请先到时间线页扩展规划。',
+                ) from exc
+            if status in {'needs_planning', 'needs_review'}:
+                raise ActionProposalError(
+                    status,
+                    '剧情计划还没生成好，暂时不能续写；请先到时间线页重规划。'
+                    if status == 'needs_planning' else
+                    '当前剧情点预算已用尽、退出条件未证实；'
+                    '请先检查正文或调整计划/预算后再继续。',
+                ) from exc
+            if isinstance(exc, ValueError):
+                raise ActionProposalError('generation_failed', str(exc)) from exc
+            raise
+    finally:
+        end(project.id)
     return {
         'segment_no': result.get('segment_no'),
         'chars': len(result.get('text') or ''),

@@ -866,6 +866,58 @@ def run_distill_job(
             db.close()
 
 
+def _pack_and_review_artifact(
+    db, project_id: int, novel_id: int | None, job_id: int | None
+) -> None:
+    """蒸馏完成后的 md 打包 + 审核（2026-12-05 多 Agent 闭环）。
+
+    打包/审核失败**不能**把已成功的蒸馏改成 failed：产物已落库，
+    包只是可提交的整理层，失败留给审核回执与下轮重试。
+    """
+    try:
+        from app.agents.artifact_review import pack_and_review
+
+        project = db.get(Project, project_id)
+        if project is None:
+            return
+        artifact, review = pack_and_review(
+            db, project, novel_id=novel_id, run_id=job_id)
+        # 自动返修：审核 fail 且命中具体维度时，定向重蒸最多 1 轮。
+        # 维度重蒸是风格抽样（默认 ≤120 章），不会按全本重跑。
+        rounds = 0
+        while review.get("verdict") != "pass" and rounds < 1:
+            dimensions = {
+                item.get("dimension")
+                for item in review.get("issues") or []
+                if item.get("dimension")
+            }
+            if not dimensions:
+                break
+            rounds += 1
+            from app.agents.artifact_review import execute_artifact_rework
+            from app.style.narrative import resolve_distill_provider
+
+            result = execute_artifact_rework(
+                db, project, resolve_distill_provider(), artifact=artifact)
+            if result.get("status") != "reworked":
+                logger.warning(
+                    "蒸馏产物自动返修未执行 project=%s: %s",
+                    project_id, result.get("reason") or result.get("status"))
+                break
+            review = result.get("review") or {}
+            logger.info(
+                "蒸馏产物自动返修第 %s 轮：%s", rounds, result.get("dimensions"))
+        logger.info(
+            "蒸馏产物包完成 project=%s version=%s verdict=%s score=%s",
+            project_id, artifact.version, review.get("verdict"),
+            review.get("score"),
+        )
+    except Exception:  # noqa: BLE001
+        db.rollback()
+        logger.warning(
+            "蒸馏产物打包/审核失败 project=%s", project_id, exc_info=True)
+
+
 def run_book_digest_job(
     job_id: int,
     project_id: int,
@@ -946,6 +998,7 @@ def run_book_digest_job(
                 run.progress_total = max(int(run.progress_total or 0), 1)
                 run.progress_current = run.progress_total
                 db.commit()
+                _pack_and_review_artifact(db, project_id, novel_id, job_id)
                 return
 
         digest = build_book_digest(
@@ -964,6 +1017,7 @@ def run_book_digest_job(
         run.progress_current = run.progress_total
         run.error = None
         db.commit()
+        _pack_and_review_artifact(db, project_id, novel_id, job_id)
         logger.info("全书摘要完成 novel_id=%s digest_id=%s", novel_id, row.id)
     except Exception as exc:  # noqa: BLE001 —— 后台任务不得往外抛
         logger.exception(

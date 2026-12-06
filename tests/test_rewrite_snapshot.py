@@ -48,6 +48,7 @@ from app.agents.dialog.snapshot import (  # noqa: E402
 )
 from app.db import Base, SessionLocal, engine  # noqa: E402
 from app.generation.engine import regenerate_segment_stream  # noqa: E402
+from app.generation.length_guard import LengthShrunk  # noqa: E402
 from app.kg.bible import apply_bible_revision  # noqa: E402
 from app.kg.build import merge_segment_into_kg  # noqa: E402
 from app.models import Generation, GenerationSnapshot, Project  # noqa: E402
@@ -1176,14 +1177,14 @@ def test_length_drop_unit():
     assert detect_length_drop("只收拾段尾", "甲" * 50, "乙" * 20) is None
 
 
-def test_length_drop_reported_and_snapshot_persisted(db):
-    """done 事件 + 快照行都要带 length_drop；与 scope_mismatch 分列。
+def test_rewrite_shrunk_below_floor_is_blocked(db):
+    """写少到地板以下：不落库、旧正文不动（用户口径：可以写多、不能写少）。
 
-    指令刻意用**非局部**措辞（不含「只/仅/保留/段尾…」）：局部指令现在会
-    分流到句子级补丁，只有整段重写路径才会产出 length_drop。
+    旧契约把「跌幅 >20%」只当提示（length_drop）；2026-12-02 起改为失败关闭，
+    否则一次重写就能把 3000 字的章压成 2000 字。
     """
     old_text = "甲" * 300
-    new_text = "乙" * 150  # 50%，跌幅 50%
+    new_text = "乙" * 150  # 50%，低于 92% 地板
 
     project = _make_project(db, title="篇幅跌幅")
     _seed_segment(db, project, 1, SEG1)
@@ -1191,30 +1192,19 @@ def test_length_drop_reported_and_snapshot_persisted(db):
     _seed_segment(db, project, 3, SEG3)
 
     snap = begin_snapshot(db, project, gen, instruction="换一种语气")
-    events = list(regenerate_segment_stream(
-        db, project, 2,
-        provider=StubProvider(new_text),
-        instruction="换一种语气",
-        snapshot_id=snap.id,
-        expected_before=snap.before_text,
-    ))
-    done = next(e for e in events if e.get("type") == "done")
-    info = done.get("length_drop")
-    assert info is not None, "跌幅 50% 必须给 length_drop 提示"
-    assert info["ratio"] == 0.5
-    assert info["before_chars"] == 300 and info["after_chars"] == 150
-    # 两个问题分列：这里是整段压缩，不是首尾丢失
-    assert done.get("scope_mismatch") is None or isinstance(
-        done.get("scope_mismatch"), dict
-    )
-
-    # 不阻断：正文按模型输出落库
-    assert _gen(db, project, 2).text == new_text
-
-    db.expire_all()
-    row = db.get(GenerationSnapshot, snap.id)
-    assert row.length_drop == info
-    assert row.scope_mismatch == done.get("scope_mismatch")
+    with pytest.raises(LengthShrunk) as exc_info:
+        list(regenerate_segment_stream(
+            db, project, 2,
+            provider=StubProvider(new_text),
+            instruction="换一种语气",
+            snapshot_id=snap.id,
+            expected_before=snap.before_text,
+        ))
+    detail = exc_info.value.to_dict()
+    assert detail["blocked_by"] == "length_under_floor"
+    assert detail["chars"] == 150 and detail["before_chars"] == 300
+    # 正文一行未落
+    assert _gen(db, project, 2).text == old_text
 
 
 def test_explicit_compression_not_flagged_as_length_drop(db):

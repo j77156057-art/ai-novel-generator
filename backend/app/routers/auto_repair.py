@@ -30,8 +30,16 @@ from app.generation.repetition import (
 )
 from app.models import Generation, Project
 from app.schemas import StrictRequest
-from app.style.consistency import active_gate_limits, generation_gate
-from app.style.deterministic_repair import deterministic_repair
+from app.style.consistency import (
+    active_gate_limits,
+    generation_gate,
+    merge_ultra_short_dialogue,
+)
+from app.style.deterministic_repair import (
+    bible_character_names,
+    deterministic_repair,
+    normalize_pronoun_speaker,
+)
 from app.style.repair import build_repair_plan
 from app.style.repair_accept import evaluate_repair, text_snapshot
 
@@ -66,16 +74,41 @@ def _stamp_quality(
     max_chars: int,
     extra: dict,
     gate_limits: dict[str, dict[str, float]] | None = None,
+    *,
+    db: Session | None = None,
+    project: Project | None = None,
 ) -> None:
-    """确定性路径没有经过引擎，这里补一份与引擎同口径的质量结论。"""
+    """确定性路径没有经过引擎，这里补一份与引擎同口径的质量结论。
+
+    `continuity_check` 必须重算：返修改了正文，旧结论已失效；而**不写**这个
+    字段会让 `_quality_brief` 读到空 dict、把 `continuity_high` 记成 0——
+    原本有 high 冲突的章返修后会被助理误判为「连续性没问题」。
+    """
+    from app.generation.engine import _chapter_length_cap_enabled
+
     quality = quality_payload(
         analyze_repetition(text),
         length=analyze_length(text, max_chars, is_rewrite=True),
         summary_style=analyze_summary_style(text),
     )
+    # 与生成链路同口径：整章不卡字数时超字数只留痕，不判 passed=False。
     quality["style_gate"] = generation_gate(
-        text, max_chars, gate_limits=gate_limits
+        text, max_chars, gate_limits=gate_limits,
+        enforce_length=_chapter_length_cap_enabled(),
     )
+    if db is not None and project is not None:
+        try:
+            from app.generation.engine import _chapter_ordinal, _run_continuity_check
+
+            chapter = _chapter_ordinal(target.chapter_range)
+            check = _run_continuity_check(
+                db, project, text, chapter,
+                before_segment=target.segment_no,
+            )
+            if check is not None:
+                quality["continuity_check"] = check
+        except Exception as exc:  # noqa: BLE001 —— 连续性重算失败不阻断返修
+            logger.warning("返修后连续性重算失败：%s", exc)
     quality["auto_repair"] = extra
     target.quality_json = json.dumps(quality, ensure_ascii=False)
 
@@ -87,7 +120,32 @@ def auto_repair_segment(
     body: AutoRepairBody | None = None,
     db: Session = Depends(get_db),
 ) -> dict:
-    """一键自动返修一段正文。"""
+    """一键自动返修一段正文（HTTP 入口：自己占项目级生成租约）。"""
+    from app.generation.inflight import end, try_begin
+
+    if not try_begin(project_id):
+        raise HTTPException(
+            status_code=409,
+            detail="该项目已有生成在进行中；请等当前生成结束后再试"
+                   "（同一项目不允许并发生成）",
+        )
+    try:
+        return run_auto_repair(project_id, segment_no, body, db)
+    finally:
+        end(project_id)
+
+
+def run_auto_repair(
+    project_id: int,
+    segment_no: int,
+    body: AutoRepairBody | None,
+    db: Session,
+) -> dict:
+    """返修实现体：**不占租约**，调用方必须已持有项目级租约。
+
+    两个调用方：HTTP 路由（上面那个，自己占租约）与作者编排的正文返修
+    （`app.agents.author._auto_repair_body`，作者任务已持有租约）。
+    """
     body = body or AutoRepairBody()
     project = db.get(Project, project_id)
     if project is None:
@@ -116,10 +174,37 @@ def auto_repair_segment(
     if not gate_limits:
         gate_limits = active_gate_limits()
     before_text = target.text or ""
-    before = text_snapshot(before_text, max_chars, gate_limits)
+    from app.generation.engine import _chapter_length_cap_enabled
+
+    enforce_length = _chapter_length_cap_enabled()
+    before = text_snapshot(
+        before_text, max_chars, gate_limits, enforce_length=enforce_length)
 
     # ---- 1. 确定性修复（不调模型）----
     det_text, det_info = deterministic_repair(before_text)
+    # 称呼一致性：段首「对方/那人」在有唯一具名角色的场景里换回名字。
+    det_text, pronoun = normalize_pronoun_speaker(
+        det_text, bible_character_names(project))
+    det_info["pronoun_speaker"] = pronoun
+    if pronoun.get("changed"):
+        det_info["changed"] = True
+    # 极短纯对白段：按当前闸门上限确定性并段（超过上限才并，降到上限即停）。
+    # 与生成链路同一规则，让存量段不用重写也能修掉硬违规。
+    ultra_row = gate_limits.get("极短纯对白段占比") or {}
+    try:
+        ultra_max = float(ultra_row.get("max") or 0.0)
+    except (TypeError, ValueError):
+        ultra_max = 0.0
+    det_text, ultra_info = merge_ultra_short_dialogue(
+        det_text,
+        names=bible_character_names(project),
+        allow_dialogue_merge=getattr(project, "work_type", "") != "short",
+        require_zero=ultra_max <= 0,
+        force_ratio=ultra_max if ultra_max > 0 else None,
+    )
+    det_info["ultra_short_merge"] = ultra_info
+    if ultra_info.get("merged"):
+        det_info["changed"] = True
     deterministic_applied = False
     if det_info.get("changed") and body.apply_deterministic:
         target.text = det_text
@@ -149,7 +234,7 @@ def auto_repair_segment(
     if body.use_model and plan.get("ok") and plan.get("instruction"):
         from app.routers.assistant_generation import (
             AssistantInvokeGenerationRequest,
-            assistant_invoke_generation,
+            _invoke_generation_impl,
         )
 
         request = AssistantInvokeGenerationRequest(
@@ -160,7 +245,8 @@ def auto_repair_segment(
             instruction=plan["instruction"],
         )
         try:
-            result = assistant_invoke_generation(request, db)
+            # 租约已由上层持有（HTTP 路由或作者编排），这里不能再占一次。
+            result = _invoke_generation_impl(request, db, hold_lease=False)
             if not isinstance(result, dict):
                 model_info = {
                     "used": False,
@@ -175,7 +261,8 @@ def auto_repair_segment(
                 db.refresh(target)
                 after_text = target.text or ""
                 acceptance = evaluate_repair(
-                    base_text, after_text, max_chars, gate_limits
+                    base_text, after_text, max_chars, gate_limits,
+                    enforce_length=enforce_length,
                 )
                 model_info = {
                     "used": True,
@@ -218,12 +305,15 @@ def auto_repair_segment(
                 "rolled_back": rolled_back,
             },
             gate_limits,
+            db=db,
+            project=project,
         )
         db.commit()
         db.refresh(target)
         after_text = target.text or base_text
 
-    after = text_snapshot(after_text, max_chars, gate_limits)
+    after = text_snapshot(
+        after_text, max_chars, gate_limits, enforce_length=enforce_length)
     return {
         "ok": True,
         "project_id": project_id,

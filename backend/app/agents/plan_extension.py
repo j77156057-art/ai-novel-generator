@@ -351,11 +351,31 @@ def _write_extension(db, project, accepted, authority, timeline, nodes, order,
     }
 
 
-def _extend_chapters(db, project, provider, count: int) -> dict:
-    """章模式：补 count 章章纲 + 追加 count 个剧情点，再把区间/当前节点对齐。
+def _nodes_consumed_by_new_chapters(order: list[str], total_chapters: int,
+                                    count: int) -> list[tuple[int, str]]:
+    """新增的章会消费掉哪些**已存在**的主干节点：返回 [(章号, node_id)]。
 
-    只补章不补节点，等于把原有节点摊薄到更多章上：写完仍然 plan_exhausted，
-    并没有真正「扩展规划」。所以一章配一个剧情点，两者一起补。
+    章区间分配口径见 `timeline._balanced_chapter_ranges`：节点数 ≥ 章数时，
+    第 c 章固定落在 `order[c-1]`。因此从第 `total_chapters + 1` 章开始，
+    每新增一章就消费下一个已备好的节点；只有 order 用完之后才需要追加新节点。
+    """
+    out: list[tuple[int, str]] = []
+    for chapter in range(total_chapters + 1, total_chapters + 1 + count):
+        idx = chapter - 1
+        if idx >= len(order):
+            break
+        out.append((chapter, order[idx]))
+    return out
+
+
+def _extend_chapters(db, project, provider, count: int) -> dict:
+    """章模式：补 count 章章纲，并保证每章都有可用的剧情点。
+
+    历次扩展可能已经预留了比章数多的主干节点：章区间分配会把新的章落到
+    这些**已存在**的节点上（第 c 章 → `order[c-1]`）。这种时候只补章纲、
+    不再追加节点——否则节点越积越多，且新节点内容会与它将来落到的章错位
+    （实测：第 9 章章纲写成《窗口》，而该章实际消费的节点是 n9《涨档》，
+    节点退出条件没被正文兑现）。只有 order 用完之后，才为剩下的章追加新剧情点。
 
     顺序是「先起草 → 先核对 → 再写库」：节点不合格时整批不落库，
     不会出现「章纲加了、情节没加」的半成品。
@@ -371,34 +391,10 @@ def _extend_chapters(db, project, provider, count: int) -> dict:
         draft_chapter_outline,
     )
 
-    start = len(normalize_outline(project.outline)) + 1
+    total_chapters = len(normalize_outline(project.outline))
+    start = total_chapters + 1
     end = start + count - 1
-    try:
-        draft = draft_chapter_outline(
-            project.id,
-            ChapterOutlineDraft(
-                from_chapter=start,
-                to_chapter=end,
-                # 章纲校验会拒绝引用「权威外的专名」：提前把这个边界说清楚，
-                # 少一次「起草成功、校验失败」的往返。
-                direction="顺承前文；只使用权威里已有的人名、物件、地点，"
-                          "不要新造专名、题记或引号里的术语。",
-            ),
-            db,
-        )
-    except HTTPException as exc:
-        detail = exc.detail if isinstance(exc.detail, dict) else {}
-        message = detail.get("message") or detail.get("error") or str(exc.detail)
-        return {
-            "status": "proposal_failed",
-            "message": f"起草第 {start}–{end} 章章纲失败：{message}",
-        }
-    if not (draft.get("validation") or {}).get("ok"):
-        return {
-            "status": "outline_invalid",
-            "message": "起草出的章纲没通过校验，未写入："
-                       + str(draft.get("validation"))[:300],
-        }
+
     timeline = project.plot_timeline if isinstance(project.plot_timeline, dict) else None
     if not timeline:
         return {"status": "no_plan", "message": "这个项目没有时间线状态，无法扩展规划。"}
@@ -415,34 +411,118 @@ def _extend_chapters(db, project, provider, count: int) -> dict:
         order = [nid for nid, node in nodes.items()
                  if isinstance(node, dict) and node.get("kind", "main") == "main"]
 
-    chapter_lines = "\n".join(
-        f"- 第{item['chapter']}章：{item['entry']}"
-        for item in draft.get("entries") or []
-    )
-    extra = (
-        "【本次新补的章纲】（新剧情点必须建立在这些章的事件之上，不得另起故事线）\n"
-        + (chapter_lines or "（无）")
-    )
+    # 已经备好的节点会被这些新章消费：第 c 章 → order[c-1]（见
+    # `_nodes_consumed_by_new_chapters`）。被消费的部分不再追加新节点。
+    reuse = _nodes_consumed_by_new_chapters(order, total_chapters, count)
+    need_nodes = count - len(reuse)
+
+    direction = ("顺承前文；只使用权威里已有的人名、物件、地点，"
+                 "不要新造专名、题记或引号里的术语。")
+    if reuse:
+        hints = []
+        for chapter, nid in reuse:
+            node = nodes.get(nid) or {}
+            hints.append(
+                f"- 第{chapter}章必须写已规划的剧情点《{node.get('title') or ''}》："
+                f"进入条件「{node.get('entry_condition') or ''}」→ "
+                f"退出条件「{node.get('exit_condition') or ''}」。"
+                "章纲只写这个事件，不得另起一条线。"
+            )
+        direction += "\n这一章的剧情点已经存在，章纲必须与它同向：\n" + "\n".join(hints)
+
+    # 平台节奏契约：章纲起草前先看已写正文的逐章台账。否则扩展只读旧章纲，
+    # 会不断续写「同一夜、同一条找线索动线」，读者体感就是「二十多章还在开头」。
     try:
-        proposals, failures = _propose(
-            provider, authority, nodes, count, None, extra=extra
+        from app.coherence import chapter_index
+        from app.generation.progress_ledger import (
+            advance_requirements,
+            resolve_config,
         )
-    except Exception as exc:  # noqa: BLE001 - 渠道断连等要回可读原因，不 500
+        from app.models import Generation
+
+        cfg = resolve_config()
+        history = max(2, int(cfg.get("cast_stagnant_chapters") or 20))
+        rows = db.execute(
+            select(Generation.chapter_range, Generation.text)
+            .where(Generation.project_id == project.id)
+            .order_by(Generation.segment_no)
+        ).all()
+        prior: list[dict] = []
+        for label, text in rows:
+            chapter = chapter_index(label)
+            if chapter and chapter < start and str(text or "").strip():
+                prior.append({"chapter": chapter, "text": text})
+        pacing = advance_requirements(
+            chapter=start,
+            plot_bible=project.plot_bible,
+            prior_chapters=prior[-history:],
+            config=cfg,
+        )
+        if pacing:
+            direction += "\n【下一章节奏要求（平台按逐章台账生成）】\n" + pacing
+    except Exception:  # noqa: BLE001 —— 节奏增强失败不影响扩展主流程
+        logger.warning("扩展规划节奏块生成失败", exc_info=True)
+
+    try:
+        draft = draft_chapter_outline(
+            project.id,
+            ChapterOutlineDraft(
+                from_chapter=start,
+                to_chapter=end,
+                # 章纲校验会拒绝引用「权威外的专名」：提前把这个边界说清楚，
+                # 少一次「起草成功、校验失败」的往返。
+                direction=direction,
+            ),
+            db,
+        )
+    except HTTPException as exc:
+        detail = exc.detail if isinstance(exc.detail, dict) else {}
+        message = detail.get("message") or detail.get("error") or str(exc.detail)
         return {
             "status": "proposal_failed",
-            "message": f"调用模型生成新剧情点失败：{exc}"[:300],
+            "message": f"起草第 {start}–{end} 章章纲失败：{message}",
         }
-    if not proposals:
+    if not (draft.get("validation") or {}).get("ok"):
         return {
-            "status": "proposal_failed",
-            "failures": failures,
-            "message": "模型没有给出可用的新剧情点（格式或内容不合格）；章纲未写入。",
+            "status": "outline_invalid",
+            "message": "起草出的章纲没通过校验，未写入："
+                       + str(draft.get("validation"))[:300],
         }
-    # 章模式不再跑封闭清单审计：那是**正文级**证据核对（多阶段模型调用，
-    # 单节点约 1 分钟），用来审规划节点不划算，会把一次扩展拖到十分钟。
-    # 规划节点的把关有两道更贴合的：章纲本身已过 authority 术语校验，
-    # 节点提案的提示词也限定「只用权威里已有的人名/物件/地点」。
-    accepted = proposals
+    accepted: list[dict] = []
+    failures: list[dict] = []
+    if need_nodes > 0:
+        # 只有「没有现成节点可用」的那几章才需要新剧情点；章纲也只把这部分
+        # 交给提案，避免新节点与它将来落到的章再次错位。
+        reuse_chapters = {chapter for chapter, _ in reuse}
+        chapter_lines = "\n".join(
+            f"- 第{item['chapter']}章：{item['entry']}"
+            for item in draft.get("entries") or []
+            if int(item["chapter"]) not in reuse_chapters
+        )
+        extra = (
+            "【本次新补的章纲】（新剧情点必须建立在这些章的事件之上，不得另起故事线）\n"
+            + (chapter_lines or "（无）")
+        )
+        try:
+            proposals, failures = _propose(
+                provider, authority, nodes, need_nodes, None, extra=extra
+            )
+        except Exception as exc:  # noqa: BLE001 - 渠道断连等要回可读原因，不 500
+            return {
+                "status": "proposal_failed",
+                "message": f"调用模型生成新剧情点失败：{exc}"[:300],
+            }
+        if not proposals:
+            return {
+                "status": "proposal_failed",
+                "failures": failures,
+                "message": "模型没有给出可用的新剧情点（格式或内容不合格）；章纲未写入。",
+            }
+        # 章模式不再跑封闭清单审计：那是**正文级**证据核对（多阶段模型调用，
+        # 单节点约 1 分钟），用来审规划节点不划算，会把一次扩展拖到十分钟。
+        # 规划节点的把关有两道更贴合的：章纲本身已过 authority 术语校验，
+        # 节点提案的提示词也限定「只用权威里已有的人名/物件/地点」。
+        accepted = proposals
 
     entries = [
         ChapterOutlineEntryIn(chapter=int(item["chapter"]), entry=item["entry"])
@@ -467,7 +547,11 @@ def _extend_chapters(db, project, provider, count: int) -> dict:
             "message": "章纲写入被拒：" + str(detail.get("message") or detail)[:300],
         }
     # 章纲已确认可用，才追加节点：两者要么一起成功，要么都不写。
-    added_nodes = _append_chapter_nodes(db, project, accepted, timeline, nodes, order)
+    # 有现成节点可消费时不追加，避免节点越积越多、内容与落到的章错位。
+    added_nodes = (
+        _append_chapter_nodes(db, project, accepted, timeline, nodes, order)
+        if accepted else []
+    )
 
     # 立刻把存档对齐到新的「下一章」：否则 /timeline 读到的还是旧的
     # done=全部、current=None，界面显示「计划写完了」，和已放行的生成矛盾。
@@ -480,13 +564,20 @@ def _extend_chapters(db, project, provider, count: int) -> dict:
     except Exception as exc:  # noqa: BLE001 - 对齐失败不推翻已写入的章纲
         logger.warning("扩展规划后对齐时间线失败：%s", exc)
 
+    reused = [{"chapter": chapter, "node_id": nid} for chapter, nid in reuse]
+    if added_nodes:
+        message = (f"已补第 {start}–{end} 章章纲并追加 {len(added_nodes)} 个剧情点；"
+                   "节点区间按新章纲重算。")
+    else:
+        message = (f"已补第 {start}–{end} 章章纲，沿用已备好的剧情点"
+                   f"（{len(reused)} 个），未新增节点；节点区间按新章纲重算。")
     return {
         "status": "extended",
         "chapters": [item["chapter"] for item in draft.get("entries") or []],
         "nodes": added_nodes,
+        "reused_nodes": reused,
         "contracts": [],
-        "message": f"已补第 {start}–{end} 章章纲并追加 {len(added_nodes)} 个剧情点；"
-                   "节点区间按新章纲重算。",
+        "message": message,
     }
 
 

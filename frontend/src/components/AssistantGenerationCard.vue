@@ -14,6 +14,7 @@ interface GenerationCard {
   progressTarget?: number;
   progressReasoning?: number;
   progressStage?: string;
+  progressPercent?: number;
 }
 
 const props = defineProps<{ card: GenerationCard }>();
@@ -55,8 +56,11 @@ function genFoot(card: GenerationCard): string {
   return "点开开始生成";
 }
 
-/** 进度百分比：不知道总量时按目标字数估，封顶 99% 等 done。 */
+/** 进度百分比：优先用写作面板算好的真实进度，没有才按目标字数估。 */
 function genPercent(card: GenerationCard): number {
+  if (typeof card.progressPercent === "number") {
+    return Math.max(0, Math.min(100, card.progressPercent));
+  }
   const chars = card.progressChars ?? 0;
   const target = Math.max(1, card.progressTarget ?? 3000);
   return Math.min(99, Math.round((chars / target) * 100));
@@ -107,8 +111,12 @@ function genPercent(card: GenerationCard): number {
       <div class="gen-progress-track">
         <span
           class="gen-progress-fill"
-          :class="{ waiting: !props.card.progressChars }"
-          :style="props.card.progressChars ? { width: genPercent(props.card) + '%' } : undefined"
+          :class="{ waiting: !props.card.progressChars && !props.card.progressPercent }"
+          :style="
+            props.card.progressChars || props.card.progressPercent
+              ? { width: genPercent(props.card) + '%' }
+              : undefined
+          "
         />
       </div>
     </div>

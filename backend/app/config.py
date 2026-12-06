@@ -360,8 +360,9 @@ class Settings(BaseSettings):
     #: 关 = 只要 `style_rewrite` 开就一律改写。判据见 `engine._rewrite_gate`。
     style_rewrite_gate: bool = True
     #: 改写这一步单独指定模型（空 = 与写手同一个 provider）。
-    #: 渠道不认这个模型 / 没 key / 构建抛错时自动回落写手 provider。
-    style_rewrite_model: str = "MiniMax-M3"
+    #: 2026-12-02：MiniMax 的 key 已不可用，清空默认值，改写直接用写手渠道；
+    #: 渠道不认这个模型 / 没 key / 构建抛错时同样回落写手 provider。
+    style_rewrite_model: str = ""
     #: 形态校正：把对白的组织方式掰到参考书自己的形态（逐单元分布带）。
     #: 实测提示层挪不动对白形态，只有事后改写能改。
     style_form_correction: bool = True
@@ -380,6 +381,10 @@ class Settings(BaseSettings):
     #: 超过 `stylometry.SUBJECT_BA_ALERT_MIN` 次时，只改这些句子（换开头方式），
     #: 其余正文逐字不动。关掉只留告警、不花这次调用。
     subject_ba_rewrite_enabled: bool = True
+    #: 节奏校正（2026-12-03）：正文与参考档案在「句长均值 / 句号密度 / 长句占比 /
+    #: 省略号密度 / 感叹号密度」上偏差过大时，调一次模型**只调整句读与长短句**，
+    #: 不改情节；按五项贴合度验收，不变好就保留原文。快速模式不跑。
+    rhythm_rewrite_enabled: bool = True
     #: 章节复述闸门（2026-11-22）：写前把最近已落库章节列成「禁止重写」清单；
     #: 写后拿本章开头与前文做片段比对，判为复述就定向重写一次。
     #: 关掉则两道防线都不跑（只留历史质量留痕）。
@@ -411,6 +416,22 @@ class Settings(BaseSettings):
     #: 「慢但正常」的重写，终稿回落初稿、段均 19.4 违规——max 已经漂了，
     #: 不能再按 max×1.5 贴着取。960s 只用于兜住真正无响应的调用。
     writer_total_timeout: int = int(_WRITER_DEFAULTS.get("total_timeout", 960))
+    #: Writer 路径的**首字节阶段**上限（秒）。默认 300。
+    #:
+    #: 为什么需要：`first_byte_timeout` 此前只有 KG 抽取会传（120s），Writer
+    #: 路径是 None ⇒ 服务端「接了连接但一个字节都不给」时要等满
+    #: `writer_total_timeout`（960s）才报错。2026-12-06 第 31 章实测：一次归属
+    #: 校正的分块调用零字节挂满 961s，占整章 35 分钟里的 16 分钟（46%）。
+    #:
+    #: 为什么取 300：同日实测 high 档流式首正文 90–114s（`首正文=99056ms /
+    #: 114342ms`），300s 有 2.6 倍余量，不会误杀「慢但正常」的调用；同时把
+    #: 最坏挂起从 960s 压到 300s。
+    #:
+    #: 只约束**首字节之前**的等待；首字节到达后由 `_read_body` 的吞吐判据
+    #: （`_RATE_FLOOR_BPS`）接管，慢速滴包仍会在一个窗口内被判死。
+    writer_first_byte_timeout: int = int(
+        _WRITER_DEFAULTS.get("first_byte_timeout", 300)
+    )
     #: KG 批抽**专用**的单次 `complete_message` 总时长硬顶（秒）。默认 300。
     #:
     #: 为什么必须独立：KG 抽取复用了 writer 的 provider 单例，于是继承它的
@@ -559,6 +580,21 @@ class Settings(BaseSettings):
     #: 结构约束检测（v15）：`report` 只告警落库 / `block` 阻断落库。
     #: 检测口径全部来自 `project.outline` 与角色卡，不含任何写死的词表。
     structure_guard_mode: str = "report"
+    #: 连续性守卫（2026-12）：人物关系/金额/物件/规则/时空的跨章台账。
+    #: `report` 只写 `quality_json.continuity_check`，不改正文、不阻断；
+    #: `rewrite` 命中 high 先做定向改写（只改冲突句），仍有 high 才阻断落库；
+    #: `block` 不做模型改写，命中 high 直接阻断。
+    continuity_guard_enabled: bool = True
+    continuity_guard_prompt_enabled: bool = True
+    continuity_guard_mode: str = "rewrite"  # report | rewrite | block
+    #: 去 AI 味定向改写（2026-12）：`report` 只记录标记句；`rewrite` 命中后
+    #: 只改被标记的句子（删除优先），失败保留原稿。只有命中规则数达到
+    #: `deslop_min_hits` 才触发，避免每章都多烧一次模型调用。
+    deslop_enabled: bool = True
+    deslop_mode: str = "rewrite"  # report | rewrite
+    deslop_min_hits: int = 3
+    #: 「看着/盯着/看了一眼」全章硬上限；超过就强制触发定向改写。
+    deslop_gaze_max: int = 6
     #: `report` 模式下**单独升级为阻断**的结构 reason code（默认空 = 只报告）。
     #: 支持的 code：`outline_missing`（章纲缺失）、`premature_material`（越章材料）、
     #: `character_early`（角色提前出场）、`beat_missing` / `beat_fallback_low`、
@@ -609,6 +645,11 @@ class Settings(BaseSettings):
     progress_ledger_question_overlap: float | None = None
     progress_ledger_time_jump_min_days: int | None = None
     progress_ledger_window_chapters: int | None = None
+    #: 连续多少章发生在同一夜就要求「时间推进/硬进展」。默认 4：一夜写四章
+    #: 已是网文节奏上限，再拖就会让读者觉得「还在开头」。
+    progress_ledger_same_night_chapters: int | None = None
+    #: 连续多少章「章末抛新问题、不回答旧问题」就要求结算一个问题。默认 3。
+    progress_ledger_question_debt_chapters: int | None = None
     #: 连通性探测（设置页「测试连接」）用的超时：同步 120 / 流式 180，
     #: 与旧 `build_provider` 默认值逐秒一致，env 可覆盖（LLM_PROBE_TIMEOUT）。
     llm_probe_timeout: int = 120

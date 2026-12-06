@@ -86,6 +86,12 @@ DEFAULTS: dict[str, Any] = {
     # 「连续零变化」看不出长度；8 章 ≈ 两卷内的一个推进单元。
     # **待验证**：未按「能发现多长的停滞」反推，取 8 只为控制单章读取量。
     "window_chapters": 8,
+    # 连续多少章发生在同一夜，就要求「时间推进或硬进展」。
+    # **待验证**：4 章 ≈ 一夜最多写四章，超过就会产生「原地打转」体感。
+    "same_night_chapters": 4,
+    # 连续多少章「章末只抛新问题、不回答旧问题」就要求结算一个旧问题。
+    # **待验证**：3 章是「连续三次吊胃口」的体感上限，未按留存率校准。
+    "question_debt_chapters": 3,
 }
 
 
@@ -1500,6 +1506,84 @@ _SKILL_HINT_VERBS = "学会／练成／掌握／习得／悟出／领悟／精�
 _ITEM_HINT_VERBS = "拿到／得到／收下／捡到／买下／接过；把X交给/递给/还给Y；把X丢了/卖了"
 
 
+def _chapter_time_anchor(text: str, chapter: int, names: list[str],
+                         prev_day: int | None) -> tuple[int | None, bool]:
+    """一章的「第几天 + 是否夜间」粗锚点；拿不到就继承上一章。
+
+    只用通用时间词与 `continuity_guard` 已有关键时钟，不引入作品专有词。
+    """
+    from app.generation.continuity_guard import extract_claims
+
+    claims = extract_claims(text, chapter, names)
+    clocks = [c for c in claims if c["kind"] == "clock"
+              and not c.get("reference")]
+    day = None
+    minutes = None
+    for claim in clocks:
+        if claim.get("day") is not None:
+            day = int(claim["day"])
+            minutes = int(claim["minutes"])
+            break
+    if minutes is None and clocks:
+        minutes = int(clocks[0]["minutes"])
+
+    paras = split_paragraphs(text)
+    head = paras[0] if paras else text
+    cues = _time_cues(head)
+    if day is None:
+        forward = sum(c["days"] for c in cues if c["days"] > 0)
+        day = int((prev_day or 0) + forward) if forward else prev_day
+
+    night = minutes is not None and (minutes >= 20 * 60 or minutes <= 6 * 60)
+    if minutes is None:
+        night = bool(re.search(r"凌晨|深夜|半夜|夜里|当晚|同一天", head))
+    return day, bool(night)
+
+
+def _trailing_night_run(by_chapter: dict[int, str], ordered: list[int],
+                        roster: dict[str, set[str]]) -> tuple[int, int | None]:
+    """末尾连续多少章发生在同一夜；返回 (章数, 第几天)。"""
+    anchors: list[tuple[int | None, bool]] = []
+    prev_day = None
+    names = list(roster)
+    for chapter in ordered:
+        day, night = _chapter_time_anchor(
+            by_chapter[chapter], chapter, names, prev_day)
+        anchors.append((day, night))
+        if day is not None:
+            prev_day = day
+
+    run = 0
+    ref_day = None
+    for day, night in reversed(anchors):
+        if not night:
+            break
+        if ref_day is None:
+            ref_day = day
+        if day != ref_day:
+            break
+        run += 1
+    return run, ref_day
+
+
+def _ends_with_question(text: str) -> bool:
+    """章末最后一句是不是问句（允许问号后跟收引号）。"""
+    tail = (text or "").rstrip()
+    tail = tail.rstrip("”’」』\"'")
+    return bool(tail) and tail[-1] in "？?"
+
+
+def _trailing_question_debt(by_chapter: dict[int, str],
+                            ordered: list[int]) -> int:
+    """末尾连续多少章的**最后一句**是问句；遇到不是问句的章就停。"""
+    debt = 0
+    for chapter in reversed(ordered):
+        if not _ends_with_question(by_chapter[chapter]):
+            break
+        debt += 1
+    return debt
+
+
 def advance_requirements(
     *,
     chapter: int | None = None,
@@ -1598,4 +1682,26 @@ def advance_requirements(
         f"若跳跃达到 {cfg['time_jump_min_days']} 天，必须用过渡句交代"
         "（如「这三天里……」），否则台账会记为「时间跳跃未交代」。"
     )
+
+    if roster and ordered:
+        same_night, anchor_day = _trailing_night_run(
+            by_chapter, ordered, roster)
+        if same_night >= int(cfg["same_night_chapters"]):
+            day_label = f"第{anchor_day}天" if anchor_day else "同一"
+            lines.append(
+                "4. **时间推进**（核字段 `progress_ledger.linkage.head_time_cues` / "
+                f"`time_jump_days`）：近 {same_night} 章都发生在{day_label}的同一夜。"
+                "本章必须至少做到一件：推进到天亮后或次日；用过渡句明确收束这一夜；"
+                "或在夜内给出一个不可逆的硬进展（旧问题被回答、代价落地）。"
+                "不要继续「到下一个地点找下一条线索」。"
+            )
+
+    debt = _trailing_question_debt(by_chapter, ordered)
+    if debt >= int(cfg["question_debt_chapters"]):
+        lines.append(
+            "5. **旧问题结算**（核字段 `progress_ledger.linkage.questions_dropped`）："
+            f"近 {debt} 章的章末都在抛新问题、没有回答旧问题。"
+            "本章必须明确回答其中一个旧问题（人物说出答案、事件给出结果），"
+            "不能只用一句「他不知道」带过。"
+        )
     return "\n".join(lines)

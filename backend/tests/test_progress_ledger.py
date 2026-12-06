@@ -361,3 +361,34 @@ def test_advance_requirements_skips_cast_without_roster():
     )
     assert "attributes[*].changes" in block
     assert "角色阵容" not in block
+
+
+def test_advance_requirements_flags_same_night_run():
+    block = advance_requirements(
+        chapter=5,
+        plot_bible=BIBLE,
+        prior_chapters=_chapters([
+            "第八天凌晨零点十分，林川和苏禾在楼下等。",
+            "第八天凌晨一点，林川和苏禾还在楼下。",
+            "第八天凌晨两点，林川和苏禾走进电梯。",
+            "第八天凌晨三点，林川和苏禾到了负一层。",
+        ]),
+        config={**DEFAULTS, "same_night_chapters": 3},
+    )
+    assert "时间推进" in block
+    assert "同一夜" in block
+
+
+def test_advance_requirements_flags_question_debt():
+    block = advance_requirements(
+        chapter=5,
+        plot_bible=BIBLE,
+        prior_chapters=_chapters([
+            "林川问：“这杯是谁的？”",
+            "林川问：“他为什么不来？”",
+            "林川问：“门后面到底是什么？”",
+        ]),
+        config={**DEFAULTS, "question_debt_chapters": 2},
+    )
+    assert "旧问题结算" in block
+    assert "回答" in block
