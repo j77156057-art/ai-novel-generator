@@ -7775,7 +7775,11 @@ onUnmounted(() => {
 .production-controls { min-width: 0; padding: 20px; border: 1px solid var(--border); border-top: 2px solid var(--accent); border-radius: var(--radius-lg); background: var(--bg-elev); box-shadow: var(--shadow-sm); }
 .generation-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 18px; }
 .reference-field { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--border); }
-.generation-actions { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 8px; margin-top: 22px; }
+/* 三个按钮：窄容器（左栏 290px）下必须能换行，不能把第一列压成 0。
+   此前用 `minmax(0,1fr) auto auto`，960px 视口时第一列被压到 0px，
+   「生成 N 段」按钮宽度只剩 31px、标签被裁切且被右侧按钮覆盖。 */
+.generation-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 22px; }
+.generation-actions .btn { flex: 1 1 auto; min-width: 96px; white-space: nowrap; }
 .author-run-result { margin-top: 12px; padding: 12px 14px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--bg-elev); }
 .author-run-line { font-size: var(--fs-xs); color: var(--fg-muted); line-height: 1.7; }
 .author-run-issues { margin: 8px 0 0; padding-left: 18px; font-size: var(--fs-xs); line-height: 1.7; }

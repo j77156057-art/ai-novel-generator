@@ -256,6 +256,15 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 /**
+ * 把后端的「写库前阻断」明细翻成一句人话。
+ *
+ * 实现放在 `utils/blockedDetail.js`（纯函数，可被 node 单测直接跑）；
+ * 这里只做 re-export，避免两处各写一份必然漂移。
+ */
+export { blockedDetailText } from "@/utils/blockedDetail.js";
+import { blockedDetailText } from "@/utils/blockedDetail.js";
+
+/**
  * 把 FastAPI 的 detail 转成可读文本。
  *
  * 三种形状都要处理：字符串（多数端点）、带 message 的对象（漂移 409 的
@@ -279,9 +288,14 @@ function detailText(raw: unknown): string {
       })
       .join("；");
   }
-  if (raw && typeof raw === "object" && "message" in raw) {
-    const m = (raw as { message: unknown }).message;
-    if (typeof m === "string" && m) return m;
+  if (raw && typeof raw === "object") {
+    // 写库前阻断（连续性/篇幅/章号）：结构里没有 message，必须按类型拼。
+    const blocked = blockedDetailText(raw as Record<string, unknown>);
+    if (blocked) return blocked;
+    if ("message" in raw) {
+      const m = (raw as { message: unknown }).message;
+      if (typeof m === "string" && m) return m;
+    }
   }
   return String(raw);
 }

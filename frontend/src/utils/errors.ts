@@ -7,13 +7,16 @@
  * 助手页会用。统一到这里后，后端 4xx/5xx 的 message、网络断开的提示、
  * 普通 Error 的文案在哪个页面都一致。
  */
-import { ApiError } from "@/api/client";
+import { ApiError, blockedDetailText } from "@/api/client";
 
 export function errorText(err: unknown): string {
   if (err instanceof ApiError) {
     // 后端常见两种 detail：`{error, message, hint}` 对象，或直接一句字符串。
     const detail = err.detail;
     if (detail && typeof detail === "object") {
+      // 写库前阻断（连续性/篇幅/章号）：结构里没有 message，必须按类型拼。
+      const blocked = blockedDetailText(detail as Record<string, unknown>);
+      if (blocked) return blocked;
       const message = (detail as Record<string, unknown>).message;
       if (typeof message === "string" && message) return message;
     }
