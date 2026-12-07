@@ -8,6 +8,7 @@
 解析回显，保证离线可验证约束进入生成环。
 """
 
+import logging
 import re
 from typing import Any
 
@@ -256,6 +257,20 @@ def merged_constraint_items(
     else:
         bible_fores = (bible.get("foreshadowing") or []) if bible else []
     kg_fores = [h.get("question") for h in (reminders.get("unresolved_plotholes") or [])]
+    # 只过滤 **KG 抽来的**伏笔里的对话碎片：抽取器会把台词当悬念
+    # （实测 19 条里 14 条是「“你把我当什么？”」这类），它们照原样进 system
+    # 约束块会白占位置，还可能让模型误以为那是要推进的悬念。
+    # **用户自己在剧情 bible 里写的伏笔一个字都不动**（那是权威）。
+    if kg_fores:
+        from app.kg.foreshadow_quality import split_quality
+
+        _keep, _junk = split_quality([str(f) for f in kg_fores if f])
+        if _junk:
+            logging.getLogger(__name__).info(
+                "伏笔约束：剔除 %d 条疑似对话碎片的 KG 伏笔（保留 %d 条）",
+                len(_junk), len(_keep),
+            )
+        kg_fores = _keep
     if has_roster:
         declared: set[str] = {
             str((c.get("name") if isinstance(c, dict) else c) or "").strip()
