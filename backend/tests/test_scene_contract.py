@@ -90,14 +90,8 @@ def test_budget_normalizes_reveal_count_to_target_length():
 
 
 def test_repair_gate_rejects_identical_or_invalid_outputs():
-    try:
-        from app.generation.engine import _audit_and_repair_scene
-    except ImportError:
-        # 本分支未把场景契约修复闸门接进 engine（scene_contract 模块本身可用，
-        # 但 _audit_and_repair_scene 只在 origin/main 存在）。跳过而非失败。
-        import pytest
+    from app.generation.engine import _audit_and_repair_scene
 
-        pytest.skip("engine 未接线 _audit_and_repair_scene，跳过修复闸门用例")
     class Provider:
         def chat(self, system, user):
             return "以下是修复后的正文：胡乱增加的人物和信息。"

@@ -4500,6 +4500,101 @@ def _catalog_rewrite_reasons(
         return []
 
 
+def _audit_and_repair_scene(
+    text: str,
+    provider,
+    *,
+    reference_texts: list[str] | None = None,
+    enabled: bool | None = None,
+) -> tuple[str, dict]:
+    """场景契约审计 + **局部**修复：只替换被判罚的那几段，绝不整篇重写。
+
+    判罚带（对白密度 / 问句密度 / 悬疑堆叠）由参考语料同场景样本现推
+    （`derive_scene_budgets`）；样本不足两条时返回空预算 ⇒ 审计不判罚，
+    因为「没有基线」不等于「写错了」。
+
+    修复只做一次、只改一个 span，且必须同时满足：
+    长度在原文 0.7～1.5 倍之间、没有把原文结尾复制进来、没有带出
+    「以下是 / ``` / 【本节完】」这类模型自述。任一不满足就保留初稿。
+
+    修完还要**复判**：违规条数与超限幅度都没变好，就整份丢弃并记
+    `repair_rejected`——宁可留着有问题的初稿，也不接受「改完更差」。
+
+    默认关闭（`SCENE_CONTRACT_ENABLED=1` 才开）：这条链会多一次模型调用，
+    且判罚带依赖参考语料，未选语料的项目没有基线可依。
+    """
+    import os
+
+    if enabled is None:
+        enabled = os.environ.get("SCENE_CONTRACT_ENABLED") == "1"
+    if not enabled or not text:
+        return text, {"metrics": {}, "violations": [], "repair_count": 0}
+
+    from app.generation.scene_contract import (
+        apply_repaired_spans,
+        audit_scene_text,
+        build_local_repair_prompt,
+        derive_scene_budgets,
+    )
+
+    rag_samples = list(reference_texts or [])
+    budgets = derive_scene_budgets(rag_samples, target_chars=len(text))
+    audit = audit_scene_text(text, budgets=budgets)
+    # 悬疑堆叠只按「揭示提示词」计数，不是语义事实数——留痕里写清楚，
+    # 免得读报告的人把它当成「本章有几个谜」。
+    audit["mystery_measure"] = "reveal_cue_proxy_not_semantic_fact_count"
+    spans = audit.get("repair_spans") or []
+    if not spans:
+        audit["repair_count"] = 0
+        return text, audit
+
+    import re
+
+    paragraphs = [p for p in re.split(r"\n\s*\n", text) if p.strip()]
+    repairs = []
+    for span in spans[:1]:
+        local = "\n\n".join(paragraphs[span["start"]:span["end"]])
+        system, user = build_local_repair_prompt(
+            local, audit, immutable_facts=[], preserve_ending=""
+        )
+        try:
+            repaired = provider.chat(system, user)
+        except Exception as exc:  # noqa: BLE001 —— 修复失败保留初稿
+            logging.getLogger(__name__).warning("局部文风修复失败，保留初稿: %s", exc)
+            continue
+        if (
+            repaired
+            and max(20, len(local) * 0.7) <= len(repaired) <= len(local) * 1.5
+            and paragraphs[-1] not in repaired
+            and not any(tag in repaired for tag in ("```", "【本节完】", "以下是"))
+        ):
+            repairs.append({"text": repaired})
+    if not repairs:
+        audit["repair_count"] = 0
+        return text, audit
+
+    repaired_text = apply_repaired_spans(text, repairs, spans[:len(repairs)])
+    after = audit_scene_text(repaired_text, budgets=budgets)
+
+    def _score(result: dict) -> tuple[int, float]:
+        metrics = result.get("metrics") or {}
+        excess = 0.0
+        for key, limit in budgets.items():
+            value = float(metrics.get(key, 0))
+            excess += max(0.0, value - float(limit)) / max(float(limit), 0.01)
+        return (len(result.get("violations") or []), excess)
+
+    if _score(after) >= _score(audit):
+        audit["repair_count"] = 0
+        audit["repair_rejected"] = True
+        return text, audit
+    audit["repair_count"] = len(repairs)
+    audit["repaired"] = repaired_text != text
+    audit["after_metrics"] = after.get("metrics")
+    audit["after_violations"] = after.get("violations")
+    return repaired_text, audit
+
+
 # ── Phase 0「生成自检 · 原文对照」参数 ──────────────────────────────────
 # 只影响完整档的重写环节；快档与未命中重写路径零新增调用。
 _SELFCHECK_FINDING_LIMIT = 5      # 最多带几条历史告警的证据
@@ -7645,6 +7740,8 @@ class _RefinedDraft:
     continuity_info: dict | None = None
     continuity_check: dict | None = None
     deslop_info: dict | None = None
+    # 场景契约审计结果（`_audit_and_repair_scene`）：未开启时为 None。
+    scene_audit: dict | None = None
 
 
 def _character_scope(
@@ -7945,9 +8042,22 @@ def _refine_draft(
     """初稿进闸门后的「重写轮 + 文风校正链」，同步 / 流式共用。
 
     顺序是硬约束（每一步都可能新造下一道要修的问题）：
-    重写轮 → 并段 → 对白下限 → 形态/归属/省略号/beat/照搬 → 声纹 → 复述 →
-    时代自检 → 并段 → 段数下限 → 引号 → 字数守卫。
+    场景审计 → 重写轮 → 并段 → 对白下限 → 形态/归属/省略号/beat/照搬 → 声纹 →
+    复述 → 时代自检 → 并段 → 段数下限 → 引号 → 字数守卫。
     """
+    # 场景契约审计 + 局部修复（默认关闭，`SCENE_CONTRACT_ENABLED=1` 才开）。
+    # 放在整条改文本链的最前面：它只替换被判罚的那几段，后面的重写轮/并段/
+    # 形态校正都基于修好的正文继续做。判罚带由参考语料同场景样本现推，
+    # 未选语料（无基线）时不判罚、零模型调用。
+    # 快速模式跳过：它要额外一次模型调用，与「省掉模型校正换速度」的口径冲突。
+    scene_audit = None
+    summary_dirty = False
+    if not fast_mode:
+        text, scene_audit = _audit_and_repair_scene(
+            text, provider, reference_texts=ctx.get("rag_context") or None)
+        if scene_audit.get("repair_count"):
+            summary_dirty = True
+
     # 场景分隔线前置清理：`---` 会自己占一段，留到末尾再删会让并段/篇幅/
     # 段数等度量把它算进去，终稿与质量指标对不上。重写轮的输出可能再次带出，
     # 所以函数末尾还会补一次（幂等）。
@@ -7962,7 +8072,6 @@ def _refine_draft(
     )
     # 摘要延迟到正文定稿后再算一次：中间每一步都重算会串行多烧 5～10 次
     # 模型调用（每次 5～20 秒），而中间摘要没有任何下游读取方。
-    summary_dirty = False
 
     # 重写轮会重新排版，可能新造「整段只有引号、≤4 汉字」的对白段（第 5 章实测
     # 终稿 0.092，而首轮本来是 0）。确定性并段必须在重写之后再跑一次，否则它
@@ -8220,6 +8329,7 @@ def _refine_draft(
         continuity_info=continuity_info,
         continuity_check=(continuity_info or {}).get("check"),
         deslop_info=deslop_info,
+        scene_audit=scene_audit,
     )
 
 
@@ -8358,6 +8468,8 @@ def _assemble_quality(
     }
     # 去 AI 味：只留痕；是否改正文由 `deslop_mode` 在 `_refine_draft` 决定。
     quality["deslop"] = refined.deslop_info
+    # 场景契约审计（默认关闭）：未开启时为空，开启时带判罚带/违规项/修复计数。
+    quality["scene_contract"] = refined.scene_audit
     # 连续性守卫（2026-12）：人物关系/金额/物件/规则/时空的跨章冲突。
     # `_refine_draft` 已在落库前跑过同一套检查；这里优先复用它的终检结果，
     # 旧逻辑只作为旁路兜底（不改正文；冲突证据可在质量回执里直接看到）。
