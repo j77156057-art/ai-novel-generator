@@ -3579,7 +3579,8 @@ def _style_exemplars_for_profile(project, exemplars, novel_ids):
 
 
 def build_context(db, project: Project, novel_ids: list[int] | None = None,
-                  fresh_start: bool = False, foreshadow_mode: str = "manual") -> dict:
+                  fresh_start: bool = False, foreshadow_mode: str = "manual",
+                  profile: str | None = None) -> dict:
     """组装生成所需的全部上下文（不调用 LLM，供 plan 预览与续写共用）。
 
     `fresh_start=True`：正式开篇。忽略已写段落的摘要链、生成侧图谱提醒与
@@ -3636,6 +3637,21 @@ def build_context(db, project: Project, novel_ids: list[int] | None = None,
     if novel_ids is None:
         novel_ids = list(project.reference_novel_ids or [])
 
+    # 可见性策略：参考书「故事进行到第几章」的边界。
+    # 默认 fail closed —— 没有显式 `reference_cutoffs` 的书整本挡掉，防止剧透。
+    # 例外是「写法参考」路径（原创）：参考书只是学写法，不存在「故事的后续」要防，
+    # 整本可见（用户显式设了 cutoff 仍然优先）。
+    from app.generation.profiles import (
+        STYLE_REFERENCE_PATHS,
+        normalize_profile,
+        resolve_profile,
+    )
+    from app.generation.visibility import VisibilityPolicy
+
+    _resolved_profile = resolve_profile(project, profile)
+    _unbounded = frozenset({normalize_profile(_resolved_profile)}) & STYLE_REFERENCE_PATHS
+    visibility = VisibilityPolicy(project, novel_ids, unbounded_paths=_unbounded)
+
     rag_context: list[str] = []
     # Phase 0.5：查询词由「本段目标 + 衔接侧」拼成（见 _rag_query_targeted）。
     # 未选语料时不检索、也不报非空查询词——可观测字段必须与真实检索一致。
@@ -3666,8 +3682,12 @@ def build_context(db, project: Project, novel_ids: list[int] | None = None,
     # 出现两次会让模型困惑。样例进 user prompt 不进 system（每次生成现采样，
     # 内容随段号变，进 system 会击穿提示词缓存）。
     style_exemplars = sample_style_exemplars(
-        db, project, novel_ids, exclude_texts=set(rag_context)
+        db, project, novel_ids, exclude_texts=set(rag_context),
+        visibility=visibility,
     ) if novel_ids else []
+    # 采样阶段已按 visibility 逐 chunk 过滤；这里再按命中形状兜一层
+    # （样例带 sources，filter_hits 会逐来源复核边界并归并记账）。
+    style_exemplars = visibility.filter_hits(style_exemplars, "exemplar")
     # 原创路径把样例里的专名换成等长占位符（续写路径原样给）；没有专名表的书
     # 不给样例。见 `_style_exemplars_for_profile` 的 docstring。
     style_exemplars = _style_exemplars_for_profile(project, style_exemplars, novel_ids)
@@ -3694,6 +3714,9 @@ def build_context(db, project: Project, novel_ids: list[int] | None = None,
         "rag_query": rag_query,
         "style_exemplars": style_exemplars,
         "rag_has_forbidden": rag_has_forbidden,
+        # 可见性诊断：哪本书被挡、为什么挡（归并计数 + 有限例子）。
+        # 供 plan 预览与人工核对「为什么这次没拿到参考原文」。
+        "visibility_diagnostics": visibility.diagnostics,
         # 作者侧伏笔块：None = 项目还没有台账（保留旧 foreshadowing 回退）。
         "foreshadow_block": foreshadow_block,
         "novel_ids": novel_ids,
