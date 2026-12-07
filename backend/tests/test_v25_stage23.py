@@ -171,11 +171,12 @@ def test_stream_v25_integration():
     check("done 事件含 kg_update", "kg_update" in done, True)
     check("done 事件含 branch_roll", "branch_roll" in done, True)
     check("kg_update 是 dict（_merge_segment_into_graph 返回值）", isinstance(done.get("kg_update"), dict), True)
-    # rolled=True 需要真 LLM 抽取到角色/钩子（RuleBasedExtractor 词典外
-    # 不识别）——本测试只验"流式版调了 v2.5 集成链路"（kg_update + branch_roll
-    # 字段在），不验"实际切支线"（那是真智谱 + 真文本的事）
-    check("branch_roll.called=True（roll_branch 被调）", done.get("branch_roll", {}).get("called"), True)
-    check("branch_roll 含 signal 字段（KG 探针跑过）", "signal" in (done.get("branch_roll") or {}), True)
+    # 2026-12-05 起支线滚动**后台化**：done 事件不再等 roll_branch 跑完，
+    # `branch_roll` 只回 `{"queued": True}`（命中信号时由后台线程规划支线）。
+    # 本测试只验「流式版接上了 v2.5 集成链路」（kg_update + branch_roll 字段在），
+    # 不验「实际切支线」——那是真智谱 + 真文本 + 后台线程的事。
+    check("branch_roll 已入队（后台滚动）",
+          (done.get("branch_roll") or {}).get("queued"), True)
     check("judge_node_completion 被调", len(provider.judge_calls) >= 1, True)
     s.close()
     eng.dispose()

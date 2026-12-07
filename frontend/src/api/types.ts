@@ -2029,6 +2029,11 @@ export interface DistillJob {
    * 外推，非实测）」）。stalled 时说明卡在哪一步、建议等还是重来。
    */
   health_note?: string | null;
+  /**
+   * 蒸馏前调查结论（2026-12-07 新增）：语料画像 + 维度建议。
+   * 旧后端不返回 → undefined；未跑调查时为 null。
+   */
+  investigation?: Record<string, unknown> | null;
 }
 
 /** POST /api/projects/{id}/distill 的响应。 */

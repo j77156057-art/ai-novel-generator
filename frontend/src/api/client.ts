@@ -2065,4 +2065,5 @@ export const api = {
       `/genre-packs/${encodeURIComponent(id)}`,
       { method: "DELETE" },
     ),
+
 };

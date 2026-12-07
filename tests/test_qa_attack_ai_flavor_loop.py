@@ -1,4 +1,4 @@
-"""QA 攻击式验证（Edward）：AI 腔反馈闭环三层交付的证伪探针。
+﻿"""QA 攻击式验证（Edward）：AI 腔反馈闭环三层交付的证伪探针。
 
 被验对象（branch feat/resume-push-2026-10, HEAD 2fd9c1b）：
   - 18f017c AIFlavorMemory 模型 + agents/ai_flavor_memory.py 读写层
@@ -668,7 +668,7 @@ def test_c1_stored_text_byte_identical(db_session, monkeypatch):
     assert gen1.text == SEVERE_TWO_PATTERN_TEXT
     assert gen1.text.encode("utf-8") == SEVERE_TWO_PATTERN_TEXT.encode("utf-8")
 
-    _seed_segment(db_session, proj.id, 2, "旧正文。" * 30)
+    _seed_segment(db_session, proj.id, 2, "旧正文。" * 10)
     _install_writer(monkeypatch, StubProvider(SEVERE_TWO_PATTERN_TEXT))
     r2 = _invoke(db_session, project_id=proj.id,
                  action="regenerate_segment", segment_no=2,
@@ -797,7 +797,10 @@ def test_c4_regenerate_loop_checks_unstripped_stream_text(db_session, monkeypatc
     才能区分「没记账是因为掉线」与「没记账是因为 bug」。
     """
     proj = _make_project(db_session)
-    _seed_segment(db_session, proj.id, 1, "旧正文。" * 30)
+    # 旧正文 <100 字：重生成有「不得低于原文 92%」的下限闸门，而本用例的
+    # 假 provider 只返回 18 字。原文不足 100 字时该闸门不判，用例锁的才是
+    # 「闭环检查 strip 后已落库的正文」，不是篇幅。
+    _seed_segment(db_session, proj.id, 1, "旧正文。" * 10)
     # 正文 9 次「仿佛」：自身已超记忆线，不依赖思维链凑数
     _install_writer(monkeypatch, StubProvider(
         " 就在这时，显然。 </think>" + "仿佛" * 9
@@ -932,7 +935,7 @@ _BIBLE_CASES = [
      "direction": "南下", "conflicts": ["杀父之仇"],
      "relationships": [{"a": "林夜", "b": "苏7", "relation": "青梅竹马"}]},
 ]
-_DIMS_CASES = [None, {"类型": "悬疑", "风格平台": "番茄快节奏"}]
+_DIMS_CASES = [None, {"类型": "悬疑", "文风": "明快爽利"}]
 
 
 def test_e1_byte_identical_without_override_vs_pre_change(tmp_path):
@@ -1016,6 +1019,9 @@ def test_e1_byte_identical_without_override_vs_pre_change(tmp_path):
             "【与参考语料规则冲突时（优先级）】\n"
             "- 上面的「去 AI 腔 / 口语化 / 反流水账 / 道具不件件带来历」是**硬约束**；"
             "【文风档案】【叙事档案】【风格】是从参考语料提炼的**倾向参考**。\n"
+            # 2026-12 新增：省略号/感叹号按参考书密度走，不被「节制」压掉。
+            "- 省略号/感叹号是例外：参考书自己常用的标点按【文风档案】的密度数字使用，"
+            "不按「节制」压掉。\n"
             "- 借参考语料的：语汇与称呼、叙述视角、场景推进节奏、人物说话长短的大致分布。\n"
             "- 不借的：书面连接词、公文/官场腔、四字堆叠、每段收束拔高、句句成章的句式。\n"
             "- 数字区间（句长、对白占比、段长）照常贴近，但**不能靠堆砌长句或书面句式去凑**；"

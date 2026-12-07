@@ -677,6 +677,75 @@ ACTIONS: tuple[ActionSpec, ...] = (
         read_tool="get_style_distill_detail",
         triggers=("提炼详情", "提炼结果", "蒸馏详情", "蒸馏结果"),
     ),
+    # ---------- 文风维度自发现（2026-12-07：从页面改为 agent 提供）----------
+    # 这四个只动候选账本，不改正文/语料/配置；采纳只在下一次蒸馏时生效。
+    ActionSpec(
+        key="dimension_candidates",
+        title="看文风维度候选",
+        summary="列出平台从语料里发现的新维度候选（状态/得分/证据）；只读候选账本。",
+        category="read",
+        policy="auto_read",
+        read_tool="list_dimension_candidates",
+        triggers=("维度", "候选维度", "文风维度", "新维度", "蒸馏维度", "发现维度"),
+    ),
+    ActionSpec(
+        key="dimension_discover",
+        title="从语料发现新维度",
+        summary=(
+            "让平台从参考语料里自由发现「现有维度没覆盖的写法」并落候选账本；"
+            "会调一次模型，可能需要几十秒。"
+        ),
+        category="read",
+        policy="auto_read",
+        read_tool="discover_dimension_candidates",
+        triggers=("发现维度", "挖掘维度", "还有什么维度", "自己长维度", "维度自发现",
+                  "发现新写法", "新写法"),
+    ),
+    ActionSpec(
+        key="dimension_verify",
+        title="双对比验证候选维度",
+        summary="用「违反 vs 满足」「替代写法」两对对比验证候选是否值得保留；只改候选账本。",
+        category="read",
+        policy="auto_read",
+        read_tool="verify_dimension_candidate",
+        triggers=("验证维度", "验证候选", "双对比"),
+    ),
+    ActionSpec(
+        key="dimension_decide",
+        title="采纳或拒绝候选维度",
+        summary=(
+            "把已验证的候选标为已采纳（下一次蒸馏生效），或拒绝留痕；"
+            "只改候选账本，不改正文/语料/配置。"
+        ),
+        category="read",
+        policy="auto_read",
+        read_tool="decide_dimension_candidate",
+        triggers=("采纳维度", "拒绝维度", "启用维度", "去掉维度", "采纳候选"),
+    ),
+    ActionSpec(
+        key="corpus_investigation",
+        title="蒸馏前调查语料",
+        summary=(
+            "统计语料特征并归纳「值得提炼哪些维度、哪些维度没素材、有没有该新增的维度」；"
+            "只读，不写数据，会调一次模型。"
+        ),
+        category="read",
+        policy="auto_read",
+        read_tool="investigate_corpus",
+        triggers=("调查语料", "语料调查", "适合蒸什么", "蒸什么维度", "蒸馏前调查"),
+    ),
+    ActionSpec(
+        key="capability_inventory",
+        title="盘点已有能力",
+        summary=(
+            "汇总本项目已具备的能力与完善度（语料/档案/正文/图谱/维度候选/最近蒸馏）；"
+            "只读、确定性、不调模型。"
+        ),
+        category="read",
+        policy="auto_read",
+        read_tool="capability_inventory",
+        triggers=("有什么功能", "已有什么", "做到哪一步", "能力盘点", "完善度", "盘点"),
+    ),
     # ---------- 附件（批 10 附件入口接线）----------
     ActionSpec(
         key="read_attachment",
@@ -839,13 +908,22 @@ def actions_prompt_block(query: str, *, limit: int = 4) -> str:
 
     只列**本次问题命中**的操作，并明确四档策略——避免模型把
     `propose_write` 当成已执行、把 `frontend_only` 当成可以代劳。
+
+    ## 为什么必须写明「这不是全部工具」
+
+    本段只是**按问句关键词筛出的相关操作提示**，不是可用工具全集。
+    真机踩过：用户说「再跑一次维度发现」，触发词是「发现维度」而问句是
+    「维度发现」，词序不同没命中 → 本段为空 → 模型按旧措辞「目录外一律
+    不支持」拒绝了，而它其实**有** `discover_dimension_candidates` 工具。
+    所以这里必须说清：能不能做以 tools 数组为准，本段只补充「在哪做、要不要确认」。
     """
     matched = match_actions(query, limit=limit)
     if not matched:
         return ""
 
     lines = [
-        "可执行操作（运行时来自动作目录；目录外的一律视为不支持，不要承诺）："
+        "相关操作提示（按本次问题关键词筛出，**不是**可用工具全集）：",
+        "能不能做以你实际拿到的 tools 为准；本段只补充「在哪做、要不要用户确认」。",
     ]
     for spec in matched:
         hint = _POLICY_HINTS[spec.policy]

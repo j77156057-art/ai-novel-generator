@@ -114,13 +114,18 @@ def _chat_with_assistant(*, system: str, user: str, fallback: str) -> tuple[str,
 
 def _build_evidence_row(run_id: int, kind: str, source: str, ref_id: int | str,
                         snippet: str, score: float) -> Evidence:
-    """把工具调用结果打包成 Evidence 行（只准备对象，commit 由 caller 控制）。"""
+    """把工具调用结果打包成 Evidence 行（只准备对象，commit 由 caller 控制）。
+
+    snippet **不截断**（用户口径 2026-12-07：不做截断，全部放宽）：
+    证据是用户在「证据」面板里直接看的原文，截断会让回看时缺一块。
+    `Evidence.snippet` 是 Text 列，没有长度上限。
+    """
     return Evidence(
         run_id=run_id,
         kind=kind,
         source=source,
         ref_id=str(ref_id),
-        snippet=(snippet or "")[:1000],  # 防爆库
+        snippet=snippet or "",
         score=float(score),
     )
 

@@ -212,7 +212,12 @@ const novelChapterMax = computed<Record<number, number>>(() => {
   return map;
 });
 const GENRES = ["科幻", "都市", "悬疑", "言情", "奇幻", "仙侠", "历史", "游戏"];
-const STYLES = ["番茄", "起点", "晋江", "豆瓣阅读", "知乎盐选"];
+// 文风是「怎么写」，不是「投哪个平台」：按语言质感 / 语气调性 / 叙事驱动三类给具体项。
+const STYLES = [
+  "质朴平实", "明快爽利", "华丽繁复", "冷峻克制", "典雅古韵", "含蓄留白",
+  "幽默诙谐", "辛辣讽刺", "温情治愈", "暗黑沉重",
+  "悬疑烧脑", "热血燃向",
+];
 
 // 构思
 const proposing = ref(false);
@@ -2524,6 +2529,15 @@ async function nextFromStyle() {
   goStep(4);
 }
 
+/** 文风是开放集合：把自定义输入写进 project.style（不校验是否在常见列表里）。 */
+const styleCustom = ref("");
+function applyCustomStyle() {
+  const text = styleCustom.value.trim();
+  if (!text || !project.value) return;
+  project.value.style = text;
+  styleCustom.value = "";
+}
+
 // —— 步骤 4：大概内容 / 让模型出方案 ——
 async function runPropose() {
   proposing.value = true;
@@ -4729,7 +4743,10 @@ onUnmounted(() => {
 
   <!-- ============ 步骤 3：风格 ============ -->
   <section v-else-if="settingsOpen && !roleplayOpen && step === 3" class="card">
-    <div class="card-title">风格平台调性</div>
+    <div class="card-title">文风</div>
+    <p class="muted" style="font-size: var(--fs-sm); margin-bottom: var(--gap)">
+      选「怎么写」，不是「投哪个平台」。文风决定叙述质感、语气和节奏。
+    </p>
     <div class="chips">
       <button
         v-for="s in STYLES"
@@ -4739,6 +4756,20 @@ onUnmounted(() => {
         @click="project && (project.style = s)"
       >
         {{ s }}
+      </button>
+    </div>
+    <!-- 文风是开放集合：常见项之外也可以直接输入 -->
+    <div class="genre-custom">
+      <input
+        v-model="styleCustom"
+        class="input"
+        type="text"
+        maxlength="32"
+        placeholder="也可以直接输入文风，例如：白描、意识流、黑色幽默"
+        @keydown.enter.exact.prevent="applyCustomStyle"
+      />
+      <button class="btn sm" :disabled="!styleCustom.trim()" @click="applyCustomStyle">
+        用这个
       </button>
     </div>
     <div class="row" style="margin-top: var(--gap)">

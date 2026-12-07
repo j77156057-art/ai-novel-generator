@@ -96,6 +96,19 @@ ALLOWED_READ_ONLY_TOOLS: tuple[str, ...] = (
     "get_style_distill_detail",
     # 无生成章检查（2026-11-21）：文本归属门 no_generation 累计，只读汇总。
     "get_text_gate_no_generation",
+    # 文风维度自发现（2026-12-07）：列表 / 发现 / 验证 / 采纳拒绝。
+    # 四个工具都**只动候选维度账本**（style_dimension_candidates）：
+    # 发现与验证会调一次蒸馏模型、写候选行；采纳/拒绝只翻状态。
+    # 不改正文、语料、提示词、项目配置；采纳只在下一次蒸馏时生效，且可逆。
+    # 与 record_workflow_step「只写自己的留痕账」同一口径，故进只读白名单。
+    "list_dimension_candidates",
+    "discover_dimension_candidates",
+    "verify_dimension_candidate",
+    "decide_dimension_candidate",
+    # 蒸馏前调查 + 能力盘点（2026-12-07）：调查只读语料并调一次模型给建议，
+    # 不写任何业务数据；盘点只汇总可查证的事实（语料/档案/正文/候选/图谱）。
+    "investigate_corpus",
+    "capability_inventory",
     # 诊断 / 运行记录 / 提案 / 版本 / 提示词 / 快照（2026-11-21）：全部只读投影，
     # 写动作（审批、应用、回滚、恢复）仍只在前端显式确认后执行。
     "run_diagnosis",
@@ -827,13 +840,16 @@ def _impl_get_story_context(*, db: Any, project_id: int,
     )
 
 
-#: 提炼档案全文很大（几万字符），工具返回只给截断版，避免撑爆上下文。
+#: 提炼档案全文很大（几万字符）。**这是喂给模型的工具结果**，与前端展示分开算：
+#: 前端「文风档案」面板展示完整档案，工具只回 8000 字（够模型判断档位/维度/规则
+#: 风格），避免一次调用把上下文撑到几万字符、拖慢整轮问答。
+#: 其余工具结果仍不截断——它们通常是列表/结构化数据，截断会让 agent 看不到完整条目。
 _DISTILL_TOOL_MAX_CHARS = 8000
 
 
 def _impl_get_style_distill_detail(*, db: Any, project_id: int,
                                    distill_id: int | None = None) -> dict:
-    """单份文风提炼档案的摘要 + style_narrative（超长截断）。
+    """单份文风提炼档案的摘要 + style_narrative（超长截断并标记）。
 
     不传 `distill_id` 时返回最近 5 条可用档案的摘要，供模型先选 id——
     否则模型无从得知档案 id，这个工具就永远调不到「详情」。
@@ -862,7 +878,7 @@ def _impl_get_style_distill_detail(*, db: Any, project_id: int,
     text = raw if isinstance(raw, str) else json.dumps(
         raw, ensure_ascii=False, default=str
     )
-    if len(text) > _DISTILL_TOOL_MAX_CHARS:
+    if _DISTILL_TOOL_MAX_CHARS > 0 and len(text) > _DISTILL_TOOL_MAX_CHARS:
         detail["style_narrative_truncated"] = True
         text = text[:_DISTILL_TOOL_MAX_CHARS] + "…（已截断）"
     detail["style_narrative"] = text
@@ -878,6 +894,103 @@ def _impl_get_text_gate_no_generation(*, db: Any, project_id: int) -> dict:
     from app.kg.batch_worker import text_gate_no_generation_summary
 
     return text_gate_no_generation_summary(db, project_id)
+
+
+# ====================================================================
+# 文风维度自发现（2026-12-07：从独立页面改为 agent 提供）
+# ====================================================================
+#
+# 这组工具只动「候选维度账本」(`style_dimension_candidates`)：
+#   - 发现：读少量参考语料，调一次蒸馏模型，把候选写进候选账本；
+#   - 验证：双对比验证，把结论写回候选账本；
+#   - 采纳/拒绝：只翻候选账本里的状态。
+# 它们**不**改正文 / 语料 / 提示词 / 项目配置；采纳只在下一次蒸馏时生效，
+# 而且是可逆的（已采纳仍可再拒绝）。与 `record_workflow_step` 写自己的
+# 留痕账同一口径，所以可以进只读白名单。
+
+
+def _impl_list_dimension_candidates(*, db: Any, project_id: int,
+                                    status: str | None = None,
+                                    limit: int = 20) -> dict:
+    """列出本项目语料对应的维度候选（可按状态过滤）。只读。"""
+    from app.models import Project
+    from app.style.dimension_discovery import candidate_to_dict, list_candidates
+    from app.style.narrative import _source_ids_hash
+
+    size = max(1, min(int(limit or 20), 50))
+    scoped: str | None = None
+    proj = db.get(Project, project_id)
+    if proj is not None and proj.reference_novel_ids:
+        scoped = _source_ids_hash([int(i) for i in proj.reference_novel_ids])
+    rows = list_candidates(db, source_ids_hash=scoped, status=status, limit=size)
+    return {
+        "count": len(rows),
+        "candidates": [candidate_to_dict(r) for r in rows],
+        "note": "候选只是账本；采纳后的维度要等下一次蒸馏才会进正文生成。",
+    }
+
+
+def _impl_discover_dimension_candidates(*, db: Any, project_id: int,
+                                        max_chapters: int = 10,
+                                        max_novels: int = 1) -> dict:
+    """从参考语料自由发现「现有维度没覆盖的写法」，落候选账本。会调一次模型。"""
+    from app.style.dimension_discovery import DimensionDiscoveryError, run_discovery
+
+    try:
+        return run_discovery(
+            db, project_id,
+            max_chapters=max(5, min(int(max_chapters or 10), 30)),
+            max_novels=max(1, min(int(max_novels or 1), 3)),
+        )
+    except DimensionDiscoveryError as exc:
+        return {"status": "error", "error": exc.message}
+
+
+def _impl_verify_dimension_candidate(*, db: Any, project_id: int,
+                                     candidate_id: int) -> dict:
+    """对一个候选跑双对比验证，结果写回候选账本。会调一次模型。"""
+    from app.style.dimension_discovery import DimensionDiscoveryError, run_verification
+
+    try:
+        return run_verification(db, candidate_id)
+    except DimensionDiscoveryError as exc:
+        return {"status": "error", "error": exc.message}
+
+
+def _impl_decide_dimension_candidate(*, db: Any, project_id: int,
+                                     candidate_id: int, decision: str,
+                                     note: str = "") -> dict:
+    """采纳或拒绝一个候选维度（只翻候选账本状态，不改正文/语料/配置）。"""
+    from app.style.dimension_discovery import DimensionDiscoveryError, decide_candidate
+
+    try:
+        return decide_candidate(db, candidate_id, decision, note)
+    except DimensionDiscoveryError as exc:
+        return {"status": "error", "error": exc.message}
+
+
+def _impl_investigate_corpus(*, db: Any, project_id: int,
+                             max_chapters: int = 40) -> dict:
+    """蒸馏前调查：统计语料特征 + 一次模型归纳，返回维度建议（不写业务数据）。"""
+    from app.style.dimension_discovery import DimensionDiscoveryError, run_investigation
+
+    try:
+        return run_investigation(
+            db, project_id,
+            max_chapters=max(5, min(int(max_chapters or 40), 80)),
+        )
+    except DimensionDiscoveryError as exc:
+        return {"status": "error", "error": exc.message}
+
+
+def _impl_capability_inventory(*, db: Any, project_id: int) -> dict:
+    """盘点本项目已具备的能力与完善度（只读、确定性，不调模型）。"""
+    from app.style.dimension_discovery import DimensionDiscoveryError, capability_inventory
+
+    try:
+        return capability_inventory(db, project_id)
+    except DimensionDiscoveryError as exc:
+        return {"status": "error", "error": exc.message}
 
 
 def _impl_run_diagnosis(*, db: Any, project_id: int, scope: str = "all",
@@ -974,8 +1087,9 @@ def _impl_list_versions(*, db: Any, project_id: int,
     }
 
 
-#: 提示词全文很大，工具只回元数据 + 截断文本，避免撑爆上下文。
-_PROMPT_TOOL_MAX_CHARS = 1200
+#: 提示词全文很大。**这是喂给模型的工具结果**，与前端展示分开算：
+#: 前端「提示词」面板展示完整文本，工具只回 4000 字（够模型判断来源与结构）。
+_PROMPT_TOOL_MAX_CHARS = 4000
 
 
 def _impl_get_active_prompts(*, db: Any, project_id: int) -> dict:
@@ -986,13 +1100,16 @@ def _impl_get_active_prompts(*, db: Any, project_id: int) -> dict:
     items = []
     for block in blocks:
         text = str(block.get("text") or "")
+        truncated = _PROMPT_TOOL_MAX_CHARS > 0 and len(text) > _PROMPT_TOOL_MAX_CHARS
         items.append({
             "prompt_key": block.get("prompt_key"),
             "source": block.get("source"),
             "override_id": block.get("override_id"),
             "created_at": block.get("created_at"),
-            "text_truncated": len(text) > _PROMPT_TOOL_MAX_CHARS,
-            "text": text[:_PROMPT_TOOL_MAX_CHARS],
+            "text_truncated": truncated,
+            "text": (
+                text[:_PROMPT_TOOL_MAX_CHARS] if truncated else text
+            ),
         })
     return {
         "prompt_keys": list(PROMPT_KEYS),
@@ -1912,6 +2029,61 @@ _MODEL_TOOL_PARAMETERS: dict[str, dict] = {
         }
     ),
     "get_text_gate_no_generation": _obj(),
+    "list_dimension_candidates": _obj(
+        {
+            "status": {
+                "type": "string",
+                "enum": ["candidate", "verified", "adopted", "rejected"],
+                "description": "按候选状态过滤；不传则全部",
+            },
+            "limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 20},
+        }
+    ),
+    "discover_dimension_candidates": _obj(
+        {
+            "max_chapters": {
+                "type": "integer", "minimum": 5, "maximum": 30, "default": 10,
+                "description": "每本语料最多读多少章；越大越准也越慢",
+            },
+            "max_novels": {
+                "type": "integer", "minimum": 1, "maximum": 3, "default": 1,
+                "description": "参与发现的参考语料本数；默认 1 本以控制耗时",
+            },
+        }
+    ),
+    "verify_dimension_candidate": _obj(
+        {
+            "candidate_id": {
+                "type": "integer", "minimum": 1,
+                "description": "候选 id（先用 list_dimension_candidates 查）",
+            },
+        },
+        ["candidate_id"],
+    ),
+    "decide_dimension_candidate": _obj(
+        {
+            "candidate_id": {
+                "type": "integer", "minimum": 1,
+                "description": "候选 id（先用 list_dimension_candidates 查）",
+            },
+            "decision": {
+                "type": "string",
+                "enum": ["adopt", "reject"],
+                "description": "adopt=采纳进下一次蒸馏；reject=拒绝（留痕）",
+            },
+            "note": {"type": "string", "description": "拒绝理由（可选，留痕用）"},
+        },
+        ["candidate_id", "decision"],
+    ),
+    "investigate_corpus": _obj(
+        {
+            "max_chapters": {
+                "type": "integer", "minimum": 5, "maximum": 80, "default": 40,
+                "description": "最多读多少章做统计与抽样；越大越准也越慢",
+            },
+        }
+    ),
+    "capability_inventory": _obj(),
     "run_diagnosis": _obj(
         {
             "scope": {"type": "string", "description": "诊断范围（默认 all=全部）"},
@@ -2378,7 +2550,8 @@ _DEFAULT_SPECS: tuple[ToolSpec, ...] = (
         name="get_style_distill_detail",
         description=(
             "读单份文风提炼档案：档位、章数、规则数 + style_narrative 全文"
-            "（超长会截断并标记）。不传 distill_id 时先给最近 5 条摘要。"
+            "（超长会截断并标记；前端档案面板可看完整版）。"
+            "不传 distill_id 时先给最近 5 条摘要。"
         ),
         read_only=True,
         callable=_impl_get_style_distill_detail,
@@ -2392,6 +2565,69 @@ _DEFAULT_SPECS: tuple[ToolSpec, ...] = (
         ),
         read_only=True,
         callable=_impl_get_text_gate_no_generation,
+    ),
+    ToolSpec(
+        name="list_dimension_candidates",
+        description=(
+            "列本项目语料对应的文风维度候选（名称/定义/状态/得分/证据）。"
+            "候选只是账本，采纳前不影响正文。用户问「有哪些候选维度」时先调它。"
+        ),
+        read_only=True,
+        callable=_impl_list_dimension_candidates,
+        parameters=_MODEL_TOOL_PARAMETERS["list_dimension_candidates"],
+    ),
+    ToolSpec(
+        name="discover_dimension_candidates",
+        description=(
+            "从项目参考语料里自由发现「现有维度没覆盖的写作手法」，写进候选账本。"
+            "只在用户明确要求发现/挖掘新维度时调用；会调一次模型，可能要几十秒。"
+            "结果用 list_dimension_candidates 复查，验证后再决定是否采纳。"
+        ),
+        read_only=True,
+        callable=_impl_discover_dimension_candidates,
+        parameters=_MODEL_TOOL_PARAMETERS["discover_dimension_candidates"],
+    ),
+    ToolSpec(
+        name="verify_dimension_candidate",
+        description=(
+            "对一个候选维度做双对比验证（违反 vs 满足、可替代写法），"
+            "结果写回候选账本并给出 verified/rejected。只在用户要求验证某个候选时调用。"
+        ),
+        read_only=True,
+        callable=_impl_verify_dimension_candidate,
+        parameters=_MODEL_TOOL_PARAMETERS["verify_dimension_candidate"],
+    ),
+    ToolSpec(
+        name="decide_dimension_candidate",
+        description=(
+            "采纳或拒绝一个候选维度：采纳只在下一次蒸馏时生效，不改已有正文/语料/配置；"
+            "拒绝只留痕。只在用户明确说采纳/拒绝时调用，且采纳要求候选已 verified。"
+        ),
+        read_only=True,
+        callable=_impl_decide_dimension_candidate,
+        parameters=_MODEL_TOOL_PARAMETERS["decide_dimension_candidate"],
+    ),
+    ToolSpec(
+        name="investigate_corpus",
+        description=(
+            "蒸馏前调查：统计参考语料的规模/对白占比/句长/符号密度，并让模型归纳"
+            "「这份语料值得提炼哪些维度、哪些维度没素材、有没有该新增的维度」。"
+            "只读，不写任何数据；会调一次模型。用户问「这份语料适合蒸什么」时调用。"
+        ),
+        read_only=True,
+        callable=_impl_investigate_corpus,
+        parameters=_MODEL_TOOL_PARAMETERS["investigate_corpus"],
+    ),
+    ToolSpec(
+        name="capability_inventory",
+        description=(
+            "盘点本项目已具备的能力与完善度：语料分片数、文风档案与规则数、"
+            "正文段数、图谱实体数、维度候选/已采纳数、最近一次蒸馏状态。"
+            "只读、确定性、不调模型。用户问「现在都有什么功能/做到哪一步」时先调它。"
+        ),
+        read_only=True,
+        callable=_impl_capability_inventory,
+        parameters=_MODEL_TOOL_PARAMETERS["capability_inventory"],
     ),
     ToolSpec(
         name="run_diagnosis",
@@ -2478,7 +2714,7 @@ _DEFAULT_SPECS: tuple[ToolSpec, ...] = (
         name="get_active_prompts",
         description=(
             "查当前生效的提示词：每个可覆写键的来源（runtime_override/code_default）"
-            "与截断后的文本。只读。"
+            "与文本（超长会截断并标记；前端提示词面板可看完整版）。只读。"
         ),
         read_only=True,
         callable=_impl_get_active_prompts,

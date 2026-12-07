@@ -1119,7 +1119,10 @@ def test_invoke_generation_records_assistant_run(db_session, project_id):
 
 def test_invoke_generation_regenerate_reuses_stream_engine(db_session, project_id):
     """regenerate_segment：走引擎的流式路径，只替换目标段。"""
-    seg_id = _seed_segment(db_session, project_id, 1, "这是第一段的旧正文。" * 20)
+    # 旧正文 <100 字：重生成有「不得低于原文 92%」的下限闸门，而本地兜底
+    # provider 的确定性模板只有几十字。原文不足 100 字时该闸门不判，
+    # 用例锁的才是「走引擎流式路径 + 只替换目标段」，不是篇幅。
+    seg_id = _seed_segment(db_session, project_id, 1, "这是第一段的旧正文。" * 5)
 
     result = _invoke(db_session, project_id=project_id,
                      action="regenerate_segment", segment_no=1,

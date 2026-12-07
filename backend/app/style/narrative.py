@@ -71,7 +71,7 @@ HeartbeatCallback = Callable[[int, int, str], None]
 #:
 #: 与 `style/pipeline.py` 的 `PIPELINE_SCHEMA` 同理：指纹只有 `source_ids + narrative_version`，
 #: 管不到「档案长什么样」。加字段时老档案不会自动失效，前端拿到的摘要会永远少一片。
-NARRATIVE_VERSION = 7
+NARRATIVE_VERSION = 9
 
 #: 采样比例：从全文章节中采样的百分比。
 #: 603 章 × 30% = 181 章。原为 15%，2026-10-19 提高到 30%——
@@ -205,7 +205,48 @@ NARRATIVE_DIMENSIONS = [
     # —— v5 新增维度 ——
     "节拍序列",
     "潜台词模式",
+    # —— v8 新增维度（2026-12-07）——
+    # 搞怪/幽默手法：语料里的笑点怎么造（内心吐槽/荒诞比喻/错位反应）。
+    # 为什么必须单独成维：13 维里没有任何一维回答「怎么让人笑」，搞怪基调
+    # 只能靠手写提示词硬塞；而参考语料（《修真聊天群》）的笑点密度是
+    # 0.97/千字，这些手法本来就该从语料里提炼出来。
+    "幽默手法",
+    # —— v9 新增维度（2026-12-07，对齐 StylePrism 28 维的缺口）——
+    # 对照 StylePrism（arXiv:2611.27211）的 7 大类 28 个文风维度，现有 14 维
+    # 真正缺的是这 4 个。其余（句长/段落结构/跨任务漂移）已被「文笔量化审计」
+    # 「段落编排」「文风漂移分析」覆盖，不重复造轮子。
+    "比喻与修辞",   # P4：明喻/暗喻/通感/借代，文风指纹的核心
+    "用词偏好",     # L1–L5：爱用/回避哪些词、领域词、强调词、模糊语
+    "段落过渡",     # D1–D3：怎么起段、怎么收段、怎么衔接
+    "语气正式度",   # P1/P2/P5：口语 vs 书面、礼貌策略、确定性
 ]
+
+#: v9 新增维度的定义（供通用提炼 prompt 使用）。
+#:
+#: 这 4 维没有专用 prompt 构造器（不像幽默手法那样有专门的分析方向），
+#: 用 `_build_dynamic_dimension_prompt` 通用模板 + 这里的定义即可。
+#: 定义写得越具体，模型提炼出的规则越可执行。
+BUILTIN_DIM_DEFINITIONS: dict[str, str] = {
+    "比喻与修辞": (
+        "作者怎么打比方、用修辞：明喻（像/如同）、暗喻（是/成了）、"
+        "通感（声音有颜色）、借代、夸张、排比。重点看比喻的**取材来源**"
+        "（生活化/古典/现代/荒诞）和**密度**，不是复述比喻内容。"
+    ),
+    "用词偏好": (
+        "作者的用词指纹：偏爱哪些动词/形容词/语气词，回避哪些词，"
+        "是否爱用四字词、方言词、网络词、行业词；"
+        "强调程度（很/极/特别 vs 克制不用程度副词）。"
+    ),
+    "段落过渡": (
+        "段落之间怎么衔接：怎么起段（时间/动作/对白/环境起头）、"
+        "怎么收段（动作收/物件收/留白收）、段与段之间靠什么过渡"
+        "（时间词/空间移动/话题转折/情绪延续）。"
+    ),
+    "语气正式度": (
+        "叙述与对白的正式程度：口语化还是书面化，"
+        "是否用礼貌/委婉说法，语气确定还是留有余地（大概/也许/似乎）。"
+    ),
+}
 
 #: 本版不再蒸馏、但历史/跨版本档案里存在的维度（来自 main 的标签体系）。
 #: 渲染时**保留**它们：规则已经花过蒸馏额度，静默丢弃会让体检与生成
@@ -369,9 +410,13 @@ class NarrativeTier:
         }
 
 
-#: 快速档砍掉的两个维度（都在 v5 引入的增量能力里）。砍这两个 = 每片少 2 次
-#: LLM 调用，维度数 13 → 11（与停用「高频场景模板」之前的快速档同为 11 维）。
-_FAST_TIER_DROP_DIMENSIONS = ("节拍序列", "潜台词模式")
+#: 快速档砍掉的维度（都在 v5/v8 引入的增量能力里）。砍这些 = 每片少几次
+#: LLM 调用，维度数 14 → 11（与停用「高频场景模板」之前的快速档同为 11 维）。
+_FAST_TIER_DROP_DIMENSIONS = (
+    "节拍序列", "潜台词模式", "幽默手法",
+    # v9 缺口维度同样不进快速档：快速档只验证管线，维度越少越快。
+    "比喻与修辞", "用词偏好", "段落过渡", "语气正式度",
+)
 
 
 TIER_REGISTRY: dict[str, NarrativeTier] = {
@@ -486,15 +531,24 @@ _AUX_KEY_PREFIX = "aux_"
 
 
 def distill_resume_scope(
-    source_ids: list[int], cfg: NarrativeTier, max_chapters: int = 180
+    source_ids: list[int], cfg: NarrativeTier, max_chapters: int = 180,
+    db: Session | None = None,
 ) -> str:
-    """一次提炼断点的作用域哈希（只有 scope 相同才允许复用已完成片）。"""
+    """一次提炼断点的作用域哈希（只有 scope 相同才允许复用已完成片）。
+
+    `db` 给了就把「已采纳维度」算进 scope：采纳新维度后，旧片里没有这一维的
+    产出，续跑若复用旧片，新维度就永远蒸不出来。不给 db 时与引入本参数之前
+    完全一致（老断点仍可复用）。
+    """
+    from app.style.dimension_discovery import adopted_dimensions_fingerprint
+
     blob = json.dumps(
         {
             "source_ids": sorted(int(i) for i in source_ids),
             "tier_signature": _tier_signature(cfg),
             "narrative_version": NARRATIVE_VERSION,
             "max_chapters": int(max_chapters),
+            "adopted_dims": adopted_dimensions_fingerprint(db),
         },
         sort_keys=True,
         ensure_ascii=False,
@@ -831,6 +885,10 @@ def build_deterministic_features(chunk_text: str) -> dict:
     # 两者不可直接对账。保留 ≤15 一列只为以后比较，不替换 ≤5。
     le5 = sum(1 for x in sent_lens if x <= 5) / len(sent_lens)
     le15 = sum(1 for x in sent_lens if x <= 15) / len(sent_lens)
+    # 笑点密度（v8）：语料自己有多少笑点，是搞怪基调的可核对基准。
+    # 第 33 章实测 0.00/千字、参考语料 0.97/千字——没有这个数，模型
+    # 会把「搞怪」执行成「多写对白」。
+    humor = stylometry.humor_profile(chunk_text)
     return {
         "句长": {
             "均值": round(mean_sl, 1),
@@ -864,6 +922,12 @@ def build_deterministic_features(chunk_text: str) -> dict:
         "悬念": {
             "问号每千字": round(chunk_text.count("？") * per1k, 2),
             "省略号每千字": round(chunk_text.count("…") * per1k, 2),
+        },
+        "幽默": {
+            "笑点密度千字": humor["笑点密度千字"],
+            "叙述笑点占比": humor["叙述笑点占比"],
+            "纯对白段占比": humor["纯对白段占比"],
+            "叙述单句段占比": humor["叙述单句段占比"],
         },
     }
 
@@ -936,6 +1000,14 @@ def _format_features_rule(feats: dict) -> str:
     ratio = em.get("直陈除以动作")
     if ratio is not None:
         parts.append(f"直陈/动作比 {ratio}")
+    # 笑点基准（v8）：搞怪基调的可核对锚点。参考语料 0.97/千字、叙述承担 56%。
+    hm = feats.get("幽默") or {}
+    if hm.get("笑点密度千字") is not None:
+        parts.append(f"笑点 {hm['笑点密度千字']}/千字")
+    if hm.get("叙述笑点占比") is not None:
+        parts.append(f"叙述笑点占 {hm['叙述笑点占比']:.0%}")
+    if hm.get("纯对白段占比") is not None:
+        parts.append(f"纯对白段占 {hm['纯对白段占比']:.0%}")
     return "本块实测：" + "，".join(parts)
 
 
@@ -2813,6 +2885,92 @@ def _build_subtext_prompt(chunk_text: str, chunk_label: str) -> tuple[str, str]:
     return system, user
 
 
+def _build_humor_prompt(chunk_text: str, chunk_label: str) -> tuple[str, str]:
+    """构造「幽默手法」提取的 prompt（v8，2026-12-07）。
+
+    提炼「作者怎么让读者笑」——不是「写了什么好笑的事」，而是**可迁移的
+    搞笑手法**。参考语料（《修真聊天群》）实测笑点密度 0.97/千字，其中
+    56% 的笑点长在叙述里（内心吐槽、荒诞比喻），44% 在对白里（一本正经
+    说离谱的话、互相拆台）。
+
+    为什么单独成维：13 维里没有任何一维回答「怎么让人笑」。搞怪基调只能
+    靠手写提示词硬塞，而手写的那段又会被模型执行成「多写对白」——第 33 章
+    实测笑点密度 0.00/千字。规则必须从语料里长出来，才有具体的落笔方式。
+    """
+    system = (
+        "你是一位资深中文网文编辑，专精**喜剧与幽默写法分析**。\n\n"
+        "任务：从给定文本中提炼作者**怎么制造笑点**的可迁移手法。\n\n"
+        "分析这些方向（有就写，没有就跳过，不要硬凑）：\n"
+        "1. 内心吐槽：主角在心里怎么吐槽、自嘲、说反话（不是对白）\n"
+        "2. 荒诞比喻：用离谱的、跨界的、现代生活的意象打比方\n"
+        "3. 错位反应：人物对同一件事的反应与场合严重不匹配\n"
+        "4. 一本正经的胡说：用严肃口吻说离谱内容，或反之\n"
+        "5. 反差：身份/能力/外表与行为的强烈落差\n"
+        "6. 拆台与抢话：对白里互相拆台、答非所问、故意误解\n"
+        "7. 节奏包袱：先铺陈再突然一句收束，或重复升级\n\n"
+        "规则要求：\n"
+        "1. 每条规则必须是**抽象的写作手法**，不要复述剧情\n"
+        "2. 必须写清**笑点落在哪里**：是叙述里的内心吐槽，还是对白里的拆台\n"
+        "3. 证据是从**给定文本逐字摘抄的连续 20–60 字**；少于 20 字不作为证据，"
+        "不能拼接两句，不能用省略号\n"
+        "4. **禁止**把证据写成「原文连续 20–60 字」「原文引用」「略」这类占位说明\n"
+        "5. 只提炼**确实反复出现**的手法；这段文本里没有笑点就返回空数组\n\n"
+        "输出格式（JSON，示例仅示范结构，证据必须来自给定文本）：\n"
+        '{\n'
+        '  "幽默手法": [\n'
+        '    {"手法": "内心吐槽用夸张比喻", "落点": "叙述", "写法": "主角在心里把震惊写成离谱的现代意象，不直接说「他很震惊」", "证据": "宋书航只感觉心中有一万匹草泥马四处奔腾。"},\n'
+        '    {"手法": "一本正经说离谱话", "落点": "对白", "写法": "人物用完全严肃的语气提出荒诞方案，让旁人反应放大笑点", "证据": "「呃，炼丹炉非要说的话，应该是火锅盆吧。」宋书航感觉有些羞涩。"}\n'
+        '  ]\n'
+        '}\n'
+    )
+    user = (
+        f"以下是《{chunk_label}》的片段，请提炼幽默手法：\n\n"
+        f"{chunk_text}\n\n"
+        "请按上述格式输出 JSON。每个手法必须附原文证据；没有笑点就返回空数组。"
+    )
+    return system, user
+
+
+def _build_dynamic_dimension_prompt(
+    chunk_text: str, chunk_label: str, dim_name: str, definition: str = "",
+) -> tuple[str, str]:
+    """构造「平台自动发现的维度」的提炼 prompt（2026-12-07）。
+
+    内置维度各有专用 prompt（`_build_humor_prompt` 等），因为它们的分析方向
+    是人工设计过的。自动发现的维度没有专用 prompt，用这个通用模板：把维度名
+    与定义交给模型，要求它按同一套证据标准提炼。
+
+    为什么必须复用同一套证据标准：`_validate_evidence` / `_is_verbatim_copy`
+    对所有维度一视同仁，prompt 里不写清「逐字 20–60 字」，产出的规则会被
+    整批拒掉（真机：幽默维度首次重蒸 8 片全失败，一半原因是证据不合格）。
+    """
+    def_text = f"\n维度定义：{definition}\n" if definition else ""
+    system = (
+        "你是一位资深中文网文编辑，专精**写作手法分析**。\n\n"
+        f"任务：从给定文本中提炼「{dim_name}」这一维度的可复用写法。"
+        f"{def_text}\n"
+        "规则要求：\n"
+        "1. 每条规则必须是**抽象的写作手法**，不要复述剧情\n"
+        "2. 规则要**具体可操作**，例如「用连续动作描写紧张感」而不是「文笔好」\n"
+        "3. 证据是从**给定文本逐字摘抄的连续 20–60 字**；少于 20 字不作为证据，"
+        "不能拼接两句，不能用省略号\n"
+        "4. **禁止**把证据写成「原文连续 20–60 字」「原文引用」「略」这类占位说明\n"
+        "5. 只提炼**确实反复出现**的手法；这段文本里没有就返回空数组\n\n"
+        "输出格式（JSON，示例仅示范结构，证据必须来自给定文本）：\n"
+        '{\n'
+        f'  "{dim_name}": [\n'
+        '    {"写法": "抽象规则描述", "证据": "原文连续 20–60 字"}\n'
+        '  ]\n'
+        '}\n'
+    )
+    user = (
+        f"以下是《{chunk_label}》的片段，请提炼「{dim_name}」维度的写法：\n\n"
+        f"{chunk_text}\n\n"
+        "请按上述格式输出 JSON。每条规则必须附原文证据；没有就返回空数组。"
+    )
+    return system, user
+
+
 def _build_kg_events_prompt(chunk_text: str, chunk_label: str) -> tuple[str, str]:
     """构造「每片 KG 事件」抽取 prompt（第 6 个调用，默认关闭）。
 
@@ -3959,8 +4117,50 @@ def extract_narrative_profile(
 
     cfg = tier if isinstance(tier, NarrativeTier) else resolve_tier(tier)
     # 本档要提炼的维度（白名单子集）。全维度档下它就等于 NARRATIVE_DIMENSIONS。
-    tier_dims = [d for d in NARRATIVE_DIMENSIONS if d in cfg.dimensions]
+    #
+    # 2026-12-07：维度来源从「纯代码常量」扩成「内置 + 平台自动发现的已采纳维度」。
+    # 内置维度仍是权威来源（`NARRATIVE_DIMENSIONS`）；已采纳候选由
+    # `dimension_registry.active_dimensions(db)` 合并进来。数据库不可用时该函数
+    # 静默回退内置维度，蒸馏链路不受影响。
+    from app.style.dimension_registry import active_dimensions as _active_dims
+
+    _all_dims = _active_dims(db)
+    tier_dims = [d for d in _all_dims if d in cfg.dimensions]
+    # 已采纳但不在档位白名单里的维度（档位白名单是内置维度的子集）：
+    # 自动发现的维度默认进完整档与平衡档，快速档仍只跑内置精简集。
+    if cfg.key != TIER_FAST:
+        for d in _all_dims:
+            if d not in NARRATIVE_DIMENSIONS and d not in tier_dims:
+                tier_dims.append(d)
     has_dim = set(tier_dims)
+
+    # 走「通用提炼 prompt」的维度：内置但无专用 prompt 的（v9 的 4 维）
+    # + 平台自动发现并已采纳的。内置专用 prompt 覆盖的维度不在此列。
+    _dynamic_dims: list[dict] = []
+    # 先放内置但无专用 prompt 的维度（定义来自 BUILTIN_DIM_DEFINITIONS）。
+    for _name, _defn in BUILTIN_DIM_DEFINITIONS.items():
+        if _name in has_dim:
+            _dynamic_dims.append({"name": _name, "definition": _defn})
+    try:
+        from app.models import StyleDimensionCandidate
+
+        _rows = db.scalars(
+            select(StyleDimensionCandidate)
+            .where(StyleDimensionCandidate.status == "adopted")
+            .order_by(StyleDimensionCandidate.id)
+        ).all()
+        for _row in _rows:
+            _name = str(_row.name or "").strip()
+            if not _name or _name in NARRATIVE_DIMENSIONS:
+                continue
+            if _name not in has_dim:
+                continue
+            _dynamic_dims.append({
+                "name": _name,
+                "definition": str(_row.definition or "").strip(),
+            })
+    except Exception as _exc:  # noqa: BLE001 —— 发现功能不可用不该阻断蒸馏
+        logging.getLogger(__name__).debug("读取动态维度失败（忽略）：%s", _exc)
 
     class _AuxSkipped(Exception):
         """辅助步骤被维度白名单或 `with_aux=False` 跳过（不是错误）。"""
@@ -4004,7 +4204,7 @@ def extract_narrative_profile(
 
     # —— 断点续跑：先读本 scope 下已完成的片 ——
     # 只有 resume=True 才回灌；False 时整条链路与引入续跑之前一致。
-    scope = distill_resume_scope(novel_ids, cfg, max_chapters)
+    scope = distill_resume_scope(novel_ids, cfg, max_chapters, db)
     # 换档/换语料 → 旧 scope 的切片清掉，避免下一次蒸馏读到过期语料。
     _clear_stale_scope_chunks(db, project.id, scope)
     done_chunks: dict[str, dict] = (
@@ -4139,13 +4339,23 @@ def extract_narrative_profile(
 
             chunk_prompts: list[tuple[str, str, dict | None]] = []
             chunk_prompt_kinds: list[str] = []
+            # 只重蒸确定性维度（文笔量化审计）时，两组主提炼 prompt 一条都不该发：
+            # 它们覆盖的 10 维都不在本次白名单里，发了纯属白烧额度。
+            _need_character = bool(
+                has_dim & {"人物描写手法", "对白风格", CHARACTER_VOICE_DIMENSION}
+            )
+            _need_narrative = bool(has_dim & {
+                "段落编排", "场景构建", "情绪表达", "节奏控制",
+                "世界观呈现", "剧情编排模式", "伏笔与悬念设计",
+            })
             # v2.260：把原 extract（10 维）拆为「角色组（3 维）」 + 「叙事组（7 维）」两次调用。
             # 模型视野从 10 维分散 → 3 维集中 / 7 维集中，输出更精。
-            ec_system, ec_user = _build_extract_character_prompt(
-                chunk_text, f"语料{nid} 第{chapter_range}章"
-            )
-            chunk_prompts.append((ec_system, ec_user, None))
-            chunk_prompt_kinds.append("extract_character")
+            if _need_character:
+                ec_system, ec_user = _build_extract_character_prompt(
+                    chunk_text, f"语料{nid} 第{chapter_range}章"
+                )
+                chunk_prompts.append((ec_system, ec_user, None))
+                chunk_prompt_kinds.append("extract_character")
 
             # v2.262：回退到 v2.260 的「角色组 + 叙事组」两组。
             #
@@ -4163,11 +4373,12 @@ def extract_narrative_profile(
             #
             # 「概念上能分组」不等于「拆开后更好」——probe 只用一个开篇
             # 章节（叙事密度最高）验证，是选择偏差。
-            en_system, en_user = _build_extract_narrative_prompt(
-                chunk_text, f"语料{nid} 第{chapter_range}章"
-            )
-            chunk_prompts.append((en_system, en_user, None))
-            chunk_prompt_kinds.append("extract_narrative")
+            if _need_narrative:
+                en_system, en_user = _build_extract_narrative_prompt(
+                    chunk_text, f"语料{nid} 第{chapter_range}章"
+                )
+                chunk_prompts.append((en_system, en_user, None))
+                chunk_prompt_kinds.append("extract_narrative")
 
             # 反向禁忌只取全书第一片：这是「作者从不用的表达」的全局结论，
             # 每片都跑一遍既贵又容易被局部片段带偏。这里必须用片序号 ci 判断；
@@ -4192,6 +4403,22 @@ def extract_narrative_profile(
                 st_system, st_user = _build_subtext_prompt(chunk_text, f"语料{nid} 第{chunk[0][0]}-{chunk[-1][0]}章")
                 chunk_prompts.append((st_system, st_user, None))
                 chunk_prompt_kinds.append("subtext")
+
+            if "幽默手法" in has_dim:
+                hm_system, hm_user = _build_humor_prompt(chunk_text, f"语料{nid} 第{chunk[0][0]}-{chunk[-1][0]}章")
+                chunk_prompts.append((hm_system, hm_user, None))
+                chunk_prompt_kinds.append("humor")
+
+            # —— 平台自动发现的维度（2026-12-07）——
+            # 内置维度各有专用 prompt；已采纳的动态维度没有，用通用模板。
+            # kind 用 `dyn:<维度名>` 编码，解析时按前缀取回维度名。
+            for _dyn in _dynamic_dims:
+                _dyn_system, _dyn_user = _build_dynamic_dimension_prompt(
+                    chunk_text, f"语料{nid} 第{chunk[0][0]}-{chunk[-1][0]}章",
+                    _dyn["name"], _dyn.get("definition") or "",
+                )
+                chunk_prompts.append((_dyn_system, _dyn_user, None))
+                chunk_prompt_kinds.append(f"dyn:{_dyn['name']}")
 
             if with_kg_events:
                 k_system, k_user = _build_kg_events_prompt(
@@ -4309,11 +4536,41 @@ def extract_narrative_profile(
                 p = _parse_extract_result(r)
                 if isinstance(p, dict):
                     parsed.update(p)
+            # 独立维度 prompt（节拍/场景/潜台词/幽默）的产出同样属于本片。
+            # 不并进来，只重蒸这些维度时 `set(parsed) & expected_dims` 恒为空，
+            # 整片会被误判成「没产出任何规则」——真机：只重蒸「幽默手法」，
+            # 8 片全部报「模型输出被截断」，而单次调用实测输出完全正常。
+            for _kind in ("beat", "scene", "subtext", "humor"):
+                _r = _raw_for(_kind)
+                if _r is None:
+                    continue
+                _p = _parse_extract_result(_r)
+                if isinstance(_p, dict):
+                    parsed.update(_p)
+            # 平台自动发现的维度同理：只重蒸动态维度时，主提炼两组 prompt
+            # 覆盖不到它，不并进来会被误判成「整片没产出」。
+            for _dyn in _dynamic_dims:
+                _r = _raw_for(f"dyn:{_dyn['name']}")
+                if _r is None:
+                    continue
+                _p = _parse_extract_result(_r)
+                if isinstance(_p, dict):
+                    parsed.update(_p)
 
             # 不可用输出 = 调用失败：`_parse_extract_result` 对垃圾输入返回 {}
             # （空 dict 也过 isinstance 检查），或返回不含任何预期维度键的 dict。
             # 不计失败的话，「LLM 全程返回兜底文案」会静默 success + 0 规则。
-            if not parsed or not (set(parsed) & expected_dims):
+            #
+            # 例外：确定性维度（文笔量化审计）零 LLM，只重蒸它时 `parsed` 里
+            # 永远不会有该键，但 `chunk_rules` 已有产出——按 chunk_rules 判成功，
+            # 否则「只重蒸文笔量化审计」会整本报「全部未产出任何规则」。
+            # 有 LLM 维度时仍按 parsed 判，保住「LLM 全挂不许静默 success」。
+            _llm_dims = set(tier_dims) - {"文笔量化审计"}
+            if _llm_dims:
+                _chunk_ok = bool(parsed) and bool(set(parsed) & expected_dims)
+            else:
+                _chunk_ok = bool(chunk_rules)
+            if not _chunk_ok:
                 failed_chunks += 1
                 # 记录本片的真实失败原因（异常类型 / 离线兜底 / 协议不符），
                 # 供「全部片失败」时按原因分组报错。
@@ -4472,6 +4729,65 @@ def extract_narrative_profile(
                                     "chapter_no": chunk[0][0],
                                     **_anchor_fields(rule),
                                 })
+
+            # —— v8：幽默手法提取 ——
+            hm_raw = _raw_for("humor")
+            if hm_raw is not None:
+                hm_parsed = _parse_extract_result(hm_raw)
+                if isinstance(hm_parsed, dict):
+                    patterns = hm_parsed.get("幽默手法") or []
+                    for pat in patterns:
+                        if not (isinstance(pat, dict) and pat.get("手法")
+                                and pat.get("写法")):
+                            continue
+                        # 「落点」（叙述/对白）是这一维的关键区分：参考语料
+                        # 56% 的笑点在叙述里，不写清落点模型只会往对白堆。
+                        spot = str(pat.get("落点") or "").strip()
+                        raw_rule = (
+                            f"{pat['手法']}（落点：{spot}）：{pat['写法']}"
+                            if spot else f"{pat['手法']}：{pat['写法']}"
+                        )
+                        ev = str(pat.get("证据") or "").strip()
+                        rule = (
+                            f"{_rule_body(raw_rule)}（证据：{ev}）" if ev else raw_rule
+                        )
+                        if (_evidence_long_enough(rule)
+                                and not _is_verbatim_copy(rule, chunk_text)):
+                            chunk_rules.setdefault("幽默手法", []).append({
+                                "rule": rule,
+                                "novel_id": nid,
+                                "chapter_no": chunk[0][0],
+                                **_anchor_fields(rule),
+                            })
+
+            # —— 平台自动发现的维度（2026-12-07）——
+            # 通用模板产出 `{"<维度名>": [{"写法": ..., "证据": ...}]}`，
+            # 与内置维度走同一套证据校验（`_evidence_long_enough` /
+            # `_is_verbatim_copy`），不合格的规则同样被拒。
+            for _dyn in _dynamic_dims:
+                _dyn_name = _dyn["name"]
+                _dyn_raw = _raw_for(f"dyn:{_dyn_name}")
+                if _dyn_raw is None:
+                    continue
+                _dyn_parsed = _parse_extract_result(_dyn_raw)
+                if not isinstance(_dyn_parsed, dict):
+                    continue
+                for pat in (_dyn_parsed.get(_dyn_name) or []):
+                    if not isinstance(pat, dict):
+                        continue
+                    body = str(pat.get("写法") or "").strip()
+                    if not body:
+                        continue
+                    ev = str(pat.get("证据") or "").strip()
+                    rule = f"{body}（证据：{ev}）" if ev else body
+                    if (_evidence_long_enough(rule)
+                            and not _is_verbatim_copy(rule, chunk_text)):
+                        chunk_rules.setdefault(_dyn_name, []).append({
+                            "rule": rule,
+                            "novel_id": nid,
+                            "chapter_no": chunk[0][0],
+                            **_anchor_fields(rule),
+                        })
 
             # —— 片完成：并入累加器 + 落断点 ——
             # 顺序很重要：先并入再落库，落库失败也只是一条 warning，不影响本次产出；
@@ -4798,9 +5114,10 @@ def extract_narrative_profile(
 
 
 def narrative_fingerprint(
-    source_ids: list[int], tier: str | NarrativeTier | None = None
+    source_ids: list[int], tier: str | NarrativeTier | None = None,
+    db: Session | None = None,
 ) -> dict:
-    """叙事档案的失效判据：语料集合 + 提炼版本号 + **档位**。
+    """叙事档案的失效判据：语料集合 + 提炼版本号 + **档位** + **已采纳维度**。
 
     ## 为什么档位必须在指纹里（本项目已踩过两次的同类坑）
 
@@ -4811,16 +5128,27 @@ def narrative_fingerprint(
     所以指纹里除了档位 key，还带档位**配置的哈希**（`_tier_signature`）：
     改了某档的维度白名单 / 采样章数 / 清洗强度，旧缓存同样会失效。
 
+    ## 为什么已采纳维度也要进指纹（2026-12-07）
+
+    平台自动发现的维度被采纳后，语料/版本/档位三项都没变 → 指纹不变 →
+    缓存判定有效 → 新维度**永远不会**被提炼。这与「换档位却拿到旧档」是同一类
+    静默错误。`db` 为 None 时该键为空串，指纹与引入本参数之前完全一致
+    （老项目缓存不会因升级集体失效）。
+
     Args:
         source_ids: 参考语料 novel_id 列表。
         tier: 档位 key 或配置对象；None → 默认完整档。
+        db: 可选 session；给了才把「已采纳维度」算进指纹。
     """
     cfg = tier if isinstance(tier, NarrativeTier) else resolve_tier(tier)
+    from app.style.dimension_discovery import adopted_dimensions_fingerprint
+
     return {
         "source_ids": sorted(int(i) for i in source_ids),
         "narrative_version": NARRATIVE_VERSION,
         "tier": cfg.key,
         "tier_signature": _tier_signature(cfg),
+        "adopted_dims": adopted_dimensions_fingerprint(db),
     }
 
 
@@ -5006,7 +5334,7 @@ def reusable_narrative(db: Session, project, ids=None, cfg=None,
             cfg = tier_with_sampling(cfg, int(cap))
     if cached is None:
         cached = project.style_narrative or {}
-    want = narrative_fingerprint(ids, cfg)
+    want = narrative_fingerprint(ids, cfg, db)
     # 指纹完全相等：与旧行为一致，直接算就绪（哪怕档案内容为空壳）。
     if isinstance(cached, dict) and cached.get("fingerprint") == want:
         return cached
@@ -5137,7 +5465,7 @@ def project_narrative(
     if cap is not None and not isinstance(cfg_tier, NarrativeTier):
         cfg = tier_with_sampling(cfg, int(cap))
 
-    want = narrative_fingerprint(ids, cfg)
+    want = narrative_fingerprint(ids, cfg, db)
     cached = project.style_narrative or {}
     profile = None
 
@@ -5147,7 +5475,7 @@ def project_narrative(
         # resume=True 时**绝不能清**：续跑的全部价值就是复用这些断点，先清再读
         # 等于每次都从零开始。清理只对非 resume 的整轮重跑生效。
         _clear_scope_chunks(
-            db, project.id, distill_resume_scope(ids, cfg, max_chapters)
+            db, project.id, distill_resume_scope(ids, cfg, max_chapters, db)
         )
 
     if not force and isinstance(cached, dict) and cached.get("fingerprint") == want:
@@ -6187,6 +6515,10 @@ def _parse_audit_metrics(profile: dict) -> dict[str, float]:
         "动作承载": r"动作承载\s*([\d.]+)\s*/千字",
         "问号": r"问号\s*([\d.]+)\s*/千字",
         "省略号": r"省略号\s*([\d.]+)\s*/千字",
+        # v8：笑点基准（搞怪基调的可核对锚点）
+        "笑点": r"笑点\s*([\d.]+)\s*/千字",
+        "叙述笑点占比": r"叙述笑点占\s*([\d.]+)\s*%",
+        "纯对白段占比": r"纯对白段占\s*([\d.]+)\s*%",
     }
     buckets: dict[str, list[float]] = {k: [] for k in patterns}
     for item in items:
@@ -6462,16 +6794,22 @@ def build_rule_score_cache(profile: dict, control_profile: dict | None = None,
     }
 
 
-def ensure_rule_scores(db, profile: dict | None, source_ids=None) -> dict | None:
+def ensure_rule_scores(db, profile: dict | None, source_ids=None,
+                       *, force: bool = False) -> dict | None:
     """确保档案带当前版本的四层选条缓存（提炼收尾时调用一次）。
 
     对照组取**另一套 source_ids** 的 active 档案（书 5/6 之于书 7）。找不到
     对照组也照样建缓存——区分度按 0.5 中性处理，但硬过滤/可执行/证据/可验证
     照常生效，不会静默退回旧选法。
+
+    `force=True`：即使版本号已是最新也重建。维度级重蒸（`rework.py`）追加了
+    新规则后必须走这条——否则版本号没变，缓存不重建，新维度既进不了
+    `rule_shortlist`（渲染选条查不到它），`audit_metrics` 也永远停在旧档案
+    的指标集上（真机：重蒸「幽默手法」后笑点基准仍缺失）。
     """
     if not isinstance(profile, dict) or not _usable_narrative(profile):
         return profile
-    if profile.get("rule_score_version") == RULE_SCORE_VERSION:
+    if not force and profile.get("rule_score_version") == RULE_SCORE_VERSION:
         return profile
     control = None
     try:
@@ -7308,6 +7646,14 @@ RENDER_PRESETS: dict[str, RenderPreset] = {
             "节拍序列": 1,
             "高频场景模板": 1,
             "潜台词模式": 1,
+            # 幽默手法：原创项目也要给足——搞怪基调靠它落地，给 1 条等于没给。
+            "幽默手法": 4,
+            # v9 缺口维度：比喻修辞与用词偏好是文风指纹的核心，给足；
+            # 段落过渡与语气正式度偏辅助，各 2 条。
+            "比喻与修辞": 3,
+            "用词偏好": 3,
+            "段落过渡": 2,
+            "语气正式度": 2,
         },
         # 原创模式**不渲染角色声音**：它讲的是参考书角色（profiles 里
         # original 的 include_voice=False）。给 0 是在渲染层兜底——即便调用方
@@ -7338,6 +7684,13 @@ RENDER_PRESETS: dict[str, RenderPreset] = {
             "世界观呈现": 2,
             "高频场景模板": 1,
             "潜台词模式": 2,
+            # 幽默手法：续写同样给足，与原创一致。
+            "幽默手法": 4,
+            # v9 缺口维度：与原创同口径。
+            "比喻与修辞": 3,
+            "用词偏好": 3,
+            "段落过渡": 2,
+            "语气正式度": 2,
         },
         voice_count=12,
         forbidden_per_group=6,
@@ -7739,6 +8092,60 @@ def _trim_to_budget(text: str, limit: int) -> str:
     return text[:cut].rstrip() + "\n…（已达本用途的字数上限，余下条目从略）"
 
 
+def attach_adopted_dimension_guidance(db, profile: dict | None) -> dict | None:
+    """把「已采纳但还没提炼出规则」的维度定义挂到档案副本上。
+
+    用户口径（2026-12-08）：新维度不重蒸也要在后续单章生成里生效。
+    采纳只改候选账本，规则要等下一次蒸馏才产出；在那之前，生成侧先按
+    **定义**执行——「采纳了却看不见」比「没有这条维度」更糟。
+
+    返回浅拷贝（不改项目缓存）；没有已采纳维度或读库失败时原样返回。
+    """
+    if not isinstance(profile, dict):
+        return profile
+    try:
+        from app.style.dimension_registry import adopted_dimension_definitions
+
+        adopted = adopted_dimension_definitions(db)
+    except Exception:  # noqa: BLE001 —— 发现功能不可用不该阻断生成
+        logging.getLogger(__name__).debug("读取已采纳维度定义失败（忽略）", exc_info=True)
+        return profile
+    if not adopted:
+        return profile
+    merged = dict(profile)
+    merged["adopted_dimensions"] = adopted
+    return merged
+
+
+def _render_adopted_dimension_guidance(profile: dict, rules: dict) -> str:
+    """渲染「已采纳、尚无规则」的维度定义块；没有这类维度返回空串。
+
+    只渲染**档案里还没有规则**的维度：一旦蒸馏产出规则，就由常规的
+    【叙事档案】块接管，避免同一维度出现「定义 + 规则」两份口径。
+    """
+    adopted = profile.get("adopted_dimensions") or []
+    if not isinstance(adopted, list):
+        return ""
+    lines: list[str] = []
+    for item in adopted:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or "").strip()
+        definition = str(item.get("definition") or "").strip()
+        if not name or not definition:
+            continue
+        if rules.get(name):
+            # 已有提炼规则：交给常规叙事档案块，不重复注入定义。
+            continue
+        lines.append(f"  · 【{name}】{definition}")
+    if not lines:
+        return ""
+    return (
+        "【已采纳的新写作维度：尚未从语料提炼出细则，先按定义执行】\n"
+        + "\n".join(lines)
+    )
+
+
 #: 续写/角色对话用的 KG 时间线契约（KG 侧接口形状待定，先固定读取键）：
 #:
 #:   {
@@ -7883,6 +8290,13 @@ def _format_audit_median(audit: dict[str, float],
         parts.append(f"问号 {audit['问号']:.2f}/千字")
     if "省略号" in audit:
         parts.append(f"省略号 {audit['省略号']:.2f}/千字")
+    # v8：笑点基准。只在语料确实有笑点时写（0 值不写，避免给正剧项目加噪音）。
+    if audit.get("笑点"):
+        parts.append(f"笑点 {audit['笑点']:.2f}/千字")
+    if audit.get("叙述笑点占比"):
+        parts.append(f"叙述笑点占 {audit['叙述笑点占比']:.0f}%")
+    if audit.get("纯对白段占比") is not None:
+        parts.append(f"纯对白段占 {audit['纯对白段占比']:.0f}%")
     return "；".join(parts)
 
 
@@ -7995,7 +8409,10 @@ def describe_narrative(profile: dict | None, max_rules_per_dim: int | None = Non
     if opening:
         rules = _drop_compression_trends(rules)
     forbidden = profile.get("forbidden") or {}
-    if not rules and not forbidden:
+    # 已采纳但还没提炼出规则的新维度：先按定义执行（用户口径 2026-12-08）。
+    # 必须在「无规则就返回空」之前算——否则空档案项目永远看不到新维度。
+    guidance_block = _render_adopted_dimension_guidance(profile, rules)
+    if not rules and not forbidden and not guidance_block:
         return ""
 
     # 短段锚点（「一两句短段 X%」）同上：全程不注入，其余硬锚保留。
@@ -8003,6 +8420,11 @@ def describe_narrative(profile: dict | None, max_rules_per_dim: int | None = Non
     lines: list[str] = []
     all_dims = (NARRATIVE_DIMENSIONS + list(RENDERABLE_LEGACY_DIMENSIONS)
                 + ["文风漂移分析"])
+    # 平台自动发现的维度：档案里有的动态维度也要渲染，否则「采纳了却看不见」。
+    # 只补档案里真实存在规则的键，避免把空维度渲染成空标题。
+    for _dim in (rules or {}):
+        if _dim not in all_dims and _dim not in FORBIDDEN_DIMENSIONS:
+            all_dims.append(_dim)
     voice_stats = profile.get("voice_stats") or {}
     for dim in all_dims:
         if dim == "文笔量化审计":
@@ -8101,7 +8523,8 @@ def describe_narrative(profile: dict | None, max_rules_per_dim: int | None = Non
             f"【{dim}】禁止使用：{'、'.join(unique[:preset.forbidden_per_group])}"
         )
 
-    if not lines and not forbidden_lines and not timeline_block and not audit_block:
+    if (not lines and not forbidden_lines and not timeline_block
+            and not audit_block and not guidance_block):
         return ""
     parts = []
     if opening:
@@ -8110,6 +8533,10 @@ def describe_narrative(profile: dict | None, max_rules_per_dim: int | None = Non
     if audit_block:
         # 紧跟篇幅句：硬锚要最先被读到，也避免被尾部裁剪吃掉。
         parts.append(audit_block)
+    if guidance_block:
+        # 放在叙事档案**之前**：新采纳维度还没提炼出规则，先按定义执行；
+        # 独立成块也让它不参与「叙事档案」正文的尾部裁剪（见下方 char_limit 逻辑）。
+        parts.append(guidance_block)
     if lines:
         parts.append("【叙事档案：从参考语料提炼，生成时请遵循以下叙事手法】\n" + "\n".join(lines))
     if timeline_block:

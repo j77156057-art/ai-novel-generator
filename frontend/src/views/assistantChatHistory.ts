@@ -13,11 +13,18 @@ import type {
   AssistantWebSource,
 } from "@/api/types";
 
-/** 最近 30 轮（一问一答算一轮）。 */
-export const HISTORY_ROUNDS = 30;
+/**
+ * 本机对话历史保留多少轮（一问一答算一轮）。
+ *
+ * 用户口径（2026-12-07）：「不做截断，全部放宽，直接完整输出」——
+ * 历史里也要能回看到完整回答，不能只留最近 30 轮。
+ * 取 500 轮（1000 条消息）作为上限：足够覆盖长期使用，又不至于把
+ * localStorage 撑爆（单条回答通常几 KB）。
+ */
+export const HISTORY_ROUNDS = 500;
 export const HISTORY_MAX_TURNS = HISTORY_ROUNDS * 2;
 /** 每个项目最多保留多少个本机会话（超出丢最旧的）。 */
-export const MAX_SESSIONS = 30;
+export const MAX_SESSIONS = 100;
 
 export interface StoredTurn {
   role: "user" | "assistant";
@@ -128,12 +135,13 @@ export function sessionTimeLabel(session: ChatSession): string {
   return `${d.getMonth() + 1} 月 ${d.getDate()} 日`;
 }
 
-/** 证据只留开头几段：足够认出「当时引了什么」，又不至于撑爆 5MB 配额。 */
+/**
+ * 证据落盘：**完整保留**，不再只留前 6 条、每条截 400 字。
+ *
+ * 用户口径（2026-12-07）：不做截断，全部放宽。回看历史时证据原文也要完整。
+ */
 export function trimEvidence(list: AssistantEvidence[]): AssistantEvidence[] {
-  return list.slice(0, 6).map((ev) => ({
-    ...ev,
-    snippet: (ev.snippet ?? "").slice(0, 400),
-  }));
+  return list.map((ev) => ({ ...ev }));
 }
 
 export function readStoredSessions(projectId: number | string): ChatSession[] {

@@ -457,7 +457,10 @@ def test_feedback_keys_identical_across_branches(db_session, monkeypatch):
     在这里失败，而不是漂到前端才被发现。
     """
     proj = _make_project(db_session)
-    _seed_segment(db_session, proj.id, 1, "这是第一段的旧正文。" * 20)
+    # 旧正文 <100 字：重生成有「不得低于原文 92%」的下限闸门，而本用例的假
+    # provider 只返回 18 字（SEVERE_TEXT）。原文不足 100 字时该闸门不判，
+    # 用例锁的才是「两分支键集合一致」，不是篇幅。
+    _seed_segment(db_session, proj.id, 1, "这是第一段的旧正文。" * 5)
     _install_writer(monkeypatch, StubProvider(SEVERE_TEXT))
 
     next_fb = _invoke(

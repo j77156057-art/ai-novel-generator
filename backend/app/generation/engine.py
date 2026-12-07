@@ -41,6 +41,7 @@ from app.generation.prompts import (
     filter_available_characters,
     merged_constraint_items,
     render_item_holding_section,
+    tone_directive,
 )
 from app.generation.paragraph_floor import ensure_min_paragraphs
 from app.generation.replay_guard import (
@@ -2678,6 +2679,33 @@ def _sentence_shape_check(text: str, metrics: dict, gate_limits_meta: dict) -> d
     }
 
 
+def _humor_check(text: str, tone_block: str | None) -> dict:
+    """搞怪基调的落地检查：**只判不拦**，写 `quality_json.humor_check`。
+
+    为什么需要它（2026-12-07 第 33 章真机）：搞怪基调的提示词写了「每 300 字
+    至少一处荒诞细节」，但实测「搞怪词/千字 = 0.00、笑类词/千字 = 0.00」，
+    参考语料 p50 是 0.97——模型把「搞怪」执行成了「多写对白」，笑点一个都没落地。
+    同时结构跑成剧本式对白流：纯对白段 26.9%（参考 0.8%）、叙述单句段 9.3%
+    （参考 44.5%）。
+
+    没有可核对的量，这条要求就等于没写。本检查只记录，不改 `passed`、
+    不进 `violations`、不触发重写——与 `short_sentence_check` 等同一档。
+
+    非搞怪基调的项目整块不写（`applied=False`），避免给所有项目加噪音。
+    """
+    if not tone_block or "情感基调：搞怪" not in tone_block:
+        return {"mode": "report", "applied": False,
+                "note": "非搞怪基调，不检查"}
+    prof = stylometry.humor_profile(text or "")
+    return {
+        "mode": "report",
+        "applied": True,
+        "level": "chapter",
+        **prof,
+        "note": "只判不拦：不影响 passed，不进 violations，不触发重写",
+    }
+
+
 def _dialogue_ratio_check(project: Project, metrics: dict, gate_limits_meta: dict) -> dict:
     """v17「对白配比」：**只判不拦**，写 `quality_json.dialogue_ratio_check`。
 
@@ -3860,12 +3888,12 @@ def _item_holding_text(db, project: Project, current_seg: int) -> str:
 
 
 def _style_info(project: Project) -> dict | None:
-    """把向导选的 类型/风格平台 收成 style_dims 形态，喂给系统提示的【风格】块。"""
+    """把向导选的 类型/文风 收成 style_dims 形态，喂给系统提示的【风格】块。"""
     info: dict = {}
     if project.genre:
         info["类型"] = project.genre
     if project.style:
-        info["风格平台"] = project.style
+        info["文风"] = project.style
     return info or None
 
 
@@ -3980,9 +4008,16 @@ def _style_narrative(db, project: Project) -> dict | None:
     只读返回即可——不算 corpus_content_hash（全量加载语料+sha256）、
     不写文风档案库。落库是提炼提交路径（POST /distill）的职责。
     """
-    from app.style.narrative import attach_rule_weights, project_narrative_safe
+    from app.style.narrative import (
+        attach_adopted_dimension_guidance,
+        attach_rule_weights,
+        project_narrative_safe,
+    )
 
     profile = project_narrative_safe(db, project, persist_library=False)
+    # 已采纳但还没提炼出规则的新维度：先按定义注入（用户口径 2026-12-08：
+    # 不重蒸也要在后续单章生成里生效）。有规则后由常规叙事档案块接管。
+    profile = attach_adopted_dimension_guidance(db, profile)
     # 第四层反馈权重：挂到副本上（不改项目缓存），渲染选条时乘进总分。
     return attach_rule_weights(db, profile, getattr(project, "id", None))
 
@@ -4308,6 +4343,52 @@ def _reference_flavor_suppressed(
 #: 实测（2026-12-02 第 5 章重生成）：全章只命中 3 次「像是」，总数低于 5 的
 #: 旧阈值，告警不触发；但同一个比喻词反复用本身就是 AI 味，按单模式计数。
 _FLAVOR_REPEAT_TRIGGER = 3
+
+
+def _humor_rewrite_reason(project: Project, text: str) -> str | None:
+    """搞怪基调的「自测」判据：笑点不足或结构跑偏时返回一条重写理由。
+
+    基准**从语料档案里取**（`style_narrative.audit_metrics` 的「笑点」），
+    不是手写常量——换参考书自动跟着变。语料本身没有笑点（基准缺失或为 0）
+    时整条不触发，正剧项目不受影响。
+
+    两条判据（任一命中即重写）：
+    1. 笑点密度 < 语料基准的 50%——第 33 章实测 0.00 vs 参考 0.97；
+    2. 纯对白段占比 > 语料基准 + 0.15——第 33 章 26.9% vs 参考 0.8%，
+       这是「剧本式对白流」的量化特征。
+
+    只在搞怪基调下生效：温情/正剧项目不该被要求加笑点。
+    """
+    if project is None:
+        # 调度层（`_rewrite_rounds`）允许不传项目：没有项目就没有基调与语料基准，
+        # 幽默判据整条不触发，不能因此抛 AttributeError 打断重写调度。
+        return None
+    if not tone_directive(project.premise):
+        return None
+    if "情感基调：搞怪" not in (tone_directive(project.premise) or ""):
+        return None
+    archive = getattr(project, "style_narrative", None)
+    if not isinstance(archive, dict):
+        return None
+    audit = archive.get("audit_metrics") or {}
+    base = audit.get("笑点")
+    if not isinstance(base, (int, float)) or base <= 0:
+        return None
+    prof = stylometry.humor_profile(text or "")
+    got = float(prof.get("笑点密度千字") or 0.0)
+    if got < float(base) * 0.5:
+        return (
+            f"笑点密度 {got:.2f}/千字，低于参考语料 {float(base):.2f}/千字的 50%："
+            "把笑点写进叙述（内心吐槽、荒诞比喻、错位反应），不要靠堆对白"
+        )
+    base_pure = audit.get("纯对白段占比")
+    pure = float(prof.get("纯对白段占比") or 0.0)
+    if isinstance(base_pure, (int, float)) and pure > float(base_pure) + 0.15:
+        return (
+            f"纯对白段占 {pure:.0%}，参考语料只有 {float(base_pure):.0%}："
+            "这是剧本式对白流，把对白并进带动作/神态的叙述段"
+        )
+    return None
 
 
 def _should_rewrite(
@@ -5969,6 +6050,43 @@ def _parse_floor_blocks(reply: str) -> dict[int, str]:
     return {i + 1: p for i, p in enumerate(cleaned)}
 
 
+def _humor_rewrite_block(project: Project) -> str:
+    """搞怪基调重写时，把语料蒸馏出的「幽默手法」规则带进重写提示词。
+
+    为什么必须带：`_humor_rewrite_reason` 只告诉模型「笑点不够」，不告诉它
+    「怎么造笑点」。真机第 34 章实测——重写轮确实被幽默判据触发，但重写后
+    笑点密度仍是 0，因为重写 system 里只有一句「把笑点写进叙述」，没有语料
+    提炼出的具体手法（内心吐槽/荒诞比喻/错位反应/一本正经的胡说）。
+
+    规则来自 `style_narrative.rules["幽默手法"]`（语料蒸馏产物），不是手写。
+    取不到规则时返回空串，重写提示词与旧版逐字节一致。
+    """
+    archive = getattr(project, "style_narrative", None)
+    if not isinstance(archive, dict):
+        return ""
+    items = (archive.get("rules") or {}).get("幽默手法") or []
+    if not items:
+        return ""
+    from app.style.narrative import strip_rule_evidence
+
+    # 不走四层选条：那套判据要求「有章号/有证据锚点」才能证明规则真实出现，
+    # 而重写块只需要「怎么造笑点」的手法本身。按档案原序取前 6 条即可。
+    lines: list[str] = []
+    for it in items[:6]:
+        raw = it.get("rule", "") if isinstance(it, dict) else str(it)
+        text = strip_rule_evidence(raw)
+        if text:
+            lines.append(f"  · {text}")
+    if not lines:
+        return ""
+    return (
+        "【参考语料的笑点手法（从语料提炼，本轮必须用上）】\n"
+        + "\n".join(lines)
+        + "\n笑点要长在叙述里：内心吐槽、荒诞比喻、错位反应、一本正经的胡说；"
+        "不要靠堆对白或堆问句制造热闹。"
+    )
+
+
 def _rewrite_rounds(
     db, project, ctx: dict, provider, text: str, summary: str,
     forbidden: dict, gate: dict,
@@ -6044,6 +6162,22 @@ def _rewrite_rounds(
         if coh:
             need = True
             reasons = reasons + coh
+        # 搞怪基调落地（2026-12-07）：笑点密度低于语料基准的一半，或结构跑成
+        # 剧本式对白流（纯对白段远超参考），就把它变成一条重写理由。
+        # 这是「agent 自测迭代」的入口：生成 → 量笑点 → 不达标就带着具体
+        # 缺口重写，而不是靠人手写提示词。
+        humor_reason = _humor_rewrite_reason(project, text)
+        if humor_reason:
+            need = True
+            reasons = reasons + [humor_reason]
+            # 只给「笑点不够」不够，还要给「怎么造笑点」——语料蒸馏出的手法
+            # 必须随重写一起下发，否则模型只能靠堆对白硬凑（第 34 章实测）。
+            humor_block = _humor_rewrite_block(project)
+            if humor_block:
+                research_notes = (
+                    f"{research_notes}\n\n{humor_block}"
+                    if research_notes else humor_block
+                )
     rewrite_skipped = "oversize" if (oversize_at_entry and skip_oversize) else None
     if rewrite_skipped:
         # 只改调度，不改闸门：压缩轮会重新判长度，仍超限则如实返回给落库侧。
@@ -6183,6 +6317,18 @@ def _rewrite_rounds(
             if coh:
                 need = True
                 reasons = reasons + coh
+            # 第二轮同样要带「怎么造笑点」：第一轮可能只改了结构没加笑点，
+            # 下一轮若只给「笑点不够」又会退化成堆对白。
+            humor_reason = _humor_rewrite_reason(project, text)
+            if humor_reason:
+                need = True
+                reasons = reasons + [humor_reason]
+                humor_block = _humor_rewrite_block(project)
+                if humor_block:
+                    research_notes = (
+                        f"{research_notes}\n\n{humor_block}"
+                        if research_notes else humor_block
+                    )
         improved = _rewrite_improved(
             bool(gate_before.get("passed")),
             bool(gate.get("passed")),
@@ -7644,6 +7790,7 @@ def _prepare_generation(
         constraint_note=overrides[PromptKey.CONSTRAINT],
         era_constraint=era_block,
         power_constraint=power_block,
+        tone_block=tone_directive(project.premise),
         style_source_ids=_style_source_ids(project),
         is_opening=is_opening,
         narrative_mode=narrative_mode,
@@ -8231,6 +8378,8 @@ def _assemble_quality(
     # v19：句长形状（中段拥挤度 / 上尾占比，只判不拦）。
     quality["sentence_shape_check"] = _sentence_shape_check(
         text, gate_final.get("metrics") or {}, gate_limits_meta)
+    # 2026-12-07：搞怪基调落地检查（笑点密度 / 叙述-对白结构，只判不拦）。
+    quality["humor_check"] = _humor_check(text, tone_directive(project.premise))
     # v17：时代越界扫描留痕（只判不拦；扫描由上面的 `_apply_era_guard` 完成）。
     quality["era_check"] = _era_check_quality(
         era_meta, era_prompt_meta, _era_channel_abuse(db, project, era_meta))
@@ -9142,6 +9291,7 @@ def _build_generation_prompts(
         constraint_note=overrides[PromptKey.CONSTRAINT],
         era_constraint=era_block,
         power_constraint=power_block,
+        tone_block=tone_directive(project.premise),
         style_source_ids=_style_source_ids(project),
         is_opening=is_opening,
         # 重写/重生成 = 续写：文风 + 人物 + 时间线并重；KG 时间线必填。
@@ -9618,6 +9768,13 @@ def regenerate_segment_stream(
     if _catalog_reasons:
         _style_need = True
         _reasons = _reasons + _catalog_reasons
+    # 搞怪基调自测（2026-12-07）：重生成路径也必须算幽默判据，否则
+    # 「笑点不足」不会启动重写轮——真机第 34 章重写后 rewrite_rounds 为空，
+    # 正文一字未改，笑点仍是 0。与续写路径 `_rewrite_rounds` 入口同口径。
+    _regen_humor_reason = _humor_rewrite_reason(project, text)
+    if _regen_humor_reason:
+        _style_need = True
+        _reasons = _reasons + [_regen_humor_reason]
     _regen_gate = generation_gate(
         text, max_chars, gate_limits=gate_limits_meta.get("chapter_limits")
     )
@@ -9874,6 +10031,9 @@ def regenerate_segment_stream(
             "重写轮失败，终稿退回重生成稿（详见 quality.rewrite_rounds）")
     # 对白口语体检（与续写同口径，只报告不判罚）。
     _attach_colloquial_report(text, quality, warnings)
+    # 搞怪基调落地检查（与续写同口径，只判不拦）：重生成路径此前不写这一项，
+    # 导致「重写后笑点有没有变好」在 quality 里查不到。
+    quality["humor_check"] = _humor_check(text, tone_directive(project.premise))
     if separator_info.get("applied"):
         quality["char_set"] = {
             **(quality.get("char_set") or {}),

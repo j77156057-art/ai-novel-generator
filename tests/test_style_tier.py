@@ -185,21 +185,24 @@ def test_sampling_axis_really_differs(monkeypatch):
 
 
 def test_dimension_axis_really_differs():
-    """维度轴：完整/平衡全维度（13），快速档是 11 的真子集。"""
+    """维度轴：完整/平衡全维度（18），快速档是 11 的真子集。"""
     full = TIER_REGISTRY[TIER_FULL]
     balanced = TIER_REGISTRY[TIER_BALANCED]
     fast = TIER_REGISTRY[TIER_FAST]
 
-    assert full.dimension_count == 13
-    assert balanced.dimension_count == 13
+    assert full.dimension_count == 18
+    assert balanced.dimension_count == 18
     assert fast.dimension_count == 11, (
-        f"快速档维度数应为 11（13 − 2 个 v5 增量维度），实际 {fast.dimension_count}"
+        f"快速档维度数应为 11（18 − 7 个增量维度），实际 {fast.dimension_count}"
     )
 
     # 快速档必须是**真子集**，不是重排
     assert set(fast.dimensions) < set(full.dimensions)
     dropped = set(full.dimensions) - set(fast.dimensions)
-    assert dropped == {"节拍序列", "潜台词模式"}, dropped
+    assert dropped == {
+        "节拍序列", "潜台词模式", "幽默手法",
+        "比喻与修辞", "用词偏好", "段落过渡", "语气正式度",
+    }, dropped
 
 
 def test_cleaning_and_normalization_axes_differ():
@@ -753,8 +756,8 @@ def test_legacy_profile_without_tier_field_is_not_a_cache_hit():
 
 
 def test_narrative_dimensions_unchanged_by_tier_work():
-    """档位机制不许改动全局维度清单（全维度档依赖它仍是 13）。"""
-    assert len(NARRATIVE_DIMENSIONS) == 13
+    """档位机制不许改动全局维度清单（全维度档依赖它仍是 18）。"""
+    assert len(NARRATIVE_DIMENSIONS) == 18
     assert TIER_REGISTRY[TIER_FULL].dimensions == tuple(NARRATIVE_DIMENSIONS)
     assert TIER_REGISTRY[TIER_BALANCED].dimensions == tuple(NARRATIVE_DIMENSIONS)
     assert len(NARRATIVE_DIMENSIONS) == len(TIER_REGISTRY[TIER_FULL].dimensions)

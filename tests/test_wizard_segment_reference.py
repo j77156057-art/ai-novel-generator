@@ -1,4 +1,4 @@
-"""引导「段数」步不再把改写指代当答案（2026-11-11）。
+﻿"""引导「段数」步不再把改写指代当答案（2026-11-11）。
 
 ## 被钉住的缺陷
 
@@ -195,7 +195,7 @@ def _make_chapters_session(db, proj: Project) -> AssistantWizardSession:
             "branch": "original",
             "corpus": [],
             "genre": "悬疑",
-            "style": "番茄",
+            "style": "明快爽利",
             "length": 3000,
         },
         history=["branch", "corpus", "genre", "style", "length"],

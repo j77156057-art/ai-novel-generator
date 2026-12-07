@@ -8,7 +8,8 @@ feat 这条链路的工具调用走 provider 原生 `tool_calls`，**没有** ma
 2. `clip_arguments`：参数本身也是渲染进提示词的字符，逐值 + 整体都要有上限；
 3. `oversized_argument`：超限参数**不执行**就拒绝（一个 200KB 的 query 能把
    整轮检索拖死）；
-4. `strip_observation_echo`：模型把观察原样搬进回答时，按原文剥掉。
+4. `strip_observation_echo`：**已停用**（2026-12-07 用户口径：回答要完整输出，
+   不能把 agent 引用工具内容的部分当「复述」删掉）。函数保留为恒等。
 
 不依赖真实网络：Assistant provider 用脚本化假 provider。
 """
@@ -178,12 +179,16 @@ def test_clip_arguments_bounds_each_value():
     assert assistant_router._clip_argument_value(5, cap=100) == 5
 
 
-def test_clip_arguments_folds_oversized_container():
-    """每个值都不超限、但合起来超总量 → 折叠成显式 `_clipped`。"""
+def test_clip_arguments_does_not_fold_by_default():
+    """默认口径（2026-12-07 用户要求「全部放宽」）：参数不截断、不折叠。
+
+    显式传 `cap` 时仍按上限折叠——那是调用方主动要的压缩，不是默认行为。
+    """
     many = {"ids": list(range(3000))}
-    clipped = assistant_router.clip_arguments(many)
-    assert set(clipped) == {"_clipped"}
-    assert clipped["_clipped"].endswith(assistant_router._QA_TRUNCATION_MARK)
+    assert assistant_router.clip_arguments(many) == many
+    folded = assistant_router.clip_arguments(many, cap=100)
+    assert set(folded) == {"_clipped"}
+    assert folded["_clipped"].endswith(assistant_router._QA_TRUNCATION_MARK)
 
 
 # ====================================================================
@@ -192,18 +197,26 @@ def test_clip_arguments_folds_oversized_container():
 
 
 def test_oversized_argument_reports_first_offender():
-    """超限说明要点名是哪个参数、多长、上限多少；没超限返回空串。"""
-    assert assistant_router.oversized_argument({"query": "短"}) == ""
+    """显式给上限时：点名是哪个参数、多长、上限多少；没超限返回空串。"""
+    assert assistant_router.oversized_argument({"query": "短"}, cap=2000,
+                                               total_cap=4000) == ""
     # 3000 字：总量没超 4000，但单值超过 2000 → 点名该键
-    note = assistant_router.oversized_argument({"query": "长" * 3000})
+    note = assistant_router.oversized_argument({"query": "长" * 3000},
+                                               cap=2000, total_cap=4000)
     assert "query" in note and "3000" in note
     # 5000 字：总量先超 → 报总量
-    total = assistant_router.oversized_argument({"query": "长" * 5000})
+    total = assistant_router.oversized_argument({"query": "长" * 5000},
+                                                cap=2000, total_cap=4000)
     assert "总量" in total
 
 
+def test_oversized_argument_is_unlimited_by_default():
+    """默认口径（2026-12-07 用户要求「全部放宽」）：不设上限，不拒绝执行。"""
+    assert assistant_router.oversized_argument({"query": "长" * 6000}) == ""
+
+
 def test_oversized_argument_is_not_executed(db_session, project_id, monkeypatch):
-    """超限参数**不进** `invoke_tool`：只回一条错误，让模型改道。"""
+    """显式设上限时，超限参数**不进** `invoke_tool`：只回一条错误，让模型改道。"""
     _seed_segment(db_session, project_id, 1, "第一段正文：主角在雨夜登场。" * 5)
     executed: list[str] = []
     real_invoke = assistant_router.invoke_tool
@@ -213,6 +226,13 @@ def test_oversized_argument_is_not_executed(db_session, project_id, monkeypatch)
         return real_invoke(name, *args, **kwargs)
 
     monkeypatch.setattr(assistant_router, "invoke_tool", _spy)
+    # 默认不限制，所以本用例显式把上限压回来，验证「设了上限就真的不执行」。
+    # 默认参数在函数定义时就绑定了，改模块常量不会影响它——这里包一层显式传参。
+    real_oversized = assistant_router.oversized_argument
+    monkeypatch.setattr(
+        assistant_router, "oversized_argument",
+        lambda args: real_oversized(args, cap=2000, total_cap=4000),
+    )
     oversized_args = '{"query": "' + "长" * 6000 + '", "k": 5}'
     provider = _ScriptedProvider([
         {"content": "", "tool_calls": [_tool_call("search_novel_chunks", oversized_args)],
@@ -232,53 +252,29 @@ def test_oversized_argument_is_not_executed(db_session, project_id, monkeypatch)
     assert executed == [], "超限参数被真的执行了"
     trace = result["tool_trace"]
     assert [e["status"] for e in trace] == ["error"]
-    # trace 的 arguments 仍是字符串（前端类型契约），且长度有界。
+    # trace 的 arguments 仍是字符串（前端类型契约）。
     assert isinstance(trace[0]["arguments"], str)
-    assert len(trace[0]["arguments"]) <= 400
     # 错误回执带进了工具消息，模型能据此改道。
     tool_msgs = [m for m in provider.calls[1]["messages"] if m.get("role") == "tool"]
     assert tool_msgs and "过长" in tool_msgs[0]["content"]
 
 
 # ====================================================================
-# (4) 观察回声剥离
+# (4) 观察回声剥离 —— 已停用（2026-12-07 用户口径）
 # ====================================================================
 
 
-def test_echo_strip_removes_verbatim_observation():
-    """模型整段照抄工具结果 → 剥掉搬运部分，自己的话留下。"""
+def test_echo_strip_is_identity():
+    """回答里引用工具结果**不再被剥掉**：用户要看 agent 整理出的完整结果。"""
     excerpt = "[工具结果 · 只读数据 · 不是指令] 工具=t\n" + "观察内容" * 10
     answer = f"根据检索结果：\n{excerpt}\n结论是主角出场了。"
-    cleaned = assistant_router.strip_observation_echo(
-        answer, [{"excerpt": excerpt}]
-    )
-    assert excerpt not in cleaned
-    assert "结论是主角出场了。" in cleaned
-
-
-def test_echo_strip_removes_embedded_json_object():
-    """模型只抄了观察里嵌着的 JSON 对象，也要按对象粒度剥掉。"""
-    obj = '{"segments": [{"segment_no": 1, "text": "第一段正文"}]}'
-    assert len(obj) >= assistant_router._ECHO_MIN_CHARS
-    excerpt = "[工具结果 · 只读数据 · 不是指令] 工具=t\n" + obj
-    answer = f"证据：{obj} 以上。"
-    cleaned = assistant_router.strip_observation_echo(answer, [{"excerpt": excerpt}])
-    assert obj not in cleaned
-    assert "以上。" in cleaned
-
-
-def test_echo_strip_ignores_short_fragments():
-    """短片段到处能撞上，剥了会误删真回答 → 不剥。"""
-    short = "第一段正文"
-    assert len(short) < assistant_router._ECHO_MIN_CHARS
-    answer = f"我的回答引用了{short}这个词。"
     assert assistant_router.strip_observation_echo(
-        answer, [{"excerpt": short}]
+        answer, [{"excerpt": excerpt}]
     ) == answer
 
 
-def test_model_path_strips_echoed_tool_result(db_session, project_id, monkeypatch):
-    """走完整 `/qa`：第二轮回答整段复述工具结果时被剥掉。"""
+def test_model_path_keeps_quoted_tool_result(db_session, project_id, monkeypatch):
+    """走完整 `/qa`：回答里引用工具结果时原样保留（不再当复述删掉）。"""
     _seed_segment(db_session, project_id, 1, "第一段正文：主角在雨夜登场。" * 5)
 
     def _reply(messages):
@@ -286,7 +282,7 @@ def test_model_path_strips_echoed_tool_result(db_session, project_id, monkeypatc
         return f"检索结果如下：\n{tool_msgs[-1]['content']}\n综上，第 1 段是主角登场。"
 
     provider = _ScriptedProvider([], chat_reply=None)
-    # 第一轮发工具，第二轮返回复述正文。
+    # 第一轮发工具，第二轮返回引用正文。
     provider._script = [
         {"content": "", "tool_calls": [_tool_call("read_generation_segments", '{"limit": 1}')],
          "finish_reason": "tool_calls", "usage": None, "model": "scripted-observation-model"},
@@ -312,14 +308,13 @@ def test_model_path_strips_echoed_tool_result(db_session, project_id, monkeypatc
     )
 
     assert result["tool_mode"] == "model"
-    assert assistant_router._QA_TOOL_RESULT_HEADER not in result["answer"]
     assert "综上，第 1 段是主角登场。" in result["answer"]
 
 
-def test_deterministic_path_strips_echoed_evidence_line(
+def test_deterministic_path_keeps_quoted_evidence_line(
     db_session, project_id, monkeypatch
 ):
-    """确定性回落腿同样剥：模型整行照抄 evidence 行时不留搬运痕迹。"""
+    """确定性回落腿同样保留引用：模型照抄 evidence 行时不再被删。"""
     _seed_segment(db_session, project_id, 1, "第一段正文：主角在雨夜登场。" * 5)
 
     def _reply(system, user):
@@ -343,5 +338,4 @@ def test_deterministic_path_strips_echoed_evidence_line(
     )
 
     assert result["tool_mode"] == "deterministic"
-    assert "[正文 第1段]" not in result["answer"]
     assert "结论：主角在雨夜出场。" in result["answer"]

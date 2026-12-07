@@ -110,10 +110,24 @@ def test_context_contains_story_material(db):
     assert steps[1]["meta"].startswith("第1段、第2段")
 
 
-def test_long_segment_is_clipped_with_marker(db):
+def test_long_segment_clipped_in_prompt_but_full_in_evidence(db):
+    """两套口径分开算（用户口径 2026-12-07）：
+
+    - **喂给模型的提示词**要压缩：长段截断并打标记，避免上下文被撑爆；
+    - **前端展示的证据**要完整：同一段的 evidence.snippet 不能截断。
+    """
     project = _seed(db)
-    context, _, _ = _build_chat_context(db, project, "最近写的这段有什么问题？", 1)
+    context, evidence, _ = _build_chat_context(
+        db, project, "最近写的这段有什么问题？", 1
+    )
+    # 提示词侧：长段被截断并带显式标记
     assert "以下截断，原文未提供" in context
+    # 前端侧：证据里是完整正文（400 次重复全部保留）
+    seg_rows = [r for r in evidence if r.kind == "generation"]
+    assert seg_rows, "应产出正文证据行"
+    full = max(seg_rows, key=lambda r: len(r.snippet or ""))
+    assert (full.snippet or "").count("第2段正文") == 400
+    assert "以下截断" not in (full.snippet or "")
 
 
 def test_target_segment_is_read_by_number(db):
@@ -122,6 +136,29 @@ def test_target_segment_is_read_by_number(db):
     assert "第1段（第1章）" in context
     assert "第2段（第2章）" not in context
     assert steps[-1]["meta"].startswith("第1段")
+
+
+def test_tool_result_prompt_line_is_not_clipped():
+    """工具结果进提示词时**不截断**（用户口径 2026-12-07）。
+
+    流式聊天先跑取证轮、再基于 `evidence_lines` 流式作答；若这里按长文本
+    的 120 字截断，模型只看到第一条候选，回答就会缺项（真机：38 条只回 1 条）。
+    长文本（正文段 / 参考语料）仍按 `_QA_PROMPT_SNIPPET_LIMIT` 压缩。
+    """
+    from app.routers.assistant import _qa_evidence_from_tool
+
+    payload = {
+        "count": 38,
+        "candidates": [
+            {"id": i, "name": f"维度{i}", "definition": f"定义{i}" * 20}
+            for i in range(1, 39)
+        ],
+    }
+    _, lines, _ = _qa_evidence_from_tool("list_dimension_candidates", payload, 1)
+    assert lines
+    assert "以下截断" not in lines[0]
+    assert "维度38" in lines[0]
+    assert "维度1" in lines[0]
 
 
 def test_sse_event_is_valid_data_frame():

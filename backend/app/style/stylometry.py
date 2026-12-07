@@ -724,6 +724,73 @@ def _round(x: float | None) -> float | None:
     return round(x, 3) if x is not None else None
 
 
+#: 笑点信号词（2026-12-07）。**只用于留痕与提示，不参与任何判罚**。
+#:
+#: 为什么需要它：搞怪基调的提示词写了「每 300 字至少一处荒诞细节」，但第 33 章
+#: 实测「搞怪词/千字 = 0.00、笑类词/千字 = 0.00」，参考语料 p50 是 0.97——
+#: 模型把「搞怪」执行成了「多写对白」，笑点一个都没落地。没有可核对的量，
+#: 这条要求就等于没写。
+#:
+#: 词表刻意只收**明确的笑点标记**（夸张吐槽、口语爆点、笑的动作），不收
+#: 「有趣/好玩」这类主观词——后者无法机检，收进来只会制造假阳性。
+HUMOR_MARKERS: tuple[str, ...] = (
+    "草泥马", "卧槽", "我靠", "我艹", "绝了", "服了", "无语", "离谱",
+    "好家伙", "得嘞", "行吧", "吐槽", "自嘲", "哭笑不得", "一脸懵",
+    "懵了", "傻眼", "日了狗", "什么鬼", "搞什么", "见鬼", "邪门",
+    "哈哈", "嘿嘿", "噗", "乐了", "笑出声", "笑死", "一万匹", "一万头",
+)
+
+
+def humor_profile(text: str) -> dict:
+    """笑点密度与「笑点长在叙述还是对白」的分布（只判不拦）。
+
+    参考语料（《修真聊天群》40 章）实测：对白笑点 0.89/千字、叙述笑点
+    0.44/千字，**叙述承担 56% 的笑点**。第 33 章两项都是 0.00——笑点完全缺失，
+    且结构跑成了剧本式对白流（纯对白段 26.9% vs 参考 0.8%）。
+
+    返回：
+        `笑点密度千字` / `对白笑点密度千字` / `叙述笑点密度千字` /
+        `叙述笑点占比` / `纯对白段占比` / `叙述单句段占比`
+    """
+    src = text or ""
+    paras = paragraphs(src)
+    total = len("".join(src.split()))
+    per1k = 1000.0 / total if total else 0.0
+
+    # 对白 / 叙述切分：把引号段整体摘出来，剩下的就是叙述。
+    spans = dialogue_spans(src)
+    dlg = "".join(spans)
+    narr = src
+    for s in spans:
+        narr = narr.replace(s, "", 1)
+    dlg_chars = len("".join(dlg.split()))
+    narr_chars = len("".join(narr.split()))
+
+    def _hits(t: str) -> int:
+        return sum(t.count(w) for w in HUMOR_MARKERS)
+
+    d_hits, n_hits = _hits(dlg), _hits(narr)
+    total_hits = d_hits + n_hits
+
+    pure_dlg = 0
+    narr_single = 0
+    for p in paras:
+        if _pure_dialogue_paragraph(p) is not None:
+            pure_dlg += 1
+        elif not _dialogue_ranges(p) and len(sentences(p)) == 1:
+            narr_single += 1
+    n_paras = len(paras) or 1
+
+    return {
+        "笑点密度千字": round(total_hits * per1k, 2),
+        "对白笑点密度千字": round(d_hits * 1000.0 / dlg_chars, 2) if dlg_chars else 0.0,
+        "叙述笑点密度千字": round(n_hits * 1000.0 / narr_chars, 2) if narr_chars else 0.0,
+        "叙述笑点占比": round(n_hits / total_hits, 3) if total_hits else None,
+        "纯对白段占比": round(pure_dlg / n_paras, 3),
+        "叙述单句段占比": round(narr_single / n_paras, 3),
+    }
+
+
 def _runs(text: str) -> list[int]:
     """被非汉字字符界定的连续汉字串，返回各自长度。
 

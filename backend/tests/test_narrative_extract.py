@@ -157,7 +157,7 @@ def main():
     check("有缓存直接返回", result == cached)
 
     # ── 7. 维度清单 ──
-    check("维度清单非空", len(NARRATIVE_DIMENSIONS) == 13)
+    check("维度清单非空", len(NARRATIVE_DIMENSIONS) == 18)
     from app.style.narrative import DEPRECATED_DIMENSIONS
     check("停用维度不在提炼清单", "高频场景模板" in DEPRECATED_DIMENSIONS
           and "高频场景模板" not in NARRATIVE_DIMENSIONS)

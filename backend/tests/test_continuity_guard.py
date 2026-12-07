@@ -192,6 +192,32 @@ def test_clock_with_before_marker_is_deadline_not_current():
     assert "章内时间倒退" not in [c["subject"] for c in check["conflicts"]]
 
 
+def test_quoted_question_clock_is_reference_not_current():
+    """引号内的疑问句「三点？」是质疑小票时间，不是叙事当前时间。
+
+    真机（项目 50 第 33 章）：「陈默把手机换了个手，问：“三点？”」被读成
+    11:00 → 03:00 的章内倒退，整章被拦下，重写轮也修不掉（问题本身不存在）。
+    """
+    ledger = _ledger("顾长生道：“03:00之前必须送到六号楼。”")
+    text = "\n".join([
+        "十一点整，陈默站在巷口。",
+        "陈默把手机换了个手，问：“三点？”",
+    ])
+    check = check_continuity(text, ledger, chapter=2)
+    assert "章内时间倒退" not in [c["subject"] for c in check["conflicts"]]
+
+
+def test_quoted_statement_clock_still_counts():
+    """引号内的**陈述**（「三点到了」）仍是当前时间，不能被疑问句规则一并放过。"""
+    ledger = _ledger("顾长生道：“03:00之前必须送到六号楼。”")
+    text = "\n".join([
+        "十一点整，陈默站在巷口。",
+        "陈默说：“三点到了。”",
+    ])
+    check = check_continuity(text, ledger, chapter=2)
+    assert "章内时间倒退" in [c["subject"] for c in check["conflicts"]]
+
+
 def test_ledger_block_renders_money_stages():
     ledger = build_ledger(
         [{"chapter": 2, "text": "周大勇道：“手术费还差两万三。”"}],
@@ -383,3 +409,84 @@ def test_guard_info_rewrite_may_be_none(monkeypatch):
     assert got == text
     assert info["rewrite"] is None
     assert ((info or {}).get("rewrite") or {}).get("applied") is None
+
+
+def test_item_name_is_not_treated_as_person():
+    """物品名（杯/黑伞/小票）不能被当成人名参与持有人解析。
+
+    真机第 34 章：台账里「杯」的持有人是陈默，但 `check_continuity` 把物品名
+    「黑伞」也塞进了 known 人名表，于是「杯在他怀里」的代词规则把 recent_names
+    里的「黑伞」认成持有人，报出 high 冲突「杯（台账陈默，本章黑伞）」，
+    整章重写被拦下、无法落库。
+    """
+    ledger = _ledger(
+        "陈默把空杯揣进怀里，往福安巷赶。",
+        "林甜甜从门缝里伸手，他把杯递过去。",
+    )
+    assert "杯" in (ledger.get("items") or {})
+    text = (
+        "陈默弯腰钻进去，膝盖咔了一声。\n"
+        "巷口那把黑伞不见了，连个伞尖印子都没剩。\n"
+        "陈默把怀里那只空杯掏出来，杯身还带着体温。\n"
+    )
+    res = check_continuity(text, ledger, chapter=3)
+    item_high = [
+        c for c in res["conflicts"]
+        if c["kind"] == "item" and c["severity"] == "high"
+    ]
+    assert item_high == [], f"物品名被误当人名：{item_high}"
+
+
+def test_quoted_deadline_zero_hour_is_reference():
+    """引号内的「挂到零点」是截止时间，不是叙事当前时间。
+
+    真机第 34 章：顾长生说「挂到零点，就不是记名的事了」，被读成章内
+    11:30 → 00:00 的倒退，整章重写被拦下、无法落库。
+    """
+    ledger = _ledger("十一点半，陈默在甜甜奶茶后门被林甜甜放进后厨。")
+    text = "\n".join([
+        "十一点半，陈默把空杯扣在台面上。",
+        "“不送，名就一直挂你头上。”顾长生说，“挂到零点，就不是记名的事了。”",
+        "陈默没说话，把杯往怀里一塞。",
+    ])
+    check = check_continuity(text, ledger, chapter=2)
+    clock_high = [
+        c for c in check["conflicts"]
+        if c["kind"] == "clock" and c["severity"] == "high"
+    ]
+    assert clock_high == [], f"引号内截止时间被误判：{clock_high}"
+
+
+def test_date_qualified_clock_is_reference():
+    """带「X号」日期的钟点是绝对时间戳，不参与章内单调性比较。
+
+    真机第 34 章：人物念杯底日期「十七号二十三点，十八号零点」，被读成
+    章内 23:00 → 00:00 的倒退，整章重写被拦下、无法落库。
+    """
+    ledger = _ledger("十一点整，陈默把杯递过去。")
+    text = "\n".join([
+        "十一点半，陈默把空杯扣在台面上。",
+        "“十七号二十三点，”他念，“十八号零点。”",
+        "陈默没说话，把杯往怀里一塞。",
+    ])
+    check = check_continuity(text, ledger, chapter=2)
+    clock_high = [
+        c for c in check["conflicts"]
+        if c["kind"] == "clock" and c["severity"] == "high"
+    ]
+    assert clock_high == [], f"带日期的钟点被误判：{clock_high}"
+
+
+def test_location_number_is_not_date_clock():
+    """「三号厅 / 五号楼」是地点编号，不能被当成「X号 + 钟点」的日期前缀。"""
+    ledger = _ledger("十一点整，陈默把杯递过去。")
+    text = "\n".join([
+        "十一点半，陈默进了三号厅。",
+        "两点整，他又出来。",
+    ])
+    check = check_continuity(text, ledger, chapter=2)
+    clock_high = [
+        c for c in check["conflicts"]
+        if c["kind"] == "clock" and c["severity"] == "high"
+    ]
+    assert clock_high, "地点编号不该豁免真实的时间倒退"

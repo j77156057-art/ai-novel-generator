@@ -50,7 +50,7 @@ class Project(Base):
 
     # —— 新版创作向导字段（M5 重设计）——
     genre = Column(String(32), nullable=True)  # 类型：科幻/都市/悬疑/言情/奇幻/历史/仙侠…
-    style = Column(String(32), nullable=True)  # 风格平台调性：番茄/起点/晋江/豆瓣阅读/知乎盐选…
+    style = Column(String(32), nullable=True)  # 文风（怎么写）：质朴平实/明快爽利/幽默诙谐…，也允许自由输入
     premise = Column(Text, nullable=True)  # 小说大概内容（用户填写，可空）
     reference_novel_ids = Column(JSON, nullable=True)  # 选中的参考语料 novel_id 列表（空=自由生成）
     # 「当前书」：本项目此刻按哪本书收窄书级事实（物品组/写法/持有）。
@@ -1345,6 +1345,9 @@ class DistillRun(Base):
     #   界面必须标注「非实测」；NULL 表示算不出来（如语料未统计），此时只做
     #   「无进度时长」判断，不做「超预计倍数」判断——宁可少报，不许编。
     expected_minutes = Column(Integer, nullable=True)
+    # investigation_json：蒸馏前调查的结论（语料画像 + 值得提炼/建议跳过/建议新增）。
+    #   NULL = 本次没做调查（老任务 / 配置关闭 / 调查失败）。只读留痕，不参与蒸馏逻辑。
+    investigation_json = Column(JSON, nullable=True)
 
 
 class DistillChunk(Base):
@@ -2483,4 +2486,65 @@ class DistillArtifact(Base):
     __table_args__ = (
         Index("ix_distill_artifact_project_version", "project_id", "version"),
         Index("ix_distill_artifact_status", "project_id", "status"),
+    )
+
+
+class StyleDimensionCandidate(Base):
+    """平台**自己发现**的文风维度候选（维度自发现闭环的落库层）。
+
+    ## 为什么需要这张表
+
+    现有 `NARRATIVE_DIMENSIONS` 是硬编码清单：每发现一个「幽默手法」这样的
+    新维度，都要人手改代码、加 prompt、加解析、加配额。用户口径是「不可能我
+    这边一天天加维度进去，应该升级成平台能自己把控」。
+
+    本表就是那个「自己把控」的载体：平台从语料里自由发现候选维度 → 用对比
+    验证筛掉垃圾 → 已验证的自动注册进蒸馏维度。人只需要在界面上看结果。
+
+    ## 生命周期（status）
+
+    - `candidate`：刚发现，尚未验证。
+    - `verified`：通过双对比验证（违反它会让文本变差、且它不可被替代）。
+    - `adopted`：已注册进 `NARRATIVE_DIMENSIONS`，参与正式蒸馏。
+    - `rejected`：验证不通过（不可区分 / 过度特化 / 与现有维度重复）。
+
+    ## 与 `NARRATIVE_DIMENSIONS` 的关系
+
+    代码里的常量仍是「内置维度」的权威来源；本表是**增量**。读取侧用
+    `app.style.dimension_registry.active_dimensions()` 合并两者，避免把
+    数据库依赖塞进常量模块。
+    """
+
+    __tablename__ = "style_dimension_candidates"
+
+    id = Column(Integer, primary_key=True)
+    #: 维度名（中文，如「感官通感」「留白节奏」）。同一语料集合内唯一。
+    name = Column(String(64), nullable=False, index=True)
+    #: 一句话定义：这一维回答「怎么写」的哪个问题。
+    definition = Column(Text, nullable=False)
+    #: 发现它的语料集合（与 style_distills.source_ids 同口径）。
+    source_ids = Column(JSON, nullable=False)
+    source_ids_hash = Column(String(64), nullable=False, index=True)
+    #: 发现时的证据：逐字原文片段列表（JSON 数组）。
+    evidence = Column(JSON, nullable=True)
+    #: 发现理由：为什么现有维度覆盖不到它。
+    rationale = Column(Text, nullable=True)
+    #: candidate | verified | adopted | rejected
+    status = Column(String(16), nullable=False, default="candidate", index=True)
+    #: 验证结果：{local_pair: {...}, alternative_pair: {...}, passed: bool, note: str}
+    verification = Column(JSON, nullable=True)
+    #: 验证得分（0–1）：越高越说明这一维能区分好坏文本。
+    score = Column(Float, nullable=True)
+    #: 与现有维度的最大相似度（0–1）。>0.8 视为重复，直接 rejected。
+    max_similarity = Column(Float, nullable=True)
+    #: 最相似的现有维度名（便于人工判断是不是重复）。
+    similar_to = Column(String(64), nullable=True)
+    #: 采纳时间（status 变 adopted 时写入）。
+    adopted_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=_utcnow, nullable=False)
+    updated_at = Column(DateTime, default=_utcnow, onupdate=_utcnow, nullable=False)
+
+    __table_args__ = (
+        Index("ix_sdc_source_status", "source_ids_hash", "status"),
+        Index("ix_sdc_name_source", "name", "source_ids_hash"),
     )

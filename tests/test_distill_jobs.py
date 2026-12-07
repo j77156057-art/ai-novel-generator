@@ -513,6 +513,8 @@ def test_api_shape_matches_frontend_distill_job_contract(db_session):
         # —— 看护字段（前端 DistillJob 契约的一部分）——
         "progress_at", "expected_minutes", "elapsed_minutes", "health",
         "health_note",
+        # —— 蒸馏前调查结论（2026-12-07 新增，前端 types.ts 已声明）——
+        "investigation",
     }
     assert set(shape) == expected_keys
     assert shape["progress_total"] == 0, "pending 行总数只能是 0（= 未探明）"

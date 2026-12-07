@@ -598,10 +598,14 @@ def apply(
                 raise ValueError("题材不能为空")
             if len(value) > flow.GENRE_MAX_CHARS:
                 raise ValueError(f"题材最多 {flow.GENRE_MAX_CHARS} 字")
-        elif value not in flow.STYLE_HINTS:
-            raise ValueError(
-                f"不支持的风格：{value}；可选：{'、'.join(flow.STYLE_HINTS)}"
-            )
+        elif field == "style":
+            # 文风同样是开放集合：常见项之外允许自由输入（白描 / 意识流 / 黑色幽默…）。
+            if not value:
+                raise ValueError("文风不能为空")
+            if len(value) > flow.GENRE_MAX_CHARS:
+                raise ValueError(f"文风最多 {flow.GENRE_MAX_CHARS} 字")
+        else:
+            raise ValueError(f"不支持的字段：{field}")
         old = getattr(project, field, None)
         setattr(project, field, value)
         db.commit()

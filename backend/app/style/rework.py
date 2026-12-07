@@ -18,6 +18,7 @@ from datetime import datetime, timezone
 from app.models import Project
 from app.style.narrative import (
     NARRATIVE_DIMENSIONS,
+    ensure_rule_scores,
     extract_narrative_profile,
     resolve_distill_provider,
     resolve_tier,
@@ -127,6 +128,10 @@ def rerun_narrative_dimensions(
             "stats": stats,
         },
     }
+    # 派生缓存必须跟着重建：`rule_shortlist` 决定渲染时能不能选到新维度，
+    # `audit_metrics` 是生成侧自测判据的基准来源（如「笑点」）。
+    # 不 force 的话版本号没变 → 直接返回旧缓存 → 新规则永远进不了提示词。
+    ensure_rule_scores(db, project.style_narrative, novel_ids, force=True)
     db.commit()
     return {
         "status": "regenerated",

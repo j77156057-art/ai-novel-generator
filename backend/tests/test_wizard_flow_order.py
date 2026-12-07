@@ -1,4 +1,4 @@
-"""向导语料前置：步骤顺序、语料即时落库、蒸馏提前启动。"""
+﻿"""向导语料前置：步骤顺序、语料即时落库、蒸馏提前启动。"""
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -498,7 +498,7 @@ def test_tone_lands_in_premise_brief(db, monkeypatch):
 
 
 def _project(**kwargs) -> SimpleNamespace:
-    base = {"genre": "悬疑", "style": "番茄", "premise": "浮标事故"}
+    base = {"genre": "悬疑", "style": "明快爽利", "premise": "浮标事故"}
     base.update(kwargs)
     return SimpleNamespace(**base)
 

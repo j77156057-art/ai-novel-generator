@@ -504,9 +504,13 @@ def main() -> int:
           sorted(proj.summary_tree["l2"]) == ["1", "2"], str(sorted(proj.summary_tree["l2"])))
     check("骨架水位 = 2（与已封卷数一致）",
           proj.summary_tree["l3"]["through_volume"] == 2, str(proj.summary_tree["l3"]))
-    check("滚上只在**封卷那两段**真的发请求（其余 15 段零成本）",
+    # 2026-12-05 起摘要滚上**后台化**：封卷后不在当段 done 里同步滚，而是
+    # 推迟到下一段装配上下文前跑（幂等）。所以第 8 段封卷、第 9 段才看到
+    # 滚上请求；第 16 段封卷、第 17 段才看到。每次封卷 = 卷摘要 + 骨架各一次
+    # （2 次调用），故累计序列是 0…0,2…2,4。
+    check("滚上只在**封卷后的下一段**真的发请求（其余段零成本）",
           [i + 1 for i in range(1, 17)
-           if rollup_calls_after_each[i] > rollup_calls_after_each[i - 1]] == [8, 16],
+           if rollup_calls_after_each[i] > rollup_calls_after_each[i - 1]] == [9, 17],
           str(rollup_calls_after_each))
 
     ctx = build_context(db, proj)

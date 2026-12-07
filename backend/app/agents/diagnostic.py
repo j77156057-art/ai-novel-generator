@@ -117,7 +117,7 @@ def read_capability(db, project_id: int, capability_id: str, scope: dict) -> dic
             # 与生成链路同一口径：指纹 = 语料集合 + 提炼版本 + 档位签名。
             # （旧代码还给 narrative_fingerprint 传 corpus_hash/scope，签名已不再
             # 接受这两个参数，会在运行时抛 TypeError，导致默认技能不可用。）
-            want = narrative_fingerprint(ids, cfg)
+            want = narrative_fingerprint(ids, cfg, db)
             cached = project.style_narrative or {}
             shared = find_style_distill(db, ids, cfg.key, want['tier_signature'], content) if ids else None
             match = bool(ids and cached.get('fingerprint') == want and cached.get('narrative_version') == NARRATIVE_VERSION)

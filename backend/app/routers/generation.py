@@ -33,7 +33,7 @@ from app.generation.engine import _apply_gate_limits, _catalog_skeleton, _charac
 from app.generation.continuity_guard import ContinuityBlocked
 from app.generation.length_guard import LengthBlocked
 from app.generation.outline_notice import build_notice
-from app.generation.prompts import build_system_prompt, build_user_prompt, chapter_outline_entry
+from app.generation.prompts import build_system_prompt, build_user_prompt, chapter_outline_entry, tone_directive
 from app.generation.repetition import parse_quality
 from app.generation.story_cards import render_for_project as _render_story_cards
 from app.models import Generation, Project
@@ -607,6 +607,9 @@ def generate_plan(body: GeneratePlanBody, db: Session = Depends(get_db)) -> dict
     system = build_system_prompt(
         proj.title, ctx["reminders"], _style_info(proj), proj.plot_bible,
         profile, _style_narrative(db, proj),
+        # 预检必须与真实生成同口径：基调块已上移到 system，漏了它预检看到的
+        # 就不是实际下发的那份提示词。
+        tone_block=tone_directive(proj.premise),
         style_source_ids=_style_source_ids(proj),
         # 预检必须与真实生成同口径：首段裁剪/角色卡遮蔽/压缩趋势降权都在这里生效。
         is_opening=not ctx["prior_blocks"] and not ctx["prior_summaries"],

@@ -204,6 +204,9 @@ def _migrate_sqlite_columns(target_engine=None) -> None:  # noqa: ANN001
         # expected_minutes 为 NULL 时只做「无进度时长」判断，不编超时倍数。
         ("distill_runs", "progress_at", "DATETIME"),
         ("distill_runs", "expected_minutes", "INTEGER"),
+        # —— 蒸馏前调查结论（2026-12-07）：语料画像 + 维度建议 ——
+        # 只加列不回填：NULL = 该行落地前 / 未做调查，读侧按「无调查」处理。
+        ("distill_runs", "investigation_json", "JSON"),
         # —— §11.3 时间线状态存档：节点+进度一体化 JSON ——
         # 漏这一项的后果：create_all 只给**新库**建该列，已存在的库永远补不上，
         # 任何 SELECT projects.* 都会 `no such column: projects.plot_timeline`，

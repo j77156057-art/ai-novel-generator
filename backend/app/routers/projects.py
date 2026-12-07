@@ -359,6 +359,109 @@ def narrative_tiers() -> dict:
 
 
 # ====================================================================
+# 文风维度自发现（2026-12-07）
+# ====================================================================
+#
+# 用户口径：「不可能我这边一天天加维度进去，应该升级成平台能自己把控」。
+# 这组端点就是那个「自己把控」的入口：
+#   POST /dimension-candidates/discover  从语料自由发现候选维度
+#   POST /dimension-candidates/{id}/verify  双对比验证
+#   POST /dimension-candidates/{id}/adopt   采纳（进蒸馏维度）
+#   POST /dimension-candidates/{id}/reject  人工拒绝
+#   GET  /dimension-candidates            列出候选
+#
+# 全部声明在 `/{project_id}` 之前，理由同上（静态段优先匹配）。
+
+
+class DimensionDiscoverRequest(StrictRequest):
+    project_id: int
+    #: 最多读多少章语料做发现（默认 20，够看出模式又不至于太贵）。
+    max_chapters: int = 20
+
+
+@router.get("/dimension-candidates")
+def list_dimension_candidates(
+    status: str | None = None,
+    limit: int = 100,
+    db: Session = Depends(get_db),
+) -> dict:
+    """列出平台自动发现的维度候选。"""
+    from app.style.dimension_discovery import candidate_to_dict, list_candidates
+
+    rows = list_candidates(db, status=status, limit=limit)
+    return {"candidates": [candidate_to_dict(r) for r in rows]}
+
+
+@router.post("/dimension-candidates/discover")
+def discover_dimension_candidates(
+    body: DimensionDiscoverRequest,
+    db: Session = Depends(get_db),
+) -> dict:
+    """从项目参考语料自由发现候选维度（同步，读少量章节）。
+
+    发现是「读几章 → 提候选」，不是全量蒸馏，所以同步返回即可。
+    产出落 `style_dimension_candidates`，状态 `candidate`（或相似度闸直接
+    `rejected`）。
+    """
+    from app.style.dimension_discovery import DimensionDiscoveryError, run_discovery
+
+    try:
+        return run_discovery(
+            db, body.project_id,
+            max_chapters=body.max_chapters, max_novels=3,
+        )
+    except DimensionDiscoveryError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+
+
+@router.post("/dimension-candidates/{candidate_id}/verify")
+def verify_dimension_candidate(
+    candidate_id: int,
+    db: Session = Depends(get_db),
+) -> dict:
+    """双对比验证一个候选维度（Rubrics on Trial 的核心思想）。
+
+    局部对：违反它 vs 满足它，看能否区分；
+    替代对：换一种同样正确的写法，看它是否仍必要。
+    两对都通过才标 `verified`。
+    """
+    from app.style.dimension_discovery import DimensionDiscoveryError, run_verification
+
+    try:
+        return run_verification(db, candidate_id)
+    except DimensionDiscoveryError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+
+
+@router.post("/dimension-candidates/{candidate_id}/adopt")
+def adopt_dimension_candidate(
+    candidate_id: int,
+    db: Session = Depends(get_db),
+) -> dict:
+    """采纳一个已验证的候选维度（进蒸馏维度）。"""
+    from app.style.dimension_discovery import DimensionDiscoveryError, decide_candidate
+
+    try:
+        return decide_candidate(db, candidate_id, "adopt")
+    except DimensionDiscoveryError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+
+
+@router.post("/dimension-candidates/{candidate_id}/reject")
+def reject_dimension_candidate(
+    candidate_id: int,
+    db: Session = Depends(get_db),
+) -> dict:
+    """人工拒绝一个候选维度（留痕，不删）。"""
+    from app.style.dimension_discovery import DimensionDiscoveryError, decide_candidate
+
+    try:
+        return decide_candidate(db, candidate_id, "reject")
+    except DimensionDiscoveryError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+
+
+# ====================================================================
 # 文风蒸馏后台任务（进度条的三条端点）
 # ====================================================================
 #
@@ -435,7 +538,7 @@ def start_distill(
                 narrative_fingerprint,
             )
 
-            want = narrative_fingerprint(ids, cfg)
+            want = narrative_fingerprint(ids, cfg, db)
             cached = proj.style_narrative or {}
             if isinstance(cached, dict) and cached.get("fingerprint") == want:
                 from_cache = True
@@ -705,7 +808,7 @@ def apply_style_distill(
     ids = [int(i) for i in (proj.reference_novel_ids or [])]
     # 指纹按「本项目当前语料 + 该条目档位」算，确保应用后对本项目保持 sticky，
     # 不会在下次生成时被 project_narrative 判失效而重算。
-    fp = narrative_fingerprint(ids, cfg) if ids else {
+    fp = narrative_fingerprint(ids, cfg, db) if ids else {
         "source_ids": [], "narrative_version": entry.narrative_version,
         "tier": cfg.key, "tier_signature": entry.tier_signature,
     }
@@ -2239,7 +2342,7 @@ def generate_background(
     synopsis = str(bible.get("synopsis") or "")
     parts = []
     if proj.genre or proj.style:
-        parts.append(f"类型：{proj.genre or ''}\n风格平台：{proj.style or ''}")
+        parts.append(f"类型：{proj.genre or ''}\n文风：{proj.style or ''}")
     if premise:
         parts.append(f"小说大概内容（用户写的，其中可能混有剧情走向，"
                      f"**只从中提取世界设定，不要保留走向**）：\n{premise[:800]}")

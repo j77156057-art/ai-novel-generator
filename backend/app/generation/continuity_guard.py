@@ -474,16 +474,56 @@ def _is_reference_time(para: str) -> bool:
     if re.search(r"现在|到了|手机", para) and not re.search(
             r"小票|杯底|单子|订单|App|那单|送单|地址|还有一单|明天|今天凌晨|的单|挂钟|闹钟|时钟|钟面|钟摆|钟停|指针|秒针|停在|"
             r"手术|手术室|七点半到|头顶|倒计时|小时|快[0-9零〇一二两三四五六七八九十]+[点时]|将近|马上|不到|"
-            r"过了.*零点|第一单|第二单|第三单|路线|途经|送达|03[:：]00|凌晨三点|"
+            r"过了.*零点|到零点|零点前|零点之前|第一单|第二单|第三单|路线|途经|送达|03[:：]00|凌晨三点|"
             r"打印字|排期|群里|病房的钟|心外科|\d{2}:\d{2}:\d{2}|数字.{0,4}跳|倒计时|读秒|"
             r"剩余|关机|开门|营业|刚看了|改成|改到|延到|推到|留话|处理掉|别回来", para):
         return False
     return bool(re.search(
         r"小票|杯底|单子|订单|App|那单|送单|地址|还有一单|明天|今天凌晨|的单|挂钟|闹钟|时钟|钟面|钟摆|钟停|指针|秒针|停在|"
         r"手术|手术室|七点半到|头顶|倒计时|小时|快[0-9零〇一二两三四五六七八九十]+[点时]|将近|马上|不到|"
-        r"过了.*零点|第一单|第二单|第三单|路线|途经|送达|03[:：]00|凌晨三点|"
+        r"过了.*零点|到零点|零点前|零点之前|第一单|第二单|第三单|路线|途经|送达|03[:：]00|凌晨三点|"
         r"打印字|排期|群里|病房的钟|心外科|\d{2}:\d{2}:\d{2}|数字.{0,4}跳|倒计时|读秒|"
         r"剩余|关机|开门|营业|刚看了|改成|改到|延到|推到|留话|处理掉|别回来", para))
+
+
+#: 引号内的整段引语（中文双引号 / 直角引号）。
+_QUOTE_SPAN_RE = re.compile(r"“[^”]*”|「[^」]*」")
+
+#: 「十七号二十三点」「十八号零点」这类**带日期的钟点**。
+#:
+#: 台账只按「第X天」跟踪日期，不认「X号」；于是同一段里「十七号二十三点」
+#: 与「十八号零点」会被当成章内 23:00 → 00:00 的倒退。真机第 34 章：
+#: 人物念杯底日期「十七号二十三点，十八号零点」，整章重写被拦下、无法落库。
+#: 带日期的钟点是绝对时间戳，不参与章内单调性比较。
+#: 排除「三号厅 / 五号楼 / 二号床」这类地点/物件编号（号后紧跟量词）。
+_DATE_CLOCK_RE = re.compile(
+    r"[0-9零〇一二两三四五六七八九十]{1,3}\s*号"
+    r"(?!\s*[厅房楼院门桌床柜车线机窗口排座])"
+    r"[^。！？\n]{0,6}?"
+    r"(?:[0-9零〇一二两三四五六七八九十]{1,3}\s*[点時时]|零点|凌晨|早上|上午|中午|下午|晚上)"
+)
+
+
+def _is_date_qualified_time(para: str) -> bool:
+    """这一段里的钟点是否带「X号」日期前缀（绝对时间戳，不参与章内比较）。"""
+    return bool(_DATE_CLOCK_RE.search(para or ""))
+
+
+def _in_quoted_question(para: str, pos: int) -> bool:
+    """`pos` 处的钟点是否落在「引号内的疑问句」里。
+
+    人物问「三点？」是在质疑小票/订单上的时间，不是叙事当前时间——
+    真机（项目 50 第 33 章）：「陈默把手机换了个手，问：“三点？”」被读成
+    11:00 → 03:00 的章内倒退，整章被拦下，重写轮也修不掉（问题本身不存在）。
+
+    只排除**疑问句**：引号内的陈述（「三点到了」）仍是当前时间，不能一并放过
+    ——`test_chapter_clock_deadline_and_travel` 依赖它判截止冲突。
+    """
+    for match in _QUOTE_SPAN_RE.finditer(para):
+        if match.start() <= pos < match.end():
+            span = match.group(0)
+            return "？" in span or "?" in span
+    return False
 
 
 def _clock_claims(para: str, index: int, chapter: int) -> list[dict]:
@@ -509,6 +549,10 @@ def _clock_claims(para: str, index: int, chapter: int) -> list[dict]:
         if minutes is None:
             continue
         reference = _is_reference_time(para)
+        if _in_quoted_question(para, match.start()):
+            reference = True
+        if _is_date_qualified_time(para):
+            reference = True
         sent = next((s for s in _sentences(para) if match.group(0) in s), para)
         if re.search(r"之前[^。！？\n]{0,12}?(?:到|赶到|必须到)", sent):
             reference = True
@@ -524,6 +568,10 @@ def _clock_claims(para: str, index: int, chapter: int) -> list[dict]:
     for match in _HHMM_RE.finditer(para):
         minutes = int(match.group("h")) * 60 + int(match.group("m"))
         reference = _is_reference_time(para)
+        if _in_quoted_question(para, match.start()):
+            reference = True
+        if _is_date_qualified_time(para):
+            reference = True
         sent = next((s for s in _sentences(para) if match.group(0) in s), para)
         if re.search(r"之前[^。！？\n]{0,12}?(?:到|赶到|必须到)", sent):
             reference = True
@@ -1120,7 +1168,14 @@ def check_continuity(text: str, ledger: dict, *, chapter: int | None = None,
     known = {n for n in (ledger.get("known_names") or []) if n}
     for obj in (ledger.get("relations") or {}):
         known.add(obj.replace(":妻子", ""))
-    known.update((ledger.get("items") or {}).keys())
+    # 只补「物品持有人」，**不能**把物品名（杯/小票/黑伞）当人名加进来。
+    # 旧写法 `known.update(items.keys())` 让「黑伞」成了合法人名，于是
+    # 「杯在他怀里」的代词规则把 recent_names 里的「黑伞」认成持有人，
+    # 报出「杯（台账陈默，本章黑伞）」这种 high 冲突——真机第 34 章重写
+    # 因此被连续性守卫拦下、整章无法落库。
+    for data in (ledger.get("items") or {}).values():
+        if isinstance(data, dict):
+            known.update(h for h in (data.get("holders") or {}) if h)
     claims = extract_claims(text, chapter, known)
 
     # 独立成段的「07:42。」「05:31。」常是倒计时读数；若相邻段落提到

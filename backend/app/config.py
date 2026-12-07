@@ -548,6 +548,17 @@ class Settings(BaseSettings):
     #: `find_active_run` 并发防重 + 缓存命中预测，不会重复烧钱。
     #: 关掉后回到旧行为（必须手动点）。
     auto_distill_on_reference: bool = True
+    #: 蒸馏**完成后自动跑一次维度发现**（2026-12-07）。
+    #:
+    #: 用户口径：「蒸馏之前助理 agent 可以派发调查任务给蒸馏 agent…蒸馏出蒸馏维度」，
+    #: 以及「加自动发现钩子」。默认开：蒸馏成功 → 读少量语料发现新维度 → 落候选账本
+    #: （只落候选，不自动采纳；采纳仍要人/agent 显式决定）。
+    #: 失败只记日志，绝不影响已成功的蒸馏。env: AUTO_DISCOVER_DIMENSIONS。
+    auto_discover_dimensions: bool = True
+    #: 蒸馏**开始前自动跑一次调查**（2026-12-07）：统计语料特征 + 一次模型归纳，
+    #: 结论写进 `distill_runs.investigation_json` 留痕，不阻断蒸馏。
+    #: env: DISTILL_INVESTIGATION。
+    distill_investigation: bool = True
     #: `对白字占比` 参考线（p25/p50/p75）的**退回值**（v12，非判罚）：正常路径由
     #: 参考档案的章级分位现推，换参考书自动重推；只有无参考书/有效章不足时
     #: 才用这里。留空表示不设配置覆盖，退回常量表

@@ -260,6 +260,11 @@ def distill_run_to_dict(run: DistillRun) -> dict[str, Any]:
         "elapsed_minutes": elapsed_minutes,
         "health": health,
         "health_note": health_note,
+        # 蒸馏前调查结论（NULL = 未做调查）：语料画像 + 维度建议。
+        "investigation": (
+            run.investigation_json
+            if isinstance(run.investigation_json, dict) else None
+        ),
     }
 
 
@@ -496,7 +501,7 @@ def _resume_progress(db: Session, run: DistillRun) -> tuple[int, int]:
         cap = getattr(project, "narrative_sample_chapters", None)
         if cap is not None:
             cfg = tier_with_sampling(cfg, int(cap))
-        done = count_done_chunks(db, project.id, distill_resume_scope(ids, cfg))
+        done = count_done_chunks(db, project.id, distill_resume_scope(ids, cfg, db=db))
         return done, max(int(run.progress_total or 0), done)
     except Exception:  # noqa: BLE001 —— 回执不能因为算不出片数就发不出去
         logger.warning("续跑进度读取失败 job_id=%s", run.id)
@@ -535,6 +540,16 @@ def _terminal_payload(
         "elapsed_text": elapsed_text,
         "interrupted": interrupted,
     }
+    # 蒸馏前调查的结论（有才带）：让回执能说清「这份语料适合蒸什么」。
+    investigation = run.investigation_json if isinstance(run.investigation_json, dict) else None
+    if investigation:
+        payload["investigation"] = {
+            "portrait": investigation.get("portrait") or "",
+            "worth": investigation.get("worth") or [],
+            "skip": investigation.get("skip") or [],
+            "new": investigation.get("new") or [],
+            "dropped": investigation.get("dropped") or [],
+        }
 
     if kind == "distill_done":
         bits = [f"处理 {run.n_chapters or 0} 章"]
@@ -714,6 +729,62 @@ def reap_stale_runs(db: Session) -> int:
     return count
 
 
+def _run_investigation(db: Session, run: DistillRun, project: Project) -> None:
+    """蒸馏前调查：统计 + 一次模型归纳，结论写进 `run.investigation_json`。
+
+    失败只记日志：调查是增强，绝不能因为它让一次蒸馏失败。
+    """
+    try:
+        from app.config import settings
+
+        if not bool(getattr(settings, "distill_investigation", True)):
+            return
+        from app.style.dimension_discovery import run_investigation
+
+        run.stage = "蒸馏前调查：统计语料特征"
+        db.commit()
+        result = run_investigation(db, project.id)
+        run.investigation_json = result
+        db.commit()
+        logger.info(
+            "蒸馏前调查完成 project=%s status=%s worth=%s skip=%s new=%s",
+            project.id, result.get("status"),
+            len(result.get("worth") or []), len(result.get("skip") or []),
+            len(result.get("new") or []),
+        )
+    except Exception:  # noqa: BLE001 —— 调查失败不阻断蒸馏
+        logger.warning("蒸馏前调查失败 project=%s", project.id, exc_info=True)
+        try:
+            db.rollback()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _auto_discover_dimensions(db: Session, project: Project) -> None:
+    """蒸馏成功后自动跑一次维度发现（只落候选账本，不自动采纳）。
+
+    用户口径：「加自动发现钩子」。失败只记日志——蒸馏已经成功，发现是增强。
+    """
+    try:
+        from app.config import settings
+
+        if not bool(getattr(settings, "auto_discover_dimensions", True)):
+            return
+        from app.style.dimension_discovery import run_discovery
+
+        result = run_discovery(db, project.id, max_chapters=10, max_novels=1)
+        logger.info(
+            "蒸馏后自动发现维度 project=%s status=%s candidates=%s",
+            project.id, result.get("status"), len(result.get("candidates") or []),
+        )
+    except Exception:  # noqa: BLE001 —— 发现失败不影响已成功的蒸馏
+        logger.warning("蒸馏后自动发现维度失败 project=%s", project.id, exc_info=True)
+        try:
+            db.rollback()
+        except Exception:  # noqa: BLE001
+            pass
+
+
 def run_distill_job(
     job_id: int, project_id: int, tier: str, force: bool = False,
     content_hash: str | None = None, resume: bool = True,
@@ -765,6 +836,11 @@ def run_distill_job(
         # 预计耗时：仅用于「超时倍数」判据，界面上必须标注「非实测」。
         run.expected_minutes = _estimate_expected_minutes(db, project, tier)
         db.commit()
+
+        # 蒸馏前调查（2026-12-07）：助理 agent 派给蒸馏 agent 的「先查再蒸」。
+        # 只对叙事蒸馏做；结论落 investigation_json 留痕，不阻断蒸馏。
+        if (run.kind or "narrative") == "narrative":
+            _run_investigation(db, run, project)
 
         progress = _make_progress_writer(job_id, db)
         if (run.kind or "narrative") == "character_template":
@@ -841,6 +917,11 @@ def run_distill_job(
                 failed_chunks=failed_chunks,
             ),
         )
+
+        # 蒸馏后自动发现维度（2026-12-07）：只落候选账本，不自动采纳。
+        # 放在回执之后：发现失败不影响「蒸馏完成」这条回执。
+        if (run.kind or "narrative") == "narrative":
+            _auto_discover_dimensions(db, project)
     except Exception as exc:  # noqa: BLE001 —— 后台任务不得往外抛
         logger.exception(
             "提炼任务失败 job_id=%s project_id=%s tier=%s", job_id, project_id, tier

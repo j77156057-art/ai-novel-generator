@@ -100,6 +100,40 @@ def test_original_exemplars_have_no_source_title(monkeypatch):
     assert "novel_title" not in out[0]
 
 
+def test_adopted_dimension_definition_is_rendered_before_rules():
+    """已采纳但还没提炼出规则的新维度：按定义注入（用户口径 2026-12-08）。"""
+    profile = {
+        "rules": {"语序编排": ["把动作放在台词前"]},
+        "adopted_dimensions": [
+            {"name": "系统界面文本嵌入叙事", "definition": "把系统提示、VIP 界面等界面文本直接插入叙事"},
+            {"name": "语序编排", "definition": "已有规则的维度不应重复注入定义"},
+        ],
+    }
+    out = describe_narrative(profile, mode=RENDER_MODE_ORIGINAL)
+    assert "系统界面文本嵌入叙事" in out
+    assert "把系统提示、VIP 界面等界面文本直接插入叙事" in out
+    # 已有规则的维度交给常规叙事档案块，不重复注入定义
+    assert "已有规则的维度不应重复注入定义" not in out
+    # 定义块在叙事档案块之前
+    assert out.index("系统界面文本嵌入叙事") < out.index("【叙事档案")
+
+
+def test_adopted_dimension_guidance_renders_without_any_rules():
+    """空档案项目也要能看到已采纳维度（否则「采纳了却看不见」）。"""
+    profile = {"rules": {}, "adopted_dimensions": [
+        {"name": "弹幕式叙述者短评", "definition": "叙述者跳出来用一句话对角色或事件做现代式吐槽"},
+    ]}
+    out = describe_narrative(profile, mode=RENDER_MODE_ORIGINAL)
+    assert "弹幕式叙述者短评" in out
+    assert "现代式吐槽" in out
+
+
+def test_adopted_dimension_guidance_absent_when_no_adopted():
+    profile = {"rules": {"语序编排": ["把动作放在台词前"]}}
+    out = describe_narrative(profile, mode=RENDER_MODE_ORIGINAL)
+    assert "已采纳的新写作维度" not in out
+
+
 def test_exemplars_fail_closed_and_warn(monkeypatch, caplog):
     """取不到表时宁可不给样例，并且要留日志（不能静默丢）。"""
     def _boom(_nid):

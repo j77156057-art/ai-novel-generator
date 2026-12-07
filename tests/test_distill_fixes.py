@@ -281,7 +281,14 @@ def test_partial_chunk_failure_recorded_not_raised(db_session):
 def test_run_distill_job_partial_failure_visible_in_stage(db_session, monkeypatch):
     """端到端：部分片失败时 job 仍 success，但 stage 如实写「有片被跳过」。"""
     import app.llm as llm_mod
+    from app.config import settings
     from app.style.jobs import STATUS_SUCCESS, create_distill_run, run_distill_job
+
+    # 本用例锁的是「片级部分失败」的调度，假 provider 的调用序列按片设计。
+    # 蒸馏前调查 / 蒸馏后自动发现都会额外消耗模型调用，会打乱这个序列，
+    # 所以在本用例里显式关掉（它们各自有独立用例覆盖）。
+    monkeypatch.setattr(settings, "distill_investigation", False)
+    monkeypatch.setattr(settings, "auto_discover_dimensions", False)
 
     fake = FirstOkThenBoomProvider()
     monkeypatch.setattr(llm_mod, "get_distiller_provider", lambda: fake)

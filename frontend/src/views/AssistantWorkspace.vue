@@ -539,11 +539,11 @@ function serializeTurn(turn: Turn): StoredTurn | null {
     item.evidence = trimEvidence(turn.evidence);
   }
   if (!isUser && turn.liveSteps?.length) {
-    // 步骤明细可能很长，只留够认出「读了什么」的长度（整份会挤爆 5MB 配额）。
-    item.steps = turn.liveSteps.slice(0, 8).map((s) => ({
+    // 用户口径（2026-12-07）：不做截断，全部放宽——步骤明细完整落盘。
+    item.steps = turn.liveSteps.map((s) => ({
       name: s.name,
       meta: s.meta ?? "",
-      detail: (s.detail ?? "").slice(0, 400),
+      detail: s.detail ?? "",
     }));
   }
   if (!isUser && turn.thinking) {
@@ -556,12 +556,12 @@ function serializeTurn(turn: Turn): StoredTurn | null {
     item.webSearch = turn.webSearch;
   }
   if (!isUser && turn.webSources?.length) {
-    // 来源只留够认出「引了哪几篇」：标题 + URL + 截断摘要。
-    item.webSources = turn.webSources.slice(0, 8).map((s) => ({
+    // 用户口径（2026-12-07）：不做截断，全部放宽——来源与摘要完整落盘。
+    item.webSources = turn.webSources.map((s) => ({
       index: s.index,
       title: s.title,
       url: s.url,
-      snippet: (s.snippet ?? "").slice(0, 300),
+      snippet: s.snippet ?? "",
       provider: s.provider,
       published_at: s.published_at ?? null,
     }));
@@ -570,7 +570,7 @@ function serializeTurn(turn: Turn): StoredTurn | null {
     // 生成卡全部保留：已完成 → 只读卡片；失败 / 刷新时还没跑完 → 失败态，
     // 点开可以重新发起。只存 pending/running 会让「刷新后卡片消失」重现，
     // 所以这里把「没跑完」显式降级成 failed，而不是整张丢掉。
-    const cards = turn.cards.filter(isGenerationCard).slice(-3);
+    const cards = turn.cards.filter(isGenerationCard);
     if (cards.length) {
       item.cards = cards.map((c) => {
         const confirmed = c.state === "confirmed";
@@ -587,7 +587,7 @@ function serializeTurn(turn: Turn): StoredTurn | null {
           notice,
           segmentNo:
             c.segmentNo ?? (typeof bodySeg === "number" ? bodySeg : null),
-          preview: (c.preview ?? "").slice(0, 300),
+          preview: c.preview ?? "",
         };
       });
     }
@@ -651,14 +651,11 @@ function saveHistory(force = false): void {
     localStorage.setItem(activeSessionKey(), activeSessionId.value);
   } catch {
     // 配额满 / 隐私模式：先尝试「瘦身」再写一次。
-    // 常见触发是历史会话攒了 30 个 + 每轮卡片预览；如果直接放弃，
-    // 用户会再次遇到「刷新后卡片/消息没了」。
+    // 用户口径（2026-12-07）：不做截断——瘦身只丢**最旧的会话**，
+    // 不裁当前会话的轮次、不裁回答正文，避免「刷新后回答缺一块」。
     try {
       const active = chatSessions.value.find((s) => s.id === activeSessionId.value);
-      const compact = (active ? [active] : chatSessions.value.slice(-1)).map((s) => ({
-        ...s,
-        turns: s.turns.slice(-20),
-      }));
+      const compact = active ? [active] : chatSessions.value.slice(-1);
       localStorage.setItem(sessionsKey(), JSON.stringify(compact));
       localStorage.setItem(activeSessionKey(), activeSessionId.value);
     } catch {
@@ -756,7 +753,6 @@ function restoreTurnsFromStored(parsed: StoredTurn[]): Turn[] {
       const storedCards = Array.isArray(raw.cards) ? raw.cards : [];
       turn.cards = storedCards
         .filter((c) => c && typeof c === "object" && c.action)
-        .slice(-3)
         .map((c, i) => ({
           key: `hc-${index}-${i}`,
           action: c.action,
@@ -3024,17 +3020,15 @@ function confidenceLabel(c: number): string {
 }
 
 /**
- * 工具结果预览：按工具名从 `tool_results` 取结果体，序列化后截断。
+ * 工具结果预览：按工具名从 `tool_results` 取结果体，序列化后**完整**返回。
  *
- * 只用于「展开轨迹后看一眼拿到了什么」，不参与任何请求构造；
- * 结果体可能很大，这里截到 600 字符并打标记，避免一次渲染几百 KB JSON。
+ * 用户口径（2026-12-07）：不做截断，全部放宽。展开轨迹时看到的就是完整结果。
  */
 function toolResultText(turn: Turn, name: string): string {
   if (!(name in turn.toolResults)) return "";
   const value = turn.toolResults[name];
   try {
-    const text = JSON.stringify(value) ?? "";
-    return text.length > 600 ? `${text.slice(0, 600)}…（以下截断）` : text;
+    return JSON.stringify(value) ?? "";
   } catch {
     return String(value);
   }
@@ -3227,8 +3221,7 @@ function agentSteps(turn: Turn): AgentStep[] {
     meta: `${rows.length} 条`,
     detail: rows
       .map((r) => r.snippet)
-      .join("\n\n")
-      .slice(0, 1200),
+      .join("\n\n"),
   }));
 }
 

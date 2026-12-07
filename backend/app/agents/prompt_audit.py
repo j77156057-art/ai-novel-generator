@@ -55,7 +55,7 @@ def run_prompt_audit(db: Any, project: Any, *, profile: str = 'original'
     """
     from app.agents.diagnosis import DiagnosticReport, IssueEvidence
     from app.generation.profiles import normalize_profile, rules_for
-    from app.generation.prompts import _narrative_block, build_system_prompt
+    from app.generation.prompts import _narrative_block, build_system_prompt, tone_directive
 
     issues: list[Any] = []
     taken: set[str] = set()
@@ -89,7 +89,7 @@ def run_prompt_audit(db: Any, project: Any, *, profile: str = 'original'
 
     style_dims: dict[str, Any] = {}
     if project.genre or project.style:
-        style_dims = {'类型': project.genre, '风格平台': project.style}
+        style_dims = {'类型': project.genre, '文风': project.style}
     style_profile = None
     try:
         from app.generation.engine import _style_profile
@@ -113,6 +113,9 @@ def run_prompt_audit(db: Any, project: Any, *, profile: str = 'original'
         style_profile, narrative if isinstance(narrative, dict) else None,
         style_suffix=_ov.get("style_suffix", "") or None,
         constraint_note=_ov.get("constraint_note", "") or None,
+        # 基调块已上移到 system（时间线模式也生效），体检必须带上，
+        # 否则「体检的那份」与「真下发的那份」不是同一份提示词。
+        tone_block=tone_directive(project.premise),
     )
     stats['system_prompt_chars'] = len(system)
 

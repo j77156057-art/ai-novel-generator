@@ -100,7 +100,7 @@ defineExpose({ reloadWorkflow });
       <p v-if="!props.evidence.length" class="ctx-empty">
         这一轮还没有检索证据；问正文或设定类问题时会自动读取。
       </p>
-      <div v-for="(ev, i) in props.evidence.slice(0, 6)" :key="i" class="ctx-ev">
+      <div v-for="(ev, i) in props.evidence" :key="i" class="ctx-ev">
         <div class="ctx-ev-head">
           <span class="src">{{ sourceLabel(ev.source) }}</span>
         </div>
@@ -110,7 +110,7 @@ defineExpose({ reloadWorkflow });
 
     <div class="ctx-card">
       <h3>长期记忆 <span class="mini">{{ props.memories.length }}</span></h3>
-      <div v-for="m in props.memories.slice(0, 4)" :key="m.id" class="ctx-mem">{{ m.text }}</div>
+      <div v-for="m in props.memories" :key="m.id" class="ctx-mem">{{ m.text }}</div>
       <p v-if="!props.memories.length" class="ctx-empty">
         聊几句后，助手会自动记住你的写作偏好。
       </p>

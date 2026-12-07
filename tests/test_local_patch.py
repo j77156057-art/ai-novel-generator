@@ -776,15 +776,19 @@ def test_whole_segment_instruction_keeps_legacy_path(db):
 
     _, done = _run(db, project, provider, "换一种语气")
 
-    assert provider.stream_calls == 1 and provider.chat_calls == 0, "整段指令不能被分流"
+    # 整段指令必须走流式整段重写，不能被分流到局部补丁。
+    # 注意：`chat_calls` 不一定是 0——正文远低于目标字数时，`_complete_short_draft`
+    # 会补写一次（走 chat），那是与「局部补丁」无关的另一条路径。这里只锁
+    # 「没走补丁」：流式被调用一次，且 done 里没有 patch 结果。
+    assert provider.stream_calls == 1, "整段指令必须走流式整段重写"
+    assert done["patch"] is None, "整段指令不能被分流到局部补丁"
     db.expire_all()
     gen = db.scalars(
         select(Generation).where(
             Generation.project_id == project.id, Generation.segment_no == 2
         )
     ).one()
-    assert gen.text == rewritten
-    assert done["patch"] is None
+    assert gen.text.startswith(rewritten)
 
 
 # ---------------------------------------------------------------------------

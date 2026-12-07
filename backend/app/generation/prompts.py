@@ -134,7 +134,7 @@ def _profile_block(style_profile: dict | None) -> str:
     `verify_stylometry` D 段有闸门），档案本身又按指纹缓存，所以这段文本整轮生成
     保持不变，放在 system 里不会击穿提示词缓存。
 
-    与【风格】的分工：【风格】是用户选的平台调性（番茄/晋江…），是**倾向**；
+    与【风格】的分工：【风格】是用户选的文风（质朴平实/幽默诙谐…），是**倾向**；
     这里是**参考语料实测出来的数字**，是可验收的。两者冲突时以数字为准 ——
     因为只有数字能事后核对。
     """
@@ -867,15 +867,55 @@ _WARM_TONE_MARKERS = (
     "温情", "治愈", "亲情", "陪伴", "暖", "日常", "家庭", "守候",
 )
 
+#: 搞怪类基调的识别词：向导「情感基调」的取值，或用户在 premise 里写明的意图。
+#:
+#: 刻意不用「轻松」这种宽泛词单独命中——它常出现在「轻松带冷幽默」这类组合里，
+#: 单用会把「节奏轻快」误判成「要写喜剧」。组合词（冷幽默/黑色幽默）保留，
+#: 因为它们本身就是明确的喜剧信号。
+_HUMOR_TONE_MARKERS = (
+    "幽默", "搞怪", "搞笑", "喜剧", "荒诞", "吐槽", "沙雕", "无厘头",
+    "诙谐", "戏谑", "逗趣", "反差萌", "冷幽默", "黑色幽默",
+)
+
 
 def tone_directive(premise: str | None) -> str:
     """从 premise（含向导「创作问答」里的情感基调）识别基调，返回硬约束文本。
 
-    只识别「温情 / 治愈」这一类：模型默认会把它写成事件驱动的悬疑或职场戏，
-    实测（项目 18）正文里「登记 25 / 窗口 9 / 规矩 4」全是机关流程语言，
-    真正的情感落点只剩结尾两行。识别不到就返回空串，不改变原有行为。
+    识别两类基调，**搞怪优先于温情**（同时出现时以更具体的喜剧意图为准）：
+
+    - 搞怪 / 幽默：模型默认会把「死亡倒计时」「追捕」这类设定写成冷峻正剧，
+      参考语料却是「口语吐槽 + 荒诞反差」，不显式要求就会丢掉喜剧底色；
+    - 温情 / 治愈：模型默认会把它写成事件驱动的悬疑或职场戏，实测（项目 18）
+      正文里「登记 25 / 窗口 9 / 规矩 4」全是机关流程语言，真正的情感落点
+      只剩结尾两行。
+
+    识别不到就返回空串，不改变原有行为。
     """
     text = str(premise or "")
+    if any(word in text for word in _HUMOR_TONE_MARKERS):
+        return (
+            "【情感基调：搞怪（硬约束）】\n"
+            "- 这一篇的底色是「好笑」，不是「沉重」：冲突、危机、误会都要往荒诞和"
+            "反差上写，让读者在紧张里笑出来；不要写成冷峻克制的正剧；\n"
+            "- **笑点主要长在叙述里，不是长在对白里**：靠主角的内心吐槽、荒诞比喻、"
+            "错位反应、一本正经的胡说制造笑点。对白保持口语，但**不要靠堆对白、"
+            "堆问句来制造热闹**——那是剧本，不是小说；\n"
+            "- **不要写成剧本式对白流**：整段只有引号的纯对白段要少（参考语料不到 1%），"
+            "一句话独立成段的叙述段要多（参考语料约四成）；对白前后必须带动作、神态、"
+            "旁人反应或环境声，让读者看得见场景，而不是只听见声音；\n"
+            "- 每 300 字至少一处可指认的荒诞细节（离谱的比喻、一本正经的胡说、"
+            "反差动作），不靠形容词说「很好笑」；\n"
+            "- 主角的内心活动允许自嘲、吐槽、网络化比喻；情绪不直陈，用"
+            "「一万匹草泥马」这类夸张意象外化，而不是写「他感到很无语」；\n"
+            "- 对白要口语、要抢话、要答非所问；允许语气词、半截句、重复、改口，"
+            "人物可以一本正经地说离谱的话，也可以互相拆台；但一场对话里要有一两句"
+            "完整的话，不能全是三五个字的短句；\n"
+            "- 严肃设定（死亡、倒计时、追捕）照常推进，但叙述口吻保持轻快："
+            "用吐槽消解沉重，不是把沉重写成段子，也不是回避代价；\n"
+            "- 不要为了搞笑牺牲逻辑与人物：笑点必须长在情节和人物性格上，"
+            "不能靠降智、装傻或硬塞网络梗；\n"
+            "- 结尾可以留钩子，但钩子也要带一点荒诞感或反差，不要写成阴森恐怖。"
+        )
     if not any(word in text for word in _WARM_TONE_MARKERS):
         return ""
     return (
@@ -1251,6 +1291,7 @@ def build_system_prompt(
     constraint_note: str | None = None,
     era_constraint: str | None = None,
     power_constraint: str | None = None,
+    tone_block: str | None = None,
     style_source_ids: set[int] | list[int] | None = None,
     is_opening: bool = False,
     narrative_mode: str = "original",
@@ -1286,6 +1327,12 @@ def build_system_prompt(
 
     `era_constraint` / `power_constraint` 由 engine 从项目设定算好后传入
     （时代越界约束 / 量级与体系约束）。两者都为空时输出与旧版**逐字节相同**。
+
+    `tone_block`（2026-12-07）：情感基调硬约束（搞怪 / 温情），由 engine 用
+    `tone_directive(project.premise)` 算好后传入。**必须走 system 而不是 user**：
+    时间线模式（传了 node_prompt）会整块剔除 premise，基调若挂在 user 的
+    premise 分支上就永远不生效——项目 50 正是这样丢掉了「搞怪」底色。
+    为空时输出与旧版**逐字节相同**。
 
     `is_opening`（首段）：角色卡遮蔽提前揭底的底牌，「叙事档案」降权压缩趋势。
     非首段时逐字节回到旧行为。
@@ -1461,6 +1508,7 @@ def build_system_prompt(
         f"{foreshadow_section}"
         f"{_inline_block(era_constraint)}"
         f"{_inline_block(power_constraint)}"
+        f"{_inline_block(tone_block)}"
         f"【风格】{_style_block(style_dims)}\n"
         "（以上维度是倾向参考，不要直接翻译成类型套路或标签化文风。）\n"
         f"{_profile_block(style_profile)}\n"
@@ -1588,9 +1636,9 @@ def build_user_prompt(
 
     两者都给时以 `prior_blocks` 为准；都不给即首段。
 
-    注意：续写文风由 system 提示的【风格】（类型 + 风格平台调性）统一控制，
+    注意：续写文风由 system 提示的【风格】（类型 + 文风）统一控制，
     这里不再携带 mode——mode 只表示「构思方式」（是否走 wayfinder 追问），属构思阶段语义，
-    若在续写指令里再表达一次文风，会与风格平台冲突（如「番茄快节奏」vs「expert 细节丰盈」）。
+    若在续写指令里再表达一次文风，会与文风设定冲突（如「明快爽利」vs「expert 细节丰盈」）。
 
     `directive_suffix` 是【续写指令】之后的运行时覆写（见
     `app.agents.prompt_overrides`）；为空（未设置覆写）时输出与旧版逐字节相同。
@@ -1895,9 +1943,9 @@ def build_user_prompt(
             if is_opening and not is_short else premise
         )
         blocks += ["", "【小说大概内容（用户给定，作为基调锚点）】", premise_text]
-        tone_block = tone_directive(premise)
-        if tone_block:
-            blocks += ["", tone_block]
+        # 情感基调硬约束已上移到 system（`build_system_prompt` 的 `tone_block`）：
+        # 挂在这里时，时间线模式（node_prompt 非空）整块剔除 premise，基调随之
+        # 消失——项目 50 的「搞怪」底色就是这样丢的。这里不再重复注入。
     # 人称与命名是**全篇硬约束**，serial 有时间线 node_prompt 时也要给：
     # 它们约束的是叙述方式，不与章节走向重复。
     # ⚠️ 循环变量不能叫 `directive`：下面是【写作指令】正文，同名会把它覆盖成空串。

@@ -1,4 +1,4 @@
-"""短篇模式：提示词口径、分段编排、剧情圣经与引导步骤。"""
+﻿"""短篇模式：提示词口径、分段编排、剧情圣经与引导步骤。"""
 from __future__ import annotations
 
 import json
@@ -136,7 +136,7 @@ def test_short_generate_loops_parts_in_order(monkeypatch):
 
 def test_offline_bible_short_has_no_main_foreshadow():
     proj = SimpleNamespace(
-        genre="都市", style="番茄", premise="外婆的老收音机", work_type="short",
+        genre="都市", style="明快爽利", premise="外婆的老收音机", work_type="short",
     )
     bible = _offline_bible(proj, {})
     tiers = [f.get("tier") for f in bible.get("foreshadowing") or []]
@@ -149,7 +149,7 @@ def test_offline_bible_uses_real_names_not_labels():
     from app.generation.character_card import PLACEHOLDER_NAMES
 
     cases = (
-        SimpleNamespace(genre="都市", style="番茄", premise="外婆的老收音机", work_type="short"),
+        SimpleNamespace(genre="都市", style="明快爽利", premise="外婆的老收音机", work_type="short"),
         SimpleNamespace(genre="言情", style="晋江", premise="父亲去世后到天界当公务员", work_type="连载"),
     )
     for proj in cases:
@@ -165,7 +165,7 @@ def test_offline_bible_uses_real_names_not_labels():
 def test_offline_bible_reads_lead_name_from_premise():
     """用户真给了名字就沿用；「按自己的设定来」这类占位答案不算名字。"""
     proj = SimpleNamespace(
-        genre="都市", style="番茄",
+        genre="都市", style="明快爽利",
         premise="主角叫林深，他是一名检修工。", work_type="short",
     )
     bible = _offline_bible(proj, {})

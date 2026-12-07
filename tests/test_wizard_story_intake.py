@@ -1,4 +1,4 @@
-"""对话式创建：agent 主动追问 + 自主扩展（2026-11-14）。
+﻿"""对话式创建：agent 主动追问 + 自主扩展（2026-11-14）。
 
 ## 被钉住的行为
 
@@ -327,7 +327,7 @@ def test_end_to_end_from_one_sentence_to_premise_and_bible(db_session):
     )
     assert resp.status_code == 200, resp.text
     assert resp.json()["session"]["step_key"] == "style", resp.json()
-    assert _say(client, proj.id, "番茄")["session"]["step_key"] == "length"
+    assert _say(client, proj.id, "明快爽利")["session"]["step_key"] == "length"
     assert _say(client, proj.id, "3000 字")["session"]["step_key"] == "chapters"
     resp = client.post(
         f"/api/assistant/wizard/{proj.id}/answer",

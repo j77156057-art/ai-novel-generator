@@ -395,7 +395,10 @@ def test_override_readable_by_next_generation(db_session, monkeypatch):
 def test_regenerate_branch_runs_feedback(db_session, monkeypatch):
     """重生成分支：主流程提交后同样走闭环（记忆 + 微调），与续写分支不漂移。"""
     proj = _make_project(db_session)
-    _seed_segment(db_session, proj.id, 1, "这是第一段的旧正文。" * 20)
+    # 旧正文 <100 字：重生成有「不得低于原文 92%」的下限闸门，而本用例的假
+    # provider 只返回 18 字（SEVERE_TEXT）。原文不足 100 字时该闸门不判，
+    # 用例锁的才是「重生成分支也走闭环」，不是篇幅。
+    _seed_segment(db_session, proj.id, 1, "这是第一段的旧正文。" * 5)
     _install_writer(monkeypatch, StubProvider(SEVERE_TEXT))
 
     result = _invoke(db_session, project_id=proj.id,

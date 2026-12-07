@@ -170,7 +170,11 @@ def test_writer_unchanged():
     w = get_llm_provider()
     check("writer.total_timeout == settings 原值", w.total_timeout, settings.writer_total_timeout)
     check("writer.total_timeout", w.total_timeout, 960)
-    check("writer.first_byte_timeout（不设额外上限）", w.first_byte_timeout, None)
+    # 2026-12-06 起 Writer 路径也有首字节上限（settings.writer_first_byte_timeout，
+    # 默认 300s）：服务端「接了连接但一个字节都不给」不该等满 960s。
+    check("writer.first_byte_timeout == settings 值",
+          w.first_byte_timeout, settings.writer_first_byte_timeout)
+    check("writer.first_byte_timeout 值", w.first_byte_timeout, 300)
 
 
 def test_kg_budget():
@@ -211,16 +215,16 @@ def test_first_byte_applied():
         check_true("kg 首字节 settimeout <= 120",
                    0 < kg_socks[0] <= 120.0, detail=f"got={kg_socks[0]}")
 
-        # Writer：urlopen 用剩余总预算（≈960），首字节不额外压缩
+        # Writer：urlopen 的首字节等待取 min(剩余总预算, writer_first_byte_timeout=300)
         w_calls: list[float] = []
         w_socks: list[float] = []
         urllib.request.urlopen = _install_fake_urlopen(w_socks, w_calls)
         w.complete_message(msgs)
-        check_true("writer urlopen timeout ≈960（未变）",
-                   w_calls[0] is not None and 900 < w_calls[0] <= 960,
+        check_true("writer urlopen timeout ≈300（writer_first_byte_timeout）",
+                   w_calls[0] is not None and 0 < w_calls[0] <= 300,
                    detail=f"got={w_calls[0]}")
-        check_true("writer 首字节 settimeout ≈960（未变）",
-                   900 < w_socks[0] <= 960, detail=f"got={w_socks[0]}")
+        check_true("writer 首字节 settimeout ≈300（writer_first_byte_timeout）",
+                   0 < w_socks[0] <= 300, detail=f"got={w_socks[0]}")
     finally:
         urllib.request.urlopen = orig
 
@@ -260,7 +264,8 @@ def test_kg_channel_default():
     check("默认空：kg 总预算 300", k.total_timeout, 300)
     check("默认空：kg 首字节 120", k.first_byte_timeout, 120)
     check("默认空：writer 总预算仍 960", w.total_timeout, 960)
-    check("默认空：writer 首字节仍 None", w.first_byte_timeout, None)
+    check("默认空：writer 首字节 300（writer_first_byte_timeout）",
+          w.first_byte_timeout, 300)
 
 
 def test_kg_channel_zhipu():
@@ -294,7 +299,7 @@ def test_kg_channel_zhipu():
                detail=type(w).__name__)
     check("writer 模型未变", w.model, "MiniMax-M3.1-Flash")
     check("writer 总预算未变", w.total_timeout, 960)
-    check("writer 首字节未变", w.first_byte_timeout, None)
+    check("writer 首字节 300（writer_first_byte_timeout）", w.first_byte_timeout, 300)
 
 
 def test_kg_channel_unknown():

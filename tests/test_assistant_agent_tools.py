@@ -1032,13 +1032,18 @@ def test_needs_tool_round_skips_only_short_casual_messages():
 
 
 def test_qa_tool_loop_respects_wall_clock_budget(db_session, project_id, monkeypatch):
-    """整轮墙钟预算：第二步开始时已超 120s → 中止并回落，不再发下一次请求。"""
+    """整轮墙钟预算：第二步开始时已超预算 → 中止并回落，不再发下一次请求。
+
+    预算 2026-12-07 从 120s 抬到 600s（维度发现/验证这类工具单次就要 80–120s），
+    所以这里按模块常量取「超预算」的刻度，而不是写死 121。
+    """
     import time as _time
     import types
 
-    ticks = iter([0.0, 0.0, 121.0])
+    budget = assistant_router._QA_LOOP_BUDGET_SECONDS
+    ticks = iter([0.0, 0.0, float(budget) + 1.0])
     shim = types.SimpleNamespace(
-        monotonic=lambda: next(ticks, 121.0),
+        monotonic=lambda: next(ticks, float(budget) + 1.0),
         perf_counter=_time.perf_counter,
     )
     monkeypatch.setattr(assistant_router, "time", shim)

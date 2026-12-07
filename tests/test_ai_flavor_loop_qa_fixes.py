@@ -202,7 +202,10 @@ def test_f3_regen_loop_checks_stripped_stored_text(db_session, monkeypatch):
     assert engine_mod._detect_ai_flavor(SEVERE_TEXT)["total"] == 9
 
     proj = _make_project(db_session)
-    _seed_segment(db_session, proj.id, 1, "这是第一段的旧正文。" * 20)
+    # 旧正文刻意 <100 字：重生成有「不得低于原文 92%」的下限闸门，而本用例的
+    # 假 provider 只返回 18 字（SEVERE_TEXT）。原文不足 100 字时该闸门不判
+    # （碎片/测试段），这样用例锁的才是「闭环只认正文模式」，不是篇幅。
+    _seed_segment(db_session, proj.id, 1, "这是第一段的旧正文。" * 5)
     _install_writer(monkeypatch, ThinkingStreamStubProvider([THINK_CHAIN, SEVERE_TEXT]))
 
     result = _invoke(db_session, project_id=proj.id,

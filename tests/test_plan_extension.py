@@ -113,17 +113,27 @@ _NODE = {
 
 
 def _chapter_fixture(db):
+    """章模式 fixture：已有 3 章章纲，时间线预留 3 个主干节点。
+
+    为什么是 3 章：`plan_timeline(4)` 会预留 3 个主干节点，而
+    `_nodes_consumed_by_new_chapters` 的复用口径是「第 c 章 → order[c-1]」。
+    若只写 1 章，补第 2 章会直接复用已备好的 n2，`need_nodes` 变成 0，
+    根本不走「追加新剧情点」这条分支（本组用例锁的正是那条分支）。
+    写满 3 章后补第 4 章，`idx = 3 >= len(order) = 3`，没有现成节点可复用，
+    才会真正起草并追加新节点。
+    """
     proj = _project(db)
-    proj.outline = ["第1章 夜雨"]
-    db.add(Generation(project_id=proj.id, segment_no=1,
-                      chapter_range="第1章", text="正文"))
+    proj.outline = ["第1章 夜雨", "第2章 旧案", "第3章 门后"]
+    for seg_no, chapter in enumerate(("第1章", "第2章", "第3章"), start=1):
+        db.add(Generation(project_id=proj.id, segment_no=seg_no,
+                          chapter_range=chapter, text="正文"))
     db.commit()
     return proj
 
 
 def _fake_draft(project_id, body, db_):
     return {
-        "entries": [{"chapter": 2, "entry": "第2章《门后的声音》：沈砚听见门后有人叫他"}],
+        "entries": [{"chapter": 4, "entry": "第4章《门后的声音》：沈砚听见门后有人叫他"}],
         "validation": {"ok": True},
         "source_fingerprint": "fp-1",
     }
@@ -151,9 +161,9 @@ def test_extend_chapters_drafts_then_applies_with_node(db, monkeypatch):
     result = pe._extend_chapters(db, proj, Provider(), 1)
 
     assert result["status"] == "extended"
-    assert result["chapters"] == [2]
+    assert result["chapters"] == [4]
     assert [n["title"] for n in result["nodes"]] == ["门后的声音"]
-    assert seen["apply"] == (2, 2, True, "fp-1", 1)
+    assert seen["apply"] == (4, 4, True, "fp-1", 1)
     db.refresh(proj)
     assert len(proj.plot_timeline["order"]) == 4
     last_id = proj.plot_timeline["order"][-1]
