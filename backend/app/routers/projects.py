@@ -313,6 +313,7 @@ def create_project(body: ProjectCreate, db: Session = Depends(get_db)) -> Projec
             status_code=400,
             detail="作品形态只能是「连载」或「短篇」",
         )
+    _validate_story_authority({"story_authority": body.story_authority})
     proj = Project(
         title=body.title,
         target_length=body.target_length,
@@ -326,6 +327,8 @@ def create_project(body: ProjectCreate, db: Session = Depends(get_db)) -> Projec
         reference_novel_ids=body.reference_novel_ids,
         generation_length=body.generation_length,
         work_type=body.work_type,
+        story_authority=body.story_authority or "generated_branch",
+        reference_cutoffs=body.reference_cutoffs,
     )
     db.add(proj)
     db.commit()
@@ -925,6 +928,27 @@ def _normalize_novel_ids(raw) -> set[int]:
     return out
 
 
+def _validate_story_authority(updates: dict) -> None:
+    """校验 ``story_authority``（故事权威层）。
+
+    只有两个合法值，且**不允许 null**——它是可见性策略的输入：
+    - ``generated_branch``：写自己的故事，参考书只是写法参考（整本可见）；
+    - ``reference_anchor``：续写锚定，参考书就是用户要接的那本（有边界要防）。
+
+    写成 null 会让 `resolve_profile` 退回按 `continuation_novel_id` 推导，
+    而那个字段在向导续写分支里可能没写——两条口径不一致就会出现
+    「界面选了续写、生成却按原创走」的静默漂移。所以这里直接拒。
+    """
+    if "story_authority" not in updates:
+        return
+    value = updates["story_authority"]
+    if value not in ("generated_branch", "reference_anchor"):
+        raise HTTPException(
+            status_code=400,
+            detail="故事来源只能是「原创」或「续写锚定」，不能为空",
+        )
+
+
 def _validate_reference_cutoffs(db: Session, proj: Project, updates: dict) -> None:
     """校验 PATCH 里的 ``reference_cutoffs``（原文边界）。
 
@@ -1065,6 +1089,7 @@ def patch_project(
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
     _validate_book_fields(db, proj, updates)
+    _validate_story_authority(updates)
     _validate_reference_cutoffs(db, proj, updates)
     if isinstance(updates.get("plot_bible"), dict):
         # 老 PATCH 路径也要告警（B2）：ProjectOut 契约不动，告警放响应头。

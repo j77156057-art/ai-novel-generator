@@ -87,6 +87,13 @@ class ProjectCreate(StrictRequest):
     generation_length: int = 3000
     # serial=连载长篇（默认）/ short=短篇。校验在 router 层（400 + 中文文案）。
     work_type: str = "serial"
+    # 故事权威层：generated_branch（默认，写自己的故事）/
+    # reference_anchor（续写锚定，参考书就是用户要接的那本）。
+    # 决定可见性策略：锚定路径下参考书有「故事的未来」要防，原创路径没有。
+    # 校验在 router 层（400 + 中文文案）。
+    story_authority: Optional[str] = "generated_branch"
+    # 原文边界（每本书「故事进行到第几章」）。校验在 router 层。
+    reference_cutoffs: Optional[list[dict]] = None
 
 
 class ProjectPatch(StrictRequest):
@@ -112,6 +119,8 @@ class ProjectPatch(StrictRequest):
     continuation_novel_id: Optional[int] = None
     # 原文边界（角色对话/续写共用）。校验（书在已选范围内 + 章节存在）在 router 层。
     reference_cutoffs: Optional[list[dict]] = None
+    # 故事权威层（generated_branch / reference_anchor）。校验在 router 层。
+    story_authority: Optional[str] = None
 
 
 class ProjectOut(BaseModel):
@@ -146,6 +155,9 @@ class ProjectOut(BaseModel):
     # 原文边界（每本书「故事进行到第几章」）：[{"novel_id": 1, "chapter": 40}]。
     # 角色对话 / 续写共用的可见性边界；缺 = 该书整本挡掉（fail closed）。
     reference_cutoffs: Optional[list[dict]] = None
+    # 故事权威层：generated_branch（写自己的故事）/ reference_anchor（续写锚定）。
+    # 前端据此回填「故事来源」选择器，并决定可见性策略走哪条。
+    story_authority: Optional[str] = None
     # 当前项目已应用的人物塑造模板 id（`full:<tier_sig>:<content_hash>`）。
     # 模板库页据此标「已应用」；空 = 没应用过。
     character_template_id: Optional[str] = None
