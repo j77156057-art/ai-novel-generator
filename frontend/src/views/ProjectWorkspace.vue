@@ -4509,6 +4509,9 @@ onActivated(() => {
 // keep-alive 只是「停用」不是「卸载」：定时器与在途请求必须在这里停，
 // 否则切到别的页面后仍在后台轮询、拉接口。
 onDeactivated(() => {
+  // 写作面板是 Teleport 到 body 的抽屉：keep-alive 停用不会带走它，
+  // 不主动关就会盖在下一个页面上（看起来像「路由没跳」）。
+  writingOpen.value = false;
   stopDistillPolling();
   stopPriorTick();
   priorAbort?.abort();

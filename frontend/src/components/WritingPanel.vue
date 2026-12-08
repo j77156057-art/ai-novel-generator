@@ -605,6 +605,10 @@ async function runGenFix(): Promise<void> {
   }
   if (fix === "plan_exhausted") {
     genFix.value = null;
+    // 写作面板是 Teleport 到 body 的抽屉：只 push 路由的话，父页面被
+    // keep-alive 停用后抽屉仍挂在 body 上，看起来就是「点了没反应」。
+    // 先关面板再跳章纲页。
+    emit("close");
     router.push(`/projects/${props.projectId}/outline`);
     return;
   }

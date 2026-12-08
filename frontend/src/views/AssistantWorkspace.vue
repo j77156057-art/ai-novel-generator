@@ -1247,6 +1247,8 @@ onDeactivated(() => {
   recordScrollNow();
   flushHistory();
   railOpen.value = false;
+  // 写作面板是 Teleport 到 body 的抽屉：停用不会带走它，不关会盖住新页面。
+  writingOpen.value = false;
   stopDistillPolling();
   if (traceClock !== null) {
     window.clearInterval(traceClock);
