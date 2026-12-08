@@ -673,7 +673,10 @@ def current_item_holdings(
         generated_db: 持有库路径，缺省读 ``settings.kg_generated_db``。
         novel_id: 读哪本书的组。``None``（默认）= 不按书过滤，与加参数前逐字一致；
             传了就只加载「这本书的组 + ``novel_id IS NULL`` 的项目级通配组」。
-            **注意**：目前没有调用方传它（见报告 §E.7），缺口是「当前书」还没接上。
+            生成侧已接：`engine._item_holding_text` 传
+            `_book_for_project(project)`（续写锚定取 continuation_novel_id，
+            否则取 active_novel_id，都没有则 None）。守这条接线的是
+            `backend/tests/test_book_scope_wiring.py`。
 
     Returns:
         每个物品（多实例按实例拆分）一条事实，顺序与输入一致：
