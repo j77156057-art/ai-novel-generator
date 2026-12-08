@@ -40,6 +40,25 @@ def _emb_value(vec: list[float] | None):
     return json.dumps(vec) if IS_SQLITE else vec
 
 
+def _sync_report_totals(report: dict, raw_text: str, final_text: str) -> None:
+    """把报告顶层的字数口径对齐到**最终入库文本**。
+
+    清洗分两段跑：`clean_novel_text` 内部多阶段（水印/站点/跨书/去重），
+    入库侧再跑一次重复广告。报告在第一段结束时就生成了，第二段删的字
+    不会自动进报告 —— 实测「报告说删了 799 字，实际入库少了 1308 字」。
+    下游（上传响应、`load_corpus` 打印、前端「已清洗」标签）读的都是这几个
+    字段，所以必须按最终文本重算，而不是留着中间态。
+    """
+    chars_in = len(raw_text)
+    chars_out = len(final_text)
+    removed = chars_in - chars_out
+    report["chars_in"] = chars_in
+    report["chars_out"] = chars_out
+    report["removed_chars"] = removed
+    report["removed_ratio"] = round(removed / chars_in, 6) if chars_in else 0.0
+    report["cleaned"] = final_text != raw_text
+
+
 def ingest_text(
     db: Session,
     text: str,
@@ -115,6 +134,12 @@ def ingest_text(
                 ],
             },
         }
+    # 报告顶层字数按**最终文本**重算：上面这一步删的字不在 `clean_novel_text`
+    # 的报告里，不重算就会出现「报告说删了 799 字、实际少了 1308 字」。
+    # 只在文本解析路径同步：章元数据路径的分片来自逐章 body，与整篇
+    # `cleaned_text` 不是同一份文本，按它重算反而会给出错的字数。
+    if chapter_meta is None:
+        _sync_report_totals(novel.clean_report, text, cleaned_text)
 
     parse_report: dict = {}
     if chapter_meta is not None:

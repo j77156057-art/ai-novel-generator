@@ -256,3 +256,71 @@ def test_ingest_clean_text_marks_not_cleaned(db):
     res = ingest_text(db, _CLEAN_BODY, title="干净.txt", platform="upload")
     novel = db.get(RawNovel, res["novel_id"])
     assert novel.clean_report["cleaned"] is False
+
+
+# ====================================================================
+# (e) cleaned 语义：按**实际文本变化**判定，不由「检出过什么」反推
+# ====================================================================
+
+
+def test_cleaned_follows_actual_text_change_not_detection():
+    """`cleaned` 必须与 `removed_chars` 同源。
+
+    旧口径按 marks/dup/cross/site 反推，两个方向都会错：
+    - 漏报：只归一化了换行（三连换行 → 双换行），文本变了却报 cleaned=False；
+    - 误报：检出了水印但一处都没删，文本一字未动却报 cleaned=True。
+    """
+    # 漏报方向：没有任何「检出项」，但 `_join_blocks` 把三连换行归一化了。
+    text = "第一段正文。\n\n\n第二段正文。"
+    cleaned, report = clean_novel_text(text)
+    assert cleaned != text
+    assert report["cleaned"] is True
+    assert report["removed_chars"] == len(text) - len(cleaned)
+
+    # 干净文本：文本没变 ⇒ cleaned=False（不能因为「跑过清洗」就报 True）。
+    same = "第一段正文。\n\n第二段正文。"
+    cleaned2, report2 = clean_novel_text(same)
+    assert cleaned2 == same
+    assert report2["cleaned"] is False
+    assert report2["removed_chars"] == 0
+
+
+def test_build_clean_report_cleaned_is_text_diff():
+    """等长替换也算清洗过：判据是「文本变了」，不是「字数少了」。"""
+    assert build_clean_report("甲", "乙", [])["cleaned"] is True
+    assert build_clean_report("正文", "正文", [])["cleaned"] is False
+
+
+def test_ingest_report_totals_match_final_text(db):
+    """入库报告的字数口径必须对齐**最终入库文本**。
+
+    清洗分两段：`clean_novel_text`（水印/站点/跨书/去重）之后，入库侧还会跑
+    一次重复广告删除。报告在第一段结束时就生成了，第二段删的字不会自动进去 ——
+    实测「报告说删了 799 字，实际入库少了 1308 字」。
+    """
+    from app.ingestion.store import ingest_text
+    from app.models import NovelChunk, RawNovel
+
+    # 广告行重复 40 次（≥ min_count=30），正文每段都不同 ⇒ 只有广告阶段会删字。
+    ad = "ps：先更后改，稍后补上完整章节内容"
+    bodies = [
+        f"第{i}段：他推门而入，屋里没有人，只有第{i}盏灯还亮着，影子在墙上晃。"
+        for i in range(40)
+    ]
+    text = "\n\n".join(f"{ad}\n{b}" for b in bodies)
+
+    res = ingest_text(db, text, title="广告书.txt", platform="upload")
+    novel = db.get(RawNovel, res["novel_id"])
+    report = novel.clean_report
+
+    chunks = db.query(NovelChunk).filter(NovelChunk.novel_id == novel.id).all()
+    joined = "\n".join(c.text for c in chunks)
+
+    assert report["chars_in"] == len(text)
+    assert report["removed_chars"] == len(text) - report["chars_out"]
+    assert report["cleaned"] is True
+    # 广告确实被删掉了，且报告承认了这笔删除
+    assert ad not in joined
+    assert report["repeated_ads"]["removed_chars"] > 0
+    # 报告口径与最终文本一致（分片会切分/去重叠，故只比「不超过」与「已删干净」）
+    assert report["chars_out"] <= len(joined) + 1

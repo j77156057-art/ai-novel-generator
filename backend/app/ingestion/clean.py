@@ -29,7 +29,10 @@ from app.corpus_health import scan_watermarks, strip_watermarks
 #: v2：新增 rejected_candidates / thresholds（记录「考虑过但排除」的候选）。
 #: v3：新增 duplicate_paragraphs（整段重复/近乎双份）与 cross_novel（跨书污染）。
 #: v4：新增 site_residue（站点块精确区间删除）与 site_marker_lines（整行站点标记）。
-CLEAN_REPORT_VERSION = 4
+#: v5：`cleaned` 改为按**实际文本变化**判定（`cleaned_text != raw_text`），
+#:     不再由「有没有检出项」反推 —— 旧口径会漏报「只删了站点块/只归一化了
+#:     换行」这类真实改动，也会把「检出了但一个字没删」误报成已清洗。
+CLEAN_REPORT_VERSION = 5
 #: 站点清洗的**行为**版本号（写进报告的 `site_residue.version`）。
 #: 清洗行为变了就要 +1，否则事后无法区分「这份报告是哪套判据产出的」。
 #: v5：新增站点块的**结构判据**（闭合括号块 / 域名 token / 以站点短语开头的整行）。
@@ -511,10 +514,14 @@ def build_clean_report(
     }
     return {
         "version": CLEAN_REPORT_VERSION,
-        "cleaned": bool(
-            marks or dup.get("removed_paragraphs") or cross.get("removed_paragraphs")
-            or site.get("removed_count") or site_marker_lines
-        ),
+        # 「清洗过」= 文本**真的变了**，而不是「检出过什么」。
+        # 旧口径按 marks/dup/cross/site 反推，有两个方向的错：
+        # ① 漏报：只删站点块、或只把三连换行归一化，文本变了却报 cleaned=False；
+        # ② 误报：检出了水印但一处都没删（`strip_watermarks` 只删紧跟句末标点的
+        #    那几处），文本一字未动却报 cleaned=True。
+        # 下游（`load_corpus` 打印、前端「已清洗」标签）读的都是这个字段，
+        # 所以它必须与 `removed_chars` 同源。
+        "cleaned": cleaned_text != raw_text,
         "chars_in": chars_in,
         "chars_out": chars_out,
         "removed_chars": removed,
