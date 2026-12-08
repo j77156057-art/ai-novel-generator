@@ -207,7 +207,6 @@ onMounted(load);
           注入排纲与正文。没有副本的题材可以不用这一页。
         </p>
       </div>
-      <router-link class="btn" :to="`/projects/${projectId}`">返回工作台</router-link>
     </header>
 
     <div v-if="flash" class="notice ok">

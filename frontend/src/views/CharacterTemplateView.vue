@@ -269,7 +269,6 @@ onMounted(load);
           按档位存进模板库、跨项目复用；应用到项目后才会进入生成提示。
         </p>
       </div>
-      <router-link class="btn" :to="`/projects/${projectId}`">返回工作台</router-link>
     </header>
 
     <div v-if="loading" class="card faint">加载项目与模板库…</div>

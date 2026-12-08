@@ -374,7 +374,6 @@ onMounted(load);
           产物按书存，换项目也能复用。
         </p>
       </div>
-      <router-link class="btn" :to="`/projects/${projectId}`">返回工作台</router-link>
     </header>
 
     <div v-if="loading" class="card faint">加载项目与语料…</div>

@@ -436,7 +436,6 @@ onMounted(load);
           {{ batchOpen ? "收起批量新建" : "批量新建角色" }}
         </button>
         <button class="btn primary" type="button" @click="startNew">新建角色</button>
-        <router-link class="btn" :to="`/projects/${projectId}`">返回工作台</router-link>
       </div>
     </header>
 

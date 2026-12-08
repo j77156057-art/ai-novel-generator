@@ -276,7 +276,6 @@ onMounted(load);
           天赋、瓶颈与路线。AI 只出草稿，确认后保存。
         </p>
       </div>
-      <router-link class="btn" :to="`/projects/${projectId}`">返回工作台</router-link>
     </header>
 
     <div v-if="flash" class="notice ok">
