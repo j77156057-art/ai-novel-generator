@@ -134,10 +134,23 @@ def _confidence_from_evidence(rows: list[Evidence]) -> float:
     """从 evidence 行数与平均 score 推导 confidence（启发式；非概率）。
 
     0.0 - 1.0：行数 >= 3 且均分 >= 0.5 → 0.8；行数 1 → 0.3；无 evidence → 0.1。
+
+    `score` 必须逐行转 float：SQLite 上 `Evidence.score` 是 String 列
+    （见 models.py 注释），**commit + refresh 之后读回的是字符串**。
+    旧实现直接 `sum(r.score)`，在真实请求里会抛
+    `TypeError: unsupported operand type(s) for +: 'int' and 'str'` ——
+    现有测试没暴露是因为它们在 commit 前就读（内存里还是 float）。
     """
     if not rows:
         return 0.1
-    avg = sum(r.score for r in rows) / len(rows)
+    scores: list[float] = []
+    for r in rows:
+        try:
+            scores.append(float(r.score))
+        except (TypeError, ValueError):
+            # 单行 score 坏掉不该让整次问答 500：按 0 计，其余行照常参与。
+            scores.append(0.0)
+    avg = sum(scores) / len(scores)
     base = min(1.0, max(0.0, avg))
     # 行数加成：<= 3 行 → 加 0.0；>= 5 行 → 加 0.2
     bonus = min(0.2, max(0.0, (len(rows) - 3) * 0.05))

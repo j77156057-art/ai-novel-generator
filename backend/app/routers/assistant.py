@@ -350,6 +350,81 @@ _TOOL_STATUS_LABELS: dict[str, str] = {
 def _tool_status_label(status: str) -> str:
     return _TOOL_STATUS_LABELS.get(str(status or ""), "状态未知")
 
+
+# ====================================================================
+# 打转检测（同工具 + 同参数累计 N 次 → 注入换思路告警并硬拦截）
+# ====================================================================
+#
+# 用户口径：「预算不进行限制，但要求在同一个地方打转五次那就需要改换思路」。
+# 判据与 `app.agents.react_loop` 同源（那边是文本 JSON 决策版，这里是原生
+# function calling 版），但**不能直接复用**：那边的检测深度耦合在它自己的
+# while 循环里（`stuck_sigs` / `pending_directive` / `redirect_blocked` 都是
+# 循环内局部状态）。这里按同一口径重写一份轻量实现，两边阈值常量共用。
+
+#: 同一处（同工具 + 同规范化参数）累计多少次判为打转。
+#: 与 `react_loop.STAGNATION_THRESHOLD` 同值：用户口径是「五次」。
+_QA_STAGNATION_THRESHOLD = 5
+
+#: 打转告警注入后，再被拦几次就收尾（不再无限重试）。
+_QA_STAGNATION_REDIRECT_ROUNDS = 2
+
+
+def _qa_call_signature(name: str, kwargs: dict[str, Any]) -> tuple[str, str]:
+    """工具调用的「同一处」签名：工具名 + 规范化参数 JSON。
+
+    参数按 key 排序后序列化，保证 `{"a":1,"b":2}` 与 `{"b":2,"a":1}` 同签名
+    —— 否则模型换个键序就能绕过打转检测。
+    """
+    try:
+        normalized = json.dumps(kwargs or {}, ensure_ascii=False, sort_keys=True, default=str)
+    except (TypeError, ValueError):
+        normalized = str(kwargs)
+    return (str(name or ""), normalized)
+
+
+def _qa_stagnation_directive(
+    *, tool: str, args_short: str, count: int, catalog_names: list[str]
+) -> str:
+    """打转告警文本：要求模型换一条路径，而不是继续重复同一调用。
+
+    措辞与 `react_loop.render_stagnation_directive` 的 `same_args` 分支一致
+    （那边还有 `same_result` 分支，本实现只判同参数，不判同结果）。
+    """
+    names = "、".join(catalog_names) if catalog_names else "（无）"
+    return (
+        f"⚠ 打转告警：你已连续 {count} 次用相同参数调用 {tool}"
+        f"（参数 {args_short}）并得到相同结果。\n"
+        "禁止再重复该调用。你必须换一条路径，三选一：\n"
+        f"① 换一个工具（还有这些可调：{names}）\n"
+        "② 改变参数范围（段号 / 查询词 / limit / 时间范围）\n"
+        "③ 直接基于已有观察作答"
+    )
+
+
+def _qa_short_args(signature_args: str, cap: int = 120) -> str:
+    """参数摘要（给告警文案用）：过长时截断并留标记，绝不静默截断。"""
+    text = signature_args or "{}"
+    if len(text) <= cap:
+        return text
+    return text[:cap] + "…（以下截断）"
+
+
+def _qa_stagnation_summary(
+    hits: list[dict[str, Any]], blocked: int
+) -> dict[str, Any]:
+    """打转检测的汇总（进 outcome，供 `/qa` 出参与 AgentRun 留痕）。
+
+    形状与 `react_loop.ReactResult.stagnation` 对齐（threshold / hits /
+    redirected / blocked），前端与诊断脚本可以按同一套字段读。
+    """
+    return {
+        "threshold": _QA_STAGNATION_THRESHOLD,
+        "hits": list(hits),
+        "redirected": bool(hits),
+        "blocked": int(blocked),
+    }
+
+
 #: 自主工具模式下的 system 提示词。只说「怎么用工具」，不列举操作清单
 #: （操作清单来自 action_catalog，运行时拼进 user）。
 _QA_TOOL_SYSTEM = (
@@ -1002,6 +1077,8 @@ def _qa_answer_with_tools_iter(
     if not visible_tools:
         raise RuntimeError("没有可暴露给模型的只读工具")
     allowed = {item["function"]["name"] for item in visible_tools}
+    #: 工具名列表（打转告警里要告诉模型「还有哪些可调」）。
+    catalog_names = [item["function"]["name"] for item in visible_tools]
 
     user = f"项目标题：{project.title or '未命名'}\n问题：{query}"
     # 记忆放在问题**前面**：长期记忆是「这次回答要遵守的前提」，
@@ -1046,6 +1123,19 @@ def _qa_answer_with_tools_iter(
     tool_cache: dict[tuple[str, str], Any] = {}
     seq_no = 0
 
+    # —— 打转检测状态（见 `_qa_call_signature` 上方说明）——
+    #: 每个「同一处」被请求的次数。
+    call_counts: dict[tuple[str, str], int] = {}
+    #: 已判定打转的位置 → 命中详情（用于告警文案与留痕）。
+    stuck_sigs: dict[tuple[str, str], dict[str, Any]] = {}
+    #: 下一轮要注入的换思路告警（空串 = 不注入）。
+    pending_directive = ""
+    #: 打转告警注入后仍被拦的次数；到 `_QA_STAGNATION_REDIRECT_ROUNDS` 就收尾。
+    redirect_blocked = 0
+    #: 累计被硬拦截的调用数（留痕用）。
+    repeat_blocked_total = 0
+    stagnation_hits: list[dict[str, Any]] = []
+
     started_at = time.monotonic()
     max_steps = _qa_max_tool_steps()
     for step in range(1, max_steps + 1):
@@ -1053,6 +1143,11 @@ def _qa_answer_with_tools_iter(
             raise RuntimeError(
                 f"工具循环超过 {_QA_LOOP_BUDGET_SECONDS}s 预算，已中止并回落确定性路径"
             )
+        # 打转告警放在本轮 user 之前：模型先看到「别再重复」，再决定调什么。
+        # 注入后立刻清空，避免同一条告警在后续每轮重复出现。
+        if pending_directive:
+            messages.append({"role": "user", "content": pending_directive})
+            pending_directive = ""
         # 最后一步不再给 tools：强制模型基于已拿到的结果收尾成文字。
         # 取证模式（gather_only）例外：它本来就不收尾，步数留给工具轮。
         last_step = step == max_steps
@@ -1078,6 +1173,8 @@ def _qa_answer_with_tools_iter(
                     "model": str(message.get("model") or ""),
                     "tool_steps": step,
                     "forced_wrap_up": False,
+                    "stagnation": _qa_stagnation_summary(
+                        stagnation_hits, repeat_blocked_total),
                 })
                 return
             yield ("result", {
@@ -1097,6 +1194,8 @@ def _qa_answer_with_tools_iter(
                 # 是「步数不够」还是「模型没继续调工具」）。
                 "tool_steps": step,
                 "forced_wrap_up": last_step,
+                "stagnation": _qa_stagnation_summary(
+                    stagnation_hits, repeat_blocked_total),
             })
             return
 
@@ -1149,6 +1248,47 @@ def _qa_answer_with_tools_iter(
                 continue
             item["kwargs"] = kwargs
             item["key"] = _qa_tool_cache_key(name, kwargs)
+            # —— 打转检测：同一处累计到阈值就硬拦截，并要求换思路 ——
+            # 放在缓存命中判断**之前**：缓存命中说明「同参数又调了一次」，
+            # 那正是打转的信号，不能因为「省了一次执行」就放过。
+            sig = _qa_call_signature(name, kwargs)
+            call_counts[sig] = call_counts.get(sig, 0) + 1
+            if sig in stuck_sigs:
+                # 已判定打转的位置：告警之后仍重复 → 硬拦截，不执行。
+                entry["status"] = "denied"
+                entry["stagnation_blocked"] = True
+                item["payload"] = {
+                    "error": "该调用已被判定为打转，未执行；请换工具或改参数"
+                }
+                repeat_blocked_total += 1
+                redirect_blocked += 1
+                prepared.append(item)
+                continue
+            if call_counts[sig] >= _QA_STAGNATION_THRESHOLD:
+                hit = {
+                    "tool": name,
+                    "args": kwargs,
+                    "args_short": _qa_short_args(sig[1]),
+                    "count": call_counts[sig],
+                }
+                stuck_sigs[sig] = hit
+                stagnation_hits.append(
+                    {"tool": name, "args": kwargs, "count": hit["count"]}
+                )
+                pending_directive = _qa_stagnation_directive(
+                    tool=name,
+                    args_short=hit["args_short"],
+                    count=hit["count"],
+                    catalog_names=catalog_names,
+                )
+                entry["status"] = "denied"
+                entry["stagnation_blocked"] = True
+                item["payload"] = {
+                    "error": "该调用已被判定为打转，未执行；请换工具或改参数"
+                }
+                repeat_blocked_total += 1
+                prepared.append(item)
+                continue
             if item["key"] in tool_cache:
                 # 同样参数已经读过：直接复用结果，省一次工具执行。
                 entry["cached"] = True
@@ -1258,6 +1398,31 @@ def _qa_answer_with_tools_iter(
                 "detail": str(entry.get("arguments") or ""),
             })
 
+        # 换思路告警发出后仍被拦够次数 → 收尾，不再无限重试。
+        # 与 `react_loop` 的 `redirect_blocked` 同口径：模型确实参与并循环过，
+        # 但它在同一个地方打转、要求换思路仍不换，不能记成成功。
+        #
+        # 这里**不抛 RuntimeError**：抛了会走确定性回落路径，那条路径不知道
+        # 打转发生过，`stagnation` 会丢，AgentRun 反而可能记 success。
+        # 改为正常收尾（answer 为空 → 上层判 empty_answer → failed），
+        # 并把 stagnation 一起带出去。
+        if redirect_blocked >= _QA_STAGNATION_REDIRECT_ROUNDS:
+            yield ("result", {
+                "answer": "",
+                "evidence_rows": evidence_rows,
+                "evidence_lines": evidence_lines,
+                "generation_segment_nos": generation_segment_nos,
+                "tool_results": tool_results,
+                "tool_trace": tool_trace,
+                "tool_mode": "model",
+                "model": "",
+                "tool_steps": step,
+                "forced_wrap_up": True,
+                "stagnation": _qa_stagnation_summary(
+                    stagnation_hits, repeat_blocked_total),
+            })
+            return
+
     if gather_only:
         # 步数用满仍在调工具：停止检索，交给调用方基于已有证据流式作答。
         yield ("result", {
@@ -1271,6 +1436,8 @@ def _qa_answer_with_tools_iter(
             "model": "",
             "tool_steps": max_steps,
             "forced_wrap_up": True,
+            "stagnation": _qa_stagnation_summary(
+                stagnation_hits, repeat_blocked_total),
         })
         return
     raise RuntimeError("工具循环未产出文字回答")
@@ -1528,15 +1695,62 @@ def assistant_qa(body: AssistantQARequest, db: Session = Depends(get_db)) -> dic
     model_label: str = outcome["model"]
     tool_steps = int(outcome.get("tool_steps") or 0)
     forced_wrap_up = bool(outcome.get("forced_wrap_up"))
+    stagnation: dict[str, Any] = outcome.get("stagnation") or {}
+
+    # —— 无据断言检测（P1-B，`claim_guard`）——
+    # 模型能跑完循环，不代表它讲的东西有据。QA 实测 14 次真实 /qa 里 7 次
+    # 答案含观察无法支撑的断言（声称「与图谱一致」却只读过正文、声称「已写入」、
+    # 编造次数…），而全部 status=success。「降级诚实」守住了，「成功但内容无据」
+    # 这条路没人守 —— 这里补上。
+    #
+    # 只在**模型路径**上判：确定性回落路径的答案是模板文案，不含模型断言。
+    unsupported: list[dict[str, Any]] = []
+    rewrite_intent = False
+    if tool_mode == "model" and not empty_answer:
+        from app.agents.claim_guard import detect_unsupported_claims
+
+        executed_tools = {
+            str(entry.get("name") or "")
+            for entry in tool_trace
+            if entry.get("status") == "ok"
+        }
+        guard = detect_unsupported_claims(
+            answer=answer,
+            query=body.query,
+            executed_tools=executed_tools,
+            observations=[
+                {"excerpt": str(entry.get("excerpt") or "")}
+                for entry in tool_trace
+            ],
+        )
+        unsupported = list(guard["unsupported"])
+        rewrite_intent = bool(guard["rewrite_intent"])
+
     # Evidence 行在成功路径确定后才落库：回落时不会留下半截/重复证据。
     for row in evidence_rows:
         db.add(row)
 
-    # 4) 收尾 AgentRun
-    run.status = "failed" if empty_answer else "success"
+    # 4) 收尾 AgentRun —— **诚实标注**：只有模型路径成功**且答案有据**才 success。
+    #    打转收尾（`stagnation.redirected` 且被拦够次数）同样不能记 success：
+    #    模型确实参与并循环过，但它在同一个地方打转、要求换思路仍不换。
+    stagnated = bool(stagnation.get("redirected")) and bool(
+        stagnation.get("blocked")
+    )
+    run.status = (
+        "failed" if (empty_answer or unsupported or stagnated) else "success"
+    )
     run.finished_at = _now_utc()
     run.model = model_label or "(local_fallback)"
-    if empty_answer:
+    # note 的优先级：打转 > 无据断言 > 空正文。
+    # 打转收尾时 answer 也是空的（循环被中止），但「为什么空」是打转，
+    # 说成「模型返回空正文」会掩盖真实原因。
+    if stagnated:
+        run.note = "问答：工具循环在同一个地方打转，要求换思路后仍未改变"
+    elif unsupported:
+        from app.agents.claim_guard import describe_kind_keys
+
+        run.note = f"问答：答案含无据断言（{describe_kind_keys(unsupported)}）"
+    elif empty_answer:
         run.note = "问答：模型返回空正文"
     db.commit()
 
@@ -1564,6 +1778,27 @@ def assistant_qa(body: AssistantQARequest, db: Session = Depends(get_db)) -> dic
                 continue
             pending_actions.append(card)
             seen_ids.add(attachment_id)
+
+    # 5.5) 用户要改写但本次没有任何写路径 → 答案只能是建议稿。
+    #      提卡口径以 `app.agents.pending_actions` 为唯一真源（本文件不复制判据），
+    #      这里只看「最终有没有卡片」这个结果。
+    if rewrite_intent and not pending_actions and not empty_answer:
+        answer = f"（以下仅为建议稿，尚未写入正文）\n\n{answer}"
+
+    # 5.6) 无据断言的警示**最后**加：它必须是答案的第一行（用户先看到「未核对」，
+    #      再看到内容），所以放在所有其他前缀之外。
+    if unsupported:
+        from app.agents.claim_guard import describe_kinds
+
+        answer = (
+            f"⚠ 未经核对：本条回答包含证据未支撑的断言"
+            f"（{describe_kinds(unsupported)}）。以下内容仅供参考。\n\n{answer}"
+        )
+        logger.warning(
+            "assistant/qa 答案含无据断言 run=%s kinds=%s",
+            run_id,
+            [item.get("kind") for item in unsupported],
+        )
 
     # 6) 对话记录落库（跨退出存活）：用户问题 + 助手回答。
     #    只存文本最小集：evidence / 工具结果体量大且会随时间失效，
@@ -1625,6 +1860,17 @@ def assistant_qa(body: AssistantQARequest, db: Session = Depends(get_db)) -> dic
         },
         # 回落原因（仅 deterministic 时非空），供诊断，不用于前端展示正文。
         "tool_fallback_reason": fallback_reason,
+        # 打转检测汇总（threshold / hits / redirected / blocked）。
+        # 形状与 `react_loop.ReactResult.stagnation` 对齐，诊断脚本可共用。
+        "stagnation": stagnation,
+        # 无据断言（`claim_guard` 判定）：非空时答案已加「未经核对」前缀、
+        # AgentRun 已标 failed。前端可据此显示警示标记。
+        "unsupported_claims": unsupported,
+        # 这条回答是否可当场可信：模型路径成功、无无据断言、未打转。
+        "trustworthy": bool(
+            tool_mode == "model" and not empty_answer
+            and not unsupported and not stagnated
+        ),
         # 本轮自动记住了新内容时，把变更后的全量清单带回去刷新「记忆」抽屉。
         "memory_changed": bool(auto_memories),
         "memories": (
