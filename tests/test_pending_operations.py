@@ -133,6 +133,48 @@ def test_query_params_are_encoded_into_endpoint():
     assert "张三" not in card["endpoint"]
 
 
+def test_material_and_story_card_endpoints():
+    """素材包 / 设定卡：增 POST、改 PATCH、删 DELETE，路径参数已替换。"""
+    add = _card("material_add", body={"title": "x"}, path_params={"project_id": 7})
+    assert add["endpoint"] == "/api/projects/7/materials"
+    assert add["method"] == "POST"
+
+    upd = _card(
+        "material_update",
+        body={"summary": "y"},
+        path_params={"project_id": 7, "material_id": 3},
+    )
+    assert upd["endpoint"] == "/api/projects/7/materials/3"
+    assert upd["method"] == "PATCH"
+
+    rm = _card(
+        "material_delete",
+        path_params={"project_id": 7, "material_id": 3},
+    )
+    assert rm["method"] == "DELETE"
+    assert rm["detail"]["destructive"] is True
+
+    card_add = _card(
+        "story_card_add", body={"kind": "scene", "title": "x"},
+        path_params={"project_id": 7},
+    )
+    assert card_add["endpoint"] == "/api/projects/7/story-cards"
+    assert card_add["method"] == "POST"
+
+    card_upd = _card(
+        "story_card_update", body={"title": "y"},
+        path_params={"project_id": 7, "card_id": 4},
+    )
+    assert card_upd["endpoint"] == "/api/projects/7/story-cards/4"
+    assert card_upd["method"] == "PATCH"
+
+    card_rm = _card(
+        "story_card_delete", path_params={"project_id": 7, "card_id": 4},
+    )
+    assert card_rm["method"] == "DELETE"
+    assert card_rm["detail"]["destructive"] is True
+
+
 def test_collect_operation_cards_filters_by_project_and_prefix():
     results = {
         "propose_operation": {

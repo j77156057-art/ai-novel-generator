@@ -2161,6 +2161,163 @@ def _operation_payload(db: Any, project: Any, key: str,
             "path_params": {"project_id": pid, "chapter": chapter},
         }
 
+    if key in ("material_add", "material_update", "material_delete"):
+        from app.models import ProjectMaterial
+
+        if key == "material_add":
+            title = str(params.get("title") or "").strip()
+            if not title:
+                return {"note": "素材标题不能为空"}
+            body: dict[str, Any] = {"title": title}
+            for field in ("summary", "use_case", "category",
+                          "published_year", "url", "snippet"):
+                value = params.get(field)
+                if value is not None and value != "":
+                    body[field] = value
+            tags = params.get("tags")
+            if isinstance(tags, list) and tags:
+                body["tags"] = [str(tag) for tag in tags]
+            return {
+                "kind": "material_add",
+                "title": f"往素材包新增「{title}」",
+                "detail": {
+                    "title": title,
+                    "category": body.get("category"),
+                    "risk_hint": "新增一条素材；不会改动正文或设定。",
+                },
+                "body": body,
+                "path_params": {"project_id": pid},
+            }
+
+        try:
+            material_id = int(params.get("material_id"))
+        except (TypeError, ValueError):
+            return {"note": "要改哪一条素材？请给出素材 id（素材包里能看到）"}
+        row = db.get(ProjectMaterial, material_id)
+        if row is None or row.project_id != pid:
+            return {"note": "这条素材不存在或不属于本项目"}
+
+        if key == "material_delete":
+            return {
+                "kind": "material_delete",
+                "title": f"删除素材「{row.title}」",
+                "detail": {
+                    "material_id": row.id,
+                    "title": row.title,
+                    "risk_hint": "删除后不可恢复；已生成正文里的素材脚注不会跟着删。",
+                },
+                "body": {},
+                "path_params": {"project_id": pid, "material_id": row.id},
+            }
+
+        patch: dict[str, Any] = {}
+        for field in ("title", "summary", "use_case", "category",
+                      "published_year", "url", "tags", "status"):
+            if field in params and params[field] is not None:
+                patch[field] = params[field]
+        if not patch:
+            return {
+                "note": "要改什么？请给出要更新的字段"
+                        "（标题/摘要/适用处/年份/链接/标签/状态）"
+            }
+        if "title" in patch and not str(patch["title"]).strip():
+            return {"note": "标题不能改成空"}
+        return {
+            "kind": "material_update",
+            "title": f"修改素材「{row.title}」",
+            "detail": {
+                "material_id": row.id,
+                "old_title": row.title,
+                "changes": sorted(patch.keys()),
+                "risk_hint": "确认后覆盖这些字段；其他字段保持不变。",
+            },
+            "body": patch,
+            "path_params": {"project_id": pid, "material_id": row.id},
+        }
+
+    if key in ("story_card_add", "story_card_update", "story_card_delete"):
+        from app.generation.story_cards import KINDS, normalize_card_input
+        from app.models import StoryCard
+
+        if key == "story_card_add":
+            kind = str(params.get("kind") or "").strip()
+            title = str(params.get("title") or "").strip()
+            fields = params.get("fields") or {}
+            if kind not in KINDS:
+                return {"note": f"卡片类型只能是 {list(KINDS)} 之一"}
+            if not title:
+                return {"note": "卡片标题不能为空"}
+            try:
+                kind, title, fields = normalize_card_input(kind, title, fields)
+            except ValueError as exc:
+                return {"note": f"这张设定卡不合规：{exc}"}
+            return {
+                "kind": "story_card_add",
+                "title": f"新增设定卡「{title}」",
+                "detail": {
+                    "kind": kind,
+                    "title": title,
+                    "risk_hint": "新增一张卡；不会改动正文。",
+                },
+                "body": {"kind": kind, "title": title, "fields": fields},
+                "path_params": {"project_id": pid},
+            }
+
+        try:
+            card_id = int(params.get("card_id"))
+        except (TypeError, ValueError):
+            return {"note": "要改哪一张设定卡？请给出卡片 id"}
+        card = db.get(StoryCard, card_id)
+        if card is None or card.project_id != pid:
+            return {"note": "这张设定卡不存在或不属于本项目"}
+
+        if key == "story_card_delete":
+            return {
+                "kind": "story_card_delete",
+                "title": f"删除设定卡「{card.title}」",
+                "detail": {
+                    "card_id": card.id,
+                    "title": card.title,
+                    "kind": card.kind,
+                    "risk_hint": "删除后不可恢复；之后的生成不再注入这张卡。",
+                },
+                "body": {},
+                "path_params": {"project_id": pid, "card_id": card.id},
+            }
+
+        card_patch: dict[str, Any] = {}
+        for field in ("kind", "title", "fields", "enabled"):
+            if field in params and params[field] is not None:
+                card_patch[field] = params[field]
+        if not card_patch:
+            return {"note": "要改什么？请给出标题 / 字段 / 启用状态"}
+        if "title" in card_patch and not str(card_patch["title"]).strip():
+            return {"note": "卡片标题不能改成空"}
+        try:
+            _kind, _title, normalized_fields = normalize_card_input(
+                card_patch.get("kind", card.kind),
+                card_patch.get("title", card.title),
+                card_patch.get("fields", card.fields or {}),
+            )
+        except ValueError as exc:
+            return {"note": f"这张设定卡不合规：{exc}"}
+        if "fields" in card_patch:
+            # 用规范化后的字段落库：前端/模型给的半截结构不能直接写。
+            card_patch["fields"] = normalized_fields
+        return {
+            "kind": "story_card_update",
+            "title": f"修改设定卡「{card.title}」",
+            "detail": {
+                "card_id": card.id,
+                "old_title": card.title,
+                "old_kind": card.kind,
+                "changes": sorted(card_patch.keys()),
+                "risk_hint": "确认后覆盖这些字段；已生成正文不变。",
+            },
+            "body": card_patch,
+            "path_params": {"project_id": pid, "card_id": card.id},
+        }
+
     return {"note": f"这个操作（{key}）已经放权，但服务端还没实现参数补全"}
 
 

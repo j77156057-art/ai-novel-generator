@@ -81,6 +81,13 @@ PENDING_ACTION_KINDS: tuple[str, ...] = (
     # 章纲编辑（2026-12-08 补写）：单章改写 / 单章清空。
     "chapter_outline_put",
     "chapter_outline_remove",
+    # 素材包与设定卡（2026-12-08 收敛项目资产）：增 / 改 / 删。
+    "material_add",
+    "material_update",
+    "material_delete",
+    "story_card_add",
+    "story_card_update",
+    "story_card_delete",
 )
 
 #: kind → 用户确认后前端实际调用的端点（模板；带 `{}` 的须由调用方给路径参数）。
@@ -113,6 +120,13 @@ _ENDPOINT_BY_KIND: Mapping[str, str] = {
     # 章纲编辑：单章 PUT / 单章 DELETE（DELETE 的指纹走 query）。
     "chapter_outline_put": "/api/projects/{project_id}/chapter-outline/{chapter}",
     "chapter_outline_remove": "/api/projects/{project_id}/chapter-outline/{chapter}",
+    # 素材包 / 设定卡
+    "material_add": "/api/projects/{project_id}/materials",
+    "material_update": "/api/projects/{project_id}/materials/{material_id}",
+    "material_delete": "/api/projects/{project_id}/materials/{material_id}",
+    "story_card_add": "/api/projects/{project_id}/story-cards",
+    "story_card_update": "/api/projects/{project_id}/story-cards/{card_id}",
+    "story_card_delete": "/api/projects/{project_id}/story-cards/{card_id}",
 }
 
 #: kind → HTTP 方法。除删除豁免是 DELETE，其余都 POST。
@@ -138,6 +152,12 @@ _METHOD_BY_KIND: Mapping[str, str] = {
     "genre_pack_research": "POST",
     "chapter_outline_put": "PUT",
     "chapter_outline_remove": "DELETE",
+    "material_add": "POST",
+    "material_update": "PATCH",
+    "material_delete": "DELETE",
+    "story_card_add": "POST",
+    "story_card_update": "PATCH",
+    "story_card_delete": "DELETE",
 }
 
 #: 需要用户在卡上输入确认词的 kind（破坏性 / 覆盖型）。
@@ -154,6 +174,8 @@ _DESTRUCTIVE_KINDS: frozenset[str] = frozenset({
     "kg_exemption_delete",
     "bible_character_remove",
     "chapter_outline_remove",
+    "material_delete",
+    "story_card_delete",
 })
 
 

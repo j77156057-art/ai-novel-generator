@@ -29,6 +29,12 @@ const OPERATION_KIND_LABELS: Record<string, string> = {
   genre_pack_research: "研究流派",
   chapter_outline_put: "编辑章纲",
   chapter_outline_remove: "清空章纲",
+  material_add: "新增素材",
+  material_update: "修改素材",
+  material_delete: "删除素材",
+  story_card_add: "新增设定卡",
+  story_card_update: "修改设定卡",
+  story_card_delete: "删除设定卡",
 };
 
 const BATCH2_KINDS = new Set(Object.keys(OPERATION_KIND_LABELS));

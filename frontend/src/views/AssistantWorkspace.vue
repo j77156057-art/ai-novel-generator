@@ -2988,6 +2988,12 @@ const OPERATION_DONE_LABELS: Partial<Record<AssistantPendingAction["kind"], stri
   genre_pack_research: "已生成流派方法包草稿，确认后才会启用",
   chapter_outline_put: "已更新该章章纲",
   chapter_outline_remove: "已把该章章纲清空",
+  material_add: "已往素材包新增一条",
+  material_update: "已更新该条素材",
+  material_delete: "已从素材包删除该条",
+  story_card_add: "已新增一张设定卡",
+  story_card_update: "已更新这张设定卡",
+  story_card_delete: "已删除这张设定卡",
 };
 
 /** 提案状态 → 人话（后端 status 是 pending / applied / rejected 这类枚举）。 */

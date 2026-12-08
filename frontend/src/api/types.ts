@@ -1446,7 +1446,14 @@ export type AssistantPendingActionKind =
   | "genre_pack_research"
   // 章纲编辑（2026-12-08）：单章改写 / 单章清空
   | "chapter_outline_put"
-  | "chapter_outline_remove";
+  | "chapter_outline_remove"
+  // 素材包 / 设定卡（2026-12-08 收敛项目资产）：增 / 改 / 删
+  | "material_add"
+  | "material_update"
+  | "material_delete"
+  | "story_card_add"
+  | "story_card_update"
+  | "story_card_delete";
 
 /** 选择框的一个选项（服务端下发：id/标题/说明 + 对应的请求体补丁）。 */
 export interface AssistantChoiceOption {
