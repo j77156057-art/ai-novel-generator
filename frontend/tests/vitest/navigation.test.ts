@@ -4,6 +4,7 @@ import { flushPromises, mount } from "@vue/test-utils";
 import App from "@/App.vue";
 import ProjectNav from "@/components/ProjectNav.vue";
 import ProjectWorkspace from "@/views/ProjectWorkspace.vue";
+import ProjectAssetsView from "@/views/ProjectAssetsView.vue";
 
 /**
  * 信息架构收敛（2026-12-08）的守卫测试。
@@ -11,8 +12,8 @@ import ProjectWorkspace from "@/views/ProjectWorkspace.vue";
  * 三页形态（书架 / 写作 / 助手）是产品决策，不是临时样式：
  * - 全局侧栏必须只有这三个入口，语料库与模型设置不得回流；
  * - 项目内导航必须只有「写作 / 助手」两项；
- * - 被收敛的页面路由仍在，写作页的「⋯ 更多」必须把它们都列出来，
- *   否则用户（和外部书签）就没有任何可达路径。
+ * - 被收敛的页面路由仍在：写作页「⋯ 更多」只留章纲 / 图谱 / 项目资产，
+ *   其余资产页从「项目资产」进（该页必须列全，否则就没有可达路径）。
  */
 
 const apiMock = vi.hoisted(() => ({
@@ -222,8 +223,14 @@ describe("写作页「⋯ 更多」过渡入口", () => {
     // agent 已覆盖的能力走对话入口（按钮），不再是跳隐藏页的链接。
     const agentItems = details.findAll("button.more-pages-item");
     expect(agentItems.length).toBeGreaterThanOrEqual(4);
-    // 需要长列表编辑的页面仍保留链接。
-    expect(details.findAll("a").length).toBe(10);
+    // 页面入口只留三条：其余资产页统一从「项目资产」进。
+    const pageLinks = details.findAll("a");
+    expect(pageLinks.map((a) => a.text())).toEqual(["章纲", "知识图谱", "项目资产"]);
+    expect(pageLinks.map((a) => a.attributes("href"))).toEqual([
+      "/projects/8/outline",
+      "/projects/8/kg",
+      "/projects/8/assets",
+    ]);
 
     routerPush.mockClear();
     await agentItems[0].trigger("click");
@@ -235,7 +242,7 @@ describe("写作页「⋯ 更多」过渡入口", () => {
     wrapper.unmount();
   });
 
-  it("列出全部被收敛的隐藏页", async () => {
+  it("隐藏页仍可达：直接入口三条，其余资产页从「项目资产」列全", async () => {
     const wrapper = mount(ProjectWorkspace, {
       shallow: true,
       global: {
@@ -255,20 +262,33 @@ describe("写作页「⋯ 更多」过渡入口", () => {
       .findAll("a")
       .map((a) => a.attributes("href"))
       .filter(Boolean) as string[];
+    // 写作页只留三条直接入口。
+    for (const path of ["outline", "kg", "assets"]) {
+      expect(hrefs).toContain(`/projects/8/${path}`);
+    }
+    // 其余资产页不在写作页铺开，避免菜单变成一堵墙。
+    for (const path of ["materials", "digest", "templates", "cards", "power", "dungeons", "genre-packs"]) {
+      expect(hrefs).not.toContain(`/projects/8/${path}`);
+    }
+    wrapper.unmount();
+
+    // 但它们必须还能从「项目资产」进，否则就成了藏起来打不开的页面。
+    const assets = mount(ProjectAssetsView, {
+      global: { stubs: { RouterLink: RouterLinkStub } },
+    });
+    await flushPromises();
+    const assetHrefs = assets.findAll("a").map((a) => a.attributes("href"));
     for (const path of [
-      "outline",
-      "kg",
-      "materials",
-      "assets",
       "digest",
       "templates",
       "cards",
       "power",
       "dungeons",
       "genre-packs",
+      "materials",
     ]) {
-      expect(hrefs).toContain(`/projects/8/${path}`);
+      expect(assetHrefs).toContain(`/projects/8/${path}`);
     }
-    wrapper.unmount();
+    assets.unmount();
   });
 });

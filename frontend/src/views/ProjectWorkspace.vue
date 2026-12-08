@@ -156,18 +156,15 @@ const maxStep = ref(1);
  * 这些页面的路由与组件都保留（外部书签、助手深链仍可直达），只是不再
  * 出现在导航里。批次三（助手页改版）完成后，删除本常量与页头
  * `.more-pages` 的 `<details>` 块即可下线，不需要动路由。
+ *
+ * 2026-12-09 再收敛：只留「章纲 / 知识图谱 / 项目资产」三条。
+ * 摘要、人物模板、角色卡、力量体系、副本、方法包、素材包都从「项目资产」
+ * 进——那里本来就是它们的统一入口，不必在菜单里再铺一遍。
  */
 const MORE_PAGES = [
   { path: "outline", label: "章纲" },
   { path: "kg", label: "知识图谱" },
-  { path: "materials", label: "素材包" },
   { path: "assets", label: "项目资产" },
-  { path: "digest", label: "全书摘要" },
-  { path: "templates", label: "人物模板" },
-  { path: "cards", label: "角色卡" },
-  { path: "power", label: "力量体系" },
-  { path: "dungeons", label: "副本结构" },
-  { path: "genre-packs", label: "流派方法包" },
 ] as const;
 
 /** 短篇没有章：与旧 ProjectNav 的过滤口径一致，不显示章纲入口。 */
@@ -4547,7 +4544,7 @@ onUnmounted(() => {
       </button>
       <!-- 二级入口：优先「交给助手」，其次才是「打开页面」。
            这些能力 agent 已经能查 / 能提卡，作者不需要记住它们原来在哪个页面；
-           只有确实需要长列表编辑的（章纲、素材包、资产）才保留页面入口。 -->
+           页面入口只留章纲 / 图谱 / 项目资产三个，其余资产从项目资产页进。 -->
       <details class="more-pages">
         <summary class="link-btn" title="可以交给助手，也可以打开原页面">⋯ 更多</summary>
         <div class="more-pages-menu">
