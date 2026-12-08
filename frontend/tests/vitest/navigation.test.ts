@@ -108,6 +108,36 @@ describe("全局导航：三页形态", () => {
   });
 });
 
+describe("返回上一页", () => {
+  beforeEach(() => {
+    routeState.params = { id: "8" };
+    routeState.path = "/projects/8/outline";
+    apiMock.listProjects.mockResolvedValue([]);
+    // jsdom 的历史状态里没有站内上一页：按钮应回落到写作页而不是原地不动。
+    window.history.replaceState(null, "");
+  });
+
+  it("没有站内历史时，回到本项目的写作页", async () => {
+    const wrapper = mountApp();
+    await flushPromises();
+    const back = wrapper.find("button.back-btn");
+    expect(back.exists()).toBe(true);
+    routerPush.mockClear();
+    await back.trigger("click");
+    expect(routerPush).toHaveBeenCalledWith("/projects/8");
+    wrapper.unmount();
+  });
+
+  it("书架上不显示返回按钮", async () => {
+    routeState.params = {};
+    routeState.path = "/projects";
+    const wrapper = mountApp();
+    await flushPromises();
+    expect(wrapper.find("button.back-btn").exists()).toBe(false);
+    wrapper.unmount();
+  });
+});
+
 describe("项目导航：两项", () => {
   it("只有「写作 / 助手」，不再有章纲/图谱/素材/资产", () => {
     const wrapper = mount(ProjectNav, {

@@ -15,13 +15,14 @@
  * 时高亮对应作品；取不到就整块不渲染，不影响任何页面功能。
  */
 import { computed, onMounted, ref, watch } from "vue";
-import { useRoute } from "vue-router";
+import { useRoute, useRouter } from "vue-router";
 import { api } from "@/api/client";
 import type { ProjectOut } from "@/api/types";
 import { lastProjectId, rememberProject } from "@/utils/lastProject";
 import { useAppTheme } from "./theme";
 
 const route = useRoute();
+const router = useRouter();
 const { theme, toggleInkTheme } = useAppTheme();
 
 // 只缓存「重」的工作台页面：项目工作台、助手工作台、知识图谱、章纲。
@@ -122,6 +123,56 @@ const groups = computed<NavGroup[]>(() => [
 
 const crumb = computed(() => route.meta.title ?? "");
 
+// ---- 返回上一页 ----
+//
+// 为什么要有：三页形态下隐藏页（章纲 / 图谱 / 素材 / 资产…）仍可直达，
+// 作者点进去以后没有任何「回去」的入口，只能再去找侧栏或重新选书。
+//
+// 两种落点：
+// - 站内有历史 → `router.back()`，回到真正的上一页；
+// - 直接打开链接 / 刷新后没有历史 → 回本项目的写作页（不在项目内就回书架），
+//   绝不留在原地让按钮看起来没反应。
+const hasBackHistory = ref(false);
+
+/** 书架是首页，没有上一页时不显示返回按钮。 */
+const showBack = computed(() => route.path !== "/projects" || hasBackHistory.value);
+
+const backFallback = computed(() => {
+  const id = route.params.id;
+  if (typeof id === "string" && /^\d+$/.test(id)) return `/projects/${id}`;
+  return "/projects";
+});
+
+const backHint = computed(() =>
+  hasBackHistory.value
+    ? "返回上一页"
+    : route.params.id
+      ? "回到这本作品的写作页"
+      : "回到书架",
+);
+
+watch(
+  () => route.path,
+  () => {
+    // vue-router 把上一个地址写在 history.state.back；空值 = 没有站内历史。
+    const state = (typeof window === "undefined"
+      ? null
+      : window.history.state) as { back?: unknown } | null;
+    hasBackHistory.value = Boolean(
+      state && typeof state.back === "string" && state.back,
+    );
+  },
+  { immediate: true },
+);
+
+function goBack(): void {
+  if (hasBackHistory.value && typeof router.back === "function") {
+    router.back();
+    return;
+  }
+  void router.push(backFallback.value);
+}
+
 // ---- 当前作品书卡 ----
 const projects = ref<ProjectOut[]>([]);
 const currentBook = computed<ProjectOut | null>(() => {
@@ -185,7 +236,36 @@ onMounted(async () => {
     </aside>
     <div class="main-shell">
       <header class="topbar">
-        <div class="breadcrumbs">工作台 <span aria-hidden="true">/</span> <strong>{{ crumb || "概览" }}</strong></div>
+        <div class="topbar-left">
+          <button
+            v-if="showBack"
+            class="back-btn"
+            type="button"
+            :title="backHint"
+            :aria-label="backHint"
+            @click="goBack"
+          >
+            <svg
+              width="15"
+              height="15"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.8"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M15 5 8 12l7 7" />
+            </svg>
+            <span>返回</span>
+          </button>
+          <div class="breadcrumbs">
+            <router-link class="crumb-home" to="/projects">工作台</router-link>
+            <span aria-hidden="true">/</span>
+            <strong>{{ crumb || "概览" }}</strong>
+          </div>
+        </div>
         <div class="topbar-right">
           <span class="topbar-note">长篇创作与校样</span>
           <button
@@ -233,6 +313,38 @@ onMounted(async () => {
 </template>
 
 <style scoped>
+.topbar-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.back-btn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 30px;
+  padding: 0 11px 0 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-full);
+  background: var(--bg-sunken);
+  color: var(--fg-muted);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color 0.14s ease, border-color 0.14s ease, background 0.14s ease;
+}
+.back-btn:hover {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+.back-btn:active { transform: translateX(-1px); }
+/* 面包屑的「工作台」也可点：返回按钮之外的第二条回家路。 */
+.crumb-home { color: var(--fg-muted); }
+.crumb-home:hover { color: var(--accent-ink); text-decoration: underline; }
 .topbar-right {
   display: flex;
   align-items: center;
@@ -258,5 +370,10 @@ onMounted(async () => {
 }
 @media (max-width: 880px) {
   .topbar-note { display: none; }
+}
+/* 窄屏只留箭头：抬头还要放面包屑，文字版「返回」会把标题挤没。 */
+@media (max-width: 560px) {
+  .back-btn { padding: 0 8px; }
+  .back-btn span { display: none; }
 }
 </style>
