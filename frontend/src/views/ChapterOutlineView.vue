@@ -8,7 +8,7 @@ defineOptions({ name: "ChapterOutlineView" });
  * 2. **写入必须人工确认**：单章保存与草稿应用都要勾选确认，AI 起草只出候选；
  * 3. **不许静默**：校验错误带命中词与原文位置，checks / skipped_checks 原样列出。
  */
-import { computed, onActivated, onMounted, reactive, ref } from "vue";
+import { computed, onActivated, onDeactivated, onMounted, onUnmounted, reactive, ref } from "vue";
 import { useRoute } from "vue-router";
 import { ApiError, api } from "@/api/client";
 import ProjectNav from "@/components/ProjectNav.vue";
@@ -97,6 +97,95 @@ const fullResult = ref<{
   reason?: string;
 } | null>(null);
 
+// ---- 全书大纲任务：离开暂停轮询，回来续看 ----
+// 任务本身在服务端跑，与页面无关；这里只停「前端每 2 秒查一次」的请求。
+// jobId 记进 sessionStorage：即使页面被 keep-alive 淘汰或刷新，回来也能接上。
+const pageAlive = ref(true);
+const outlineJobKey = `outline-job:${projectId.value}`;
+/** 暂停中的轮询在等「回到页面」：resolve(true) 继续，false 表示组件已卸载。 */
+let resumeWaiters: Array<(resumed: boolean) => void> = [];
+
+function waitUntilActive(): Promise<boolean> {
+  if (pageAlive.value) return Promise.resolve(true);
+  return new Promise((resolve) => resumeWaiters.push(resolve));
+}
+
+function rememberOutlineJob(jobId: number | null): void {
+  try {
+    if (jobId !== null) sessionStorage.setItem(outlineJobKey, String(jobId));
+    else sessionStorage.removeItem(outlineJobKey);
+  } catch {
+    /* 隐私模式 / 配额满：只影响刷新后的续看，不影响本次 */
+  }
+}
+
+/** 轮询一本已在跑的全书大纲任务；离开页面暂停请求，回来继续。 */
+async function watchFullOutlineJob(jobId: number): Promise<void> {
+  // 组件卸载（缓存淘汰）时保留 sessionStorage 里的 jobId，下次挂载继续续看。
+  let stopByUnmount = false;
+  try {
+    let job = await api.getFullOutlineJob(projectId.value, jobId);
+    let attempts = 0;
+    while (job.status === "pending" || job.status === "running") {
+      if (++attempts > 900) throw new Error("任务超时，请稍后刷新页面查看结果");
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+      if (!pageAlive.value) {
+        const resumed = await waitUntilActive();
+        if (!resumed) {
+          stopByUnmount = true;
+          return;
+        }
+      }
+      job = await api.getFullOutlineJob(projectId.value, jobId);
+    }
+    if (job.status === "failed") {
+      throw new Error(job.error || "全书大纲生成失败");
+    }
+
+    const res = job.result ?? {};
+    fullResult.value = { ...res, status: res.status ?? "generated" };
+    if (res.status === "incomplete") {
+      flash.value = {
+        kind: "warn",
+        text: `生成了 ${res.chapters ?? 0} 章，缺第 ${(res.missing || []).join("、")} 章`,
+      };
+    } else {
+      flash.value = {
+        kind: "ok",
+        text: `全书大纲已生成：${res.chapters ?? 0} 章 / ${res.characters ?? 0} 个人物`,
+      };
+    }
+    await load();
+  } finally {
+    if (!stopByUnmount) rememberOutlineJob(null);
+    generatingFull.value = false;
+  }
+}
+
+/** 重进页面时接上上次没看完的生成任务（刷新 / 缓存淘汰都适用）。 */
+async function resumeStoredOutlineJob(): Promise<void> {
+  let raw = "";
+  try {
+    raw = sessionStorage.getItem(outlineJobKey) || "";
+  } catch {
+    return;
+  }
+  const jobId = Number.parseInt(raw, 10);
+  if (!Number.isInteger(jobId) || jobId <= 0) {
+    rememberOutlineJob(null);
+    return;
+  }
+  generatingFull.value = true;
+  fullResult.value = null;
+  try {
+    await watchFullOutlineJob(jobId);
+  } catch (err) {
+    flash.value = { kind: "err", text: describeError(err) };
+    generatingFull.value = false;
+    rememberOutlineJob(null);
+  }
+}
+
 async function generateFullOutline() {
   const hasOutline = (data.value?.entries ?? []).some(
     (entry) => entry.status === "confirmed",
@@ -122,33 +211,8 @@ async function generateFullOutline() {
     }
     const jobId = created.job_id;
     if (!jobId) throw new Error("任务创建失败，请重试");
-
-    // 分钟级任务：后台跑，前端按 2 秒轮询；最多等 30 分钟。
-    let job = await api.getFullOutlineJob(projectId.value, jobId);
-    let attempts = 0;
-    while (job.status === "pending" || job.status === "running") {
-      if (++attempts > 900) throw new Error("任务超时，请稍后刷新页面查看结果");
-      await new Promise((resolve) => setTimeout(resolve, 2000));
-      job = await api.getFullOutlineJob(projectId.value, jobId);
-    }
-    if (job.status === "failed") {
-      throw new Error(job.error || "全书大纲生成失败");
-    }
-
-    const res = job.result ?? {};
-    fullResult.value = { ...res, status: res.status ?? "generated" };
-    if (res.status === "incomplete") {
-      flash.value = {
-        kind: "warn",
-        text: `生成了 ${res.chapters ?? 0} 章，缺第 ${(res.missing || []).join("、")} 章`,
-      };
-    } else {
-      flash.value = {
-        kind: "ok",
-        text: `全书大纲已生成：${res.chapters ?? 0} 章 / ${res.characters ?? 0} 个人物`,
-      };
-    }
-    await load();
+    rememberOutlineJob(jobId);
+    await watchFullOutlineJob(jobId);
   } catch (err) {
     flash.value = { kind: "err", text: describeError(err) };
   } finally {
@@ -510,17 +574,39 @@ async function applyDraft() {
   }
 }
 
-onMounted(load);
+onMounted(async () => {
+  await load();
+  // 上次离开时还在跑的全书大纲任务：直接接上，不用用户重新点。
+  void resumeStoredOutlineJob();
+});
 
 // keep-alive 回来时重拉一次章纲：助手可能刚改过。正在编辑就不动，
 // 避免把用户没保存的输入冲掉。
 let outlineActivated = false;
 onActivated(() => {
+  // 先把暂停的轮询接上（首次挂载没有等待者，无副作用）。
+  pageAlive.value = true;
+  const waiters = resumeWaiters;
+  resumeWaiters = [];
+  for (const resolve of waiters) resolve(true);
+
   if (!outlineActivated) {
     outlineActivated = true;
     return;
   }
   if (!editing.value) void load();
+});
+
+onDeactivated(() => {
+  // 只停前端轮询：服务端的生成任务继续跑，回来再接着查。
+  pageAlive.value = false;
+});
+
+onUnmounted(() => {
+  pageAlive.value = false;
+  const waiters = resumeWaiters;
+  resumeWaiters = [];
+  for (const resolve of waiters) resolve(false);
 });
 </script>
 
