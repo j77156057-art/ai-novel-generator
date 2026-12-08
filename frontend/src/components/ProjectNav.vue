@@ -2,64 +2,31 @@
 /**
  * 项目内统一导航：所有 `/projects/:id/*` 页面共用同一组入口。
  *
- * 为什么需要：此前项目级页面入口分散在项目工作台头部按钮、向导第⑦步、
- * 助手页与写作面板里，同一个功能换个页面就找不到。现在收敛为一条固定导航：
- * 工作台（概览/设定/写作都在向导里）、章纲、知识图谱、项目资产、助手。
+ * 2026-12-08 收敛为两项（写作 / 助手）：章纲、知识图谱、素材包、项目资产
+ * 不再出现在导航里。它们仍可通过写作页「⋯ 更多」或助手对话打开；隐藏页
+ * 沿用「写作」高亮，靠顶栏面包屑显示真实页名，避免用户迷失。
+ *
+ * 组件保留而不是移除：11 个项目页都引用它，移除要逐页补替代入口。
  */
-import { computed, ref, watch } from "vue";
+import { computed } from "vue";
 import { useRoute } from "vue-router";
-import { api } from "@/api/client";
 
 const props = defineProps<{ projectId: number }>();
 const route = useRoute();
 
 const base = computed(() => `/projects/${props.projectId}`);
-/** 短篇是「整篇一段」，没有章：章纲入口不该出现在导航里。 */
-const isShort = ref(false);
 
-watch(
-  () => props.projectId,
-  async (id) => {
-    if (!id) return;
-    try {
-      const proj = await api.getProject(id);
-      isShort.value = proj.work_type === "short";
-    } catch {
-      // 取不到项目时保持默认（显示全部入口），导航不该因一次请求失败而缺项。
-      isShort.value = false;
-    }
-  },
-  { immediate: true },
-);
-
-const items = computed(() =>
-  [
-    { key: "workspace", label: "工作台", to: base.value, hint: "概览、设定与生成" },
-    { key: "outline", label: "章纲", to: `${base.value}/outline`, hint: "逐章大纲与校验" },
-    { key: "kg", label: "知识图谱", to: `${base.value}/kg`, hint: "世界观、时间线与抽取状态" },
-    { key: "materials", label: "素材包", to: `${base.value}/materials`, hint: "本书专属素材、年份与用途" },
-    { key: "assets", label: "项目资产", to: `${base.value}/assets`, hint: "摘要、模板、角色卡、力量体系" },
-    { key: "assistant", label: "助手", to: `${base.value}/assistant`, hint: "对话式创作与续写" },
-  ].filter((item) => !(isShort.value && item.key === "outline")),
-);
+const items = computed(() => [
+  { key: "workspace", label: "写作", to: base.value, hint: "正文、设定与生成" },
+  { key: "assistant", label: "助手", to: `${base.value}/assistant`, hint: "对话式创作与续写" },
+]);
 
 const activeKey = computed(() => {
   const path = route.path;
-  if (path === base.value) return "workspace";
-  if (path.startsWith(`${base.value}/outline`)) return "outline";
-  if (path.startsWith(`${base.value}/kg`)) return "kg";
-  if (path.startsWith(`${base.value}/materials`)) return "materials";
   if (path.startsWith(`${base.value}/assistant`)) return "assistant";
-  // 资产下的子页也归到「项目资产」，保证导航有明确归属。
-  if (
-    path.startsWith(`${base.value}/assets`) ||
-    ["/digest", "/templates", "/cards", "/power", "/dungeons"].some((suffix) =>
-      path.startsWith(`${base.value}${suffix}`),
-    )
-  ) {
-    return "assets";
-  }
-  return "";
+  // 隐藏页（章纲 / 图谱 / 素材 / 资产及其子页）统一归到「写作」：
+  // 它们都是写作流程的一部分，只是入口不再常驻导航。
+  return "workspace";
 });
 </script>
 

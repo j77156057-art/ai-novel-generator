@@ -126,7 +126,10 @@ function formatIndex(index: number) {
       <h1>书稿工作台</h1>
       <p>每一部小说都是一份持续生长的书稿。回到目录，接着上次的段落继续。</p>
     </div>
-    <button class="btn primary head-action" @click="focusCreate">新建书稿</button>
+    <div class="head-actions">
+      <router-link class="corpus-link" to="/corpus">参考语料库 →</router-link>
+      <button class="btn primary head-action" @click="focusCreate">新建书稿</button>
+    </div>
   </header>
 
   <div class="projects-layout">
@@ -282,6 +285,10 @@ function formatIndex(index: number) {
 .project-head h1 { font-size: var(--fs-6xl); }
 .project-head p { max-width: 58ch; font-size: var(--fs-md); }
 .head-action { flex: none; margin-bottom: 4px; }
+/* 语料库是全局资源，不再占侧栏入口；书架页头保留一个次级链接。 */
+.head-actions { display: flex; align-items: center; gap: 18px; flex: none; }
+.corpus-link { font-size: var(--fs-sm); color: var(--fg-muted); white-space: nowrap; }
+.corpus-link:hover { color: var(--accent-ink); }
 .projects-layout { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 44px; align-items: start; }
 .project-list-card { min-width: 0; }
 .section-heading { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; padding: 4px 0 14px; border-bottom: 1px solid var(--border-strong); }

@@ -1,0 +1,208 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { flushPromises, mount } from "@vue/test-utils";
+
+import App from "@/App.vue";
+import ProjectNav from "@/components/ProjectNav.vue";
+import ProjectWorkspace from "@/views/ProjectWorkspace.vue";
+
+/**
+ * 信息架构收敛（2026-12-08）的守卫测试。
+ *
+ * 三页形态（书架 / 写作 / 助手）是产品决策，不是临时样式：
+ * - 全局侧栏必须只有这三个入口，语料库与模型设置不得回流；
+ * - 项目内导航必须只有「写作 / 助手」两项；
+ * - 被收敛的页面路由仍在，写作页的「⋯ 更多」必须把它们都列出来，
+ *   否则用户（和外部书签）就没有任何可达路径。
+ */
+
+const apiMock = vi.hoisted(() => ({
+  listProjects: vi.fn(),
+  getProject: vi.fn(),
+  listNovels: vi.fn(),
+  listGenerations: vi.fn(),
+  listSnapshots: vi.fn(),
+  listSnapshotGroups: vi.fn(),
+  listProposals: vi.fn(),
+  listStoryCards: vi.fn(),
+  getBackground: vi.fn(),
+  listForeshadows: vi.fn(),
+  listAlerts: vi.fn(),
+  listNarrativeTiers: vi.fn(),
+  listDistillJobs: vi.fn(),
+  listStyleDistills: vi.fn(),
+  getLlmConfig: vi.fn(),
+}));
+
+vi.mock("@/api/client", () => ({
+  api: apiMock,
+  ApiError: class ApiError extends Error {},
+  planGateStatus: () => null,
+}));
+
+/** 路由状态可切换：App 用「无项目 id」，写作页用「projectId=8」。 */
+const routeState = vi.hoisted(() => ({
+  params: {} as Record<string, string>,
+  path: "/projects",
+}));
+
+vi.mock("vue-router", () => ({
+  useRoute: () => ({
+    params: routeState.params,
+    path: routeState.path,
+    meta: { title: "创作项目" },
+  }),
+  useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
+}));
+
+/** RouterLink 替身：输出真实 href，便于断言跳转目标。 */
+const RouterLinkStub = {
+  props: ["to"],
+  template: `<a :href="typeof to === 'string' ? to : to?.path"><slot /></a>`,
+};
+
+function mountApp() {
+  return mount(App, {
+    global: {
+      stubs: {
+        RouterLink: RouterLinkStub,
+        RouterView: { template: "<div />" },
+      },
+    },
+  });
+}
+
+describe("全局导航：三页形态", () => {
+  beforeEach(() => {
+    routeState.params = {};
+    routeState.path = "/projects";
+    apiMock.listProjects.mockResolvedValue([]);
+  });
+
+  it("侧栏只有「书架 / 写作 / 助手」三个入口", async () => {
+    const wrapper = mountApp();
+    await flushPromises();
+    const links = wrapper.findAll("nav.nav a");
+    expect(links.map((a) => a.text())).toEqual(["书架", "写作", "助手"]);
+    wrapper.unmount();
+  });
+
+  it("语料库与模型设置不再占全局导航", async () => {
+    const wrapper = mountApp();
+    await flushPromises();
+    const text = wrapper.find("nav.nav").text();
+    expect(text).not.toContain("语料库");
+    expect(text).not.toContain("模型设置");
+    wrapper.unmount();
+  });
+
+  it("没有当前作品时，「写作」回落到书架而不是猜一本书", async () => {
+    const wrapper = mountApp();
+    await flushPromises();
+    const writing = wrapper.findAll("nav.nav a").find((a) => a.text() === "写作");
+    expect(writing?.attributes("href")).toBe("/projects");
+    wrapper.unmount();
+  });
+});
+
+describe("项目导航：两项", () => {
+  it("只有「写作 / 助手」，不再有章纲/图谱/素材/资产", () => {
+    const wrapper = mount(ProjectNav, {
+      props: { projectId: 8 },
+      global: { stubs: { RouterLink: RouterLinkStub } },
+    });
+    const links = wrapper.findAll("a");
+    expect(links.map((a) => a.text())).toEqual(["写作", "助手"]);
+    expect(links[0].attributes("href")).toBe("/projects/8");
+    expect(links[1].attributes("href")).toBe("/projects/8/assistant");
+    wrapper.unmount();
+  });
+});
+
+describe("写作页「⋯ 更多」过渡入口", () => {
+  function projectFixture() {
+    return {
+      id: 8,
+      title: "测试项目",
+      target_length: 5000,
+      mode: "quick",
+      status: "created",
+      style_dims: null,
+      outline: null,
+      created_at: null,
+      genre: "悬疑",
+      style: "知乎盐选",
+      premise: "测试前提",
+      reference_novel_ids: [],
+      plot_bible: null,
+      generation_length: 3000,
+      segment_count: 0,
+      narrative_tier: null,
+      style_narrative: null,
+      active_novel_id: null,
+      continuation_novel_id: null,
+      work_type: "long",
+    };
+  }
+
+  beforeEach(() => {
+    routeState.params = { id: "8" };
+    routeState.path = "/projects/8";
+    apiMock.getProject.mockResolvedValue(projectFixture());
+    apiMock.listNovels.mockResolvedValue([]);
+    apiMock.listGenerations.mockResolvedValue([]);
+    apiMock.listSnapshots.mockResolvedValue({ items: [] });
+    apiMock.listSnapshotGroups.mockResolvedValue({ items: [] });
+    apiMock.listProposals.mockResolvedValue({ proposals: [] });
+    apiMock.listStoryCards.mockResolvedValue({ kinds: [], seeded: true, cards: [] });
+    apiMock.getBackground.mockResolvedValue({ background: {} });
+    apiMock.listForeshadows.mockResolvedValue({
+      project_id: 8,
+      entries: [],
+      summary: { open: 0, resolved: 0, dropped: 0 },
+      legacy: [],
+      kg: { importable: [], resolvable: [] },
+    });
+    apiMock.listAlerts.mockResolvedValue({ items: [], by_severity: { err: 0, warn: 0 }, rules: {} });
+    apiMock.listNarrativeTiers.mockResolvedValue({ tiers: [], default: "full" });
+    apiMock.listDistillJobs.mockResolvedValue({ items: [] });
+    apiMock.listStyleDistills.mockResolvedValue({ items: [] });
+    apiMock.getLlmConfig.mockResolvedValue(null);
+  });
+
+  it("列出全部被收敛的隐藏页", async () => {
+    const wrapper = mount(ProjectWorkspace, {
+      shallow: true,
+      global: {
+        stubs: {
+          RouterLink: RouterLinkStub,
+          RouterView: { template: "<div />" },
+        },
+      },
+    });
+    await flushPromises();
+    await flushPromises();
+
+    const details = wrapper.find("details.more-pages");
+    expect(details.exists()).toBe(true);
+
+    const hrefs = details
+      .findAll("a")
+      .map((a) => a.attributes("href"))
+      .filter(Boolean) as string[];
+    for (const path of [
+      "outline",
+      "kg",
+      "materials",
+      "assets",
+      "digest",
+      "templates",
+      "cards",
+      "power",
+      "dungeons",
+      "genre-packs",
+    ]) {
+      expect(hrefs).toContain(`/projects/8/${path}`);
+    }
+    wrapper.unmount();
+  });
+});

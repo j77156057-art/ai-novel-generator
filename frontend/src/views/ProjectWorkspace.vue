@@ -135,6 +135,35 @@ const step = ref(1);
 const maxStep = ref(1);
 
 /**
+ * 批次一过渡入口：导航收敛为「写作 / 助手」后不再常驻的页面。
+ *
+ * 这些页面的路由与组件都保留（外部书签、助手深链仍可直达），只是不再
+ * 出现在导航里。批次三（助手页改版）完成后，删除本常量与页头
+ * `.more-pages` 的 `<details>` 块即可下线，不需要动路由。
+ */
+const MORE_PAGES = [
+  { path: "outline", label: "章纲" },
+  { path: "kg", label: "知识图谱" },
+  { path: "materials", label: "素材包" },
+  { path: "assets", label: "项目资产" },
+  { path: "digest", label: "全书摘要" },
+  { path: "templates", label: "人物模板" },
+  { path: "cards", label: "角色卡" },
+  { path: "power", label: "力量体系" },
+  { path: "dungeons", label: "副本结构" },
+  { path: "genre-packs", label: "流派方法包" },
+] as const;
+
+/** 短篇没有章：与旧 ProjectNav 的过滤口径一致，不显示章纲入口。 */
+const morePages = computed(() => {
+  const isShort = project.value?.work_type === "short";
+  return MORE_PAGES.filter((p) => !(isShort && p.path === "outline")).map((p) => ({
+    to: `/projects/${projectId}/${p.path}`,
+    label: p.label,
+  }));
+});
+
+/**
  * 写作面板（右侧抽屉）。
  *
  * 为什么工作台也要有它：改造后主区只留「书头 + 正文 + 待处理」，
@@ -4476,6 +4505,20 @@ onUnmounted(() => {
       <button v-if="project" class="link-btn" @click="toggleComplete">
         {{ completed ? "重新开启创作" : "标记完成" }}
       </button>
+      <!-- 过渡期兜底：导航收敛为「写作 / 助手」后，章纲、图谱等页面不再常驻
+           导航。这里保留一个二级菜单，让作者仍能直达；批次三完成后连同
+           MORE_PAGES 常量一起删除。 -->
+      <details class="more-pages">
+        <summary class="link-btn" title="章纲、知识图谱、素材包等页面">⋯ 更多</summary>
+        <div class="more-pages-menu">
+          <router-link
+            v-for="page in morePages"
+            :key="page.to"
+            :to="page.to"
+            class="more-pages-item"
+          >{{ page.label }}</router-link>
+        </div>
+      </details>
     </div>
   </header>
 
@@ -7506,6 +7549,32 @@ onUnmounted(() => {
 .title-click:hover { color: var(--accent-ink); }
 .workspace-head { padding-bottom: 22px; border-bottom: 1px solid var(--border-strong); }
 .workspace-head .title-click { font-size: var(--fs-6xl); }
+/* 「⋯ 更多」过渡菜单：导航收敛后长尾页面的唯一可视入口 */
+.more-pages { position: relative; display: inline-block; }
+.more-pages summary { cursor: pointer; list-style: none; }
+.more-pages summary::-webkit-details-marker { display: none; }
+.more-pages-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 20;
+  min-width: 168px;
+  display: flex;
+  flex-direction: column;
+  padding: 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-elev);
+  box-shadow: var(--shadow-lg, 0 12px 32px rgba(0, 0, 0, 0.18));
+}
+.more-pages-item {
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  color: var(--fg-muted);
+  font-size: var(--fs-sm);
+  white-space: nowrap;
+}
+.more-pages-item:hover { background: var(--bg-sunken); color: var(--fg); }
 .workspace-actions { align-items: center; margin-top: 14px; }
 
 /* ===== 写作台（默认视图） =====

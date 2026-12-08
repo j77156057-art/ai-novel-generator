@@ -3758,7 +3758,7 @@ onMounted(async () => {
         <button v-if="chapterRail.length && !isShortWork" class="link-btn" @click="railOpen = true">
           目录 {{ writtenChapterCount }}/{{ chapterRail.length }}
         </button>
-        <button class="link-btn" @click="openModelSettings">模型</button>
+        <!-- 「模型」不再放这里：抬头右侧的模型徽标就是设置入口，避免两个入口。 -->
         <!-- 「回工作台」已在顶部项目导航里，这里不再重复 -->
         <span v-if="!rolesReady" class="sr-warn" title="还有角色没读到配置">配置未齐全</span>
       </div>
@@ -3787,14 +3787,19 @@ onMounted(async () => {
             {{ bookSegments }} 段 · {{ bookChars === null ? "字数未知" : `${bookChars.toLocaleString()} 字` }}
           </span>
           <span v-else-if="bookSegments === 0" class="tag mono">还没写正文</span>
-          <span
-            class="model-chip"
+          <!-- 模型徽标同时是设置入口：三页形态下模型设置不再占全局导航，
+               助手页右上角是它的规范入口（显示当前模型 + 点开配置）。 -->
+          <button
+            type="button"
+            class="model-chip model-chip-btn"
             :class="{ fallback: assistantCfg?.is_fallback }"
-            :title="`助手当前使用的模型：${assistantCfg?.label || '未配置'}`"
+            :title="`助手当前使用的模型：${assistantCfg?.label || '未配置'}（点开模型设置）`"
+            aria-label="模型设置"
+            @click="openModelSettings"
           >
             <i aria-hidden="true" />
             {{ assistantCfg?.label || "未配置" }}
-          </span>
+          </button>
           <!-- 两个入口的分工：
                ① 写下一章：先选这一章的开头方式，然后在对话里直接流式写出来；
                ② 写作面板：打开右侧面板，看全文 / 就地改 / 调生成参数。 -->
@@ -5599,6 +5604,18 @@ onMounted(async () => {
   background: var(--ok);
 }
 .model-chip.fallback i { background: var(--warn); }
+/* 徽标即设置入口：保留原有胶囊外观，只补可点击的手感。 */
+.model-chip-btn {
+  font: inherit;
+  font-size: var(--fs-3xs);
+  cursor: pointer;
+  transition: border-color 0.14s ease, color 0.14s ease, background 0.14s ease;
+}
+.model-chip-btn:hover {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
 .chat-top-meta {
   margin-left: auto;
   display: flex;
