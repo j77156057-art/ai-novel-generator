@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pathlib
+import re
 import sys
 from types import SimpleNamespace
 
@@ -11,6 +12,8 @@ if str(BACKEND) not in sys.path:
     sys.path.insert(0, str(BACKEND))
 
 from app.agents.author import (  # noqa: E402
+    MAX_FULL_OUTLINE_CHAPTERS,
+    _default_chapter_count,
     _has_chapter_outline,
     _parse_json_object,
     generate_full_outline,
@@ -136,6 +139,58 @@ def test_full_outline_skips_existing_without_force():
     result = generate_full_outline(_DB(), project, _Provider("{}"))
     assert result["status"] == "skipped"
     assert project.outline == ["第1章《旧》：旧稿"]
+
+
+def test_default_chapter_count_supports_million_word_book():
+    project = _project()
+    project.target_length = 3_000_000
+    project.generation_length = 3000
+    assert _default_chapter_count(project) == 1000
+
+    project.target_length = 100_000_000
+    assert _default_chapter_count(project) == MAX_FULL_OUTLINE_CHAPTERS
+
+
+def test_full_outline_chunks_large_books():
+    import json
+
+    class _ChunkProvider:
+        def __init__(self):
+            self.ranges = []
+
+        def chat(self, system, user, **kwargs):
+            matched = re.search(r"本次产出：第 (\d+) 章到第 (\d+) 章", user)
+            assert matched, user[:200]
+            start, end = int(matched.group(1)), int(matched.group(2))
+            self.ranges.append((start, end))
+            payload = {
+                "events": [
+                    {"chapter": c, "title": f"第{c}章", "summary": "推进"}
+                    for c in range(start, end + 1)
+                ],
+                "timeline": [],
+            }
+            if start == 1:
+                payload["logline"] = "主线"
+                payload["characters"] = [{"name": "甲", "role": "主角"}]
+            return json.dumps(payload, ensure_ascii=False)
+
+    project = _project()
+    project.target_length = 300_000
+    project.generation_length = 1000
+    provider = _ChunkProvider()
+    result = generate_full_outline(_DB(), project, provider)
+
+    # 300 章 → 200 + 100 两批；人物只在第一批产出。
+    assert provider.ranges == [(1, 200), (201, 300)]
+    assert result["status"] == "generated"
+    assert result["chapters"] == 300
+    assert result["missing"] == []
+    assert result["chunks"] == 2
+    assert len(project.outline) == 300
+    assert project.plot_bible["outline_agent"]["characters"] == [
+        {"name": "甲", "role": "主角"}
+    ]
 
 
 def test_assistant_passes_clean_result():

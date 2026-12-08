@@ -791,13 +791,14 @@ onUnmounted(() => {
       <div class="card-title">大纲 Agent（一次性生成全书）</div>
       <div class="range-row">
         <div class="field grow">
-          <label for="full-chapters">章节数（留空 = 按目标字数自动算）</label>
+          <label for="full-chapters">章节数（留空 = 目标字数 ÷ 单章字数，上限 1200）</label>
           <input
             id="full-chapters"
             v-model="fullChapters"
             class="input"
             type="number"
             min="1"
+            max="1200"
             placeholder="例如 60"
           />
         </div>
@@ -811,8 +812,8 @@ onUnmounted(() => {
         </button>
       </div>
       <p class="hint">
-        一次调用产出完整章节、人物、事件、时间线，并直接写入项目；已有章纲会先弹窗确认。
-        生成完成后本页自动刷新。
+        分批产出完整章节、人物、事件、时间线，并直接写入项目；超过 200 章会自动分批。
+        已有章纲会先弹窗确认，生成完成后本页自动刷新。
       </p>
       <p v-if="fullResult" class="note">
         结果：{{ fullResult.status }} · {{ fullResult.chapters ?? 0 }} 章 ·

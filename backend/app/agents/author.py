@@ -52,44 +52,110 @@ def _has_chapter_outline(project: Project, chapter: int) -> bool:
     return False
 
 
+#: 单次规划的最大章数。1000 章一次性输出会被截断；超过这个数就分批，
+#: 每批只带上一批结尾做衔接，格式更稳，单次 token 也可控。
+_FULL_OUTLINE_CHUNK = 200
+#: 全书大纲章数上限：300 万字 / 3000 字 ≈ 1000 章，留 20% 余量。
+MAX_FULL_OUTLINE_CHAPTERS = 1200
+
+
 def _default_chapter_count(project: Project) -> int:
     total = int(project.target_length or 0)
     per = int(project.generation_length or 0) or 3000
     if total:
-        return max(1, min(int(total / per), 200))
+        return max(
+            1, min(int(total / per), MAX_FULL_OUTLINE_CHAPTERS)
+        )
     return len(project.outline or []) or 30
 
 
-def _build_full_outline_prompt(project: Project, chapters: int) -> tuple[str, str]:
-    existing = "\n".join(str(x)[:120] for x in (project.outline or [])[:5])
+def _build_full_outline_prompt(
+    project: Project,
+    chapters: int,
+    *,
+    start: int = 1,
+    end: int | None = None,
+    prior: list[dict] | None = None,
+    characters: list[dict] | None = None,
+) -> tuple[str, str]:
+    """拼全书大纲提示词。`start/end` 是**本批**要产出的章节区间。
+
+    第一批额外产出 logline / characters；后续批次只产出 events / timeline，
+    并带上上一批结尾与人物表做衔接，避免重复输出人物、也避免风格漂移。
+    """
+    end = int(end or chapters)
+    first = start <= 1
+    # 已有章纲尽量多带：3M 字长篇经常是「已写几十章、再扩到上千章」，
+    # 只带前 5 条会让新大纲和已写正文脱节。上限 60 条，避免提示词失控。
+    existing_lines = [str(x)[:120] for x in (project.outline or [])][:60]
+    existing = "\n".join(existing_lines)
     system = (
         "你是小说大纲规划 agent。一次性输出完整、可执行的全书大纲；"
         "只输出 JSON，不要解释、不要 Markdown。"
     )
-    user = f"""为下面这部小说一次性产出完整大纲。
+    parts = [
+        "为下面这部小说产出完整大纲。",
+        "",
+        f"标题：{project.title}",
+        f"题材：{project.genre or '未指定'}",
+        f"目标字数：{project.target_length or '未指定'}",
+        f"单章字数：{project.generation_length or 3000}",
+        f"全书计划章节数：{chapters}",
+        f"本次产出：第 {start} 章到第 {end} 章",
+        f"核心设定：{project.premise or '未提供'}",
+        f"已有章纲（前 {len(existing_lines)} 章，务必保持一致）：{existing or '无'}",
+    ]
+    if prior:
+        parts += ["", "上一批已规划的结尾（衔接用，不要重复输出）："]
+        for item in prior[-3:]:
+            parts.append(
+                f"第{item.get('chapter')}章《{item.get('title') or ''}》："
+                f"{str(item.get('summary') or '')[:120]}"
+            )
+    if characters:
+        names = "、".join(
+            str(c.get("name") or "")
+            for c in characters
+            if isinstance(c, dict) and c.get("name")
+        )
+        if names:
+            parts += ["", f"人物表（保持不变，本次不要重复输出）：{names}"]
 
-标题：{project.title}
-题材：{project.genre or '未指定'}
-目标字数：{project.target_length or '未指定'}
-单章字数：{project.generation_length or 3000}
-计划章节数：{chapters}
-核心设定：{project.premise or '未提供'}
-已有前几章（如有，保持一致）：{existing or '无'}
-
-输出 JSON：
-{{
-  "logline": "一句话主线",
-  "characters": [{{"name": "", "role": "", "goal": "", "arc": "", "voice": ""}}],
-  "events": [{{"chapter": 1, "title": "", "summary": ""}}],
-  "timeline": [{{"chapter": 1, "in_story_time": "", "event": ""}}]
-}}
-
-要求：
-1. events 必须覆盖第 1 章到第 {chapters} 章，每章一条，summary 40~80 字，写清冲突与推进。
-2. characters 5~12 个，role 写身份/立场，arc 写变化，voice 写说话特征。
-3. timeline 与 events 对齐，标出故事内时间。
-4. 不要输出 JSON 以外的任何字符。"""
-    return system, user
+    if first:
+        parts += [
+            "",
+            "输出 JSON：",
+            "{",
+            '  "logline": "一句话主线",',
+            '  "characters": [{"name": "", "role": "", "goal": "", "arc": "", "voice": ""}],',
+            '  "events": [{"chapter": 1, "title": "", "summary": ""}],',
+            '  "timeline": [{"chapter": 1, "in_story_time": "", "event": ""}]',
+            "}",
+            "",
+            "要求：",
+            f"1. events 必须覆盖第 {start} 章到第 {end} 章，每章一条，"
+            "summary 40~80 字，写清冲突与推进。",
+            "2. characters 5~12 个，role 写身份/立场，arc 写变化，voice 写说话特征。",
+            "3. timeline 与 events 对齐，标出故事内时间。",
+            "4. 不要输出 JSON 以外的任何字符。",
+        ]
+    else:
+        parts += [
+            "",
+            "输出 JSON（只输出本批章节，不要重复人物表）：",
+            "{",
+            f'  "events": [{{"chapter": {start}, "title": "", "summary": ""}}],',
+            f'  "timeline": [{{"chapter": {start}, "in_story_time": "", "event": ""}}]',
+            "}",
+            "",
+            "要求：",
+            f"1. events 必须覆盖第 {start} 章到第 {end} 章，每章一条，"
+            "summary 40~80 字，写清冲突与推进；与上一批结尾自然衔接。",
+            "2. 人物沿用上面的人物表，不要新增或改名。",
+            "3. timeline 与 events 对齐，标出故事内时间。",
+            "4. 不要输出 JSON 以外的任何字符。",
+        ]
+    return system, "\n".join(parts)
 
 
 def _parse_json_object(raw: str) -> dict:
@@ -102,11 +168,6 @@ def _parse_json_object(raw: str) -> dict:
     if start < 0 or end <= start:
         raise ValueError("模型没有返回 JSON 对象")
     return json.loads(text[start:end + 1])
-
-
-def _chapter_key(line: str) -> int:
-    matched = re.search(r"第(\d+)章", line)
-    return int(matched.group(1)) if matched else 10 ** 9
 
 
 def generate_full_outline(
@@ -128,23 +189,57 @@ def generate_full_outline(
             "reason": "已有大纲，未覆盖（force=True 才重规划）",
             "chapters": len(project.outline),
         }
-    count = max(1, int(chapters or _default_chapter_count(project)))
-    system, user = _build_full_outline_prompt(project, count)
-    raw = provider.chat(system, user)
-    payload = _parse_json_object(raw)
-    events = payload.get("events") or []
-    outline: list[str] = []
-    for item in events:
-        if not isinstance(item, dict):
-            continue
+    count = min(
+        max(1, int(chapters or _default_chapter_count(project))),
+        MAX_FULL_OUTLINE_CHAPTERS,
+    )
+    merged_events: list[dict] = []
+    merged_timeline: list[dict] = []
+    characters: list[dict] = []
+    logline = ""
+    chunks = 0
+    start = 1
+    while start <= count:
+        end = min(count, start + _FULL_OUTLINE_CHUNK - 1)
+        system, user = _build_full_outline_prompt(
+            project, count, start=start, end=end,
+            prior=merged_events[-3:], characters=characters,
+        )
+        raw = provider.chat(system, user)
+        try:
+            payload = _parse_json_object(raw)
+        except ValueError as exc:
+            return {
+                "role": "outline", "status": "failed",
+                "reason": f"第 {start}–{end} 章大纲解析失败：{exc}",
+            }
+        chunks += 1
+        if start == 1:
+            logline = str(payload.get("logline") or "")
+            raw_chars = payload.get("characters")
+            if isinstance(raw_chars, list):
+                characters = [c for c in raw_chars if isinstance(c, dict)]
+        raw_events = payload.get("events")
+        if isinstance(raw_events, list):
+            merged_events.extend(e for e in raw_events if isinstance(e, dict))
+        raw_timeline = payload.get("timeline")
+        if isinstance(raw_timeline, list):
+            merged_timeline.extend(t for t in raw_timeline if isinstance(t, dict))
+        start = end + 1
+
+    # 按章号去重（后一批若重复了上一批的章，以最后一条为准）。
+    by_chapter: dict[int, str] = {}
+    for item in merged_events:
         try:
             chapter = int(item.get("chapter"))
         except (TypeError, ValueError):
             continue
-        outline.append(
+        if chapter < 1 or chapter > count:
+            continue
+        by_chapter[chapter] = (
             f"第{chapter}章《{item.get('title') or ''}》：{item.get('summary') or ''}"
         )
-    outline.sort(key=_chapter_key)
+    outline = [by_chapter[c] for c in sorted(by_chapter)]
     if not outline:
         return {
             "role": "outline", "status": "failed",
@@ -154,20 +249,28 @@ def generate_full_outline(
     project.outline = outline
     bible = project.plot_bible if isinstance(project.plot_bible, dict) else {}
     # 旁路键，不覆盖既有人设/关系；助理 Agent 审核时读这里。
-    project.plot_bible = {**bible, "outline_agent": payload}
+    project.plot_bible = {
+        **bible,
+        "outline_agent": {
+            "logline": logline,
+            "characters": characters,
+            "events": merged_events,
+            "timeline": merged_timeline,
+        },
+    }
     db.commit()
 
-    present = {_chapter_key(line) for line in outline}
-    missing = [c for c in range(1, count + 1) if c not in present]
+    missing = [c for c in range(1, count + 1) if c not in by_chapter]
     return {
         "role": "outline",
         "status": "generated" if not missing else "incomplete",
         "chapters": len(outline),
         "expected": count,
         "missing": missing,
-        "characters": len(payload.get("characters") or []),
-        "events": len(events),
-        "timeline": len(payload.get("timeline") or []),
+        "characters": len(characters),
+        "events": len(merged_events),
+        "timeline": len(merged_timeline),
+        "chunks": chunks,
     }
 
 
