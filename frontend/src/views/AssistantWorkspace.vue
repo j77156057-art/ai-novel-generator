@@ -866,6 +866,8 @@ function switchSession(id: string): void {
   if (id === activeSessionId.value) return;
   // 引导/角色对话是服务端状态，切走会与当前题卡错位；引导结束后再切。
   if (wizardActive.value || roleMode.value) return;
+  // 回答还在流式时切走，这一轮的 turn 会挂在旧会话上、看起来像回答丢了。
+  if (sending.value) return;
   flushHistory();
   const target = chatSessions.value.find((s) => s.id === id);
   if (!target) return;
@@ -883,6 +885,8 @@ function switchSession(id: string): void {
 /** 新建一条本机会话（不清服务端引导；引导进行中不允许切走）。 */
 function newChatSession(): void {
   if (wizardActive.value || roleMode.value) return;
+  // 流式回答中新建会话会把这一轮的答案留在旧会话的孤儿 turn 上，等于丢了。
+  if (sending.value) return;
   flushHistory();
   const now = Date.now();
   const session: ChatSession = {
@@ -1250,6 +1254,11 @@ onDeactivated(() => {
   railOpen.value = false;
   // 写作面板是 Teleport 到 body 的抽屉：停用不会带走它，不关会盖住新页面。
   writingOpen.value = false;
+  // 其余浮层（资料小窗 / 窄屏会话抽屉 / 上下文抽屉）留在缓存实例里，
+  // 回到页面时会突然展开；离开即收起，回来是干净的对话页。
+  detailView.value = null;
+  sessionsOpen.value = false;
+  ctxOpen.value = false;
   stopDistillPolling();
   if (traceClock !== null) {
     window.clearInterval(traceClock);
@@ -1267,6 +1276,9 @@ onActivated(() => {
   void nextTick(() => {
     window.requestAnimationFrame(() => void restoreScroll(pos));
   });
+  // keep-alive 复用同一个 fullPath 时 onMounted 不会再跑：第二次点同一个
+  // 「交给助手」入口也要把问题填回输入框。
+  consumeAskQuery();
   if (distillActive.value) void pollDistill();
 });
 
@@ -3737,6 +3749,21 @@ function showPlanCard(turn: Turn): boolean {
   );
 }
 
+/**
+ * 「交给助手」带 ?ask=：预填问题并聚焦，**不自动发送**。
+ *
+ * 自动发送会跳过「用户确认自己要问什么」这一步，也容易带上过期上下文。
+ * onMounted 与 keep-alive 的 onActivated 都要跑：同一个快捷入口第二次点击
+ * 会复用缓存实例，onMounted 不再执行；旧写法看起来就是「点了没反应」。
+ * 已有未发送草稿时不覆盖，只聚焦——避免把用户正在写的话冲掉。
+ */
+function consumeAskQuery(): void {
+  const ask = route.query.ask;
+  if (typeof ask !== "string" || !ask.trim()) return;
+  if (!query.value.trim()) query.value = ask.trim();
+  void nextTick(() => composerRef.value?.focus());
+}
+
 onMounted(async () => {
   if (badId) return;
   // 附件草稿按项目隔离：路由里的项目 id 就是暂存区的 scope。
@@ -3745,13 +3772,7 @@ onMounted(async () => {
   // （只还原文字；卡片类内容不恢复，见上方 history 小节。）
   restoreHistory();
   historyReady = true;
-  // 其他页面「交给助手」时带 ?ask=：预填问题并聚焦，**不自动发送**。
-  // 自动发送会跳过「用户确认自己要问什么」这一步，也容易带上过期上下文。
-  const ask = route.query.ask;
-  if (typeof ask === "string" && ask.trim()) {
-    query.value = ask.trim();
-    void nextTick(() => composerRef.value?.focus());
-  }
+  consumeAskQuery();
   // 刷新/关页时同步落盘：pagehide 是浏览器保证会跑的最后时机。
   window.addEventListener("pagehide", flushHistory);
   window.addEventListener("keydown", onGlobalKeydown);
@@ -3909,8 +3930,10 @@ onMounted(async () => {
       <button
         class="new-chat"
         type="button"
-        :disabled="wizardActive || !!roleMode"
-        :title="wizardActive || roleMode ? '引导 / 角色对话进行中，结束后可新建会话' : '新建一条本机对话'"
+        :disabled="wizardActive || !!roleMode || sending"
+        :title="sending
+          ? '正在回答，结束后再新建会话'
+          : (wizardActive || roleMode ? '引导 / 角色对话进行中，结束后可新建会话' : '新建一条本机对话')"
         @click="newChatSession"
       >
         <span aria-hidden="true">＋</span> 新建对话
@@ -3927,7 +3950,7 @@ onMounted(async () => {
           <button
             type="button"
             class="session-pick"
-            :disabled="wizardActive || !!roleMode"
+            :disabled="wizardActive || !!roleMode || sending"
             @click="switchSession(s.id)"
           >
             <span class="session-row">
