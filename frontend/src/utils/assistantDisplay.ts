@@ -5,6 +5,32 @@ import type { AssistantPendingAction, AssistantSeverity } from "@/api/types";
  * 全部走「文字 + 标签样式」双编码：不靠颜色单打独斗。
  */
 
+/**
+ * 批次二（2026-12-08）已放权的写操作 → 人话标签。
+ *
+ * 与后端 `pending_actions.PENDING_ACTION_KINDS` 的新增部分一一对应；
+ * 这里同时被「kind 标签」与「风险说明」两处使用，避免两份清单漂移。
+ */
+const OPERATION_KIND_LABELS: Record<string, string> = {
+  snapshot_rollback: "快照回滚",
+  snapshot_rollback_group: "整组回滚",
+  version_restore: "版本恢复",
+  proposal_apply: "应用提案",
+  proposal_apply_selected: "批量应用提案",
+  distill_start: "启动文风提炼",
+  distill_apply: "应用文风档案",
+  kg_rebuild: "重建图谱",
+  kg_worker_requeue: "批抽重排",
+  kg_worker_recover: "批抽恢复",
+  kg_worker_backfill: "批抽补建",
+  kg_exemption_delete: "撤销图谱豁免",
+  bible_character_remove: "删除角色",
+  corpus_clean: "清洗语料",
+  genre_pack_research: "研究流派",
+};
+
+const BATCH2_KINDS = new Set(Object.keys(OPERATION_KIND_LABELS));
+
 /** severity 同时给文字标签 + 标签 class，双编码。 */
 export function severityMeta(s: string): { label: string; tag: string } {
   const map: Record<AssistantSeverity, { label: string; tag: string }> = {
@@ -42,13 +68,18 @@ export function pendingActionRiskMeta(
   const destructive = detail.destructive === true || body.action === "regenerate_segment";
   if (destructive) {
     const seg = body.segment_no ?? detail.segment_no;
+    const isSegmentRewrite = action.kind === "invoke_generation";
     return {
-      label: `高风险 · 覆盖已有段落${seg != null ? ` 第 ${seg} 段` : ""}`,
+      label: isSegmentRewrite
+        ? `高风险 · 覆盖已有段落${seg != null ? ` 第 ${seg} 段` : ""}`
+        : `高风险 · ${pendingActionKindLabel(action.kind)}会改动已有数据`,
       tag: "err",
       hint:
         typeof detail.risk_hint === "string" && detail.risk_hint
           ? detail.risk_hint
-          : "确认后已有正文会被顶掉（旧内容进版本历史，可用版本回滚找回）。",
+          : isSegmentRewrite
+            ? "确认后已有正文会被顶掉（旧内容进版本历史，可用版本回滚找回）。"
+            : "确认后会真的执行，且可能覆盖现有数据；执行前请再读一遍说明。",
     };
   }
   if (action.kind === "proposal") {
@@ -110,6 +141,20 @@ export function pendingActionRiskMeta(
           : "确认后清洗附件、抽样复核并新增参考语料；不确定的残留会保留待复查，已有正文不受影响。",
     };
   }
+  // 批次二的新写操作（除上面已覆盖的破坏性 kind）：统一按「需确认」呈现，
+  // 说明文字优先用服务端下发的 risk_hint / hint，不落到「追加新段落」。
+  if (BATCH2_KINDS.has(action.kind)) {
+    const hint =
+      (typeof detail.risk_hint === "string" && detail.risk_hint)
+      || (typeof detail.hint === "string" && detail.hint)
+      || (typeof detail.note === "string" && detail.note)
+      || "";
+    return {
+      label: `需确认 · ${pendingActionKindLabel(action.kind)}`,
+      tag: "warn",
+      hint: hint || "确认后才会执行；执行前不会改动任何内容。",
+    };
+  }
   return {
     label: "中风险 · 追加新段落",
     tag: "warn",
@@ -126,7 +171,8 @@ export function pendingActionKindLabel(kind: string): string {
   if (kind === "proposal") return "提案";
   if (kind === "invoke_generation") return "调动生成";
   if (kind === "action_proposal") return "动作提案";
-  return "待确认动作";
+  // 批次二：已放权的写操作。每个 kind 自己的人话名，不落到「待确认动作」。
+  return OPERATION_KIND_LABELS[kind] ?? "待确认动作";
 }
 
 /**

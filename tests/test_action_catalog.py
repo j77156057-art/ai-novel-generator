@@ -2,7 +2,8 @@
 
 收敛方案把「哪些操作能由助手做」变成数据，这里守住三条底线：
 
-1. 破坏性操作必须是 frontend_only + 需确认（不能被助手代执行）；
+1. 破坏性操作必须 requires_confirmation（2026-12-08 批次二起允许 propose_write：
+   助手可以提卡，但用户必须在卡上二次确认；写路径仍由用户点确认后触发）；
 2. 档 3 操作也必须登记在目录里（否则助手看不见，用户仍要回菜单找）；
 3. 匹配是确定性、可解释的：同一问句命中哪些操作要稳定，空查询不命中。
 
@@ -22,12 +23,26 @@ from app.agents.action_catalog import (
 )
 
 
-def test_destructive_actions_are_frontend_only_and_confirmed():
+def test_destructive_actions_require_confirmation():
+    """破坏性操作可以放权给助手提卡，但必须强制二次确认。
+
+    仍有两个例外保持 frontend_only：凭证（模型密钥）与开发用播种数据。
+    """
     for spec in ACTIONS:
-        if spec.category == "destructive":
-            assert spec.policy == "frontend_only", spec.key
-            assert spec.requires_confirmation is True, spec.key
-            assert spec.frontend_entry, spec.key
+        if spec.category != "destructive":
+            continue
+        assert spec.policy in ("frontend_only", "propose_write"), spec.key
+        assert spec.requires_confirmation is True, spec.key
+
+    by_key = {s.key: s for s in ACTIONS}
+    assert by_key["llm_config_save"].policy == "frontend_only"
+    assert by_key["novel_seed"].policy == "frontend_only"
+
+
+def test_no_unwired_frontend_only_left_except_guarded_ones():
+    """除凭证 / 播种外，不应再有「只能去页面点」的写操作。"""
+    frontend_only = {s.key for s in ACTIONS if s.policy == "frontend_only"}
+    assert frontend_only == {"llm_config_save", "novel_seed"}
 
 
 def test_tier3_actions_are_registered_and_visible():
@@ -50,7 +65,7 @@ def test_match_actions_is_deterministic_and_policy_aware():
     keys = [s.key for s in rollback_hits]
     assert "snapshot_rollback" in keys
     rollback = next(s for s in rollback_hits if s.key == "snapshot_rollback")
-    assert rollback.policy == "frontend_only"
+    assert rollback.policy == "propose_write"
     assert rollback.requires_confirmation is True
 
 
@@ -81,10 +96,11 @@ def test_kg_and_distill_reads_are_wired_to_tools():
     assert "kg_worldview" in [s.key for s in match_actions("这个世界观有什么设定")]
 
 
-def test_prompt_block_spells_out_frontend_only():
+def test_prompt_block_explains_confirmation_for_write_actions():
+    """放权后提示词要说「只能提出、需确认」，而不是「只能去前端页面」。"""
     block = actions_prompt_block("能不能回滚到快照")
-    assert "只能由用户在前端页面操作" in block
-    assert "不得代执行" in block
+    assert "只能提出" in block
+    assert "只能由用户在前端页面操作" not in block
 
 
 def test_declared_endpoints_exist_in_the_app():

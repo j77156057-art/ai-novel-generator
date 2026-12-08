@@ -1427,7 +1427,23 @@ export type AssistantPendingActionKind =
    * 动作提案：agent 提「做什么事」（启动蒸馏 / 规划大纲 / 扩展规划 / 调动生成）。
    * 确认这一步只是**记下**提案；执行是「批准 → 执行」之后的事。
    */
-  | "action_proposal";
+  | "action_proposal"
+  // ---- 批次二（2026-12-08）：已放权的写操作，统一走确认卡 ----
+  | "snapshot_rollback"
+  | "snapshot_rollback_group"
+  | "version_restore"
+  | "proposal_apply"
+  | "proposal_apply_selected"
+  | "distill_start"
+  | "distill_apply"
+  | "kg_rebuild"
+  | "kg_worker_requeue"
+  | "kg_worker_recover"
+  | "kg_worker_backfill"
+  | "kg_exemption_delete"
+  | "bible_character_remove"
+  | "corpus_clean"
+  | "genre_pack_research";
 
 /** 选择框的一个选项（服务端下发：id/标题/说明 + 对应的请求体补丁）。 */
 export interface AssistantChoiceOption {

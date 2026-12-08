@@ -152,6 +152,9 @@ ALLOWED_READ_ONLY_TOOLS: tuple[str, ...] = (
     "get_workflow_state",
     "record_workflow_step",
     "propose_action",
+    # 批次二：任意已放权写操作的统一提卡入口。它只构造卡、不写库，
+    # 与 propose_action / propose_text_edit 同一口径，故进只读白名单。
+    "propose_operation",
     "propose_text_edit",
     "propose_text_fix",
     # 附件（批 10 附件入口接线）：读 / 预览清洗 / 检查清洗是只读；
@@ -1719,6 +1722,394 @@ def _impl_propose_action(*, db: Any, project_id: int, kind: str, title: str,
     }
 
 
+# ====================================================================
+# 批次二：写操作提卡（propose_operation）
+# ====================================================================
+#
+# 与 `propose_action` 的分工：
+# - `propose_action` 只提「当前工序允许」的动作（提炼 / 规划 / 扩展规划）；
+# - 本工具按动作目录的 key 提**任意一条已放权的写操作**（回滚、版本恢复、
+#   应用提案、重建图谱、批抽重排、删豁免、删角色、清洗语料、流派研究…）。
+#
+# 两条不变的纪律：
+# 1. **只构造卡**：不写库、不发 HTTP。执行只在用户点确认后由前端调用；
+# 2. **参数由服务端补全**：能查库推断的（最近一条快照、失败 run 列表、
+#    项目首本参考语料）一律服务端算，不让模型猜 id；猜不出 / 不在本项目
+#    的直接返回 ok=False 并说明原因，不构造必然失败的卡。
+
+_OPERATION_ACTOR = "ui:assistant"
+_OPERATION_MAX_IDS = 50
+
+
+def _latest_applied_snapshot(db: Any, project_id: int, *,
+                             segment_no: int | None = None,
+                             batch_id: str | None = None):
+    """取一条可回滚的快照：优先指定段 / 批，否则取本项目最近一条 applied。"""
+    from sqlalchemy import select
+
+    from app.models import GenerationSnapshot
+
+    q = select(GenerationSnapshot).where(
+        GenerationSnapshot.project_id == project_id,
+        GenerationSnapshot.status == "applied",
+    )
+    if segment_no is not None:
+        q = q.where(GenerationSnapshot.segment_no == int(segment_no))
+    if batch_id is not None:
+        q = q.where(GenerationSnapshot.batch_id == str(batch_id))
+    return db.scalars(q.order_by(GenerationSnapshot.id.desc()).limit(1)).first()
+
+
+def _operation_payload(db: Any, project: Any, key: str,
+                       params: dict[str, Any]) -> dict[str, Any]:
+    """按 action key 组装（kind, title, detail, body, path_params, query）。
+
+    返回值要么带 `kind`，要么带 `note`（说明为什么不能提卡）。
+    """
+    pid = int(project.id)
+
+    if key == "snapshot_rollback":
+        segment_no = params.get("segment_no")
+        snapshot_id = params.get("snapshot_id")
+        snap = None
+        if snapshot_id is not None:
+            from app.models import GenerationSnapshot
+
+            snap = db.get(GenerationSnapshot, int(snapshot_id))
+            if snap is None or snap.project_id != pid or snap.status != "applied":
+                return {"note": "这条快照不存在、不属于本项目，或已不是可回滚状态"}
+        else:
+            snap = _latest_applied_snapshot(
+                db, pid, segment_no=int(segment_no) if segment_no is not None else None
+            )
+        if snap is None:
+            return {"note": "这个项目还没有可回滚的快照（重写一段后才会产生）"}
+        body: dict[str, Any] = {"project_id": pid, "snapshot_id": snap.id,
+                                "mode": "auto", "actor": _OPERATION_ACTOR}
+        return {
+            "kind": "snapshot_rollback",
+            "title": f"回滚第 {snap.segment_no} 段到快照 #{snap.id}（会覆盖当前正文）",
+            "detail": {
+                "segment_no": snap.segment_no,
+                "snapshot_id": snap.id,
+                "before_chars": len(snap.before_text or ""),
+                "operation": snap.operation,
+                "risk_hint": "该段当前正文会被替换为快照里的旧正文；回滚本身也会留新快照。",
+            },
+            "body": body,
+        }
+
+    if key == "snapshot_rollback_group":
+        batch_id = str(params.get("batch_id") or "").strip()
+        if not batch_id:
+            snap = _latest_applied_snapshot(db, pid)
+            if snap is None or not snap.batch_id:
+                return {"note": "这个项目还没有可整组回滚的重写批次"}
+            batch_id = snap.batch_id
+        return {
+            "kind": "snapshot_rollback_group",
+            "title": f"整组回滚重写批次 {batch_id}（会覆盖多段正文）",
+            "detail": {"batch_id": batch_id,
+                       "risk_hint": "该批次涉及的多段正文会一起退回；不可撤销，请逐段核对。"},
+            "body": {"project_id": pid, "batch_id": batch_id,
+                     "mode": "auto", "actor": _OPERATION_ACTOR},
+        }
+
+    if key == "version_restore":
+        version_id = params.get("version_id")
+        if version_id is None:
+            return {"note": "要恢复哪一条版本？请给出版本 id（可以在版本历史里看到）"}
+        from app.agents import proposals as proposal_lib
+        from app.models import Version
+
+        row = db.get(Version, int(version_id))
+        if row is None or row.project_id != pid:
+            return {"note": "这条版本不存在或不属于本项目"}
+        info = proposal_lib.version_to_dict(row)
+        return {
+            "kind": "version_restore",
+            "title": f"恢复到版本 #{row.id}（{info.get('kind')}）",
+            "detail": {
+                "version_id": row.id,
+                "kind": info.get("kind"),
+                "target_kind": info.get("target_kind"),
+                "reason": info.get("reason"),
+                "created_at": info.get("created_at"),
+                "risk_hint": "目标内容的当前版本会被这条历史版本替换；恢复本身会再生成一条新版本。",
+            },
+            "body": {"action": "restore", "actor": _OPERATION_ACTOR},
+            "path_params": {"version_id": row.id},
+        }
+
+    if key == "proposal_apply":
+        proposal_id = params.get("proposal_id")
+        if proposal_id is None:
+            return {"note": "要应用哪一条提案？请给出提案 id"}
+        from app.models import EditProposal
+
+        row = db.get(EditProposal, int(proposal_id))
+        if row is None or row.project_id != pid:
+            return {"note": "这条提案不存在或不属于本项目"}
+        if row.status != "approved":
+            return {"note": f"提案当前状态是 {row.status!r}，只有已批准（approved）的提案才能应用"}
+        return {
+            "kind": "proposal_apply",
+            "title": f"应用提案 #{row.id}（会写入目标内容）",
+            "detail": {
+                "proposal_id": row.id,
+                "type": row.type,
+                "target_kind": row.target_kind,
+                "risk_level": row.risk_level,
+                "risk_hint": "应用后提案里的改写会真正写入目标；应用前建议先核对差异。",
+            },
+            "body": {"action": "apply", "actor": _OPERATION_ACTOR},
+            "path_params": {"proposal_id": row.id},
+        }
+
+    if key == "proposal_apply_selected":
+        raw_ids = params.get("proposal_ids") or []
+        try:
+            ids = sorted({int(x) for x in raw_ids})
+        except (TypeError, ValueError):
+            return {"note": "proposal_ids 必须是整数 id 列表"}
+        if not ids:
+            return {"note": "要应用哪些提案？请给出提案 id 列表"}
+        if len(ids) > _OPERATION_MAX_IDS:
+            return {"note": f"一次最多应用 {_OPERATION_MAX_IDS} 条提案"}
+        from sqlalchemy import select
+
+        from app.models import EditProposal
+
+        rows = list(db.scalars(
+            select(EditProposal).where(EditProposal.id.in_(ids))
+        ).all())
+        if len(rows) != len(ids):
+            return {"note": "有提案不存在；请刷新列表后重选"}
+        if any(r.project_id != pid for r in rows):
+            return {"note": "有提案不属于本项目，已拒绝整批应用"}
+        bad = [r.id for r in rows if r.status != "approved"]
+        if bad:
+            return {"note": f"这些提案还不是已批准状态：{bad}"}
+        return {
+            "kind": "proposal_apply_selected",
+            "title": f"批量应用 {len(ids)} 条已批准提案（会同时写入多处内容）",
+            "detail": {"proposal_ids": ids, "count": len(ids),
+                       "risk_hint": "整批在同一事务内应用，任一失败会整批回滚。"},
+            "body": {"action": "apply", "proposal_ids": ids, "actor": _OPERATION_ACTOR},
+        }
+
+    if key == "distill_start":
+        tier = params.get("tier")
+        if tier is not None and tier not in ("full", "balanced", "fast"):
+            return {"note": "档位只能是 full / balanced / fast"}
+        force = bool(params.get("force") or False)
+        return {
+            "kind": "distill_start",
+            "title": f"启动文风提炼（{tier or '项目当前档位'}）",
+            "detail": {
+                "tier": tier,
+                "force": force,
+                "note": "后台任务，可能要几十分钟；启动后可在对话里问进度。",
+                "risk_hint": "会消耗模型额度；同档位已有结果时默认复用缓存。",
+            },
+            "body": {"tier": tier, "force": force},
+            "path_params": {"project_id": pid},
+        }
+
+    if key == "distill_apply":
+        distill_id = params.get("distill_id")
+        if distill_id is None:
+            return {"note": "要应用哪一份文风档案？请给出 distill_id（在文风档案库里能看到）"}
+        return {
+            "kind": "distill_apply",
+            "title": f"把文风档案 #{distill_id} 应用到本项目",
+            "detail": {"distill_id": int(distill_id),
+                       "risk_hint": "会覆盖项目当前生效的文风档案与档位；之后生成直接套用。"},
+            "body": {"distill_id": int(distill_id)},
+            "path_params": {"project_id": pid},
+        }
+
+    if key == "kg_rebuild":
+        from sqlalchemy import func, select
+
+        from app.models import Generation
+
+        count = db.scalar(
+            select(func.count(Generation.id)).where(Generation.project_id == pid)
+        ) or 0
+        if not count:
+            return {"note": "这个项目还没有正文，重建图谱不会产生任何东西"}
+        return {
+            "kind": "kg_rebuild",
+            "title": f"按已生成正文全量重建图谱（{count} 段）",
+            "detail": {"segments": count,
+                       "risk_hint": "会清空并重建 generated 侧图谱/账本/别名/哨兵，覆盖现有图谱。"},
+            "body": {},
+            "path_params": {"project_id": pid},
+        }
+
+    if key == "kg_worker_requeue":
+        run_ids = params.get("run_ids")
+        if run_ids is None:
+            from sqlalchemy import select
+
+            from app.models import AgentRun
+
+            run_ids = list(db.scalars(
+                select(AgentRun.id).where(
+                    AgentRun.project_id == pid,
+                    AgentRun.status == "failed",
+                ).order_by(AgentRun.id.desc()).limit(_OPERATION_MAX_IDS)
+            ).all())
+            if not run_ids:
+                return {"note": "这个项目没有失败的批抽任务可重排"}
+        try:
+            ids = [int(x) for x in run_ids]
+        except (TypeError, ValueError):
+            return {"note": "run_ids 必须是整数列表"}
+        return {
+            "kind": "kg_worker_requeue",
+            "title": f"重新排队 {len(ids)} 条失败的批抽任务",
+            "detail": {"run_ids": ids, "count": len(ids),
+                       "risk_hint": "只重排 failed 行；持续失败通常是密钥/配额问题，先修复再重试。"},
+            "body": {"run_ids": ids},
+            "path_params": {"project_id": pid},
+        }
+
+    if key == "kg_worker_recover":
+        return {
+            "kind": "kg_worker_recover",
+            "title": "恢复卡住的批抽任务",
+            "detail": {"stuck_only": True,
+                       "risk_hint": "把停在 running 的行重新入队；正文缺失的行会标 failed。"},
+            "body": {},
+            "path_params": {"project_id": pid},
+            "query": {"stuck_only": "true"},
+        }
+
+    if key == "kg_worker_backfill":
+        return {
+            "kind": "kg_worker_backfill",
+            "title": "为缺失入队行的已生成段补建批抽",
+            "detail": {"risk_hint": "只为一行都没有的段补建；已有行不会被覆盖。"},
+            "body": {},
+            "path_params": {"project_id": pid},
+        }
+
+    if key == "kg_exemption_delete":
+        rule = str(params.get("rule") or "").strip()
+        entity = str(params.get("entity") or "").strip()
+        if not rule or not entity:
+            return {"note": "要撤销哪条豁免？请给出规则名与实体名（在一致性告警页能看到）"}
+        return {
+            "kind": "kg_exemption_delete",
+            "title": f"撤销豁免：{rule} / {entity}",
+            "detail": {"rule": rule, "entity": entity,
+                       "risk_hint": "撤销后这条（规则, 实体）告警会恢复报告。"},
+            "body": {},
+            "path_params": {"project_id": pid},
+            "query": {"rule": rule, "entity": entity},
+        }
+
+    if key == "bible_character_remove":
+        name = str(params.get("name") or "").strip()
+        if not name:
+            return {"note": "要删除哪个角色？请给出角色名"}
+        return {
+            "kind": "bible_character_remove",
+            "title": f"从设定表删除角色「{name}」",
+            "detail": {"name": name,
+                       "risk_hint": "角色会从清册移除；不可撤销，需走版本恢复找回。"},
+            "body": {"name": name},
+            "path_params": {"project_id": pid},
+        }
+
+    if key == "corpus_clean":
+        novel_id = params.get("novel_id")
+        if novel_id is None:
+            refs = [int(x) for x in (project.reference_novel_ids or []) if str(x).isdigit()]
+            if len(refs) != 1:
+                return {"note": "要清洗哪本参考语料？请给出 novel_id（本项目参考语料不唯一时必须指定）"}
+            novel_id = refs[0]
+        limit = params.get("limit")
+        body: dict[str, Any] = {"project_id": pid, "novel_id": int(novel_id)}
+        if limit is not None:
+            body["limit"] = int(limit)
+        return {
+            "kind": "corpus_clean",
+            "title": f"清洗参考语料 #{novel_id}（只产待批提案，不直接改写）",
+            "detail": {"novel_id": int(novel_id),
+                       "hint": "确定性检测 + 模型复核；产出的是 pending 提案，仍需你批准。"},
+            "body": body,
+        }
+
+    if key == "genre_pack_research":
+        genre = str(params.get("genre") or "").strip()
+        if not genre:
+            return {"note": "要研究哪个流派？请给出流派名（例如「种田流」）"}
+        return {
+            "kind": "genre_pack_research",
+            "title": f"联网研究「{genre}」并生成方法包草稿",
+            "detail": {"genre": genre,
+                       "hint": "只产出草稿，不自动启用；确认后再保存。"},
+            "body": {"genre": genre},
+        }
+
+    return {"note": f"这个操作（{key}）已经放权，但服务端还没实现参数补全"}
+
+
+def _impl_propose_operation(*, db: Any, project_id: int, action_key: str,
+                            params: dict | None = None) -> dict:
+    """按动作目录提一张写操作待确认卡（**只构造，不执行**）。
+
+    `action_key` 必须来自 `action_catalog` 且 policy 是 `propose_write`；
+    `frontend_only` 的操作（保存模型密钥、播种演示数据）会被明确拒绝并
+    告知去哪个页面。参数能查库推断的一律由服务端补全。
+    """
+    from app.agents.pending_actions import build_operation_card
+    from app.models import Project
+
+    project = db.get(Project, project_id)
+    if project is None:
+        return {"ok": False, "note": "这个项目不存在（可能已被删除）"}
+    spec = _operation_spec(str(action_key or ""))
+    if spec is None:
+        return {"ok": False, "note": f"动作目录里没有 {action_key!r}；先调 list_actions 查可用操作"}
+    if spec.policy == "frontend_only":
+        return {
+            "ok": False,
+            "policy": spec.policy,
+            "note": (f"「{spec.title}」只能在页面里操作：{spec.frontend_entry}；"
+                     "助手不得代执行。"),
+        }
+    if spec.policy != "propose_write":
+        return {
+            "ok": False,
+            "policy": spec.policy,
+            "note": f"「{spec.title}」不是写操作，用对应的只读工具执行即可。",
+        }
+    payload = _operation_payload(db, project, spec.key, dict(params or {}))
+    if "kind" not in payload:
+        return {"ok": False, "action_key": spec.key, "note": payload.get("note", "")}
+    try:
+        card = build_operation_card(
+            kind=payload["kind"],
+            title=payload["title"],
+            detail=payload["detail"],
+            body=payload["body"],
+            path_params=payload.get("path_params"),
+            query=payload.get("query"),
+        )
+    except ValueError as exc:
+        return {"ok": False, "action_key": spec.key, "note": str(exc)}
+    return {
+        "ok": True,
+        "action_key": spec.key,
+        "pending_action": card,
+        "note": "已构造待确认卡（未执行）；用户点确认后前端才会发请求。",
+    }
+
+
 def _action_options(kind: str, action_body: dict[str, Any]
                     ) -> tuple[str, list[dict[str, Any]]]:
     """某类动作里**需要用户决断**的参数 →（问题，选项）；补丁已嵌好。
@@ -2333,6 +2724,41 @@ _MODEL_TOOL_PARAMETERS: dict[str, dict] = {
                            "description": "要修正的正文段 id"}},
         ["generation_id"],
     ),
+    # —— 批次二：任意已放权写操作的统一提卡入口 ——
+    "propose_operation": _obj(
+        {
+            "action_key": {
+                "type": "string",
+                "description": "动作目录里的 key（先调 list_actions 查）。"
+                               "只能传 policy=propose_write 的那些。",
+            },
+            "params": {
+                "type": "object",
+                "description": "该动作需要的参数（见 list_actions 返回的 params_schema）。"
+                               "能由服务端推断的可以省略：例如回滚不给 snapshot_id "
+                               "时取最近一条可回滚快照。",
+                "properties": {
+                    "segment_no": {"type": "integer", "minimum": 1},
+                    "snapshot_id": {"type": "integer", "minimum": 1},
+                    "batch_id": {"type": "string"},
+                    "version_id": {"type": "integer", "minimum": 1},
+                    "proposal_id": {"type": "integer", "minimum": 1},
+                    "proposal_ids": {"type": "array", "items": {"type": "integer"}},
+                    "distill_id": {"type": "integer", "minimum": 1},
+                    "tier": {"type": "string", "enum": ["full", "balanced", "fast"]},
+                    "force": {"type": "boolean"},
+                    "run_ids": {"type": "array", "items": {"type": "integer"}},
+                    "rule": {"type": "string"},
+                    "entity": {"type": "string"},
+                    "name": {"type": "string"},
+                    "novel_id": {"type": "integer", "minimum": 1},
+                    "limit": {"type": "integer", "minimum": 1},
+                    "genre": {"type": "string"},
+                },
+            },
+        },
+        ["action_key"],
+    ),
     # —— 附件（批 10 附件入口接线）：只读工具 + 只提卡的投放工具 ——
     "read_attachment": _obj(
         {
@@ -2928,6 +3354,22 @@ _DEFAULT_SPECS: tuple[ToolSpec, ...] = (
         read_only=True,
         callable=_impl_propose_text_fix,
         parameters=_MODEL_TOOL_PARAMETERS["propose_text_fix"],
+    ),
+    ToolSpec(
+        name="propose_operation",
+        description=(
+            "对任意一条**已放权的写操作**提出待确认卡（只构造卡，不执行、不落库）："
+            "快照回滚、版本恢复、应用提案、启动/应用文风提炼、重建图谱、"
+            "批抽重排/恢复/补抽、撤销图谱豁免、删除角色、清洗语料、研究流派。"
+            "用法：先调 list_actions 看本次问题命中的操作与它们的 params_schema，"
+            "再把 action_key 与 params 传给本工具。"
+            "policy=frontend_only 的操作（模型密钥、播种演示数据）会被拒绝并告知页面入口。"
+            "能由服务端推断的参数可以省略（例如回滚不给 snapshot_id 时取最近一条）。"
+            "用户点确认后前端才会发请求；破坏性操作还要在卡上输入确认词。"
+        ),
+        read_only=True,
+        callable=_impl_propose_operation,
+        parameters=_MODEL_TOOL_PARAMETERS["propose_operation"],
     ),
     ToolSpec(
         name="read_attachment",

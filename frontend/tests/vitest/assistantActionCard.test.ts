@@ -128,3 +128,64 @@ describe("AssistantActionCard · 附件投放", () => {
     expect(wrapper.text()).not.toContain("混进了别的书");
   });
 });
+
+describe("AssistantActionCard · 破坏性操作二次确认", () => {
+  function destructiveAction(): AssistantPendingAction {
+    return {
+      kind: "snapshot_rollback",
+      title: "回滚第 3 段到快照 #9",
+      detail: { destructive: true, confirm_phrase: "确认回滚" },
+      endpoint: "/api/assistant/snapshots/rollback",
+      method: "POST",
+      body: { project_id: 1, snapshot_id: 9 },
+    };
+  }
+
+  function primaryButton(wrapper: ReturnType<typeof mount>) {
+    return wrapper.findAll("button").find((b) => b.text() === "确认执行")!;
+  }
+
+  it("确认词没输入前，确认按钮是禁用的", () => {
+    const wrapper = mount(AssistantActionCard, {
+      props: { ...baseProps, card: card(destructiveAction()) },
+    });
+    expect(wrapper.text()).toContain("确认回滚");
+    expect((primaryButton(wrapper).element as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("输入正确确认词后按钮启用，点击抛出 confirm", async () => {
+    const wrapper = mount(AssistantActionCard, {
+      props: { ...baseProps, card: card(destructiveAction()) },
+    });
+    await wrapper.find('input[placeholder="确认回滚"]').setValue("确认回滚");
+    expect((primaryButton(wrapper).element as HTMLButtonElement).disabled).toBe(false);
+    await primaryButton(wrapper).trigger("click");
+    expect(wrapper.emitted("confirm")).toBeTruthy();
+  });
+
+  it("输错确认词仍然禁用（不是随便点两下就能过）", async () => {
+    const wrapper = mount(AssistantActionCard, {
+      props: { ...baseProps, card: card(destructiveAction()) },
+    });
+    await wrapper.find('input[placeholder="确认回滚"]').setValue("确认");
+    expect((primaryButton(wrapper).element as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("非破坏性卡片不需要二次确认", () => {
+    const wrapper = mount(AssistantActionCard, {
+      props: {
+        ...baseProps,
+        card: card({
+          kind: "distill_start",
+          title: "启动文风提炼",
+          detail: { tier: "fast" },
+          endpoint: "/api/projects/1/distill",
+          method: "POST",
+          body: {},
+        }),
+      },
+    });
+    expect(wrapper.find("input[placeholder]").exists()).toBe(false);
+    expect((primaryButton(wrapper).element as HTMLButtonElement).disabled).toBe(false);
+  });
+});

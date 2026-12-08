@@ -400,6 +400,18 @@ function jsonInit(method: string, body?: unknown): RequestInit {
  *   2. 只接受 /assistant/ 前缀的端点。写操作只可能落在助手自己的命名空间下，
  *      越界说明服务端（或被注入的模型输出）出了错，宁可 400 也不要盲发。
  */
+/**
+ * 待确认卡片允许回调的站内前缀（批次二放宽）。
+ *
+ * 卡片端点全部由服务端在 `pending_actions._ENDPOINT_BY_KIND` 里写死，前端
+ * 只做**纵深防御**：
+ * - 只允许这三个前缀（覆盖回滚 / 版本 / 提案 / 提炼 / 图谱 / 流派研究）；
+ * - 显式排除 `/settings/`（密钥类操作永远不走卡片）；
+ * - 拒绝协议、双斜杠与 `..`，避免把站内路径拼成外站地址。
+ */
+const CARD_ENDPOINT_PREFIXES = ["/assistant/", "/projects/", "/genre-packs/"];
+const CARD_ENDPOINT_BLOCKED = ["/settings/"];
+
 function assistantEndpointPath(endpoint: string): string {
   const raw = typeof endpoint === "string" ? endpoint.trim() : "";
   if (!raw) throw new ApiError(400, "这张待确认卡片缺少执行地址，已拒绝发送。");
@@ -408,8 +420,14 @@ function assistantEndpointPath(endpoint: string): string {
   }
   const path = raw.startsWith("/") ? raw : `/${raw}`;
   const stripped = path.startsWith(`${BASE}/`) ? path.slice(BASE.length) : path;
-  if (!stripped.startsWith("/assistant/")) {
-    throw new ApiError(400, "这张待确认卡片的执行地址不在助手范围内，已拒绝发送。");
+  if (stripped.includes("..")) {
+    throw new ApiError(400, "这张待确认卡片的执行地址包含非法路径，已拒绝发送。");
+  }
+  if (CARD_ENDPOINT_BLOCKED.some((prefix) => stripped.startsWith(prefix))) {
+    throw new ApiError(400, "这张待确认卡片的执行地址涉及系统配置，已拒绝发送。");
+  }
+  if (!CARD_ENDPOINT_PREFIXES.some((prefix) => stripped.startsWith(prefix))) {
+    throw new ApiError(400, "这张待确认卡片的执行地址不在允许范围内，已拒绝发送。");
   }
   return stripped;
 }

@@ -436,6 +436,11 @@ _QA_TOOL_SYSTEM = (
     "3. 你不能直接修改任何数据，也不要声称你执行过写操作、生成、删除或回滚；"
     "但若「相关操作提示」里有 propose_write 类动作（如 invoke_generation 改写单段），"
     "可以提出确认卡，由用户确认后才生效——不要只回一句「我改不了」就结束。\n"
+    "3.1 写操作统一走 propose_operation：先调 list_actions 查本次问题命中的动作与"
+    "它的 params_schema，再传 action_key（与需要的 params）提出确认卡。回滚、版本恢复、"
+    "应用提案、启动/应用提炼、重建图谱、批抽重排、撤销豁免、删角色、清洗语料、研究流派"
+    "都已放权，不要再说「请你自己去某个页面点」；只有 policy=frontend_only 的"
+    "（模型密钥、播种演示数据）才需要指路。参数能从上下文推断的就省略，由服务端补全。\n"
     "4. 若下方给了「相关操作提示」段，它只是按关键词筛出的**相关**操作，"
     "**不是**可用工具全集：能不能做以你实际拿到的 tools 为准。"
     "该段标注的策略要遵守：「可直接执行」的才可以说已查；「只能提出」的必须说明"
@@ -1757,6 +1762,28 @@ def assistant_qa(body: AssistantQARequest, db: Session = Depends(get_db)) -> dic
     # 5) 待确认卡片：用户话里带明确生成指令时提出一张，**不执行**
     #    （执行由用户点确认后前端调既有端点，见 app.agents.pending_actions）
     pending_actions = _collect_pending_actions(db=db, project=project, query=body.query)
+    # 模型路径：`propose_operation` 在工具循环里提出的写操作卡（批次二）。
+    # 与关键词路径的卡同口径：只提不执行；按 kind + body 去重，避免模型
+    # 重复调工具时同一张卡出现两次。
+    try:
+        from app.agents.pending_actions import collect_operation_cards
+
+        existing = {
+            (card.get("kind"), str(sorted((card.get("body") or {}).items())))
+            for card in pending_actions
+            if isinstance(card, dict)
+        }
+        for card in collect_operation_cards(tool_results, project.id):
+            fingerprint = (
+                card.get("kind"),
+                str(sorted((card.get("body") or {}).items())),
+            )
+            if fingerprint in existing:
+                continue
+            pending_actions.append(card)
+            existing.add(fingerprint)
+    except Exception as exc:  # noqa: BLE001 - 收卡失败不该拖垮问答
+        logger.warning("assistant/qa 收集操作卡异常：%s", exc)
     # 回答里主动邀请落笔时补一张生成确认卡（与原话关键词卡片同一口径：只提不执行）。
     if not pending_actions and not empty_answer:
         generation_card = build_generation_card(

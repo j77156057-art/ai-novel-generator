@@ -56,17 +56,31 @@ from app.agents.card_collect import collect_pending_cards
 # 契约常量
 # ====================================================================
 
-#: 卡片 `kind` 的合法取值。前端按此分派渲染；新增类型必须同时补端点表。
-#:
-#: `choice`（选择框）由决策点注册表 `app.agents.decision_points` 直接构造，
-#: 端点由决策点自己给出，所以它不在下面的 kind→端点表里 —— 端点仍然只由
-#: 服务端给出，前端不参与构造。
 PENDING_ACTION_KINDS: tuple[str, ...] = (
     "proposal", "invoke_generation", "ingest_attachment", "choice",
     "action_proposal",
+    # ---- 批次二（2026-12-08）：写操作全部放权给 agent，统一走确认卡片 ----
+    # 这些操作此前只能在前端页面点；现在 agent 可以**提出**，用户点确认后
+    # 由前端原样回传服务端拼好的端点与请求体。破坏性操作额外要求用户在卡上
+    # 输入 confirm_phrase（二次确认），不合成一次点击。
+    "snapshot_rollback",
+    "snapshot_rollback_group",
+    "version_restore",
+    "proposal_apply",
+    "proposal_apply_selected",
+    "distill_start",
+    "distill_apply",
+    "kg_rebuild",
+    "kg_worker_requeue",
+    "kg_worker_recover",
+    "kg_worker_backfill",
+    "kg_exemption_delete",
+    "bible_character_remove",
+    "corpus_clean",
+    "genre_pack_research",
 )
 
-#: kind → 用户确认后前端实际调用的端点。
+#: kind → 用户确认后前端实际调用的端点（模板；带 `{}` 的须由调用方给路径参数）。
 #:
 #: 唯一真源。卡片里的 `endpoint` 只能从这里取，不接受调用方传入——
 #: 否则「agent 说要提案、前端打到 /invoke-generation」这类漂移无从发现。
@@ -77,15 +91,61 @@ _ENDPOINT_BY_KIND: Mapping[str, str] = {
     # 动作提案：确认后**创建**一条待批的动作提案行（不是执行它）——
     # 执行仍然是人再点一次「批准 / 执行」之后的事。
     "action_proposal": "/api/assistant/action-proposals",
+    # ---- 批次二 ----
+    "snapshot_rollback": "/api/assistant/snapshots/rollback",
+    "snapshot_rollback_group": "/api/assistant/snapshots/rollback-group",
+    "version_restore": "/api/assistant/versions/{version_id}/restore",
+    "proposal_apply": "/api/assistant/proposals/{proposal_id}/apply",
+    "proposal_apply_selected": "/api/assistant/proposals/apply-selected",
+    "distill_start": "/api/projects/{project_id}/distill",
+    "distill_apply": "/api/projects/{project_id}/style-distills/apply",
+    "kg_rebuild": "/api/projects/{project_id}/build-kg-from-generations",
+    "kg_worker_requeue": "/api/projects/{project_id}/kg-v3/worker/requeue",
+    "kg_worker_recover": "/api/projects/{project_id}/kg-v3/worker/recover",
+    "kg_worker_backfill": "/api/projects/{project_id}/kg-v3/worker/backfill",
+    "kg_exemption_delete": "/api/projects/{project_id}/kg-v3/exemptions",
+    "bible_character_remove": "/api/projects/{project_id}/bible/characters/remove",
+    "corpus_clean": "/api/assistant/clean-corpus",
+    "genre_pack_research": "/api/genre-packs/research",
 }
 
-#: kind → HTTP 方法。各类都是 POST（都创建新资源，不改既有资源）。
+#: kind → HTTP 方法。除删除豁免是 DELETE，其余都 POST。
 _METHOD_BY_KIND: Mapping[str, str] = {
     "ingest_attachment": "POST",
     "proposal": "POST",
     "invoke_generation": "POST",
     "action_proposal": "POST",
+    "snapshot_rollback": "POST",
+    "snapshot_rollback_group": "POST",
+    "version_restore": "POST",
+    "proposal_apply": "POST",
+    "proposal_apply_selected": "POST",
+    "distill_start": "POST",
+    "distill_apply": "POST",
+    "kg_rebuild": "POST",
+    "kg_worker_requeue": "POST",
+    "kg_worker_recover": "POST",
+    "kg_worker_backfill": "POST",
+    "kg_exemption_delete": "DELETE",
+    "bible_character_remove": "POST",
+    "corpus_clean": "POST",
+    "genre_pack_research": "POST",
 }
+
+#: 需要用户在卡上输入确认词的 kind（破坏性 / 覆盖型）。
+#:
+#: 与 `detail.destructive` 是同一语义的两个落点：前者供前端渲染二次确认，
+#: 后者供前端做危险色标。两者都由服务端写死，模型不得覆盖。
+_DESTRUCTIVE_KINDS: frozenset[str] = frozenset({
+    "snapshot_rollback",
+    "snapshot_rollback_group",
+    "version_restore",
+    "proposal_apply",
+    "proposal_apply_selected",
+    "kg_rebuild",
+    "kg_exemption_delete",
+    "bible_character_remove",
+})
 
 
 # ====================================================================
@@ -99,6 +159,8 @@ def build_pending_action(
     title: str,
     detail: Mapping[str, Any],
     body: Mapping[str, Any],
+    path_params: Mapping[str, Any] | None = None,
+    query: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """组装一张待确认卡片，并对每个字段 fail loud 校验。
 
@@ -112,13 +174,16 @@ def build_pending_action(
         detail: 前端渲染所需的全部字段。本函数**不**校验其内部结构
             （各 kind 自负），只要求是可 JSON 序列化的 mapping。
         body: 完整请求体，前端原样回传。
+        path_params: 端点模板里的路径参数（如 project_id / version_id）。
+            模板带 `{}` 却没给会直接报错，而不是把 `{version_id}` 发给后端。
+        query: 附加到端点的查询参数（如删除豁免的 rule / entity）。
 
     Returns:
         符合契约的卡片 dict。
 
     Raises:
         ValueError: kind 未知、title 为空、detail/body 不是 mapping、
-            或 body 含非 JSON 可序列化值。
+            body 含非 JSON 可序列化值，或端点模板缺路径参数。
     """
     if kind not in _ENDPOINT_BY_KIND:
         raise ValueError(
@@ -140,14 +205,95 @@ def build_pending_action(
     except (TypeError, ValueError) as exc:
         raise ValueError(f"body 不可 JSON 序列化：{exc}") from exc
 
+    endpoint = _ENDPOINT_BY_KIND[kind]
+    if "{" in endpoint:
+        # 路径参数是身份信息（版本 id / 提案 id / 项目 id），必须由服务端在
+        # 构造卡时填好；漏填会让前端把一个带占位符的地址发出去。
+        try:
+            endpoint = endpoint.format(**dict(path_params or {}))
+        except KeyError as exc:
+            raise ValueError(
+                f"{kind}: 端点 {endpoint!r} 缺少路径参数 {exc.args[0]!r}"
+            ) from exc
+    if query:
+        from urllib.parse import urlencode
+
+        pairs = {k: v for k, v in query.items() if v is not None}
+        if pairs:
+            endpoint = f"{endpoint}?{urlencode(pairs)}"
+
+    card_detail = dict(detail)
+    if kind in _DESTRUCTIVE_KINDS:
+        # 破坏性操作的二次确认由服务端写死：模型不能把「输入确认词」这一步
+        # 说成「点一下就好」。
+        card_detail["destructive"] = True
+        card_detail.setdefault("confirm_phrase", "确认执行")
+    elif card_detail.get("destructive") is True:
+        # 非破坏性 kind 也不允许出现「标了危险却没给确认词」的半截状态。
+        card_detail.setdefault("confirm_phrase", "确认执行")
+
     return {
         "kind": kind,
         "title": title.strip(),
-        "detail": dict(detail),
-        "endpoint": _ENDPOINT_BY_KIND[kind],
+        "detail": card_detail,
+        "endpoint": endpoint,
         "method": _METHOD_BY_KIND[kind],
         "body": payload,
     }
+
+
+def build_operation_card(
+    *,
+    kind: str,
+    title: str,
+    detail: Mapping[str, Any],
+    body: Mapping[str, Any],
+    path_params: Mapping[str, Any] | None = None,
+    query: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """批次二统一入口：构造一张「写操作」待确认卡。
+
+    与 `build_pending_action` 的唯一区别是语义：本函数只服务
+    `propose_operation`（模型驱动），把「破坏性判定 + 确认词」集中在这里，
+    调用方（registry）不需要自己记得给 destructive 卡补 confirm_phrase。
+    """
+    if kind not in _DESTRUCTIVE_KINDS and kind not in _ENDPOINT_BY_KIND:
+        raise ValueError(f"未登记的写操作 kind {kind!r}")
+    return build_pending_action(
+        kind=kind,
+        title=title,
+        detail=detail,
+        body=body,
+        path_params=path_params,
+        query=query,
+    )
+
+
+def collect_operation_cards(
+    tool_results: Mapping[str, Any] | None, project_id: int
+) -> list[dict[str, Any]]:
+    """从工具结果里收集 `propose_operation` 产出的卡片。
+
+    工具循环里同名工具可能被调用多次（key 带 `:1` 之类的后缀），所以按
+    前缀匹配而不是写死名字。只收 `ok=True` 且 body.project_id 属于本项目
+    的卡：跨项目的卡点确认必然 404，等于骗用户点一次。
+    """
+    cards: list[dict[str, Any]] = []
+    for name, value in (tool_results or {}).items():
+        if not str(name).startswith("propose_operation"):
+            continue
+        if not isinstance(value, Mapping):
+            continue
+        card = value.get("pending_action") or value.get("card")
+        if not isinstance(card, Mapping):
+            continue
+        body = card.get("body")
+        if not isinstance(body, Mapping):
+            continue
+        if body.get("project_id") not in (None, project_id):
+            continue
+        cards.append(dict(card))
+    return cards
 
 
 # ====================================================================

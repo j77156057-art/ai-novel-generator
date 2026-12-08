@@ -2298,6 +2298,16 @@ async function confirmCard(card: ActionCard): Promise<void> {
     if (card.action.kind === "action_proposal") {
       void ctxPanelRef.value?.reloadWorkflow();
     }
+    // 批次二：图谱类操作会改变工序链的判据（有无图谱 / 抽取状态），
+    // 让右栏重算，避免还显示「待建图谱」。
+    if (
+      card.action.kind === "kg_rebuild"
+      || card.action.kind === "kg_worker_requeue"
+      || card.action.kind === "kg_worker_recover"
+      || card.action.kind === "kg_worker_backfill"
+    ) {
+      void ctxPanelRef.value?.reloadWorkflow();
+    }
   } catch (err) {
     const status = statusOf(err);
     const detail = detailOf(err);
@@ -2926,12 +2936,43 @@ function describeResult(
   }
   const note = res.note;
   if (typeof note === "string" && note) parts.push(note);
+  if (!parts.length && kind && OPERATION_DONE_LABELS[kind]) {
+    // 批次二的写操作：响应结构各不相同，统一给一句「做成了什么」，
+    // 能读到的数字化成括号补充；读不到就不编造具体数量。
+    const extra: string[] = [];
+    if (typeof res.chars === "number") extra.push(`当前 ${res.chars} 字`);
+    if (typeof res.count === "number") extra.push(`共 ${res.count} 项`);
+    if (typeof res.segments === "number") extra.push(`${res.segments} 段`);
+    if (typeof res.job_id === "number") extra.push(`任务 #${res.job_id}`);
+    return extra.length
+      ? `${OPERATION_DONE_LABELS[kind]}（${extra.join("，")}）。`
+      : `${OPERATION_DONE_LABELS[kind]}。`;
+  }
   if (!parts.length) {
     // 没给可读字段时不编造：原样说明「已受理，但没拿到可读摘要」。
     return "请求已成功送达，但没拿到可读摘要。";
   }
   return `${parts.join("；")}。`;
 }
+
+/** 批次二写操作的成功回执（只描述「做成了什么」，不描述后端没回的细节）。 */
+const OPERATION_DONE_LABELS: Partial<Record<AssistantPendingAction["kind"], string>> = {
+  snapshot_rollback: "已回滚该段正文",
+  snapshot_rollback_group: "已整组回滚",
+  version_restore: "已恢复到该历史版本",
+  proposal_apply: "已应用提案",
+  proposal_apply_selected: "已批量应用提案",
+  distill_start: "已启动文风提炼；这是后台任务，进度会在对话里更新",
+  distill_apply: "已把该文风档案应用到本项目",
+  kg_rebuild: "已按正文重建图谱",
+  kg_worker_requeue: "已重新排队批抽任务",
+  kg_worker_recover: "已恢复卡住的批抽任务",
+  kg_worker_backfill: "已补建缺失的批抽任务",
+  kg_exemption_delete: "已撤销该条图谱豁免",
+  bible_character_remove: "已从设定表删除该角色",
+  corpus_clean: "已扫描语料并产出待批修正提案",
+  genre_pack_research: "已生成流派方法包草稿，确认后才会启用",
+};
 
 /** 提案状态 → 人话（后端 status 是 pending / applied / rejected 这类枚举）。 */
 function proposalStatusLabel(status: string): string {

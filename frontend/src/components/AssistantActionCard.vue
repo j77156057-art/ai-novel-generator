@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { AssistantPendingAction, ForeignBlocksReport } from "@/api/types";
-import { computed } from "vue";
+import { computed, ref } from "vue";
 import {
   pendingActionKindLabel,
   pendingActionRiskMeta,
@@ -93,6 +93,25 @@ function rowKey(index: number): string {
 }
 
 /**
+ * 破坏性操作的二次确认词（批次二）。
+ *
+ * 服务端对 destructive 卡写死 `detail.confirm_phrase`；用户必须原样输入
+ * 才能点确认。这**不是**装饰：回滚 / 版本恢复 / 重建图谱 / 删角色一旦执行
+ * 不可撤销，一次误点就要走版本恢复。
+ */
+const confirmText = ref("");
+const confirmPhrase = computed(() => {
+  const detail = props.card.action.detail || {};
+  if (detail.destructive !== true) return "";
+  return typeof detail.confirm_phrase === "string"
+    ? detail.confirm_phrase.trim()
+    : "确认执行";
+});
+const confirmReady = computed(
+  () => !confirmPhrase.value || confirmText.value.trim() === confirmPhrase.value,
+);
+
+/**
  * 附件投放卡上的混书体检结论（没检出 → null，界面上不出现这段噪音）。
  *
  * 服务端在 `detail.foreign_blocks` 里下发（`attachments.propose_ingest` 现算），
@@ -142,6 +161,24 @@ const foreignReport = computed<ForeignBlocksReport | null>(() => {
     <!-- 待确认时明确告知按下去会发生什么：用户有权知道后果 -->
     <div v-if="props.card.state === 'pending'" class="faint endpoint">
       点确认后才会真正执行；执行前不会改动任何内容。
+    </div>
+
+    <!-- 破坏性操作：必须原样输入确认词，才允许点确认（二次确认）。 -->
+    <div
+      v-if="confirmPhrase && (props.card.state === 'pending' || props.card.state === 'failed')"
+      class="danger-confirm"
+    >
+      <label :for="`confirm-${props.card.key}`">
+        这个操作不可撤销。请输入「<strong>{{ confirmPhrase }}</strong>」以启用确认按钮。
+      </label>
+      <input
+        :id="`confirm-${props.card.key}`"
+        v-model="confirmText"
+        class="input sm"
+        :placeholder="confirmPhrase"
+        autocomplete="off"
+        @keyup.enter="confirmReady && emit('confirm')"
+      />
     </div>
 
     <div v-if="props.card.state === 'running'" class="notice info">
@@ -213,7 +250,7 @@ const foreignReport = computed<ForeignBlocksReport | null>(() => {
     <div class="row tight">
       <button
         class="btn primary"
-        :disabled="props.card.state !== 'pending' && props.card.state !== 'failed'"
+        :disabled="(props.card.state !== 'pending' && props.card.state !== 'failed') || !confirmReady"
         @click="emit('confirm')"
       >
         {{ props.primaryLabel }}
@@ -252,6 +289,18 @@ const foreignReport = computed<ForeignBlocksReport | null>(() => {
   line-height: 1.6;
 }
 .endpoint {
+  font-size: var(--fs-xs);
+  line-height: 1.6;
+}
+/* 破坏性操作的二次确认：文字说明 + 输入框（不靠颜色单独承载危险）。 */
+.danger-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--danger, #c0392b);
+  border-radius: var(--radius-md);
+  background: var(--bg-sunken);
   font-size: var(--fs-xs);
   line-height: 1.6;
 }

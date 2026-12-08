@@ -97,6 +97,10 @@ class ActionSpec:
     requires_confirmation: bool = False
     batch: bool = False
     touches_config: bool = False
+    #: 提卡时模型需要填的参数（JSON Schema 的 properties 片段）。
+    #: `propose_operation` 会把它随目录一起下发给模型，模型据此填对
+    #: segment_no / version_id / genre 等；空 dict = 无参数（服务端自足）。
+    params_schema: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if not self.key or not self.title:
@@ -130,9 +134,13 @@ class ActionSpec:
             raise ValueError(f"{self.key}: unwired_read 只能是 read")
 
         if self.category == "destructive":
-            if self.policy != "frontend_only":
+            # 批次二（2026-12-08）：破坏性操作不再强制 frontend_only ——
+            # agent 可以提出，但必须落成一张带确认词的卡片（两步确认），
+            # 写路径仍然只在用户点确认后由前端调用。
+            if self.policy not in ("frontend_only", "propose_write"):
                 raise ValueError(
-                    f"{self.key}: 破坏性操作必须 frontend_only（前端显式入口 + 二次确认）"
+                    f"{self.key}: 破坏性操作只能 propose_write（提卡 + 用户确认）"
+                    f" 或 frontend_only（仅前端），收到 {self.policy!r}"
                 )
             if not self.requires_confirmation:
                 raise ValueError(f"{self.key}: 破坏性操作必须 requires_confirmation=True")
@@ -157,6 +165,7 @@ class ActionSpec:
             "requires_confirmation": self.requires_confirmation,
             "batch": self.batch,
             "touches_config": self.touches_config,
+            "params_schema": dict(self.params_schema),
         }
 
 
@@ -307,10 +316,14 @@ ACTIONS: tuple[ActionSpec, ...] = (
         title="快照回滚",
         summary="把项目回滚到某个快照；不可撤销。",
         category="destructive",
-        policy="frontend_only",
+        policy="propose_write",
         endpoint="/api/assistant/snapshots/rollback",
         method="POST",
         frontend_entry="项目页步骤 6「重写快照与回滚」→ 按段列表的「回滚到这条」",
+        params_schema={
+            "segment_no": {"type": "integer", "minimum": 1},
+            "snapshot_id": {"type": "integer", "minimum": 1},
+        },
         triggers=("回滚", "恢复到快照", "撤销到之前"),
         requires_confirmation=True,
     ),
@@ -319,7 +332,7 @@ ACTIONS: tuple[ActionSpec, ...] = (
         title="分组批量回滚",
         summary="按分组批量回滚多个快照；不可撤销。",
         category="destructive",
-        policy="frontend_only",
+        policy="propose_write",
         endpoint="/api/assistant/snapshots/rollback-group",
         method="POST",
         frontend_entry="项目页步骤 6「重写快照与回滚」→ 按整组操作列表的「整组回滚」",
@@ -332,10 +345,11 @@ ACTIONS: tuple[ActionSpec, ...] = (
         title="版本回滚",
         summary="恢复某个历史版本；会覆盖当前内容。",
         category="destructive",
-        policy="frontend_only",
+        policy="propose_write",
         endpoint="/api/assistant/versions/{version_id}/restore",
         method="POST",
         frontend_entry="项目页步骤 6「版本历史与恢复」→ 版本行的「恢复到此版本」",
+        params_schema={"version_id": {"type": "integer", "minimum": 1}},
         triggers=("版本回滚", "恢复版本", "历史版本"),
         requires_confirmation=True,
     ),
@@ -344,10 +358,11 @@ ACTIONS: tuple[ActionSpec, ...] = (
         title="应用编辑提案",
         summary="把已通过的提案写进正文。",
         category="destructive",
-        policy="frontend_only",
+        policy="propose_write",
         endpoint="/api/assistant/proposals/{proposal_id}/apply",
         method="POST",
         frontend_entry="项目页步骤 6「待应用提案」→ 已批准提案行内「应用」（单条）",
+        params_schema={"proposal_id": {"type": "integer", "minimum": 1}},
         triggers=("应用提案", "落盘提案"),
         requires_confirmation=True,
     ),
@@ -356,10 +371,13 @@ ACTIONS: tuple[ActionSpec, ...] = (
         title="批量应用提案",
         summary="一次应用多条提案；批量改正文。",
         category="destructive",
-        policy="frontend_only",
+        policy="propose_write",
         endpoint="/api/assistant/proposals/apply-selected",
         method="POST",
         frontend_entry="项目页步骤 6「待应用提案」→ 勾选后「应用选中」",
+        params_schema={
+            "proposal_ids": {"type": "array", "items": {"type": "integer"}},
+        },
         triggers=("批量应用", "全部应用"),
         requires_confirmation=True,
         batch=True,
@@ -369,10 +387,14 @@ ACTIONS: tuple[ActionSpec, ...] = (
         title="语料清洗",
         summary="批量清洗语料库；会改动语料数据。",
         category="destructive",
-        policy="frontend_only",
+        policy="propose_write",
         endpoint="/api/assistant/clean-corpus",
         method="POST",
         frontend_entry="语料页「语料清洗」卡片 → 扫描并复核（不写正文，只产 pending 提案）",
+        params_schema={
+            "novel_id": {"type": "integer", "minimum": 1},
+            "limit": {"type": "integer", "minimum": 1},
+        },
         triggers=("清洗语料", "语料清洗"),
         requires_confirmation=True,
         batch=True,
@@ -382,7 +404,7 @@ ACTIONS: tuple[ActionSpec, ...] = (
         title="重建图谱",
         summary="按已生成正文批量重建图谱；耗时且覆盖现图。",
         category="destructive",
-        policy="frontend_only",
+        policy="propose_write",
         endpoint="/api/projects/{project_id}/build-kg-from-generations",
         method="POST",
         frontend_entry="项目页⑦「建/重建图谱」按钮",
@@ -398,7 +420,7 @@ ACTIONS: tuple[ActionSpec, ...] = (
             "与「启动文风提炼」是同一件事：都走后台任务，可看进度、可续跑。"
         ),
         category="destructive",
-        policy="frontend_only",
+        policy="propose_write",
         endpoint="/api/projects/{project_id}/build-narrative",
         method="POST",
         frontend_entry="项目页步骤①「保存并开始提炼」（后台任务，可看进度）",
@@ -411,10 +433,13 @@ ACTIONS: tuple[ActionSpec, ...] = (
         title="批抽任务重排",
         summary="把失败的批抽章节重新入队；批量。",
         category="destructive",
-        policy="frontend_only",
+        policy="propose_write",
         endpoint="/api/projects/{project_id}/kg-v3/worker/requeue",
         method="POST",
         frontend_entry="KG 工作台「抽取状态」页 → 勾选失败/卡住的行后「重新排队选中」",
+        params_schema={
+            "run_ids": {"type": "array", "items": {"type": "integer"}},
+        },
         triggers=("批抽重排", "重新入队", "重排队列"),
         requires_confirmation=True,
         batch=True,
@@ -424,7 +449,7 @@ ACTIONS: tuple[ActionSpec, ...] = (
         title="批抽任务恢复",
         summary="恢复中断的批抽任务；批量。",
         category="destructive",
-        policy="frontend_only",
+        policy="propose_write",
         endpoint="/api/projects/{project_id}/kg-v3/worker/recover",
         method="POST",
         frontend_entry="KG 工作台「抽取状态」页 →「恢复卡住的任务」",
@@ -437,7 +462,7 @@ ACTIONS: tuple[ActionSpec, ...] = (
         title="批抽回填",
         summary="对历史章节批量回填抽取结果。",
         category="destructive",
-        policy="frontend_only",
+        policy="propose_write",
         endpoint="/api/projects/{project_id}/kg-v3/worker/backfill",
         method="POST",
         frontend_entry="KG 工作台「抽取状态」页 →「补抽缺失段」",
@@ -450,10 +475,14 @@ ACTIONS: tuple[ActionSpec, ...] = (
         title="删除图谱豁免",
         summary="删除一条豁免规则；会影响后续判定。",
         category="destructive",
-        policy="frontend_only",
+        policy="propose_write",
         endpoint="/api/projects/{project_id}/kg-v3/exemptions",
         method="DELETE",
         frontend_entry="KG 工作台「一致性告警」页 → 已豁免列表的「撤销」",
+        params_schema={
+            "rule": {"type": "string"},
+            "entity": {"type": "string"},
+        },
         triggers=("删除豁免", "去掉豁免"),
         requires_confirmation=True,
     ),
@@ -462,10 +491,11 @@ ACTIONS: tuple[ActionSpec, ...] = (
         title="删除角色",
         summary="从设定表删除角色；不可撤销（需走版本恢复）。",
         category="destructive",
-        policy="frontend_only",
+        policy="propose_write",
         endpoint="/api/projects/{project_id}/bible/characters/remove",
         method="POST",
         frontend_entry="设定面板角色行的删除按钮",
+        params_schema={"name": {"type": "string"}},
         triggers=("删除角色", "移除角色"),
         requires_confirmation=True,
     ),
@@ -487,10 +517,14 @@ ACTIONS: tuple[ActionSpec, ...] = (
         title="启动文风提炼",
         summary="启动或续跑文风提炼；耗时且消耗额度。",
         category="write",
-        policy="frontend_only",
+        policy="propose_write",
         endpoint="/api/projects/{project_id}/distill",
         method="POST",
         frontend_entry="项目页文风档位面板的启动按钮",
+        params_schema={
+            "tier": {"type": "string", "enum": ["full", "balanced", "fast"]},
+            "force": {"type": "boolean"},
+        },
         triggers=("提炼", "蒸馏", "文风提炼", "文风蒸馏", "风格提炼", "风格蒸馏"),
         requires_confirmation=True,
         touches_config=True,
@@ -500,10 +534,11 @@ ACTIONS: tuple[ActionSpec, ...] = (
         title="应用提炼风格",
         summary="把某份提炼结果应用到项目；改生成配置。",
         category="write",
-        policy="frontend_only",
+        policy="propose_write",
         endpoint="/api/projects/{project_id}/style-distills/apply",
         method="POST",
         frontend_entry="项目页文风档案库的「应用」按钮",
+        params_schema={"distill_id": {"type": "integer", "minimum": 1}},
         triggers=("应用风格", "应用提炼", "应用蒸馏"),
         requires_confirmation=True,
         touches_config=True,
@@ -517,10 +552,11 @@ ACTIONS: tuple[ActionSpec, ...] = (
             "保存必须由用户在前端确认。"
         ),
         category="write",
-        policy="frontend_only",
+        policy="propose_write",
         endpoint="/api/genre-packs/research",
         method="POST",
         frontend_entry="项目资产 → 流派方法包",
+        params_schema={"genre": {"type": "string"}},
         triggers=("研究流派", "补方法包", "新流派", "没有方法包", "种田流", "赛博朋克"),
         requires_confirmation=True,
         touches_config=True,
@@ -530,7 +566,7 @@ ACTIONS: tuple[ActionSpec, ...] = (
         title="多段循环生成",
         summary="批量连续生成多段；成本高，需先确认配置。",
         category="write",
-        policy="frontend_only",
+        policy="propose_write",
         endpoint="/api/generate-loop",
         method="POST",
         frontend_entry="助手页向导「开始写」（提交后串行逐段生成）",

@@ -132,3 +132,53 @@ describe("重写结果的三类提示", () => {
     expect(rewriteFeedbackLines({ scope_mismatch: { before_chars: 100 } })).toEqual([]);
   });
 });
+
+describe("批次二：写操作卡片的人话标签与风险说明", () => {
+  it("新 kind 都有自己的名字，不落到「待确认动作」", () => {
+    expect(pendingActionKindLabel("snapshot_rollback")).toBe("快照回滚");
+    expect(pendingActionKindLabel("distill_start")).toBe("启动文风提炼");
+    expect(pendingActionKindLabel("kg_rebuild")).toBe("重建图谱");
+    expect(pendingActionKindLabel("genre_pack_research")).toBe("研究流派");
+  });
+
+  it("破坏性操作标成高风险，且用服务端的 risk_hint 解释后果", () => {
+    const meta = pendingActionRiskMeta({
+      kind: "bible_character_remove",
+      title: "从设定表删除角色「张三」",
+      detail: { destructive: true, risk_hint: "角色会从清册移除；不可撤销。" },
+      endpoint: "/api/projects/1/bible/characters/remove",
+      method: "POST",
+      body: { name: "张三" },
+    });
+    expect(meta.tag).toBe("err");
+    expect(meta.label).toContain("删除角色");
+    expect(meta.hint).toBe("角色会从清册移除；不可撤销。");
+  });
+
+  it("非破坏性写操作说「需确认」，不说成「追加新段落」", () => {
+    const meta = pendingActionRiskMeta({
+      kind: "distill_start",
+      title: "启动文风提炼",
+      detail: { tier: "fast" },
+      endpoint: "/api/projects/1/distill",
+      method: "POST",
+      body: { tier: "fast" },
+    });
+    expect(meta.tag).toBe("warn");
+    expect(meta.label).toContain("启动文风提炼");
+    expect(meta.hint).not.toContain("新写一段正文");
+  });
+
+  it("回滚类操作不再被说成「覆盖已有段落」", () => {
+    const meta = pendingActionRiskMeta({
+      kind: "snapshot_rollback",
+      title: "回滚第 3 段",
+      detail: { destructive: true, risk_hint: "该段当前正文会被替换。" },
+      endpoint: "/api/assistant/snapshots/rollback",
+      method: "POST",
+      body: { snapshot_id: 9 },
+    });
+    expect(meta.label).not.toContain("覆盖已有段落");
+    expect(meta.label).toContain("快照回滚");
+  });
+});

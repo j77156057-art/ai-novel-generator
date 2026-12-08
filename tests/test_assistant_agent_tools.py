@@ -479,13 +479,14 @@ def test_qa_over_http_pending_actions_present(db_session, project_id):
         assert resp.status_code == 200, resp.text
         assert resp.json()["pending_actions"] == []
 
-        # 档 3 也在动作目录里，但只能是 frontend_only + 需确认，且不会变成可执行卡片。
+        # 档 3 也在动作目录里：批次二起回滚已放权（propose_write + 需确认），
+        # 但确定性回落路径不会凭空提卡 —— 必须用户在卡上确认才执行。
         resp2 = client.post("/api/assistant/qa", json={
             "project_id": project_id, "query": "能不能回滚到快照",
         })
         assert resp2.status_code == 200, resp2.text
         actions = {a["key"]: a for a in resp2.json()["available_actions"]}
-        assert actions["snapshot_rollback"]["policy"] == "frontend_only"
+        assert actions["snapshot_rollback"]["policy"] == "propose_write"
         assert actions["snapshot_rollback"]["requires_confirmation"] is True
         assert resp2.json()["pending_actions"] == []
 
@@ -600,9 +601,12 @@ def test_card_fields_complete_and_endpoint_derived_from_kind():
     assert proposal_card["endpoint"] == "/api/assistant/proposals"
     # 两类动作不得串端点
     assert proposal_card["endpoint"] != card["endpoint"]
-    assert set(PENDING_ACTION_KINDS) == {
+    # 批次二（2026-12-08）新增的写操作 kind 由 test_pending_operations.py
+    # 单独守；这里只断言五类基础 kind 仍在（避免两处清单互相拖累）。
+    assert {
         "proposal", "invoke_generation", "ingest_attachment", "choice",
-        "action_proposal"}
+        "action_proposal",
+    } <= set(PENDING_ACTION_KINDS)
 
 
 def test_build_pending_action_validates_inputs():
