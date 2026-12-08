@@ -5,7 +5,7 @@ import { useRoute, useRouter } from "vue-router";
 import { api, ApiError, planGateStatus } from "@/api/client";
 import type { PlanGateStatus } from "@/api/client";
 import { errorText } from "@/utils/errors";
-import { actionRiskLabel, proposalTypeLabel } from "@/utils/workflowDisplay";
+import { actionRiskLabel, proposalTypeLabel, versionKindLabel } from "@/utils/workflowDisplay";
 import ProjectNav from "@/components/ProjectNav.vue";
 import WritingPanel from "@/components/WritingPanel.vue";
 import type {
@@ -17,9 +17,11 @@ import type {
   AssistantRollbackBatchResult,
   AssistantRollbackMode,
   AssistantRollbackResult,
+  AssistantRestoreResult,
   AssistantSnapshot,
   AssistantSnapshotGroup,
   AssistantReviewRecord,
+  AssistantVersion,
   AuthorRunResult,
   BibleForeshadow,
   DistillJob,
@@ -1698,6 +1700,138 @@ async function submitRollback(mode: AssistantRollbackMode = "auto") {
     }
   } finally {
     rollbackBusy.value = false;
+  }
+}
+
+// ==================================================================
+// 版本历史与恢复（档 3：前端显式入口，助手不代执行）
+// ------------------------------------------------------------------
+// 与「重写快照」的分工：
+//   - 快照 = 重写**前**的正文备份，按段回滚（只覆盖正文）；
+//   - 版本 = 每次写入**后**的完整内容记录，按版本恢复（可覆盖正文 / 设定 /
+//     提示词 / 参考语料）。
+// 三条硬规则（与后端 restore_version 的语义一一对应）：
+//   1. 恢复本身也生成一条新版本 —— 历史不丢，恢复后还能再退回来；
+//   2. 二次确认必须写清「恢复哪条版本、覆盖哪类内容、当前内容会被换成什么」；
+//   3. 目标不存在 / 不属于本项目时后端 404，整条零写入。
+// 注意 `expected_hash` 的语义：它是「预览时读到的**目标当前内容**哈希」，
+// 不是版本自己的 content_hash。本面板不预览目标当前内容，故不传
+// （后端约定「不传 = 没预览过，不做漂移判定」）。
+// ==================================================================
+const VERSION_ACTOR = "ui:workspace";
+
+const versionList = ref<AssistantVersion[]>([]);
+const versionsLoading = ref(false);
+const versionsError = ref<string | null>(null);
+/** 版本类型过滤；空串 = 全部。 */
+const versionKindFilter = ref<string>("");
+
+const restoreTarget = ref<AssistantVersion | null>(null);
+const restoreBusy = ref(false);
+const restoreError = ref<string | null>(null);
+const restoreResult = ref<AssistantRestoreResult | null>(null);
+/** 恢复被拒（409 目标漂移）：后端给了 expected/current 两个哈希。 */
+const restoreDrift = ref<{ message: string; hint: string } | null>(null);
+
+async function loadVersions() {
+  versionsLoading.value = true;
+  versionsError.value = null;
+  try {
+    const res = await api.listVersions(
+      projectId,
+      versionKindFilter.value || null,
+      100,
+    );
+    versionList.value = res.versions;
+  } catch (err) {
+    versionList.value = [];
+    versionsError.value = errorText(err);
+  } finally {
+    versionsLoading.value = false;
+  }
+}
+
+/** 版本目标的人话描述：正文版本尽量反查出段号，避免用户只看 id。 */
+function versionTargetLabel(v: AssistantVersion): string {
+  if (v.target_kind === "generation_text") {
+    const gen = generations.value.find((g) => g.id === Number(v.target_id));
+    return gen ? `第 ${gen.segment_no} 段` : "正文";
+  }
+  if (v.target_kind === "novel_chunk_text") return "参考语料";
+  if (v.target_kind === "project_plot_bible") return "故事设定";
+  if (v.target_kind === "prompt_override") return "系统提示词";
+  return "内容";
+}
+
+/** 打开恢复确认模态；不发任何写请求（真正的请求只在 submitRestore 里）。 */
+function openRestore(v: AssistantVersion) {
+  restoreError.value = null;
+  restoreDrift.value = null;
+  restoreResult.value = null;
+  restoreTarget.value = v;
+}
+
+function closeRestore() {
+  if (restoreBusy.value) return;
+  restoreTarget.value = null;
+  restoreError.value = null;
+  restoreDrift.value = null;
+}
+
+/** 确认文案：影响范围必须在点击之前就看得见。 */
+const restoreConfirm = computed(() => {
+  const v = restoreTarget.value;
+  if (!v) return null;
+  return {
+    title: "确认恢复到这条版本",
+    lead: `${versionKindLabel(v.kind)} · ${versionTargetLabel(v)} · 版本 #${v.id}`,
+    lines: [
+      `覆盖：${versionTargetLabel(v)}的当前内容会被替换成这条版本记录的内容。`,
+      `来源：${v.reason || "（无说明）"} · ${fmtDateTime(v.created_at)}`,
+      v.is_restore
+        ? "注意：这条版本本身就是一次恢复产生的；再恢复它等于回到那次恢复之前。"
+        : "可再撤销：本次恢复会生成一条新版本，核对不满意还可以再退。",
+      "拒绝条件：目标内容不存在或不属于本项目时，整条零写入。",
+    ],
+    button: "确认恢复",
+  };
+});
+
+async function submitRestore() {
+  const v = restoreTarget.value;
+  if (!v || restoreBusy.value) return;
+  restoreBusy.value = true;
+  restoreError.value = null;
+  restoreDrift.value = null;
+  try {
+    const data = await api.restoreVersion(v.id, {
+      action: "restore",
+      actor: VERSION_ACTOR,
+      // 不传 expected_hash：它的语义是「预览时读到的**目标当前内容**哈希」
+      // （后端 read_target().hash），不是这条版本自己的 content_hash。
+      // 本面板展示的是「版本内容」，没有预览过目标当前内容，传错值会导致
+      // 必然 409。后端约定「不传 = 调用方没有预览过，不做漂移判定」。
+    });
+    restoreResult.value = data;
+    restoreTarget.value = null;
+    await Promise.all([loadVersions(), loadGenerations()]);
+  } catch (err) {
+    const detail =
+      err instanceof ApiError && err.detail && typeof err.detail === "object"
+        ? (err.detail as Record<string, unknown>)
+        : null;
+    if (detail?.error === "stale") {
+      restoreDrift.value = {
+        message: String(detail.message ?? "目标内容已被其它改动更新"),
+        hint: String(detail.hint ?? ""),
+      };
+      // 目标已变：刷新列表，避免继续显示为可恢复。
+      await loadVersions();
+    } else {
+      restoreError.value = errorText(err);
+    }
+  } finally {
+    restoreBusy.value = false;
   }
 }
 
@@ -4209,6 +4343,7 @@ async function initialize() {
     // 档 3 两个入口的数据（只读列表），与正文一起加载；失败各自降级，不阻塞工作台。
     void loadSnapshots();
     void loadProposals();
+    void loadVersions();
     void loadStoryCards();
     void loadBackground();
     void loadForeshadows();
@@ -4239,9 +4374,10 @@ onActivated(() => {
   void loadGenerations();
   void loadReviewHistory();
   void resumeDistillJob();
-  // 提案 / 快照 / 告警是只读列表，助手那边可能刚改过状态；一起轻量刷新。
+  // 提案 / 快照 / 版本 / 告警是只读列表，助手那边可能刚改过状态；一起轻量刷新。
   void loadProposals();
   void loadSnapshots();
+  void loadVersions();
   void loadAlerts();
 });
 
@@ -6974,6 +7110,83 @@ onUnmounted(() => {
       <div v-if="applyError" class="notice err" style="margin-top: 12px">{{ applyError }}</div>
     </div>
 
+    <!-- ===== 版本历史与恢复（档 3：前端显式入口，助手不代执行） ===== -->
+    <div class="card" style="margin-top: var(--gap); box-shadow: none">
+      <div class="card-title" style="font-size: var(--fs-md)">
+        版本历史与恢复 <span class="hint">每次写入都会留一条版本，可退回到任意一条</span>
+      </div>
+      <p class="faint" style="font-size: var(--fs-xs); margin-bottom: 10px; line-height: 1.7">
+        与上面的「重写快照」不同：快照只备份正文、按段回滚；版本记录的是每次写入后的完整内容，
+        可覆盖正文 / 故事设定 / 系统提示词 / 参考语料。恢复本身也会生成一条新版本，
+        所以退错了还能再退回来。助手只能引导你到这里，不能代执行。
+      </p>
+
+      <div class="row tight" style="margin-bottom: 8px; align-items: center">
+        <label class="faint" style="font-size: var(--fs-xs)">只看</label>
+        <select
+          class="input"
+          style="max-width: 180px"
+          v-model="versionKindFilter"
+          @change="loadVersions"
+        >
+          <option value="">全部类型</option>
+          <option value="text">正文</option>
+          <option value="bible">故事设定</option>
+          <option value="prompt">系统提示词</option>
+          <option value="corpus_text">参考语料</option>
+          <option value="mixed">混合改动</option>
+        </select>
+        <span style="flex: 1"></span>
+        <button class="link-btn" :disabled="versionsLoading" @click="loadVersions">
+          {{ versionsLoading ? "刷新中…" : "刷新" }}
+        </button>
+      </div>
+
+      <div v-if="versionsLoading" class="empty"><span class="spinner" /> 正在读取版本</div>
+      <div v-else-if="versionsError" class="notice err inline-retry" role="alert">
+        <span>版本读取失败：{{ versionsError }}</span>
+        <button class="link-btn" @click="loadVersions">重试</button>
+      </div>
+      <div v-else-if="!versionList.length" class="empty">
+        还没有版本记录（应用提案、回滚或重写后才会产生）。
+      </div>
+      <div v-else class="list">
+        <div
+          v-for="v in versionList"
+          :key="v.id"
+          class="list-item"
+          style="align-items: center; gap: 8px; flex-wrap: wrap"
+        >
+          <span class="tag info">{{ versionKindLabel(v.kind) }}</span>
+          <span class="tag accent">{{ versionTargetLabel(v) }}</span>
+          <span v-if="v.is_restore" class="tag warn">恢复产生</span>
+          <span class="faint mono" style="font-size: var(--fs-xs)">#{{ v.id }}</span>
+          <span class="faint" style="font-size: var(--fs-xs)">
+            {{ v.reason || "（无说明）" }} · {{ fmtDateTime(v.created_at) }}
+          </span>
+          <span style="flex: 1"></span>
+          <button
+            class="btn sm"
+            :disabled="restoreBusy"
+            @click="openRestore(v)"
+          >
+            恢复到此版本
+          </button>
+        </div>
+      </div>
+
+      <div v-if="restoreResult" class="notice ok" style="margin-top: 12px">
+        <div>
+          已恢复：{{ versionKindLabel(restoreResult.kind) }} ·
+          {{ restoreResult.target_kind === "generation_text" ? "正文" : restoreResult.target_kind }}
+        </div>
+        <div class="faint" style="font-size: var(--fs-xs); margin-top: 4px">
+          来源版本 #{{ restoreResult.restored_from_version_id }} → 新版本 #{{ restoreResult.version_id }}
+          （恢复本身也留了一条版本，可再退回来）
+        </div>
+      </div>
+    </div>
+
     <div class="row" style="margin-top: var(--gap)">
       <button class="btn" @click="goStep(7)">下一步：看知识图谱 →</button>
       <button class="btn ghost" @click="settingsOpen = false">回写作台</button>
@@ -7176,6 +7389,40 @@ onUnmounted(() => {
         <button class="btn ghost" :disabled="singleApplyBusy" @click="closeSingleApply">取消</button>
         <button class="btn primary" :disabled="singleApplyBusy" @click="submitSingleApply">
           {{ singleApplyBusy ? "应用中…" : "确认应用" }}
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===== 版本恢复二次确认（唯一发起点） ===== -->
+  <div v-if="restoreTarget" class="bible-modal-mask" @click.self="closeRestore">
+    <div class="bible-modal" role="dialog" aria-modal="true" aria-labelledby="restore-confirm-title">
+      <div id="restore-confirm-title" class="card-title">{{ restoreConfirm?.title }}</div>
+      <p style="margin: 8px 0 12px">{{ restoreConfirm?.lead }}</p>
+      <ul class="rollback-scope">
+        <li v-for="(line, i) in restoreConfirm?.lines" :key="i">{{ line }}</li>
+      </ul>
+
+      <div v-if="restoreDrift" class="notice warn" style="margin-top: 12px">
+        <div>{{ restoreDrift.message }}</div>
+        <div v-if="restoreDrift.hint" class="faint" style="margin-top: 6px">
+          {{ restoreDrift.hint }}
+        </div>
+        <div class="faint" style="margin-top: 6px">
+          列表已刷新；请重新选择要恢复的版本。
+        </div>
+      </div>
+
+      <div v-if="restoreError" class="notice err" style="margin-top: 12px">{{ restoreError }}</div>
+
+      <div class="row" style="margin-top: var(--gap); justify-content: flex-end">
+        <button class="btn ghost" :disabled="restoreBusy" @click="closeRestore">取消</button>
+        <button
+          class="btn primary"
+          :disabled="restoreBusy || !!restoreDrift"
+          @click="submitRestore"
+        >
+          {{ restoreBusy ? "恢复中…" : restoreConfirm?.button }}
         </button>
       </div>
     </div>

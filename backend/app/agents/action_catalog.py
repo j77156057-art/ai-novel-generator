@@ -335,7 +335,7 @@ ACTIONS: tuple[ActionSpec, ...] = (
         policy="frontend_only",
         endpoint="/api/assistant/versions/{version_id}/restore",
         method="POST",
-        frontend_entry="版本恢复入口（当前只有接口，页面还没接）",
+        frontend_entry="项目页步骤 6「版本历史与恢复」→ 版本行的「恢复到此版本」",
         triggers=("版本回滚", "恢复版本", "历史版本"),
         requires_confirmation=True,
     ),

@@ -1247,6 +1247,45 @@ export const api = {
       jsonInit("POST", { action: "apply", proposal_ids: proposalIds, actor }),
     ),
 
+  // ---------- 版本历史与恢复（档 3：前端显式入口，助手不代执行） ----------
+
+  /**
+   * 版本历史（含回滚产生的版本）。`kind` 可选过滤
+   * text | prompt | bible | mixed | corpus_text。
+   *
+   * 与「重写快照」不是一回事：快照是**重写前**的正文备份（按段回滚），
+   * 版本是**每次写入后**的完整内容记录（按版本恢复，覆盖目标内容）。
+   */
+  listVersions: (projectId: number, kind?: string | null, limit = 100) => {
+    const p = new URLSearchParams({
+      project_id: String(projectId),
+      limit: String(limit),
+    });
+    if (kind) p.set("kind", kind);
+    return request<AssistantVersionListResponse>(`/assistant/versions?${p}`);
+  },
+
+  /** 两个版本之间的正文 diff（`from_id` → `to_id`；顺序反了也能看出方向）。 */
+  diffVersions: (fromId: number, toId: number) =>
+    request<AssistantVersionDiffResponse>(
+      `/assistant/versions/diff?from_id=${fromId}&to_id=${toId}`,
+    ),
+
+  /**
+   * 从某个历史版本恢复目标内容。**恢复本身也生成一条新版本**（历史不丢）。
+   *
+   * `expected_hash` 是预览时读到的当前内容基线：携带后若目标已被并发改过，
+   * 后端返回 409（`detail.error === "stale"`）而不是把那些修改一并覆盖。
+   */
+  restoreVersion: (
+    versionId: number,
+    body: AssistantRestoreRequest,
+  ) =>
+    request<AssistantRestoreResult>(
+      `/assistant/versions/${versionId}/restore`,
+      jsonInit("POST", body),
+    ),
+
   // ---------- 调动生成（后端已合入） ----------
 
   /**

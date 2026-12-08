@@ -238,3 +238,17 @@ export function proposalStateLabel(status: string): string {
   if (status === "rolled_back") return "已回滚";
   return "等你批";
 }
+
+/** 版本类型 → 人话（界面不出现 text / corpus_text 这类内部名）。 */
+const VERSION_KIND_LABELS: Record<string, string> = {
+  text: "正文",
+  prompt: "系统提示词",
+  bible: "故事设定",
+  mixed: "混合改动",
+  corpus_text: "参考语料",
+};
+
+/** 版本类型的人话说法；未知类型退回「内容」。 */
+export function versionKindLabel(kind: string): string {
+  return VERSION_KIND_LABELS[kind] ?? "内容";
+}

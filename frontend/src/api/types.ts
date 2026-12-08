@@ -1288,8 +1288,14 @@ export type AssistantRiskLevel = "low" | "medium" | "high";
 /** 诊断 issue 的 severity（后端 ALLOWED_SEVERITIES）。 */
 export type AssistantSeverity = "info" | "warn" | "error";
 
-/** Version.kind（后端 VERSION_KINDS）。 */
-export type AssistantVersionKind = "text" | "prompt" | "bible" | "mixed";
+/** Version.kind（后端 VERSION_KINDS）。`corpus_text` 与 `text` 分开：
+ *  参考语料的清洗版本不能和用户自己的创作正文混在一起。 */
+export type AssistantVersionKind =
+  | "text"
+  | "prompt"
+  | "bible"
+  | "mixed"
+  | "corpus_text";
 
 /** 提案动作。approve / reject / apply 共用同一个请求体形状。 */
 export type AssistantProposalAction = "approve" | "reject" | "apply";
@@ -1394,6 +1400,11 @@ export interface AssistantRestoreRequest {
   action: "restore";
   actor?: string | null;
   note?: string | null;
+  /**
+   * 预览时读到的当前内容基线（`AssistantVersion.content_hash`）。
+   * 携带后若目标已被并发改过，后端返回 409 而不是覆盖那些修改。
+   */
+  expected_hash?: string | null;
 }
 
 // ==================================================================
