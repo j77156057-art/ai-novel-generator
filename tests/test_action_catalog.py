@@ -5,7 +5,13 @@
 1. 破坏性操作必须是 frontend_only + 需确认（不能被助手代执行）；
 2. 档 3 操作也必须登记在目录里（否则助手看不见，用户仍要回菜单找）；
 3. 匹配是确定性、可解释的：同一问句命中哪些操作要稳定，空查询不命中。
+
+第 4 条（2026-12-08 新增）：**目录里声明的 endpoint 必须真实存在**。
+目录是助手回答「这个操作在哪做」的依据；端点写错时助手会把用户指到一个
+404 上，而且这种漂移在纯文本断言里看不出来（旧文案写错也照样「有值」）。
 """
+
+import re
 
 from app.agents.action_catalog import (
     ACTIONS,
@@ -79,3 +85,33 @@ def test_prompt_block_spells_out_frontend_only():
     block = actions_prompt_block("能不能回滚到快照")
     assert "只能由用户在前端页面操作" in block
     assert "不得代执行" in block
+
+
+def test_declared_endpoints_exist_in_the_app():
+    """目录里每个 endpoint 都必须能在 FastAPI 路由表里找到（方法 + 路径）。
+
+    为什么必须守：`frontend_entry` 是给人看的文案，写错了只是「说得不准」；
+    `endpoint` 是助手告诉用户「去点哪个接口」的坐标，写错了用户会撞 404。
+    实测漂移过两次：`/api/generation/generate-loop`（真实是 `/api/generate-loop`）、
+    `/api/projects/{id}/kg-v3/exemptions/{exemption_id}`（真实按 rule+entity 查参删除）。
+    """
+    from app.main import app as fastapi_app
+
+    def norm(path: str) -> str:
+        # 路径参数名不参与匹配：`{project_id}` 与 `{pid}` 是同一个位置。
+        return re.sub(r"\{[^}]+\}", "{}", path)
+
+    routes = {
+        (method, norm(route.path))
+        for route in fastapi_app.routes
+        for method in (getattr(route, "methods", None) or ())
+        if method in ("GET", "POST", "PUT", "PATCH", "DELETE")
+    }
+
+    missing = [
+        (spec.key, spec.method.upper(), spec.endpoint)
+        for spec in ACTIONS
+        if spec.endpoint
+        and (spec.method.upper(), norm(spec.endpoint)) not in routes
+    ]
+    assert not missing, f"目录声明的端点在后端不存在：{missing}"
