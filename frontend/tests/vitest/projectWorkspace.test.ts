@@ -194,4 +194,60 @@ describe("ProjectWorkspace", () => {
 
     wrapper.unmount();
   });
+
+  it("重写快照行标出「局部改写被整段重写 / 篇幅跌幅偏大」", async () => {
+    apiMock.listSnapshots.mockResolvedValue({
+      items: [
+        {
+          id: 1,
+          project_id: 8,
+          generation_id: 3,
+          segment_no: 3,
+          batch_id: null,
+          operation: "rewrite",
+          status: "applied",
+          before_hash: "a",
+          after_hash: "b",
+          instruction: "只改段尾",
+          scope_mismatch: { message: "你的指令限定了局部修改，但这次更像整段重写。" },
+          length_drop: { message: "原文 2273 字，重写后 1212 字（53.3%）。" },
+          agent_run_id: null,
+          bible_hash: null,
+          error_reason: null,
+          clarification: null,
+          created_at: null,
+          finished_at: null,
+          rolled_back_at: null,
+          rolled_back_by_snapshot_id: null,
+          before_chars: 2273,
+          after_chars: 1212,
+          generation_exists: true,
+          undoable: true,
+        },
+      ],
+    });
+    const wrapper = await mountWorkspace();
+    // 打开抽屉（剧情圣经 chip）→ 点「生成控制台」页（step 6）。
+    const shelf = wrapper
+      .findAll("button")
+      .find((item) => item.text().includes("剧情圣经"));
+    expect(shelf, "写作台应有「剧情圣经」入口").toBeTruthy();
+    await shelf!.trigger("click");
+    await flushPromises();
+    const consoleStep = wrapper
+      .findAll("button")
+      .find((item) => item.text().includes("生成控制台"));
+    expect(consoleStep, "抽屉分页导航应有「生成控制台」").toBeTruthy();
+    await consoleStep!.trigger("click");
+    await flushPromises();
+
+    const text = wrapper.text();
+    expect(text).toContain("局部改写被整段重写");
+    expect(text).toContain("篇幅跌幅偏大");
+    // 完整原因放 title，不直接铺在行里。
+    const tags = wrapper.findAll("span.tag.warn");
+    expect(tags.some((t) => (t.attributes("title") || "").includes("2273 字"))).toBe(true);
+
+    wrapper.unmount();
+  });
 });

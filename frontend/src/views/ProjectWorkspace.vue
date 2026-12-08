@@ -1900,6 +1900,34 @@ function snapshotOperationLabel(operation: string): string {
   return map[operation] ?? "改动";
 }
 
+/**
+ * 快照行上的「这次重写没完全照做」标记。
+ *
+ * 后端把 scope_mismatch（局部指令被整段重写）/ length_drop（篇幅跌幅 >20%）
+ * 随每条快照一起落库，并在 `GET /assistant/snapshots` 里原样返回；但此前
+ * 界面一条都不显示 —— 用户在这个「重写快照与回滚」面板里只看到段号与字数，
+ * 看不出哪次重写跑偏了，也就不知道该退哪一条。这里只做标记（文字 + 黄标
+ * 双编码），完整原因放 `title`，不替后端改写文案。
+ */
+function snapshotRewriteFlags(s: AssistantSnapshot): {
+  labels: string[];
+  hint: string;
+} {
+  const labels: string[] = [];
+  const hints: string[] = [];
+  const scope = rewriteFeedbackLines({ scope_mismatch: s.scope_mismatch });
+  if (scope.length) {
+    labels.push("局部改写被整段重写");
+    hints.push(...scope);
+  }
+  const drop = rewriteFeedbackLines({ length_drop: s.length_drop });
+  if (drop.length) {
+    labels.push("篇幅跌幅偏大");
+    hints.push(...drop);
+  }
+  return { labels, hint: hints.join("\n") };
+}
+
 /** 圣经应用后的冲突类型中文名：内部枚举不直接展示。 */
 function bibleConflictKindLabel(kind: string): string {
   const map: Record<string, string> = {
@@ -6875,6 +6903,14 @@ onUnmounted(() => {
             </span>
             <span class="faint mono" style="font-size: var(--fs-xs)">
               → 回到 {{ s.before_chars }} 字
+            </span>
+            <span
+              v-for="label in snapshotRewriteFlags(s).labels"
+              :key="label"
+              class="tag warn"
+              :title="snapshotRewriteFlags(s).hint"
+            >
+              {{ label }}
             </span>
             <span
               v-if="!s.generation_exists"
