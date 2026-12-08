@@ -7676,6 +7676,8 @@ onUnmounted(() => {
 .more-pages { position: relative; display: inline-block; }
 .more-pages summary { cursor: pointer; list-style: none; }
 .more-pages summary::-webkit-details-marker { display: none; }
+/* 同 AssistantWorkspace：菜单的 display:flex 会盖掉浏览器默认的收起行为。 */
+.more-pages:not([open]) > .more-pages-menu { display: none; }
 .more-pages-menu {
   position: absolute;
   top: calc(100% + 6px);

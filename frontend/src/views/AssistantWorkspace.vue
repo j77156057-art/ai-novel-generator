@@ -152,6 +152,12 @@ function openModelSettings(): void {
   void router.push("/settings");
 }
 
+/** 页头「⋯ 更多」菜单：点任一项就收起，避免遮挡对话。 */
+function closeChatMore(event: MouseEvent): void {
+  const details = (event.currentTarget as HTMLElement | null)?.closest("details");
+  if (details) details.open = false;
+}
+
 // ==================================================================
 // 对话流的数据形状
 // ==================================================================
@@ -3897,9 +3903,9 @@ onMounted(async () => {
             <i aria-hidden="true" />
             {{ assistantCfg?.label || "未配置" }}
           </button>
-          <!-- 两个入口的分工：
-               ① 写下一章：先选这一章的开头方式，然后在对话里直接流式写出来；
-               ② 写作面板：打开右侧面板，看全文 / 就地改 / 调生成参数。 -->
+          <!-- 页头只留必要入口：写下一章是主操作，其余收进「⋯ 更多」，
+               避免一排按钮和对话抢注意力。上下文 / 记忆是窄屏才需要的，
+               放进菜单后仍随断点出现，不再各占一个按钮。 -->
           <button
             class="link-btn"
             :title="isShortWork
@@ -3907,22 +3913,36 @@ onMounted(async () => {
               : '先选这一章的开头方式，然后在对话里直接写出来'"
             @click="openInlineWriter"
           >{{ isShortWork ? "写下一段" : "写下一章" }}</button>
-          <button
-            class="link-btn secondary"
-            title="打开右侧写作面板：看全文、就地修改、调整生成参数"
-            @click="openWritingPanelPlain"
-          >写作面板</button>
-          <button
-            class="link-btn secondary"
-            :class="{ on: showPlanDebug }"
-            :title="showPlanDebug
-              ? '隐藏自动编排说明'
-              : '显示自动编排说明（默认关闭，排查用）'"
-            @click="togglePlanDebug"
-          >{{ showPlanDebug ? "隐藏编排" : "编排说明" }}</button>
-          <button class="link-btn secondary ctx-toggle" @click="ctxOpen = true">上下文</button>
-          <!-- 窄屏左栏是抽屉，记忆入口必须留在抬头，否则要开抽屉才能进 -->
-          <button class="link-btn secondary memory-toggle" @click="toggleMemory">记忆 {{ memories.length }}</button>
+          <details class="chat-more">
+            <summary class="link-btn secondary" aria-label="更多操作" title="更多操作">⋯</summary>
+            <div class="chat-more-menu" @click="closeChatMore">
+              <button
+                type="button"
+                class="chat-more-item"
+                title="打开右侧写作面板：看全文、就地修改、调整生成参数"
+                @click="openWritingPanelPlain"
+              >写作面板</button>
+              <button
+                type="button"
+                class="chat-more-item"
+                :class="{ on: showPlanDebug }"
+                :title="showPlanDebug
+                  ? '隐藏自动编排说明'
+                  : '显示自动编排说明（默认关闭，排查用）'"
+                @click="togglePlanDebug"
+              >{{ showPlanDebug ? "隐藏编排说明" : "编排说明" }}</button>
+              <button
+                type="button"
+                class="chat-more-item ctx-toggle"
+                @click="ctxOpen = true"
+              >上下文</button>
+              <button
+                type="button"
+                class="chat-more-item memory-toggle"
+                @click="toggleMemory"
+              >记忆 {{ memories.length }}</button>
+            </div>
+          </details>
         </div>
       </header>
 
@@ -5732,6 +5752,43 @@ onMounted(async () => {
 .chat-top-meta .link-btn.secondary:hover { color: var(--accent-ink); }
 /* 编排说明开关打开时保持高亮，让人知道面板已显示 */
 .chat-top-meta .link-btn.secondary.on { color: var(--accent-ink); }
+/* 页头「⋯ 更多」：次要入口收进下拉，点任一项即收起 */
+.chat-more { position: relative; display: inline-block; }
+.chat-more summary { list-style: none; cursor: pointer; }
+.chat-more summary::-webkit-details-marker { display: none; }
+/* 作者样式把菜单设成 flex，会盖掉浏览器「details 收起时隐藏内容」的默认规则，
+   必须显式补一条，否则菜单永远展开、页头看起来还是一排按钮。 */
+.chat-more:not([open]) > .chat-more-menu { display: none; }
+.chat-more-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 30;
+  min-width: 168px;
+  display: flex;
+  flex-direction: column;
+  padding: 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-elev);
+  box-shadow: var(--shadow-lg, 0 12px 32px rgba(0, 0, 0, 0.18));
+  text-align: left;
+}
+button.chat-more-item {
+  width: 100%;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--fg-muted);
+  font: inherit;
+  font-size: var(--fs-sm);
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+button.chat-more-item:hover { background: var(--bg-sunken); color: var(--fg); }
+button.chat-more-item.on { color: var(--accent-ink); }
 /* 窄屏优先保住抬头主信息：会话标题与字数标签让位，避免「上下文」被挤成两行 */
 @media (max-width: 1200px) {
   .chat-top .chat-session { display: none; }
