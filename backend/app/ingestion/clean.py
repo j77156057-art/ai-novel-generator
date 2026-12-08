@@ -149,26 +149,74 @@ def _norm_para(s: str) -> str:
     return re.sub(r"\s+", "", s)
 
 
-def _split_blocks(text: str) -> list[str]:
-    """按空行切段；若全文几乎没有空行（单换行分段），退化按行切。"""
-    blocks = [b for b in re.split(r"\n\s*\n", text) if b.strip()]
-    lines = [ln for ln in text.split("\n") if ln.strip()]
-    if len(blocks) <= 3 and len(lines) > 50:
-        return lines
-    return blocks
+#: 段落分隔符：一个换行 + 任意空白 + 一个换行（`\n\n` / `\n\n\n` / `\r\n\r\n` 都算）。
+_SEP_RE = re.compile(r"\n\s*\n")
 
 
-def _join_blocks(blocks: list[str], text: str) -> str:
-    """按原文分段风格重组，并保留首尾空白（不吞文件末尾的换行）。"""
-    sep = "\n\n" if "\n\n" in text else "\n"
-    joined = sep.join(blocks)
-    lead = text[: len(text) - len(text.lstrip())]
-    trail = text[len(text.rstrip()):]
-    if lead and not joined.startswith(lead):
-        joined = lead + joined
-    if trail and not joined.endswith(trail):
-        joined = joined + trail
-    return joined
+def _spans_by(text: str, sep_re: re.Pattern) -> list[tuple[int, int]]:
+    """按分隔符切出非空段落的 ``[start, end)`` 区间（分隔符本身不在区间内）。"""
+    spans: list[tuple[int, int]] = []
+    pos = 0
+    for m in sep_re.finditer(text):
+        if m.start() > pos:
+            spans.append((pos, m.start()))
+        pos = m.end()
+    if pos < len(text):
+        spans.append((pos, len(text)))
+    return [(s, e) for s, e in spans if text[s:e].strip()]
+
+
+def _split_block_spans(text: str) -> list[tuple[int, int]]:
+    """返回每个非空段落在原文中的区间；切分口径与旧 `_split_blocks` 一致。
+
+    与旧实现的区别是**保留位置**：删除段落时只删这些区间（连同它一侧的
+    分隔符），其余字符逐字节原样保留。
+
+    旧实现把段落取出来、再用统一分隔符重拼，等于顺手改了清洗之外的格式：
+    - `\n\n\n` 被压成 `\n\n`；
+    - CRLF 文本更糟 —— `"\n\n" not in text` 成立，分隔符退化成 `"\n"`，
+      `\r\n\r\n` 被压成 `\r\n`，**两个段落合并成一行**；
+    - 即使一段都没删，也会重拼全文（纯格式改动被记成「已清洗」）。
+    """
+    spans = _spans_by(text, _SEP_RE)
+    if len(spans) <= 3:
+        line_spans = _spans_by(text, re.compile(r"\n"))
+        if len(line_spans) > 50:
+            return line_spans
+    return spans
+
+
+def _drop_blocks(text: str, spans: list[tuple[int, int]], drop: set[int]) -> str:
+    """删掉指定段落，连同它一侧的分隔符；其余字符逐字节保留。
+
+    删中间段时连**后面**的分隔符一起删（避免留下多余空行）；删末段时连
+    **前面**的分隔符一起删。相邻段落同时被删时区间会合并，不会留下空段。
+    `drop` 为空时原样返回 —— 没删东西就不该改文本。
+    """
+    if not drop:
+        return text
+    cuts: list[tuple[int, int]] = []
+    for i in sorted(drop):
+        s, e = spans[i]
+        if i + 1 < len(spans):
+            cuts.append((s, spans[i + 1][0]))
+        elif i > 0:
+            cuts.append((spans[i - 1][1], e))
+        else:
+            cuts.append((s, e))
+    merged: list[tuple[int, int]] = []
+    for s, e in sorted(cuts):
+        if merged and s <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(e, merged[-1][1]))
+        else:
+            merged.append((s, e))
+    parts: list[str] = []
+    cursor = 0
+    for s, e in merged:
+        parts.append(text[cursor:s])
+        cursor = e
+    parts.append(text[cursor:])
+    return "".join(parts)
 
 
 def _count_tokens(text: str, inside: dict[str, int]):
@@ -200,7 +248,8 @@ def strip_cross_novel_paragraphs(text: str) -> tuple[str, dict]:
     200 多万字一次没有；而本书自己的专名（角色名、地名）在正文里高频出现，
     组外次数远大于 0，不会被判成污染。
     """
-    blocks = _split_blocks(text)
+    spans = _split_block_spans(text)
+    blocks = [text[s:e] for s, e in spans]
     keys = [_norm_para(b) for b in blocks]
     counts = Counter(k for k in keys if _cjk_len(k) >= CROSS_MIN_CJK)
     groups = {k: v for k, v in counts.items() if v >= CROSS_MIN_REPEAT}
@@ -278,15 +327,14 @@ def strip_cross_novel_paragraphs(text: str) -> tuple[str, dict]:
         return text, {"enabled": True, "detected_groups": 0,
                       "removed_paragraphs": 0, "removed_chars": 0, "samples": []}
 
-    kept: list[str] = []
+    drop: set[int] = set()
     removed_paras = 0
     removed_chars = 0
-    for b, k in zip(blocks, keys):
+    for i, k in enumerate(keys):
         if k in cross_keys:
+            drop.add(i)
             removed_paras += 1
             removed_chars += _cjk_len(k)
-        else:
-            kept.append(b)
     report = {
         "enabled": True,
         "detected_groups": len(cross_keys),
@@ -294,7 +342,7 @@ def strip_cross_novel_paragraphs(text: str) -> tuple[str, dict]:
         "removed_chars": removed_chars,
         "samples": evidence[:3],
     }
-    return _join_blocks(kept, text), report
+    return _drop_blocks(text, spans, drop), report
 
 
 def strip_duplicate_paragraphs(text: str) -> tuple[str, dict]:
@@ -304,30 +352,30 @@ def strip_duplicate_paragraphs(text: str) -> tuple[str, dict]:
     - `partial`：零散段落被复制粘贴（保留第一次）；
     - `near_full_double`：重复字数 ≥ 全文 35%，即整本近乎双份（《记忆曝光》实测 49.5%）。
     """
-    blocks = _split_blocks(text)
+    spans = _split_block_spans(text)
     seen: set[str] = set()
-    kept: list[str] = []
+    drop: set[int] = set()
     examples: dict[str, str] = {}
     counts: Counter = Counter()
     removed_paras = 0
     removed_chars = 0
     total_chars = 0
 
-    for b in blocks:
+    for i, (s, e) in enumerate(spans):
+        b = text[s:e]
         key = _norm_para(b)
         n = _cjk_len(key)
         total_chars += n
         if n < DUP_MIN_CJK:
-            kept.append(b)
             continue
         if key in seen:
+            drop.add(i)
             removed_paras += 1
             removed_chars += n
             counts[key] += 1
             continue
         seen.add(key)
         examples[key] = b.strip()
-        kept.append(b)
 
     ratio = round(removed_chars / total_chars, 6) if total_chars else 0.0
     if not removed_paras:
@@ -348,7 +396,7 @@ def strip_duplicate_paragraphs(text: str) -> tuple[str, dict]:
         "duplicate_ratio": ratio,
         "samples": samples,
     }
-    return _join_blocks(kept, text), report
+    return _drop_blocks(text, spans, drop), report
 
 
 def is_site_marker_line(line: str) -> bool:

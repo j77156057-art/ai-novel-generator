@@ -267,22 +267,61 @@ def test_cleaned_follows_actual_text_change_not_detection():
     """`cleaned` 必须与 `removed_chars` 同源。
 
     旧口径按 marks/dup/cross/site 反推，两个方向都会错：
-    - 漏报：只归一化了换行（三连换行 → 双换行），文本变了却报 cleaned=False；
+    - 漏报：文本变了却报 cleaned=False；
     - 误报：检出了水印但一处都没删，文本一字未动却报 cleaned=True。
     """
-    # 漏报方向：没有任何「检出项」，但 `_join_blocks` 把三连换行归一化了。
-    text = "第一段正文。\n\n\n第二段正文。"
-    cleaned, report = clean_novel_text(text)
-    assert cleaned != text
-    assert report["cleaned"] is True
-    assert report["removed_chars"] == len(text) - len(cleaned)
-
     # 干净文本：文本没变 ⇒ cleaned=False（不能因为「跑过清洗」就报 True）。
     same = "第一段正文。\n\n第二段正文。"
-    cleaned2, report2 = clean_novel_text(same)
-    assert cleaned2 == same
-    assert report2["cleaned"] is False
-    assert report2["removed_chars"] == 0
+    cleaned, report = clean_novel_text(same)
+    assert cleaned == same
+    assert report["cleaned"] is False
+    assert report["removed_chars"] == 0
+
+    # 真的删了字 ⇒ cleaned=True，且 removed_chars 与文本差一致。
+    cleaned2, report2 = clean_novel_text(_DIRTY)
+    assert cleaned2 != _DIRTY
+    assert report2["cleaned"] is True
+    assert report2["removed_chars"] == len(_DIRTY) - len(cleaned2)
+
+
+def test_paragraph_cleaning_preserves_untouched_bytes():
+    """段落级清洗只删被判罚的段落，其余字符（含换行格式）逐字节保留。
+
+    旧实现把段落取出来再用统一分隔符重拼，等于顺手改了清洗之外的格式：
+    - `\\n\\n\\n` 被压成 `\\n\\n`；
+    - CRLF 文本更糟 —— `"\\n\\n" not in text` 成立，分隔符退化成 `"\\n"`，
+      `\\r\\n\\r\\n` 被压成 `\\r\\n`，**两个段落合并成一行**；
+    - 即使一段都没删，也会重拼全文。
+    """
+    from app.ingestion.clean import (
+        strip_cross_novel_paragraphs,
+        strip_duplicate_paragraphs,
+    )
+
+    # 三连换行：没有重复段可删 ⇒ 文本必须一字不动。
+    triple = "第一段正文。\n\n\n第二段正文。"
+    assert strip_duplicate_paragraphs(triple)[0] == triple
+    assert strip_cross_novel_paragraphs(triple)[0] == triple
+
+    # CRLF：段落分隔必须保留，不能被压成单换行（那会把两段并成一行）。
+    crlf = "第一段正文。\r\n\r\n第二段正文。"
+    assert strip_duplicate_paragraphs(crlf)[0] == crlf
+    assert strip_cross_novel_paragraphs(crlf)[0] == crlf
+
+    # 真删重复段时，未删部分的字节（含 CRLF 与三连换行）原样保留。
+    p = "这是一段足够长的正文段落，用来测试整段重复的识别与保留策略是否生效。"
+    uniques = [
+        f"第{i}段唯一的正文内容，长度也足够长，用来把重复占比压到局部水平不会超过阈值。"
+        for i in range(10)
+    ]
+    text = "\r\n\r\n".join(uniques + [p, p, p])
+    cleaned, report = strip_duplicate_paragraphs(text)
+    assert report["removed_paragraphs"] == 2
+    assert cleaned.count(p) == 1
+    # 分隔符仍是 CRLF 双换行，没有被改写成 \n
+    assert "\r\n\r\n" in cleaned
+    for u in uniques:
+        assert u in cleaned
 
 
 def test_build_clean_report_cleaned_is_text_diff():
