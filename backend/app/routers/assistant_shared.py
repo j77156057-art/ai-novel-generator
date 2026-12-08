@@ -130,6 +130,23 @@ def _build_evidence_row(run_id: int, kind: str, source: str, ref_id: int | str,
     )
 
 
+def _score_as_float(value: Any) -> float:
+    """把 `Evidence.score` 归一成 float；坏值按 0.0 计，绝不抛错。
+
+    `Evidence.score` 是 `String(16)` 且 `nullable=True`（见 models.py 注释）：
+    SQLite 上 FLOAT 没有，用 str 存、解析端做 float()。于是真实数据里
+    可能出现三种形态 —— 内存里的 float、读回的字符串、以及 NULL。
+
+    旧实现直接 `float(r.score)`：`None` 抛 `TypeError`、坏字符串抛
+    `ValueError`，两者都会让整个响应 500。证据是**只读展示**，单行坏值
+    不该拖垮整次问答，所以这里统一收敛成 0.0。
+    """
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return 0.0
+
+
 def _confidence_from_evidence(rows: list[Evidence]) -> float:
     """从 evidence 行数与平均 score 推导 confidence（启发式；非概率）。
 
@@ -143,13 +160,8 @@ def _confidence_from_evidence(rows: list[Evidence]) -> float:
     """
     if not rows:
         return 0.1
-    scores: list[float] = []
-    for r in rows:
-        try:
-            scores.append(float(r.score))
-        except (TypeError, ValueError):
-            # 单行 score 坏掉不该让整次问答 500：按 0 计，其余行照常参与。
-            scores.append(0.0)
+    # 与 `evidence_rows_to_dicts` 共用同一个转换口径：NULL / 坏字符串按 0 计。
+    scores = [_score_as_float(r.score) for r in rows]
     avg = sum(scores) / len(scores)
     base = min(1.0, max(0.0, avg))
     # 行数加成：<= 3 行 → 加 0.0；>= 5 行 → 加 0.2
@@ -161,7 +173,8 @@ def evidence_rows_to_dicts(rows: list[Evidence]) -> list[dict]:
     """Evidence 行 → JSON 安全出参（score 统一转 float）。
 
     SQLite 上 `Evidence.score` 是 String 列（见 models.py 注释），读回是
-    字符串；出参转 float，调用方不该知道存储引擎的怪癖。
+    字符串；出参转 float，调用方不该知道存储引擎的怪癖。NULL / 坏字符串
+    按 0.0 计（见 `_score_as_float`），不让单行坏值把响应打成 500。
     """
     return [
         {
@@ -170,7 +183,7 @@ def evidence_rows_to_dicts(rows: list[Evidence]) -> list[dict]:
             "source": r.source,
             "ref_id": r.ref_id,
             "snippet": r.snippet,
-            "score": float(r.score),
+            "score": _score_as_float(r.score),
         }
         for r in rows
     ]

@@ -36,7 +36,10 @@ from sqlalchemy.pool import StaticPool  # noqa: E402
 
 from app.db import Base  # noqa: E402
 from app.models import AgentRun, Evidence, Project  # noqa: E402
-from app.routers.assistant_shared import _confidence_from_evidence  # noqa: E402
+from app.routers.assistant_shared import (  # noqa: E402
+    _confidence_from_evidence,
+    evidence_rows_to_dicts,
+)
 
 
 @pytest.fixture()
@@ -117,3 +120,53 @@ def test_row_count_bonus_and_ceiling_unchanged(db_session, run_id):
 def test_no_evidence_returns_floor(db_session):
     """没有 evidence 时返回 0.1（不是 0，也不是抛错）。"""
     assert _confidence_from_evidence([]) == pytest.approx(0.1, abs=1e-6)
+
+
+# ====================================================================
+# 出参转换：`evidence_rows_to_dicts` 的 score 容错
+# ====================================================================
+#
+# 与 `_confidence_from_evidence` 是同一类缺陷的两个出口：`Evidence.score`
+# 是 `String(16)` 且 `nullable=True`，真实数据里可能是 NULL。旧实现直接
+# `float(r.score)`，`None` 抛 TypeError、坏字符串抛 ValueError —— 而它有
+# 8 处调用（/qa、/diagnose、/analyze-logs、/audit-*、/clean-corpus），
+# 任何一行坏值都会让整个响应 500。
+
+
+def test_evidence_dicts_tolerate_null_score(db_session, run_id):
+    """score 为 NULL 时出参给 0.0，不抛 TypeError。"""
+    rows = _persist(db_session, run_id, [None])
+    assert rows[0].score is None, "前提不成立：score 没有以 NULL 读回"
+
+    out = evidence_rows_to_dicts(rows)
+
+    assert out[0]["score"] == 0.0
+    assert isinstance(out[0]["score"], float)
+
+
+def test_evidence_dicts_tolerate_broken_score(db_session, run_id):
+    """score 是坏字符串时出参给 0.0，不抛 ValueError。"""
+    rows = _persist(db_session, run_id, ["n/a"])
+    out = evidence_rows_to_dicts(rows)
+    assert out[0]["score"] == 0.0
+
+
+def test_evidence_dicts_keep_good_scores_and_other_fields(db_session, run_id):
+    """好值照常转 float；其余字段原样带出（坏值不能污染整行）。"""
+    rows = _persist(db_session, run_id, [0.75, None, "0.25"])
+    out = evidence_rows_to_dicts(rows)
+
+    assert [item["score"] for item in out] == [0.75, 0.0, 0.25]
+    assert out[0]["kind"] == "segment"
+    assert out[0]["source"] == "generation"
+    assert out[0]["ref_id"] == "0"
+    assert out[0]["snippet"] == "片段 0"
+
+
+def test_confidence_and_dicts_share_the_same_tolerance(db_session, run_id):
+    """两个出口必须同口径：同一批行，坏值都按 0 计。"""
+    rows = _persist(db_session, run_id, [0.9, None, 0.9])
+    # 出参：坏值 0.0
+    assert [i["score"] for i in evidence_rows_to_dicts(rows)] == [0.9, 0.0, 0.9]
+    # 置信度：(0.9 + 0 + 0.9) / 3 = 0.6
+    assert _confidence_from_evidence(rows) == pytest.approx(0.6, abs=1e-6)
