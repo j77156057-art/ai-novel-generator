@@ -41,6 +41,8 @@ def test_new_kinds_are_registered():
         "power_system_save", "power_system_clear",
         "dungeons_save", "dungeons_clear",
         "character_template_apply", "character_template_clear",
+        "character_card_save", "book_digest_start",
+        "genre_pack_save", "genre_pack_toggle", "genre_pack_delete",
     ):
         assert kind in PENDING_ACTION_KINDS, kind
 
@@ -223,6 +225,38 @@ def test_project_asset_endpoints_and_methods():
     clear = _card("character_template_clear", path_params={"project_id": 7})
     assert clear["endpoint"] == "/api/projects/7/character-template"
     assert clear["method"] == "DELETE"
+
+
+def test_character_card_digest_genre_pack_endpoints():
+    """角色卡 POST / 全书摘要 POST / 方法包：保存 POST、启停 PATCH、删除 DELETE。"""
+    card = _card(
+        "character_card_save", body={"name": "陈默", "card": {}},
+        path_params={"project_id": 7},
+    )
+    assert card["endpoint"] == "/api/projects/7/character-cards"
+    assert card["method"] == "POST"
+
+    digest = _card(
+        "book_digest_start", body={"novel_id": 3},
+        path_params={"project_id": 7},
+    )
+    assert digest["endpoint"] == "/api/projects/7/digests"
+    assert digest["method"] == "POST"
+
+    save = _card("genre_pack_save", body={"pack": {}})
+    assert save["endpoint"] == "/api/genre-packs"
+    assert save["method"] == "POST"
+
+    toggle = _card(
+        "genre_pack_toggle", body={"status": "active"},
+        path_params={"pack_id": "zhongtian"},
+    )
+    assert toggle["endpoint"] == "/api/genre-packs/zhongtian"
+    assert toggle["method"] == "PATCH"
+
+    removed = _card("genre_pack_delete", path_params={"pack_id": "zhongtian"})
+    assert removed["method"] == "DELETE"
+    assert removed["detail"]["destructive"] is True
 
 
 def test_collect_operation_cards_filters_by_project_and_prefix():

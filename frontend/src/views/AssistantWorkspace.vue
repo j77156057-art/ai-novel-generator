@@ -3006,6 +3006,11 @@ const OPERATION_DONE_LABELS: Partial<Record<AssistantPendingAction["kind"], stri
   dungeons_clear: "已清空副本结构",
   character_template_apply: "已应用这份人物模板",
   character_template_clear: "已取消应用人物模板",
+  character_card_save: "已保存角色卡",
+  book_digest_start: "已提交全书摘要任务；这是后台任务，进度可在对话里问",
+  genre_pack_save: "已保存流派方法包",
+  genre_pack_toggle: "已调整方法包状态",
+  genre_pack_delete: "已删除流派方法包",
 };
 
 /** 提案状态 → 人话（后端 status 是 pending / applied / rejected 这类枚举）。 */

@@ -597,6 +597,111 @@ ACTIONS: tuple[ActionSpec, ...] = (
         triggers=("取消人物模板", "清掉人物模板", "移除人物模板", "不用人物模板"),
         requires_confirmation=True,
     ),
+    # ---- 角色卡 / 全书摘要 / 流派方法包（2026-12-09 收敛剩余隐藏页）----
+    ActionSpec(
+        key="character_card_save",
+        title="保存角色卡档案",
+        summary=(
+            "按角色名保存整张档案卡（身份 / 武器·功法·能力 / 声纹 / 关系）。"
+            "会覆盖该角色现有卡的字段，不改正文；角色不存在时会新建空壳档案。"
+        ),
+        category="write",
+        policy="propose_write",
+        endpoint="/api/projects/{project_id}/character-cards",
+        method="POST",
+        frontend_entry="项目资产 → 角色卡「保存」（或交给助手提卡）",
+        params_schema={
+            "name": {"type": "string", "description": "角色名（必填）"},
+            "card": {
+                "type": "object",
+                "description": (
+                    "整张卡，字段名用中文分组："
+                    "身份{性别,年龄,外貌,身份职业,出身背景}；"
+                    "能力{武器,功法,能力,能力上限}（前三项是 [{名称,说明}]）；"
+                    "声纹{口头禅,句长,用词…}；关系{角色名: 关系描述}"
+                ),
+            },
+        },
+        triggers=("角色卡档案", "改角色卡", "更新角色卡", "角色的武器",
+                  "角色的功法", "角色声纹", "补全角色卡"),
+        requires_confirmation=True,
+    ),
+    ActionSpec(
+        key="book_digest_start",
+        title="生成全书摘要",
+        summary=(
+            "对一本参考语料提交全书摘要后台任务（自动 / 整本 / 检索三档）。"
+            "只产摘要，不改正文；会消耗模型额度。"
+        ),
+        category="write",
+        policy="propose_write",
+        endpoint="/api/projects/{project_id}/digests",
+        method="POST",
+        frontend_entry="项目资产 → 全书摘要「生成」（或交给助手提卡）",
+        params_schema={
+            "novel_id": {"type": "integer", "minimum": 1,
+                         "description": "要做摘要的参考语料 id；本项目只有一本时可省略"},
+            "mode": {"type": "string", "enum": ["auto", "whole", "retrieval"],
+                     "description": "自动 / 整本 / 检索；默认 auto"},
+            "target_ratio": {"type": "number",
+                             "description": "压缩比（输出 ≤ 输入 / 该值），1~100，默认 10"},
+            "force": {"type": "boolean", "description": "已有摘要也强制重算"},
+        },
+        triggers=("全书摘要", "做摘要", "摘要这本书", "压缩摘要", "提炼摘要",
+                  "生成书籍摘要"),
+        requires_confirmation=True,
+    ),
+    ActionSpec(
+        key="genre_pack_save",
+        title="保存流派方法包",
+        summary="把一份校验过的方法包存进自定义包库（默认启用）；不认的流派先研究再保存。",
+        category="write",
+        policy="propose_write",
+        endpoint="/api/genre-packs",
+        method="POST",
+        frontend_entry="流派方法包页「保存草稿」（或交给助手提卡）",
+        params_schema={
+            "pack": {
+                "type": "object",
+                "description": "完整方法包（含 id / title / match / families / moments / sections）",
+            },
+            "status": {"type": "string", "enum": ["draft", "active", "disabled"],
+                       "description": "保存后的状态，默认 active"},
+        },
+        triggers=("保存方法包", "保存流派包", "存这个流派包", "保存流派方法包"),
+        requires_confirmation=True,
+    ),
+    ActionSpec(
+        key="genre_pack_toggle",
+        title="启用或停用流派方法包",
+        summary="改自定义方法包的状态；停用后不参与生成提示词。",
+        category="write",
+        policy="propose_write",
+        endpoint="/api/genre-packs/{pack_id}",
+        method="PATCH",
+        frontend_entry="流派方法包页状态开关（或交给助手提卡）",
+        params_schema={
+            "pack_id": {"type": "string", "description": "方法包 id"},
+            "status": {"type": "string", "enum": ["draft", "active", "disabled"]},
+        },
+        triggers=("启用方法包", "停用方法包", "关掉流派包", "打开流派包"),
+        requires_confirmation=True,
+    ),
+    ActionSpec(
+        key="genre_pack_delete",
+        title="删除流派方法包",
+        summary="删掉一条自定义方法包；内置包不受影响，删除不可撤销。",
+        category="destructive",
+        policy="propose_write",
+        endpoint="/api/genre-packs/{pack_id}",
+        method="DELETE",
+        frontend_entry="流派方法包页「删除」（或交给助手提卡）",
+        params_schema={
+            "pack_id": {"type": "string", "description": "方法包 id"},
+        },
+        triggers=("删除方法包", "删流派包", "删掉方法包", "删除流派方法包"),
+        requires_confirmation=True,
+    ),
 
     # ---------- frontend_only：破坏性 / 批量 / 配置 / 密钥 ----------
     ActionSpec(

@@ -4607,6 +4607,21 @@ onUnmounted(() => {
             class="more-pages-item"
             @click="askAssistant('帮我换人物模板：')"
           >换人物模板</button>
+          <button
+            type="button"
+            class="more-pages-item"
+            @click="askAssistant('帮我更新角色卡：角色名是')"
+          >改角色卡</button>
+          <button
+            type="button"
+            class="more-pages-item"
+            @click="askAssistant('帮我给参考语料做一份全书摘要。')"
+          >做摘要</button>
+          <button
+            type="button"
+            class="more-pages-item"
+            @click="askAssistant('帮我研究一下这个流派的方法包：')"
+          >研究流派</button>
           <div class="more-pages-group">打开页面</div>
           <router-link
             v-for="page in morePages"

@@ -95,6 +95,12 @@ PENDING_ACTION_KINDS: tuple[str, ...] = (
     "dungeons_clear",
     "character_template_apply",
     "character_template_clear",
+    # 角色卡 / 全书摘要 / 流派方法包（2026-12-09 收敛剩余隐藏页）。
+    "character_card_save",
+    "book_digest_start",
+    "genre_pack_save",
+    "genre_pack_toggle",
+    "genre_pack_delete",
 )
 
 #: kind → 用户确认后前端实际调用的端点（模板；带 `{}` 的须由调用方给路径参数）。
@@ -142,6 +148,14 @@ _ENDPOINT_BY_KIND: Mapping[str, str] = {
     # 人物模板：应用 POST / 取消应用 DELETE（都只动项目引用，不删模板库）。
     "character_template_apply": "/api/projects/{project_id}/character-templates/apply",
     "character_template_clear": "/api/projects/{project_id}/character-template",
+    # 角色卡：整张卡保存（端点按角色名 upsert）。
+    "character_card_save": "/api/projects/{project_id}/character-cards",
+    # 全书摘要：提交后台任务（立即返回 job_id）。
+    "book_digest_start": "/api/projects/{project_id}/digests",
+    # 流派方法包：保存（upsert）/ 启停 / 删除。
+    "genre_pack_save": "/api/genre-packs",
+    "genre_pack_toggle": "/api/genre-packs/{pack_id}",
+    "genre_pack_delete": "/api/genre-packs/{pack_id}",
 }
 
 #: kind → HTTP 方法。除删除豁免是 DELETE，其余都 POST。
@@ -179,6 +193,11 @@ _METHOD_BY_KIND: Mapping[str, str] = {
     "dungeons_clear": "POST",
     "character_template_apply": "POST",
     "character_template_clear": "DELETE",
+    "character_card_save": "POST",
+    "book_digest_start": "POST",
+    "genre_pack_save": "POST",
+    "genre_pack_toggle": "PATCH",
+    "genre_pack_delete": "DELETE",
 }
 
 #: 需要用户在卡上输入确认词的 kind（破坏性 / 覆盖型）。
@@ -199,6 +218,7 @@ _DESTRUCTIVE_KINDS: frozenset[str] = frozenset({
     "story_card_delete",
     "power_system_clear",
     "dungeons_clear",
+    "genre_pack_delete",
 })
 
 

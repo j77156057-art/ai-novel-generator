@@ -41,6 +41,11 @@ const OPERATION_KIND_LABELS: Record<string, string> = {
   dungeons_clear: "清空副本结构",
   character_template_apply: "应用人物模板",
   character_template_clear: "取消应用人物模板",
+  character_card_save: "保存角色卡",
+  book_digest_start: "生成全书摘要",
+  genre_pack_save: "保存流派方法包",
+  genre_pack_toggle: "调整方法包状态",
+  genre_pack_delete: "删除流派方法包",
 };
 
 const BATCH2_KINDS = new Set(Object.keys(OPERATION_KIND_LABELS));

@@ -1460,7 +1460,13 @@ export type AssistantPendingActionKind =
   | "dungeons_save"
   | "dungeons_clear"
   | "character_template_apply"
-  | "character_template_clear";
+  | "character_template_clear"
+  // 角色卡 / 全书摘要 / 流派方法包（2026-12-09 收敛剩余隐藏页）
+  | "character_card_save"
+  | "book_digest_start"
+  | "genre_pack_save"
+  | "genre_pack_toggle"
+  | "genre_pack_delete";
 
 /** 选择框的一个选项（服务端下发：id/标题/说明 + 对应的请求体补丁）。 */
 export interface AssistantChoiceOption {

@@ -2467,6 +2467,158 @@ def _operation_payload(db: Any, project: Any, key: str,
             "path_params": {"project_id": pid},
         }
 
+    if key == "character_card_save":
+        from app.generation.character_card import normalize_card
+
+        name = str(params.get("name") or "").strip()
+        raw_card = params.get("card")
+        if not name:
+            return {"note": "角色名不能为空"}
+        if not isinstance(raw_card, dict) or not raw_card:
+            return {"note": "卡片内容不能为空：至少给出身份 / 能力 / 声纹 / 关系里的一项"}
+        card = normalize_card(raw_card)
+        if not card:
+            return {"note": "这张卡没有可写入的字段；请按 身份 / 能力 / 声纹 / 关系 分组填写"}
+
+        bible = project.plot_bible if isinstance(project.plot_bible, dict) else {}
+        existing = None
+        for item in (bible.get("characters") or []):
+            if isinstance(item, dict) and str(item.get("name") or "").strip() == name:
+                existing = item
+                break
+        return {
+            "kind": "character_card_save",
+            "title": ("覆盖角色卡「" if existing else "新建角色卡「") + name + "」",
+            "detail": {
+                "name": name,
+                "groups": sorted(card.keys()),
+                "exists": existing is not None,
+                "risk_hint": (
+                    "确认后整张卡按这次提交的字段覆盖；未提交的分组会清空。"
+                    "已生成正文不变。"
+                ),
+            },
+            "body": {"name": name, "card": card},
+            "path_params": {"project_id": pid},
+        }
+
+    if key == "book_digest_start":
+        from app.models import RawNovel
+
+        novel_id = params.get("novel_id")
+        if novel_id is None:
+            refs = [int(x) for x in (project.reference_novel_ids or []) if str(x).isdigit()]
+            if len(refs) != 1:
+                return {"note": "要摘要哪本参考语料？请给出 novel_id（本项目参考语料不唯一时必须指定）"}
+            novel_id = refs[0]
+        try:
+            novel_id = int(novel_id)
+        except (TypeError, ValueError):
+            return {"note": "novel_id 必须是整数"}
+        novel = db.get(RawNovel, novel_id)
+        if novel is None:
+            return {"note": "这本参考语料不存在（可能已被删除）"}
+
+        mode = str(params.get("mode") or "auto").strip()
+        if mode not in ("auto", "whole", "retrieval"):
+            return {"note": "摘要方式只能是 auto / whole / retrieval"}
+        try:
+            ratio = float(params.get("target_ratio", 10.0))
+        except (TypeError, ValueError):
+            return {"note": "压缩比必须是数字（1~100）"}
+        if not (1.0 <= ratio <= 100.0):
+            return {"note": "压缩比必须在 1~100 之间"}
+        force = bool(params.get("force") or False)
+        return {
+            "kind": "book_digest_start",
+            "title": f"生成《{novel.title}》的全书摘要（后台任务）",
+            "detail": {
+                "novel_id": novel_id,
+                "mode": mode,
+                "target_ratio": ratio,
+                "force": force,
+                "risk_hint": "后台任务，要读整本书并调模型，可能几十秒到几分钟；不改正文。",
+            },
+            "body": {
+                "novel_id": novel_id,
+                "mode": mode,
+                "target_ratio": ratio,
+                "force": force,
+            },
+            "path_params": {"project_id": pid},
+        }
+
+    if key in ("genre_pack_save", "genre_pack_toggle", "genre_pack_delete"):
+        from app.methods import custom
+
+        status = str(params.get("status") or "").strip()
+        if key == "genre_pack_save":
+            pack = params.get("pack")
+            if not isinstance(pack, dict) or not pack:
+                return {"note": "要保存哪份方法包？请给出完整 pack（含 id / title / sections）"}
+            status = status or "active"
+            if status not in custom.STATUSES:
+                return {"note": f"状态只能是 {list(custom.STATUSES)} 之一"}
+            from app.methods.research import validate_pack
+
+            try:
+                normalized = validate_pack(
+                    pack, genre=str(pack.get("title") or "")
+                )
+            except ValueError as exc:
+                return {"note": f"这份方法包没通过校验：{exc}"}
+            urls = [u for u in (pack.get("source_urls") or []) if isinstance(u, str)]
+            normalized["source_urls"] = urls[:10]
+            return {
+                "kind": "genre_pack_save",
+                "title": f"保存流派方法包「{normalized.get('title') or normalized.get('id')}」",
+                "detail": {
+                    "pack_id": normalized.get("id"),
+                    "status": status,
+                    "sections": sorted((normalized.get("sections") or {}).keys()),
+                    "risk_hint": "同 id 的包会被覆盖；保存后按状态决定是否参与生成。",
+                },
+                "body": {"pack": normalized, "status": status},
+            }
+
+        pack_id = str(params.get("pack_id") or "").strip()
+        if not pack_id:
+            return {"note": "要操作哪个方法包？请给出 pack_id"}
+        row = custom.get(db, pack_id)
+        if row is None:
+            return {"note": "这个自定义方法包不存在（内置包不能在这里改）"}
+
+        if key == "genre_pack_toggle":
+            if status not in custom.STATUSES:
+                return {"note": f"状态只能是 {list(custom.STATUSES)} 之一"}
+            if row.status == status:
+                return {"note": f"这个包当前已经是 {status}，不需要再改"}
+            return {
+                "kind": "genre_pack_toggle",
+                "title": f"把方法包「{row.title or row.pack_id}」改为 {status}",
+                "detail": {
+                    "pack_id": row.pack_id,
+                    "old_status": row.status,
+                    "status": status,
+                    "risk_hint": "只有 active 的包会参与生成提示词；不改正文。",
+                },
+                "body": {"status": status},
+                "path_params": {"pack_id": row.pack_id},
+            }
+
+        return {
+            "kind": "genre_pack_delete",
+            "title": f"删除流派方法包「{row.title or row.pack_id}」（不可撤销）",
+            "detail": {
+                "pack_id": row.pack_id,
+                "title": row.title or row.pack_id,
+                "status": row.status,
+                "risk_hint": "只删自定义包；内置包不受影响。删除后生成不再匹配它。",
+            },
+            "body": {},
+            "path_params": {"pack_id": row.pack_id},
+        }
+
     return {"note": f"这个操作（{key}）已经放权，但服务端还没实现参数补全"}
 
 
@@ -3180,7 +3332,13 @@ _MODEL_TOOL_PARAMETERS: dict[str, dict] = {
                     "published_year": {"type": "integer"},
                     "url": {"type": "string"},
                     "tags": {"type": "array", "items": {"type": "string"}},
-                    "status": {"type": "string", "enum": ["raw", "usable", "hidden"]},
+                    "status": {
+                        "type": "string",
+                        "description": (
+                            "素材包：raw / usable / hidden；"
+                            "流派方法包：draft / active / disabled"
+                        ),
+                    },
                     "fields": {"type": "object"},
                     "enabled": {"type": "boolean"},
                     # 力量体系 / 副本结构 / 人物模板
@@ -3188,6 +3346,12 @@ _MODEL_TOOL_PARAMETERS: dict[str, dict] = {
                     "tiers": {"type": "array", "items": {"type": "object"}},
                     "dungeons": {"type": "array", "items": {"type": "object"}},
                     "template_id": {"type": "string"},
+                    # 角色卡 / 全书摘要 / 流派方法包
+                    "card": {"type": "object"},
+                    "mode": {"type": "string", "enum": ["auto", "whole", "retrieval"]},
+                    "target_ratio": {"type": "number"},
+                    "pack": {"type": "object"},
+                    "pack_id": {"type": "string"},
                 },
             },
         },
@@ -3796,7 +3960,7 @@ _DEFAULT_SPECS: tuple[ToolSpec, ...] = (
             "快照回滚、版本恢复、应用提案、启动/应用文风提炼、重建图谱、"
             "批抽重排/恢复/补抽、撤销图谱豁免、删除角色、清洗语料、研究流派、"
             "改章纲、素材包与设定卡增改删、力量体系/副本结构保存与清空、"
-            "人物模板应用与取消。"
+            "人物模板应用与取消、角色卡保存、全书摘要、流派方法包保存/启停/删除。"
             "用法：先调 list_actions 看本次问题命中的操作与它们的 params_schema，"
             "再把 action_key 与 params 传给本工具。"
             "policy=frontend_only 的操作（模型密钥、播种演示数据）会被拒绝并告知页面入口。"
