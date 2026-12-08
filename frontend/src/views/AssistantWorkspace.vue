@@ -88,6 +88,7 @@ import type {
   AssistantPendingAction,
   AssistantQaResponse,
   AssistantQaStagnation,
+  AssistantAttachmentPlan,
   AssistantThinking,
   AssistantToolTraceItem,
   AssistantUnsupportedClaim,
@@ -241,8 +242,14 @@ interface Turn {
   stagnation: AssistantQaStagnation | null;
   /** 无据断言（旧后端不返回 → 空数组，不显示警示）。 */
   unsupportedClaims: AssistantUnsupportedClaim[];
-  /** 这条回答是否可当场可信（undefined = 旧后端未返回，不显示标记）。 */
-  trustworthy?: boolean;
+  /**
+   * assistant 侧：本次问答读了哪些附件、是否由模型规划。
+   *
+   * 与 user 侧的 `attachments`（用户带上来的文件名）不是一回事：那个是
+   * 本地草稿回显，这个是后端 `attachment_chat.run_attachment_tools` 的
+   * 规划结果（公开元数据，不含 preview）。旧后端不返回 → null。
+   */
+  attachmentPlan?: AssistantAttachmentPlan | null;
   error: string | null;
   loading: boolean;
   /** 正在接收流式回答：正文逐字追加，光标闪烁，不显示「展开全文」。 */
@@ -401,6 +408,7 @@ function makeUserTurn(text: string): Turn {
     toolFallbackReason: "",
     stagnation: null,
     unsupportedClaims: [],
+    attachmentPlan: null,
     error: null,
     loading: false,
   };
@@ -429,6 +437,7 @@ function makeAssistantTurn(): Turn {
     toolFallbackReason: "",
     stagnation: null,
     unsupportedClaims: [],
+    attachmentPlan: null,
     error: null,
     loading: true,
     streaming: false,
@@ -1982,7 +1991,8 @@ function applyAssistantResult(turn: Turn, res: AssistantQaResponse): void {
   // 界面整块不渲染（不留空态）。
   turn.stagnation = res.stagnation ?? null;
   turn.unsupportedClaims = res.unsupported_claims ?? [];
-  turn.trustworthy = res.trustworthy;
+  // 本次读了哪些附件、是否由模型规划（旧后端不返回 → null，不渲染）。
+  turn.attachmentPlan = res.attachments ?? null;
   turn.cards = (res.pending_actions ?? []).map((action) => ({
     key: nextKey("card"),
     action,
@@ -4182,6 +4192,32 @@ onMounted(async () => {
               </div>
             </div>
 
+            <!-- 本次读了哪些附件：后端注释明确要求「前端据此显示本次读了哪些
+                 附件、是否由模型规划」，此前完全没接。附件是**不可信资料**，
+                 用户需要知道助手到底读了什么、是不是模型自己选的。 -->
+            <div v-if="turn.attachmentPlan?.metadata?.length" class="attachment-plan">
+              <div class="attachment-plan-head">
+                本次读取的附件
+                <span class="attachment-plan-mode">
+                  {{
+                    turn.attachmentPlan.planner_model_participated
+                      ? "由模型规划工具"
+                      : "按问句关键词确定性编排"
+                  }}
+                </span>
+              </div>
+              <div class="attachment-plan-list">
+                <span
+                  v-for="a in turn.attachmentPlan.metadata"
+                  :key="a.attachment_id"
+                  class="attachment-plan-chip"
+                  :title="`${a.filename} · ${a.size} 字节 · ${a.encoding}`"
+                >
+                  {{ a.filename }}
+                </span>
+              </div>
+            </div>
+
             <!-- 待确认卡片：pending_actions 为空时这块整个不渲染 -->
             <div v-if="turn.cards.length" class="cards">
               <div class="cards-hint">
@@ -4888,6 +4924,37 @@ onMounted(async () => {
   font-size: .95em;
 }
 .stagnation-hint { margin-top: 6px; color: var(--fg-faint); }
+
+/* ---- 本次读取的附件：中性信息，不用警示色（附件本身不是问题） ---- */
+.attachment-plan {
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm, 4px);
+  background: var(--bg-sunken, rgba(0, 0, 0, .02));
+  font-size: var(--fs-xs);
+}
+.attachment-plan-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  color: var(--fg-muted);
+}
+.attachment-plan-mode { color: var(--fg-faint); }
+.attachment-plan-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+.attachment-plan-chip {
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg-elev);
+  color: var(--fg);
+  font-size: var(--fs-2xs, 11px);
+}
 .snippet.expanded {
   max-height: none;
 }

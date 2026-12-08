@@ -1570,6 +1570,25 @@ export interface AssistantUnsupportedClaim {
   label?: string;
 }
 
+/**
+ * 附件工具规划结果（后端 `attachment_chat.run_attachment_tools` 的公开部分）。
+ *
+ * `metadata` 是**公开元数据**（不含 `preview` 原文）：原文要等 read 工具
+ * 显式请求，规划器与工具循环都看不到。`planner_model_participated` 为
+ * false 表示走了确定性编排（按问句关键词选工具），不是模型选的。
+ */
+export interface AssistantAttachmentPlan {
+  metadata: {
+    attachment_id: string;
+    project_id: number;
+    filename: string;
+    size: number;
+    encoding: string;
+    status: string;
+  }[];
+  planner_model_participated: boolean;
+}
+
 export interface AssistantQaResponse {
   answer: string;
   evidence: AssistantEvidence[];
@@ -1606,6 +1625,11 @@ export interface AssistantQaResponse {
   forced_wrap_up?: boolean;
   /** 回落原因（仅 deterministic 时非空；供诊断，不展示为正文）。 */
   tool_fallback_reason?: string;
+  /**
+   * 本次问答读了哪些附件、是否由模型规划（后端 `attachment_chat` 的公开部分）。
+   * 旧后端不返回 → undefined → 不渲染。
+   */
+  attachments?: AssistantAttachmentPlan;
   /**
    * 打转检测汇总（后端 `_qa_stagnation_summary`）。
    * `redirected` = 命中过打转并注入过换思路告警；`blocked` = 被硬拦截的调用数。
