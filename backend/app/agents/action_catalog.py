@@ -393,13 +393,16 @@ ACTIONS: tuple[ActionSpec, ...] = (
     ActionSpec(
         key="narrative_rebuild",
         title="重建叙事层",
-        summary="批量重建叙事层数据。",
+        summary=(
+            "从参考语料重新提炼叙事档案（L2/L3 叙事规则 + 证据账本）。"
+            "与「启动文风提炼」是同一件事：都走后台任务，可看进度、可续跑。"
+        ),
         category="destructive",
         policy="frontend_only",
         endpoint="/api/projects/{project_id}/build-narrative",
         method="POST",
-        frontend_entry="项目页叙事层入口（当前未接）",
-        triggers=("重建叙事", "叙事层重建"),
+        frontend_entry="项目页步骤①「保存并开始提炼」（后台任务，可看进度）",
+        triggers=("重建叙事", "叙事层重建", "重建叙事层"),
         requires_confirmation=True,
         batch=True,
     ),

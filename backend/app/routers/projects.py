@@ -1457,6 +1457,15 @@ def build_narrative(
 ) -> dict:
     """提炼叙事档案（LLM 从参考语料提炼 L2/L3叙事规则，附证据账本）。
 
+    ⚠️ **同步阻塞端点，前端不要接**：完整档在 833 章语料上实测 42 分钟，
+    HTTP 请求挂不了这么久（代理超时 / 页面白屏 / 刷新即丢）。前端入口是
+    `POST /api/projects/{id}/distill`（后台任务 + job_id 轮询 + 断点续跑），
+    两者最终都调 `project_narrative`，产出完全一致。
+
+    保留本端点只为「脚本 / 一次性离线提炼」这类能等 42 分钟的场景；
+    全仓目前**零调用方**（前端、测试、脚本都没有）。动作目录里的
+    `narrative_rebuild` 已把 frontend_entry 指向 `/distill` 那条路。
+
     幂等：已存且指纹一致（source_ids + narrative_version + **tier**）则直接返回缓存。
 
     Args:

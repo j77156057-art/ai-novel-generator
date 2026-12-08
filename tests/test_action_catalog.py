@@ -115,3 +115,23 @@ def test_declared_endpoints_exist_in_the_app():
         and (spec.method.upper(), norm(spec.endpoint)) not in routes
     ]
     assert not missing, f"目录声明的端点在后端不存在：{missing}"
+
+
+def test_narrative_rebuild_points_users_to_the_background_job():
+    """`narrative_rebuild` 的入口必须指向后台任务，不能指向同步阻塞端点。
+
+    为什么单独守这一条：`POST /api/projects/{id}/build-narrative` 是**同步**
+    端点，完整档在 833 章语料上实测 42 分钟 —— 接进页面就是代理超时 + 白屏。
+    真正该给用户的入口是 `POST /api/projects/{id}/distill`（后台任务 +
+    job_id 轮询 + 断点续跑），两者最终都调 `project_narrative`，产出一致。
+
+    这条断言防的是「后来者看到 endpoint 是 build-narrative，就照着它去接前端」。
+    """
+    spec = next(s for s in ACTIONS if s.key == "narrative_rebuild")
+
+    # 入口文案必须指向后台提炼那条路，且不能再说「未接」。
+    assert "提炼" in spec.frontend_entry, spec.frontend_entry
+    assert "未接" not in spec.frontend_entry, spec.frontend_entry
+    # summary 必须说清它与「启动文风提炼」是同一件事，否则助手会当成两个功能。
+    assert "文风提炼" in spec.summary, spec.summary
+    assert "后台" in spec.summary, spec.summary
