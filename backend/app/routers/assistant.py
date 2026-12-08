@@ -2679,6 +2679,32 @@ def assistant_chat_stream(
             pending_actions = _collect_pending_actions(
                 db=sdb, project=project_row, query=query
             )
+            # 工具轮里 propose_operation 提出的写操作卡（批次二）。
+            #
+            # 为什么必须在这里补：助手页默认走 /chat/stream（流式讨论），
+            # 取证轮的 `gather_only=True` 只收集资料、不会让卡自动生效；
+            # 若 done 阶段不把 tool_results 里的卡带出来，「改章纲」这类
+            # 写操作请求在正常对话里永远不出现确认卡 —— 只能靠 /qa 回落
+            # 才有，而回落只在流式一个字都没收到时发生。
+            try:
+                from app.agents.pending_actions import collect_operation_cards
+
+                existing = {
+                    (card.get("kind"), str(sorted((card.get("body") or {}).items())))
+                    for card in pending_actions
+                    if isinstance(card, dict)
+                }
+                for card in collect_operation_cards(gather_results, project_id):
+                    fingerprint = (
+                        card.get("kind"),
+                        str(sorted((card.get("body") or {}).items())),
+                    )
+                    if fingerprint in existing:
+                        continue
+                    pending_actions.append(card)
+                    existing.add(fingerprint)
+            except Exception as exc:  # noqa: BLE001 - 收卡失败不拖垮讨论
+                logger.warning("assistant/chat 收集操作卡异常：%s", exc)
             if attachment_plan["pending_actions"]:
                 seen = {
                     (card.get("body") or {}).get("attachment_id")
