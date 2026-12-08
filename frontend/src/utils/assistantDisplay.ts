@@ -225,6 +225,38 @@ export function checkStatusLabel(status: string): string {
 }
 
 /**
+ * 无据断言的 kind → 人话（与后端 `claim_guard.KIND_LABELS` 同义）。
+ *
+ * 后端 `claim_guard` 判定「答案里声称做过没做过的事」，五类闭集：
+ * - `write_done`：声称已写入正文 —— ReAct 没有任何写路径，一律是假的；
+ * - `consistency`：声称与图谱/账本一致，但本次没读过对照数据；
+ * - `absence`：声称没有异常，但本次没跑对应审核规则；
+ * - `existence`：声称图谱/账本里有记录，但本次没读图谱或账本；
+ * - `numeric`：引用了观察与问题里都找不到的数字。
+ *
+ * 后端已给 `label` 时优先用它（目前只有「重复」会覆盖 kind 级默认文案）；
+ * 这里保留前端兜底，是为了旧后端只回 kind 时不至于把 `write_done` 这种
+ * 内部枚举名直接摆给用户。
+ */
+const CLAIM_KIND_LABELS: Record<string, string> = {
+  write_done: "声称已写入正文（本次没有任何写权限）",
+  consistency: "声称与图谱/账本一致（本次未读取对照数据）",
+  absence: "声称没有异常（本次未运行对应审核规则）",
+  existence: "声称图谱/账本里有记录（本次未读取图谱或账本）",
+  numeric: "引用了观察与问题里都没有的数字",
+};
+
+/** 一条无据断言 → 人话标签（优先用后端下发的 label）。 */
+export function claimKindLabel(claim: {
+  kind: string;
+  label?: string | null;
+}): string {
+  const label = (claim.label || "").trim();
+  if (label) return label;
+  return CLAIM_KIND_LABELS[claim.kind] ?? "未经核对的断言";
+}
+
+/**
  * 附件投放成功后的回执文案。
  *
  * 后端 `POST /api/assistant/attachments/ingest` 返回的是 `UploadResult`：

@@ -55,6 +55,7 @@ import { useDistillPolling } from "@/composables/useDistillPolling";
 import { useProposalApproval } from "@/composables/useProposalApproval";
 import { createAttachmentDraft } from "@/utils/assistantAttachments";
 import {
+  claimKindLabel,
   ingestAttachmentResultText,
   wizardActionLabel,
   wizardTargetLabel,
@@ -86,8 +87,10 @@ import type {
   AssistantMemory,
   AssistantPendingAction,
   AssistantQaResponse,
+  AssistantQaStagnation,
   AssistantThinking,
   AssistantToolTraceItem,
+  AssistantUnsupportedClaim,
   AssistantWebSearchMeta,
   AssistantWebSource,
   AttachmentCleaningPreview,
@@ -234,6 +237,12 @@ interface Turn {
   toolResults: Record<string, unknown>;
   /** 回落原因（仅确定性路径非空）。 */
   toolFallbackReason: string;
+  /** 打转检测汇总（旧后端不返回 → null，不显示相关提示）。 */
+  stagnation: AssistantQaStagnation | null;
+  /** 无据断言（旧后端不返回 → 空数组，不显示警示）。 */
+  unsupportedClaims: AssistantUnsupportedClaim[];
+  /** 这条回答是否可当场可信（undefined = 旧后端未返回，不显示标记）。 */
+  trustworthy?: boolean;
   error: string | null;
   loading: boolean;
   /** 正在接收流式回答：正文逐字追加，光标闪烁，不显示「展开全文」。 */
@@ -390,6 +399,8 @@ function makeUserTurn(text: string): Turn {
     forcedWrapUp: false,
     toolResults: {},
     toolFallbackReason: "",
+    stagnation: null,
+    unsupportedClaims: [],
     error: null,
     loading: false,
   };
@@ -416,6 +427,8 @@ function makeAssistantTurn(): Turn {
     forcedWrapUp: false,
     toolResults: {},
     toolFallbackReason: "",
+    stagnation: null,
+    unsupportedClaims: [],
     error: null,
     loading: true,
     streaming: false,
@@ -1965,6 +1978,11 @@ function applyAssistantResult(turn: Turn, res: AssistantQaResponse): void {
   turn.forcedWrapUp = res.forced_wrap_up ?? false;
   turn.toolResults = res.tool_results ?? {};
   turn.toolFallbackReason = res.tool_fallback_reason ?? "";
+  // 打转检测 / 无据断言 / 可信度：旧后端不返回 → null / [] / undefined，
+  // 界面整块不渲染（不留空态）。
+  turn.stagnation = res.stagnation ?? null;
+  turn.unsupportedClaims = res.unsupported_claims ?? [];
+  turn.trustworthy = res.trustworthy;
   turn.cards = (res.pending_actions ?? []).map((action) => ({
     key: nextKey("card"),
     action,
@@ -4135,6 +4153,35 @@ onMounted(async () => {
               本次由确定性检索取证（模型未自主调用工具）。
             </div>
 
+            <!-- 无据断言：答案里声称做过没做过的事（后端 claim_guard 判定）。
+                 答案本身已带「⚠ 未经核对」前缀，这里补「具体哪几条」，
+                 否则用户只看到一句笼统的警示，不知道该信哪部分。 -->
+            <div v-if="turn.unsupportedClaims.length" class="claim-warning" role="alert">
+              <div class="claim-warning-head">
+                这条回答有 {{ turn.unsupportedClaims.length }} 处未经核对
+              </div>
+              <ul>
+                <li v-for="(c, i) in turn.unsupportedClaims" :key="i">
+                  <span class="claim-kind">{{ claimKindLabel(c) }}</span>
+                  <span class="claim-phrase">「{{ c.phrase }}」</span>
+                </li>
+              </ul>
+            </div>
+
+            <!-- 打转：模型在同一个地方反复调同一个工具，要求换思路后仍未改变。
+                 这时答案通常是空的，必须说清「为什么空」，否则用户会以为助手坏了。 -->
+            <div v-if="turn.stagnation?.redirected" class="stagnation-warning" role="alert">
+              <div class="stagnation-head">工具循环在同一个地方打转</div>
+              <div class="stagnation-body">
+                已连续 {{ turn.stagnation.threshold }} 次用相同参数调用
+                <code>{{ turn.stagnation.hits[0]?.tool || "同一工具" }}</code>，
+                要求换思路后仍未改变，本次已停止检索。
+              </div>
+              <div class="stagnation-hint">
+                可以换个问法，或把问题拆小一点（例如指定段号 / 角色名）。
+              </div>
+            </div>
+
             <!-- 待确认卡片：pending_actions 为空时这块整个不渲染 -->
             <div v-if="turn.cards.length" class="cards">
               <div class="cards-hint">
@@ -4806,6 +4853,41 @@ onMounted(async () => {
   color: var(--fg-faint);
   font-size: var(--fs-xs);
 }
+
+/* ---- 无据断言 / 打转：都是「这条回答不能全信」的警示，用同一套视觉语言 ---- */
+.claim-warning,
+.stagnation-warning {
+  padding: 10px 12px;
+  border: 1px solid var(--warn-line, var(--border-strong));
+  border-left: 3px solid var(--warn, #b54708);
+  border-radius: var(--radius-sm, 4px);
+  background: var(--warn-soft, rgba(181, 71, 8, .06));
+  font-size: var(--fs-xs);
+  line-height: 1.7;
+}
+.claim-warning-head,
+.stagnation-head {
+  font-weight: 650;
+  color: var(--warn-ink, var(--fg));
+}
+.claim-warning ul {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.claim-kind { color: var(--fg-muted); }
+.claim-phrase { color: var(--fg); }
+.stagnation-body { margin-top: 6px; color: var(--fg-muted); }
+.stagnation-body code {
+  padding: 1px 4px;
+  border-radius: 3px;
+  background: var(--bg-sunken, rgba(0, 0, 0, .05));
+  font-family: var(--font-mono);
+  font-size: .95em;
+}
+.stagnation-hint { margin-top: 6px; color: var(--fg-faint); }
 .snippet.expanded {
   max-height: none;
 }

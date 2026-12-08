@@ -1543,6 +1543,33 @@ export interface AssistantThinking {
   duration_ms?: number | null;
 }
 
+/**
+ * 打转检测汇总（后端 `_qa_stagnation_summary`，形状与
+ * `react_loop.ReactResult.stagnation` 对齐）。
+ */
+export interface AssistantQaStagnation {
+  /** 判定阈值：同一处（同工具 + 同规范化参数）累计多少次算打转。 */
+  threshold: number;
+  /** 命中的位置（工具名 + 参数 + 次数）。 */
+  hits: { tool: string; args: Record<string, unknown>; count: number }[];
+  /** 是否命中过打转并注入过「换思路」告警。 */
+  redirected: boolean;
+  /** 被硬拦截的调用数。 */
+  blocked: number;
+}
+
+/**
+ * 一条无据断言（后端 `claim_guard.detect_unsupported_claims`）。
+ *
+ * `kind` 是闭集：write_done / consistency / absence / existence / numeric。
+ * `label` 可选，用于覆盖 kind 级默认文案（目前只有「重复」用它）。
+ */
+export interface AssistantUnsupportedClaim {
+  kind: string;
+  phrase: string;
+  label?: string;
+}
+
 export interface AssistantQaResponse {
   answer: string;
   evidence: AssistantEvidence[];
@@ -1579,6 +1606,22 @@ export interface AssistantQaResponse {
   forced_wrap_up?: boolean;
   /** 回落原因（仅 deterministic 时非空；供诊断，不展示为正文）。 */
   tool_fallback_reason?: string;
+  /**
+   * 打转检测汇总（后端 `_qa_stagnation_summary`）。
+   * `redirected` = 命中过打转并注入过换思路告警；`blocked` = 被硬拦截的调用数。
+   * 旧后端不返回 → undefined → 不渲染。
+   */
+  stagnation?: AssistantQaStagnation;
+  /**
+   * 无据断言（后端 `claim_guard` 判定）：非空时答案已带「⚠ 未经核对」前缀、
+   * AgentRun 已标 failed。旧后端不返回 → undefined。
+   */
+  unsupported_claims?: AssistantUnsupportedClaim[];
+  /**
+   * 这条回答是否可当场可信：模型路径成功、无无据断言、未打转。
+   * 旧后端不返回 → undefined（不显示任何可信度标记）。
+   */
+  trustworthy?: boolean;
   /** 本次问题命中的动作目录项（档 2/3 只会出现在这里）。 */
   available_actions?: AssistantAvailableAction[];
   /**
