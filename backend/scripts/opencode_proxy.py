@@ -59,11 +59,21 @@ FORCE_THINKING_OFF = os.environ.get("OC_FORCE_THINKING_OFF", "") == "1"
 ENV_KEY = os.environ.get("OC_API_KEY", "").strip()
 
 
+def _log(line: str) -> None:
+    """pythonw（无控制台）下 sys.stderr 可能为 None，静默跳过。"""
+    try:
+        if sys.stderr is not None:
+            sys.stderr.write(line + "\n")
+            sys.stderr.flush()
+    except Exception:  # noqa: BLE001
+        pass
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
     def log_message(self, fmt: str, *args) -> None:  # noqa: A003
-        sys.stderr.write("[opencode-proxy] " + (fmt % args) + "\n")
+        _log("[opencode-proxy] " + (fmt % args))
 
     def _send_json(self, status: int, payload: dict) -> None:
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -164,11 +174,12 @@ class Handler(BaseHTTPRequestHandler):
 def main() -> None:
     port = int(os.environ.get("OC_PROXY_PORT") or 8849)
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
-    print(
-        f"opencode proxy: http://127.0.0.1:{port}/v1  "
-        f"(session={SESSION_ID}, env_key={'yes' if ENV_KEY else 'no'})",
-        flush=True,
-    )
+    if sys.stdout is not None:
+        print(
+            f"opencode proxy: http://127.0.0.1:{port}/v1  "
+            f"(session={SESSION_ID}, env_key={'yes' if ENV_KEY else 'no'})",
+            flush=True,
+        )
     try:
         server.serve_forever()
     except KeyboardInterrupt:
