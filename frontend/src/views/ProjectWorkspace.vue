@@ -1501,9 +1501,12 @@ async function importForeshadowsFromKg() {
   try {
     const res = await api.importForeshadowsFromKg(projectId);
     applyForeshadowList(res);
-    foreshadowNotice.value = res.created
+    const message = res.created
       ? `已从知识图谱登记 ${res.created} 条未填坑。`
       : "知识图谱里的未填坑都已在台账中。";
+    foreshadowNotice.value = message;
+    // 写作台「待处理」也能触发这个动作：回执要出现在页面上，而不是只在抽屉里。
+    actionNotice.value = { kind: "ok", text: message, fix: null };
   } catch (err) {
     showActionError("从知识图谱登记伏笔", err);
   } finally {
@@ -3690,9 +3693,18 @@ const writingBoard = computed(() => {
   };
 });
 
+/** 待处理条目上的就地动作：按钮文案 + 点击后的调用（不跳隐藏页）。 */
+interface RiskAction {
+  label: string;
+  disabled?: boolean;
+  run: () => void;
+}
+
 /** 待处理风险：与「前情预检」同一批事实，按严重度排序展示。 */
-const writingRisks = computed<{ severity: "err" | "warn"; text: string }[]>(() => {
-  const out: { severity: "err" | "warn"; text: string }[] = [];
+const writingRisks = computed<
+  { severity: "err" | "warn"; text: string; action?: RiskAction }[]
+>(() => {
+  const out: { severity: "err" | "warn"; text: string; action?: RiskAction }[] = [];
   const report = plan.value?.prior_report;
 
   if (report?.uncovered?.length) {
@@ -3720,9 +3732,18 @@ const writingRisks = computed<{ severity: "err" | "warn"; text: string }[]>(() =
     });
   }
   if (foreshadowKg.value.importable.length) {
+    const count = foreshadowKg.value.importable.length;
     out.push({
       severity: "warn",
-      text: `知识图谱还有 ${foreshadowKg.value.importable.length} 个未填坑没登记台账，生成时不会作为伏笔推进。`,
+      text: `知识图谱还有 ${count} 个未填坑没登记台账，生成时不会作为伏笔推进。`,
+      // 就地可解：这个提醒原来只能去隐藏的伏笔台账页处理，写作台看到也没法动。
+      action: {
+        label: foreshadowImportingKg.value ? "登记中…" : `登记 ${count} 条`,
+        disabled: foreshadowImportingKg.value,
+        run: () => {
+          void importForeshadowsFromKg();
+        },
+      },
     });
   }
   if (!storyCards.value.length) {
@@ -4689,7 +4710,16 @@ onUnmounted(() => {
           v-for="(risk, i) in writingRisks"
           :key="i"
           :class="risk.severity === 'err' ? 'err' : 'warn'"
-        >{{ risk.text }}</li>
+        >
+          <span>{{ risk.text }}</span>
+          <button
+            v-if="risk.action"
+            type="button"
+            class="link-btn risk-fix"
+            :disabled="risk.action.disabled"
+            @click="risk.action.run()"
+          >{{ risk.action.label }}</button>
+        </li>
       </ul>
     </div>
 
@@ -7765,6 +7795,8 @@ button.more-pages-item {
   margin-bottom: 8px;
 }
 .desk-todo ul { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 6px; font-size: var(--fs-sm); line-height: 1.6; }
+.desk-todo li { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.desk-todo .risk-fix { flex: none; font-size: var(--fs-2xs); }
 .desk-todo li.err { color: var(--danger, #b42318); }
 .desk-todo li.warn { color: var(--fg-muted); }
 .desk-next { margin: 0; font-size: var(--fs-xs); color: var(--fg-muted); }

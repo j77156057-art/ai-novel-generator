@@ -132,6 +132,8 @@ function applyDefaults() {
   });
   apiMock.importForeshadowsFromKg.mockResolvedValue({
     ...FORESHADOW_PAYLOAD,
+    // 登记后 KG 里不再有可登记的坑：写作台的风险项应随之消失。
+    kg: { importable: [], resolvable: [] },
     created: 2,
     titles: ["铜镜为什么裂了？", "师父去了哪？"],
   });
@@ -165,6 +167,28 @@ describe("ProjectWorkspace", () => {
     expect(text).toContain("剧情圣经");
     // 向导不再是首屏：写作看板收进了「设定与素材」抽屉。
     expect(wrapper.find('[aria-label="写作执行看板"]').exists()).toBe(false);
+
+    wrapper.unmount();
+  });
+
+  it("写作台「待处理」可直接登记 KG 未填坑，不必再找隐藏页", async () => {
+    const wrapper = await mountWorkspace();
+    const todo = wrapper.find(".desk-todo");
+    expect(todo.exists()).toBe(true);
+    expect(todo.text()).toContain("未填坑没登记台账");
+
+    const fix = todo
+      .findAll("button")
+      .find((item) => item.text().includes("登记 2 条"));
+    expect(fix, "待处理里应有就地登记按钮").toBeTruthy();
+
+    await fix!.trigger("click");
+    await flushPromises();
+
+    expect(apiMock.importForeshadowsFromKg).toHaveBeenCalledWith(8);
+    expect(wrapper.text()).toContain("已从知识图谱登记 2 条未填坑");
+    // 登记后这条风险应消失，不再让作者重复处理。
+    expect(wrapper.text()).not.toContain("未填坑没登记台账");
 
     wrapper.unmount();
   });
