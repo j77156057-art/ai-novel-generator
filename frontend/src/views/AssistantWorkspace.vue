@@ -3221,12 +3221,24 @@ function askAboutChapter(): void {
 // Qoder 风格对话页：快捷指令、引用菜单、上下文与 Agent 读取步骤
 // ==================================================================
 
-const QUICK_PROMPTS: { label: string; text: string }[] = [
-  { label: "继续推演", text: "接着刚才的方向，继续推演下一段。" },
-  { label: "分析动机", text: "分析一下主要角色这几段的动机是否前后一致。" },
-  { label: "查设定矛盾", text: "检查最近两段有没有设定或时间线上的矛盾。" },
-  { label: "给个开头钩子", text: "给下一段的开头一个钩子，先讨论方案，不要写正文。" },
-];
+/**
+ * 入口建议（批次三，2026-12-08）：不再写死四句固定文案。
+ *
+ * 取 `GET /api/assistant/suggestions`：后端先查库拿项目事实（有没有正文 /
+ * 大纲 / 文风档案 / 失败任务），再让 assistant 模型据此生成 3–4 条用户
+ * 会自然说出口的话。取不到就**空着**，只显示输入框 —— 不回落固定模板，
+ * 否则「动态」只是换了个地方写死。
+ */
+const QUICK_PROMPTS = ref<{ label: string; text: string }[]>([]);
+
+async function loadSuggestions(): Promise<void> {
+  try {
+    const res = await api.assistantSuggestions(projectId);
+    QUICK_PROMPTS.value = res.suggestions ?? [];
+  } catch {
+    QUICK_PROMPTS.value = [];
+  }
+}
 
 /** 输入区上面的「@ 引用 / / 指令」弹层由输入区组件自己管理。 */
 
@@ -3249,11 +3261,13 @@ const quoteItems = computed<{ label: string; token: string; kind: string }[]>(()
   return items;
 });
 
-const commandItems = QUICK_PROMPTS.map((p) => ({
-  label: p.label,
-  token: p.text,
-  kind: "指令",
-}));
+const commandItems = computed(() =>
+  QUICK_PROMPTS.value.map((p) => ({
+    label: p.label,
+    token: p.text,
+    kind: "指令",
+  })),
+);
 
 function useQuickPrompt(text: string): void {
   query.value = text;
@@ -3639,6 +3653,8 @@ onMounted(async () => {
   }
   // 章节目录 / 字数：装饰性辅助，慢一点不影响首屏可聊。
   void loadDesk();
+  // 入口建议：动态生成，取不到就空着（不回落固定模板）。
+  void loadSuggestions();
   // 本次推进计划：服务端算好的工序链，只读展示。
   void loadWorkflow();
   // 记忆条数要显示在页头按钮上：先读一次（读不到就显示 0）。

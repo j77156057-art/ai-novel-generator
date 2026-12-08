@@ -1673,8 +1673,26 @@ export interface AssistantQaResponse {
   memories?: AssistantMemory[];
 }
 
-/** POST /api/assistant/chat/stream 的 SSE 事件（meta / steps / delta / done / error）。 */
-export type AssistantChatStreamEvent =
+/**
+ * 助手页的入口建议（GET /api/assistant/suggestions）。
+ *
+ * 由后端按项目事实生成，**不是**前端写死的固定模板；取不到就整段不渲染。
+ */
+export interface AssistantSuggestion {
+  /** 4–10 个字的功能短语。 */
+  label: string;
+  /** 用户会自然说出口的一句原话（点一下填进输入框，不自动发送）。 */
+  text: string;
+}
+
+export interface AssistantSuggestionsResponse {
+  suggestions: AssistantSuggestion[];
+  count: number;
+  /** 是否真的由模型生成；false = 后端按项目事实的确定性回落。 */
+  model_participated: boolean;
+}
+
+/** POST /api/assistant/chat/stream 的 SSE 事件（meta / steps / delta / done / error）。 */export type AssistantChatStreamEvent =
   | {
       type: "meta";
       agent_run_id: number;

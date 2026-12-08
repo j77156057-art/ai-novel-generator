@@ -3027,6 +3027,144 @@ def _validate_runs_limit(limit: int) -> int:
     return limit
 
 
+#: 入口建议的 system 提示词（批次三，2026-12-08）。
+#:
+#: 为什么不由前端写死四个按钮：固定文案与项目状态无关，用户写不写正文、
+#: 有没有大纲都看到同一组建议，等于「离线模板」。这里让模型基于**查库得到
+#: 的事实**生成建议；模型不可用时按事实分支回落，并如实标注
+#: `model_participated=false`（不把兜底说成模型想的）。
+_SUGGESTION_SYSTEM = (
+    "你是小说创作助手的入口建议器。根据项目当前状态，生成 3–4 条"
+    "「用户下一步可以让我做什么」的建议。要求：\n"
+    "1. label 是 4–10 个字的功能短语；text 是用户会自然说出口的一句原话"
+    "（祈使句或疑问句），6–24 个字；\n"
+    "2. 不要写功能名、不要写「点击」「按钮」，不要提已经完成的事；\n"
+    "3. 优先推进当前最该做的一步（没正文就写正文，没大纲就排大纲，"
+    "有正文就查一致性 / 改某段 / 继续写）。\n"
+    '只输出 JSON：{"suggestions":[{"label":"短标签","text":"用户原话"}]}。'
+)
+
+
+def _suggestion_facts(db: Session, project) -> dict:
+    """汇总入口建议需要的项目事实（全部查库，不让模型自己猜）。"""
+    from sqlalchemy import func, select
+
+    from app.models import AgentRun, Generation
+
+    segments = db.scalar(
+        select(func.count(Generation.id)).where(Generation.project_id == project.id)
+    ) or 0
+    last_no = db.scalar(
+        select(func.max(Generation.segment_no)).where(
+            Generation.project_id == project.id
+        )
+    )
+    failed = db.scalar(
+        select(func.count(AgentRun.id)).where(
+            AgentRun.project_id == project.id,
+            AgentRun.status == "failed",
+        )
+    ) or 0
+    return {
+        "segments": int(segments),
+        "last_segment_no": int(last_no) if last_no is not None else None,
+        "has_outline": bool(project.outline),
+        "has_bible": bool(project.plot_bible),
+        "has_style": bool(project.style_narrative),
+        "reference_novels": len(project.reference_novel_ids or []),
+        "failed_runs": int(failed),
+        "genre": project.genre or "",
+        "premise_chars": len(project.premise or ""),
+    }
+
+
+def _fallback_suggestions(facts: dict) -> list[dict[str, str]]:
+    """模型不可用时的确定性回落：按事实分支，不写死一组固定四句。"""
+    out: list[dict[str, str]] = []
+    if facts["segments"] <= 0:
+        out.append({"label": "开始写第一段", "text": "帮我写第一段，先出个开头。"})
+        if not facts["premise_chars"]:
+            out.append({"label": "定故事前提", "text": "帮我把这个故事的前提理清楚。"})
+        if not facts["has_outline"]:
+            out.append({"label": "排个章纲", "text": "帮我排一个简单的章纲。"})
+        return out[:4]
+
+    out.append({"label": "继续写", "text": "接着往下写一段，保持现在的节奏。"})
+    if not facts["has_outline"]:
+        out.append({"label": "补章纲", "text": "帮我给后面几章排一个章纲。"})
+    if facts["failed_runs"] > 0:
+        out.append({"label": "查失败原因", "text": "最近有任务失败了，帮我看看原因。"})
+    if not facts["has_style"] and facts["reference_novels"] > 0:
+        out.append({"label": "提炼文风", "text": "用参考语料帮我提炼一下文风。"})
+    out.append({"label": "查一致性", "text": "检查最近几段有没有设定或时间线矛盾。"})
+    return out[:4]
+
+
+def _model_suggestions(project, facts: dict) -> list[dict[str, str]]:
+    """让 assistant 模型基于事实生成建议；不可用时抛错交给调用方回落。"""
+    import json as _json
+
+    from app.llm.provider import LocalFallbackLLMProvider
+
+    provider = _ensure_assistant_provider()
+    if isinstance(provider, LocalFallbackLLMProvider):
+        raise RuntimeError("assistant provider 是本地兜底，无法生成动态建议")
+    payload = {
+        "project": {
+            "title": project.title,
+            "genre": project.genre,
+            "style": project.style,
+            "premise": (project.premise or "")[:400],
+        },
+        "facts": facts,
+    }
+    raw = provider.chat(_SUGGESTION_SYSTEM, _json.dumps(payload, ensure_ascii=False))
+    data = _json.loads(raw)
+    items = data.get("suggestions")
+    if not isinstance(items, list):
+        raise ValueError("模型未返回 suggestions 列表")
+    out: list[dict[str, str]] = []
+    for item in items[:4]:
+        if not isinstance(item, dict):
+            continue
+        label = str(item.get("label") or "").strip()
+        text = str(item.get("text") or "").strip()
+        if label and text:
+            out.append({"label": label[:12], "text": text[:60]})
+    if not out:
+        raise ValueError("模型返回的建议为空")
+    return out
+
+
+@router.get("/suggestions")
+def assistant_suggestions(
+    project_id: int,
+    db: Session = Depends(get_db),
+) -> dict:
+    """助手页的入口建议（**只读**，不写任何数据）。
+
+    前端不再写死「继续推演 / 分析动机 / 查设定矛盾 / 给个开头钩子」四句：
+    它们与项目状态无关，用户写没写正文都看到同一组。这里先查库拿事实，
+    再让 assistant 模型据此生成 3–4 条；模型不可用时按事实分支回落，并用
+    `model_participated=false` 如实标注，不把兜底说成模型想的。
+    """
+    project = _require_project(db, project_id)
+    facts = _suggestion_facts(db, project)
+    try:
+        items = _model_suggestions(project, facts)
+        participated = True
+    except Exception as exc:  # noqa: BLE001 - 建议是增强，失败回落不报 500
+        logger.info("assistant/suggestions 模型建议不可用，按事实回落：%s", exc)
+        items = _fallback_suggestions(facts)
+        participated = False
+    return {
+        "suggestions": items,
+        "count": len(items),
+        "model_participated": participated,
+        "facts": facts,
+    }
+
+
 @router.get("/runs")
 def assistant_runs(
     project_id: int,

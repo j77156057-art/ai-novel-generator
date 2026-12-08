@@ -30,6 +30,7 @@ import type {
   AssistantPromptsActiveResponse,
   AssistantQaRequest,
   AssistantQaResponse,
+  AssistantSuggestionsResponse,
   AssistantChatStreamEvent,
   AssistantRestoreRequest,
   AssistantRestoreResult,
@@ -1189,6 +1190,15 @@ export const api = {
   // 语料清洗 / 快照回滚 / 批量应用提案在动作目录里登记为 frontend_only：
   // 助手只能告诉用户「去哪个页面」，真正触发只发生在这里。页面负责
   // 「影响范围说明 → 二次确认 → 可核对回执」三步，actor 固定串标记来源。
+
+  /**
+   * 助手页入口建议（只读）：后端按项目事实生成，不是固定模板。
+   * 取不到时前端整段不渲染，不回落写死的四句。
+   */
+  assistantSuggestions: (projectId: number) =>
+    request<AssistantSuggestionsResponse>(
+      `/assistant/suggestions?project_id=${projectId}`,
+    ),
 
   /** 语料清洗：规则先行 + 模型复核，只产 pending 提案，不写 novel_chunks。 */
   cleanCorpus: (body: AssistantCleanCorpusRequest) =>
