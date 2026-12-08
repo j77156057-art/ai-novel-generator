@@ -93,17 +93,19 @@ function showActionError(action: string, err: unknown) {
 const noticeFixBusy = ref(false);
 const noticeFixLabel = computed(() => {
   if (actionNotice.value?.fix === "needs_planning") return "重新规划并重试";
-  if (actionNotice.value?.fix === "plan_exhausted") return "去扩展章纲";
+  if (actionNotice.value?.fix === "plan_exhausted") return "让助手扩展章纲";
   return "";
 });
 
-/** 工作台侧的一键动作：重规划后自动重试生成；规划写完则去章纲页扩展。 */
+/** 工作台侧的一键动作：重规划后自动重试生成；规划写完则交给助手扩展。 */
 async function runNoticeFix(): Promise<void> {
   const fix = actionNotice.value?.fix;
   if (!fix || noticeFixBusy.value) return;
   if (fix === "plan_exhausted") {
     actionNotice.value = null;
-    router.push(`/projects/${projectId}/outline`);
+    // 章纲页是隐藏页；「扩展规划」已经是 agent 的 propose_action 能力。
+    // 交给助手（预填问题）比把作者丢到一个陌生页面更符合三页形态。
+    askAssistant("剧情计划用完了，帮我扩展章纲，追加几个剧情点。");
     return;
   }
   noticeFixBusy.value = true;
@@ -116,6 +118,20 @@ async function runNoticeFix(): Promise<void> {
   } finally {
     noticeFixBusy.value = false;
   }
+}
+
+/**
+ * 把一件事交给助手：跳助手页并预填问题（不自动发送）。
+ *
+ * 为什么不是继续跳隐藏页：这些能力 agent 已经能查 / 能提卡（图谱冲突、
+ * 提炼文风、清洗语料、扩展规划…），作者不需要知道它们原来在哪个页面。
+ * 预填而不是自动发送，是留给作者确认措辞与上下文的机会。
+ */
+function askAssistant(text: string): void {
+  void router.push({
+    path: `/projects/${projectId}/assistant`,
+    query: { ask: text },
+  });
 }
 
 // 当前生效的 LLM 渠道（工作台徽标，点击去模型设置）
@@ -4529,12 +4545,39 @@ onUnmounted(() => {
       <button v-if="project" class="link-btn" @click="toggleComplete">
         {{ completed ? "重新开启创作" : "标记完成" }}
       </button>
-      <!-- 过渡期兜底：导航收敛为「写作 / 助手」后，章纲、图谱等页面不再常驻
-           导航。这里保留一个二级菜单，让作者仍能直达；批次三完成后连同
-           MORE_PAGES 常量一起删除。 -->
+      <!-- 二级入口：优先「交给助手」，其次才是「打开页面」。
+           这些能力 agent 已经能查 / 能提卡，作者不需要记住它们原来在哪个页面；
+           只有确实需要长列表编辑的（章纲、素材包、资产）才保留页面入口。 -->
       <details class="more-pages">
-        <summary class="link-btn" title="章纲、知识图谱、素材包等页面">⋯ 更多</summary>
+        <summary class="link-btn" title="可以交给助手，也可以打开原页面">⋯ 更多</summary>
         <div class="more-pages-menu">
+          <div class="more-pages-group">交给助手</div>
+          <button
+            type="button"
+            class="more-pages-item"
+            @click="askAssistant('帮我查一下知识图谱里有哪些一致性告警，哪些需要豁免。')"
+          >查图谱告警</button>
+          <button
+            type="button"
+            class="more-pages-item"
+            @click="askAssistant('用参考语料帮我提炼一下文风。')"
+          >提炼文风</button>
+          <button
+            type="button"
+            class="more-pages-item"
+            @click="askAssistant('帮我清洗参考语料里明显的错字、残句和盗版水印。')"
+          >清洗语料</button>
+          <button
+            type="button"
+            class="more-pages-item"
+            @click="askAssistant('最近有哪些任务失败了？帮我看看原因。')"
+          >查失败任务</button>
+          <button
+            type="button"
+            class="more-pages-item"
+            @click="askAssistant('帮我看看这本书接下来该做什么，按工序给我排一下。')"
+          >问下一步</button>
+          <div class="more-pages-group">打开页面</div>
           <router-link
             v-for="page in morePages"
             :key="page.to"
@@ -5731,7 +5774,12 @@ onUnmounted(() => {
           <div class="notice warn" style="margin-bottom: var(--gap)">
             <strong>{{ bibleEditResult.conflicts.length }} 条知识图谱冲突</strong>——下面列出。
             圣经改动已应用，知识图谱里的旧事实不会被自动改（已写段是历史）。
-            可去 <router-link :to="`/projects/${projectId}/kg`">知识图谱</router-link> 决定忽略/去豁免/撤回。
+            可以
+            <button
+              class="link-btn"
+              @click="askAssistant(`圣经改动后有 ${bibleEditResult.conflicts.length} 条知识图谱冲突，帮我看看哪些需要豁免。`)"
+            >让助手处理</button>，
+            或去 <router-link :to="`/projects/${projectId}/kg`">知识图谱</router-link> 逐条查看。
           </div>
           <div class="list">
             <div
@@ -7620,6 +7668,23 @@ onUnmounted(() => {
   white-space: nowrap;
 }
 .more-pages-item:hover { background: var(--bg-sunken); color: var(--fg); }
+/* 「交给助手」组是 <button>：重置原生外观，与链接项保持一致。 */
+button.more-pages-item {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  font-size: var(--fs-sm);
+  text-align: left;
+  cursor: pointer;
+}
+.more-pages-group {
+  padding: 8px 10px 4px;
+  color: var(--fg-faint);
+  font-size: var(--fs-3xs);
+  font-weight: 700;
+  letter-spacing: 0.08em;
+}
 .workspace-actions { align-items: center; margin-top: 14px; }
 
 /* ===== 写作台（默认视图） =====

@@ -45,13 +45,17 @@ const routeState = vi.hoisted(() => ({
   path: "/projects",
 }));
 
+/** push 断言用：页面把能力交给助手时应带 ?ask= 跳到助手页。 */
+const routerPush = vi.hoisted(() => vi.fn());
+
 vi.mock("vue-router", () => ({
   useRoute: () => ({
     params: routeState.params,
     path: routeState.path,
+    query: {},
     meta: { title: "创作项目" },
   }),
-  useRouter: () => ({ push: vi.fn(), replace: vi.fn() }),
+  useRouter: () => ({ push: routerPush, replace: vi.fn() }),
 }));
 
 /** RouterLink 替身：输出真实 href，便于断言跳转目标。 */
@@ -167,6 +171,38 @@ describe("写作页「⋯ 更多」过渡入口", () => {
     apiMock.listDistillJobs.mockResolvedValue({ items: [] });
     apiMock.listStyleDistills.mockResolvedValue({ items: [] });
     apiMock.getLlmConfig.mockResolvedValue(null);
+  });
+
+  it("「⋯ 更多」先给「交给助手」，再保留页面入口", async () => {
+    const wrapper = mount(ProjectWorkspace, {
+      shallow: true,
+      global: {
+        stubs: {
+          RouterLink: RouterLinkStub,
+          RouterView: { template: "<div />" },
+        },
+      },
+    });
+    await flushPromises();
+    await flushPromises();
+
+    const details = wrapper.find("details.more-pages");
+    expect(details.exists()).toBe(true);
+    expect(details.text()).toContain("交给助手");
+    // agent 已覆盖的能力走对话入口（按钮），不再是跳隐藏页的链接。
+    const agentItems = details.findAll("button.more-pages-item");
+    expect(agentItems.length).toBeGreaterThanOrEqual(4);
+    // 需要长列表编辑的页面仍保留链接。
+    expect(details.findAll("a").length).toBe(10);
+
+    routerPush.mockClear();
+    await agentItems[0].trigger("click");
+    expect(routerPush).toHaveBeenCalledWith({
+      path: "/projects/8/assistant",
+      query: { ask: expect.stringContaining("图谱") },
+    });
+
+    wrapper.unmount();
   });
 
   it("列出全部被收敛的隐藏页", async () => {

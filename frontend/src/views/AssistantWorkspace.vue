@@ -3644,6 +3644,13 @@ onMounted(async () => {
   // （只还原文字；卡片类内容不恢复，见上方 history 小节。）
   restoreHistory();
   historyReady = true;
+  // 其他页面「交给助手」时带 ?ask=：预填问题并聚焦，**不自动发送**。
+  // 自动发送会跳过「用户确认自己要问什么」这一步，也容易带上过期上下文。
+  const ask = route.query.ask;
+  if (typeof ask === "string" && ask.trim()) {
+    query.value = ask.trim();
+    void nextTick(() => composerRef.value?.focus());
+  }
   // 刷新/关页时同步落盘：pagehide 是浏览器保证会跑的最后时机。
   window.addEventListener("pagehide", flushHistory);
   window.addEventListener("keydown", onGlobalKeydown);
