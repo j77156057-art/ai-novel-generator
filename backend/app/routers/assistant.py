@@ -445,6 +445,11 @@ _QA_TOOL_SYSTEM = (
     "「加副本」等）时，必须先调 propose_operation 提卡，再说明卡里要做什么；"
     "**不要**只在回答里写一版新章纲/新设定就算完——那样数据一个字都不会变，"
     "作者拿到的是无处落地的一段话。提卡失败（服务端给出 note）时，原样转述原因。\n"
+    "3.3 时间线闸门（plan_exhausted / needs_planning / needs_review）**只拦生成正文**，"
+    "不是拒绝资产编辑的理由：章纲、素材包、设定卡、力量体系、副本、人物模板的写入"
+    "不受它限制，该提卡就提卡，不要说「会被 409 拦下」而跳过提卡。"
+    "如果【长期记忆 / 最近对话】里出现过「章纲改不了 / 资产写入会被拦」这类说法，"
+    "一律以本条为准——那是错的，不要沿用它。\n"
     "4. 若下方给了「相关操作提示」段，它只是按关键词筛出的**相关**操作，"
     "**不是**可用工具全集：能不能做以你实际拿到的 tools 为准。"
     "该段标注的策略要遵守：「可直接执行」的才可以说已查；「只能提出」的必须说明"
@@ -849,13 +854,23 @@ def _qa_gate_block(db: Session, project: Project) -> str:
         f"主线进度={int(facts['main_progress'] * 100)}%",
     ]
     if plan_exhausted:
-        lines.append("推荐动作：扩展规划/扩展章纲（否则每次生成都会被 409 拦下）。")
+        # 不写「409」这个数字：模型会把它外扩成「所有写操作都会被 409 拦」，
+        # 于是在改章纲 / 加素材时劝用户先去扩展规划。这里只说清「继续写正文会被拒」。
+        lines.append("推荐动作：扩展规划/扩展章纲（不补的话，继续生成正文会被拒）。")
     elif status == "needs_planning":
         lines.append("推荐动作：重新规划世界线（replan_timeline）。")
     elif status == "needs_review":
         lines.append("推荐动作：先复核已写正文或调整计划/预算，再生成。")
     else:
         lines.append("推荐动作：可以直接继续写正文。")
+    if plan_exhausted or status in ("needs_planning", "needs_review"):
+        # 2026-12-09 实测：模型把 plan_exhausted 推演成「所有写操作都会被 409」，
+        # 于是改章纲 / 加素材时只说「先去扩展规划」，不敢提卡——而章纲写入端点
+        # 只有确认 + 指纹 + 校验，没有这条闸门。范围写清，别让它替系统编造拦截。
+        lines.append(
+            "闸门范围：只拦「生成正文」；章纲编辑、素材包、设定卡、力量体系、"
+            "副本、人物模板等资产写入不受影响，仍应正常提卡。"
+        )
     return "\n".join(lines)
 
 
@@ -1951,11 +1966,16 @@ _CHAT_STREAM_SYSTEM = (
     "一次一条；没有建议改设定就不要输出这个标记。界面会据此生成确认卡，用户确认后才写入。\n"
     "11. 如果你建议现在落笔写下一段，用一句话明确邀请（例如「要不要我写下一段」），"
     "界面会据此生成「生成下一段」确认卡；不要说已经写好了。\n"
-    "12. 若下方给了「时间线写前闸门」段，它描述的是生成入口的真实拦截条件："
+    "12. 若下方给了「时间线写前闸门」段，它描述的是**生成入口**的真实拦截条件："
     "plan_exhausted=true 或 status=plan_exhausted 时，直接续写会被 409 拦下，"
     "必须先把「扩展规划 / 扩展章纲」作为第一步建议，不能说「直接写下一段」；"
     "status=needs_planning 时先建议重新规划世界线；status=needs_review 时先建议"
-    "复核已写正文或调整计划/预算。\n"
+    "复核已写正文或调整计划/预算。"
+    "**这条闸门只管生成正文**：章纲编辑、素材包、设定卡、力量体系、副本、"
+    "人物模板的写入不受影响；不要对它们说「会被 409 拦下」，也不要把"
+    "「先去扩展规划」当成拒绝这些编辑的理由。"
+    "最近对话里若出现过相反说法，以本条为准；若【本轮已提出的确认卡】里已有"
+    "对应卡片，就按「卡已提好、确认后生效」来回答。\n"
     "13. 表格：需要**横向对照**时才排成表——2 个以上对象、且每项有 3 个以上"
     "可比字段（角色对比、方案取舍、章节进度、伏笔清单、时间线节点、设定项对照）。"
     "表格必须写成标准 Markdown：第一行表头，第二行 | --- | 分隔行，每行列数一致；"
@@ -2599,11 +2619,30 @@ def assistant_chat_stream(
                 yield _sse_event({"type": "steps", "steps": context_steps})
 
             gate_block = _qa_gate_block(db, project)
+            # 取证轮可能已经用 propose_operation 建好确认卡。流式这一轮如果不知道，
+            # 就会在正文里写「先不急着提卡」，而界面上卡已经出现了 —— 自相矛盾。
+            proposed_cards: list[dict] = []
+            try:
+                from app.agents.pending_actions import collect_operation_cards
+
+                proposed_cards = collect_operation_cards(gather_results, project_id)
+            except Exception as exc:  # noqa: BLE001 - 读卡失败只少一段提示
+                logger.warning("assistant/chat 读取已提卡失败：%s", exc)
             user_parts: list[str] = ["【作品资料】", context_block]
             if gate_block:
                 # 生成入口的真实拦截条件：不注入的话，助手会把
                 # 「plan_exhausted」项目当成还能直接续写。
                 user_parts += [gate_block]
+            if proposed_cards:
+                user_parts += [
+                    "【本轮已提出的确认卡（等用户点确认，数据还没改）】",
+                    "\n".join(
+                        f"- {card.get('title') or card.get('kind')}"
+                        for card in proposed_cards
+                    ),
+                    "正文要按「卡已经提好」来讲：不要说「先不急着提卡」「我提不了」，"
+                    "也不要声称已经写入。",
+                ]
             if memory_block:
                 user_parts += ["【长期记忆 / 最近对话】", memory_block]
             if gather_lines:
