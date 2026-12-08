@@ -370,10 +370,14 @@ onMounted(async () => {
 }
 @media (max-width: 880px) {
   .topbar-note { display: none; }
+  /* 触摸屏：30px 的按钮太难点，抬到 36px 并保护右侧主题开关不被挤压。 */
+  .back-btn { height: 36px; min-width: 36px; justify-content: center; }
+  .topbar-right { flex: none; }
 }
 /* 窄屏只留箭头：抬头还要放面包屑，文字版「返回」会把标题挤没。 */
 @media (max-width: 560px) {
-  .back-btn { padding: 0 8px; }
+  /* 触摸目标按 44×40 给足，避免拇指点偏。 */
+  .back-btn { height: 40px; min-width: 44px; padding: 0 10px; }
   .back-btn span { display: none; }
 }
 </style>
