@@ -10,7 +10,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, R
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, load_only
 
 from app.db import get_db
 from app.generation.engine import _style_info
@@ -24,7 +24,13 @@ from app.models import (
     Project,
     StyleDistill,
 )
-from app.schemas import ProjectCreate, ProjectOut, ProjectPatch, StrictRequest
+from app.schemas import (
+    ProjectCreate,
+    ProjectOut,
+    ProjectPatch,
+    ProjectSummaryOut,
+    StrictRequest,
+)
 from app.style.jobs import (
     create_distill_run,
     distill_run_to_dict,
@@ -336,14 +342,47 @@ def create_project(body: ProjectCreate, db: Session = Depends(get_db)) -> Projec
     return proj
 
 
-@router.get("", response_model=list[ProjectOut])
+@router.get("", response_model=list[ProjectSummaryOut])
 def list_projects(db: Session = Depends(get_db)) -> list[Project]:
-    """列出全部项目（服务端为单一事实来源；前端不再依赖 localStorage 缓存）。"""
-    projects = list(db.scalars(select(Project).order_by(Project.id.desc())).all())
+    """列出全部项目（服务端为单一事实来源；前端不再依赖 localStorage 缓存）。
+
+    只返回书卡/导航需要的小字段：``plot_bible`` / ``outline`` /
+    ``style_narrative`` 等重字段会随项目数线性膨胀（50 项目 ≈ 89MB），
+    列表带它们会把首屏拖到几十秒。需要完整资料请走 ``GET /{project_id}``。
+    """
+    # 只加载列表字段：plot_bible / outline / style_narrative 单条就能有几十万
+    # 字符，全选出来再被响应模型丢掉，等于每次进书架都把 89MB JSON 读进内存。
+    projects = list(
+        db.scalars(
+            select(Project)
+            .options(load_only(
+                Project.id,
+                Project.title,
+                Project.target_length,
+                Project.mode,
+                Project.status,
+                Project.created_at,
+                Project.genre,
+                Project.style,
+                Project.premise,
+                Project.reference_novel_ids,
+                Project.generation_length,
+                Project.work_type,
+                Project.continuation_novel_id,
+                Project.narrative_tier,
+            ))
+            .order_by(Project.id.desc())
+        ).all()
+    )
+    # 段数一次聚合算完：原来按项目逐条 count 是 N+1，项目多时列表要等好几秒。
+    counts = dict(
+        db.execute(
+            select(Generation.project_id, func.count(Generation.id))
+            .group_by(Generation.project_id)
+        ).all()
+    )
     for p in projects:
-        p.segment_count = db.scalar(
-            select(func.count(Generation.id)).where(Generation.project_id == p.id)
-        ) or 0
+        p.segment_count = counts.get(p.id, 0)
     return projects
 
 

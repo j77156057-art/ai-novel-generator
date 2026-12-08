@@ -103,6 +103,7 @@ import type {
   GenerationSentence,
   GenrePackDraft,
   ProjectOut,
+  ProjectSummary,
   WritingProgress,
   WizardActionEcho,
   WizardCard,
@@ -124,7 +125,7 @@ const badId = !Number.isInteger(projectId) || projectId <= 0;
 // 页头：项目名 + 三个模型的生效徽标（一眼看出生成 / 助手 / 蒸馏是三件事）
 const project = ref<ProjectOut | null>(null);
 // 写作台的「当前作品」切换器：只做导航，不在这里改项目数据。
-const bookOptions = ref<ProjectOut[]>([]);
+const bookOptions = ref<ProjectSummary[]>([]);
 const bookSwitcherVisible = computed(
   () => bookOptions.value.length > 1
     && bookOptions.value.some((b) => b.id === projectId),

@@ -2,12 +2,12 @@
 import { computed, onMounted, reactive, ref } from "vue";
 import { useRouter } from "vue-router";
 import { api } from "@/api/client";
-import type { ProjectOut } from "@/api/types";
+import type { ProjectSummary } from "@/api/types";
 import { errorText } from "@/utils/errors";
 import { fmtDateTime } from "@/utils/datetime";
 
 const router = useRouter();
-const projects = ref<ProjectOut[]>([]);
+const projects = ref<ProjectSummary[]>([]);
 const loading = ref(true);
 const loadError = ref<string | null>(null);
 const formError = ref<string | null>(null);
@@ -71,12 +71,12 @@ function focusCreate() {
 // ===== 删除书稿（二次确认）=====
 // 服务端没有回收站：正文、草稿、图谱、素材、助手会话会一并清掉。
 // 所以这里不做「点一下就删」，必须走确认弹层，且弹层里写明不可撤销。
-const deleteTarget = ref<ProjectOut | null>(null);
+const deleteTarget = ref<ProjectSummary | null>(null);
 const deleteBusy = ref(false);
 const deleteErr = ref<string | null>(null);
 const deleteReceipt = ref<string | null>(null);
 
-function openDelete(p: ProjectOut) {
+function openDelete(p: ProjectSummary) {
   deleteTarget.value = p;
   deleteErr.value = null;
 }

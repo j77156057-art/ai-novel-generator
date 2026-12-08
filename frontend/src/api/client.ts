@@ -142,6 +142,7 @@ import type {
   ProjectCreate,
   ProjectOut,
   ProjectPatch,
+  ProjectSummary,
   RegenerateStreamDoneMeta,
   Reminders,
   RoleplayCharactersResponse,
@@ -454,7 +455,7 @@ export const api = {
     ),
 
   // ---------- 项目 / 图谱 ----------
-  listProjects: () => request<ProjectOut[]>("/projects"),
+  listProjects: () => request<ProjectSummary[]>("/projects"),
 
   getProject: (projectId: number) =>
     request<ProjectOut>(`/projects/${projectId}`),

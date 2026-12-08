@@ -165,6 +165,34 @@ class ProjectOut(BaseModel):
     model_config = {"from_attributes": True}
 
 
+class ProjectSummaryOut(BaseModel):
+    """``GET /api/projects`` 的轻量列表项（书卡 / 导航用）。
+
+    刻意**不含** ``plot_bible`` / ``outline`` / ``style_dims`` /
+    ``style_narrative``：这些是单项目详情才需要的重字段。2026-12-09 实测
+    50 个项目带全字段返回 **89MB**，书架首屏要几十秒；列表只给书卡与导航
+    真正用到的字段，完整资料走 ``GET /api/projects/{id}``。
+    """
+
+    id: int
+    title: str
+    target_length: int = 0
+    mode: str = "quick"
+    status: Optional[str] = None
+    created_at: Optional[datetime] = None
+    genre: Optional[str] = None
+    style: Optional[str] = None
+    premise: Optional[str] = None
+    reference_novel_ids: Optional[list[int]] = None
+    generation_length: int = 3000
+    work_type: str = "serial"
+    segment_count: int = 0
+    continuation_novel_id: Optional[int] = None
+    narrative_tier: Optional[str] = None
+
+    model_config = {"from_attributes": True}
+
+
 class PlotBibleOut(BaseModel):
     characters: list[dict] = []
     relationships: list[dict] = []

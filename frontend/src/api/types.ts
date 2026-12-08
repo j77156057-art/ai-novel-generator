@@ -355,6 +355,31 @@ export interface ProjectOut {
   character_template_id?: string | null;
 }
 
+/**
+ * `GET /api/projects` 的轻量列表项：只有书卡 / 导航真正用到的字段。
+ *
+ * 完整项目（plot_bible / outline / style_narrative 等）走 `getProject`。
+ * 列表接口刻意不带重字段——50 个项目带全字段实测约 89MB。
+ */
+export type ProjectSummary = Pick<
+  ProjectOut,
+  | "id"
+  | "title"
+  | "target_length"
+  | "mode"
+  | "status"
+  | "created_at"
+  | "genre"
+  | "style"
+  | "premise"
+  | "reference_novel_ids"
+  | "generation_length"
+  | "segment_count"
+  | "work_type"
+  | "narrative_tier"
+  | "continuation_novel_id"
+>;
+
 export interface KgNode {
   id: number;
   type: string;

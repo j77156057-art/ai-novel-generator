@@ -17,7 +17,7 @@
 import { computed, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { api } from "@/api/client";
-import type { ProjectOut } from "@/api/types";
+import type { ProjectSummary } from "@/api/types";
 import { lastProjectId, rememberProject } from "@/utils/lastProject";
 import { useAppTheme } from "./theme";
 
@@ -174,8 +174,8 @@ function goBack(): void {
 }
 
 // ---- 当前作品书卡 ----
-const projects = ref<ProjectOut[]>([]);
-const currentBook = computed<ProjectOut | null>(() => {
+const projects = ref<ProjectSummary[]>([]);
+const currentBook = computed<ProjectSummary | null>(() => {
   const id = Number(route.params.id);
   if (!Number.isInteger(id) || id <= 0) return null;
   return projects.value.find((p) => p.id === id) ?? null;
