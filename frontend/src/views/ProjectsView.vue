@@ -195,6 +195,7 @@ function formatIndex(index: number) {
                 <time class="project-date" :datetime="p.created_at || undefined">{{ formatDate(p.created_at) }}</time>
               </div>
               <h3 :title="p.title">{{ p.title }}</h3>
+              <p v-if="p.premise" class="project-premise" :title="p.premise">{{ p.premise }}</p>
               <p class="project-meta"><span>{{ p.genre || "类型未定" }}</span><span>{{ p.style || "风格未定" }}</span></p>
             </div>
             <div class="project-progress">
@@ -307,6 +308,8 @@ function formatIndex(index: number) {
 .project-card-top { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .project-date { margin-left: auto; color: var(--fg-faint); font-size: var(--fs-2xs); white-space: nowrap; }
 .project-card h3 { margin-top: 10px; color: var(--fg); font-family: var(--font-display); font-size: var(--fs-2xl); font-weight: 600; line-height: 1.4; overflow-wrap: anywhere; }
+/* 故事梗概：只露两行，完整内容靠 title 悬浮查看（卡片高度统一，不因梗概长短参差）。 */
+.project-premise { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; margin: 6px 0 0; color: var(--fg-muted); font-size: var(--fs-sm); line-height: 1.7; overflow-wrap: anywhere; }
 .project-meta { display: flex; flex-wrap: wrap; gap: 5px 16px; margin: 6px 0 0; color: var(--fg-muted); font-size: var(--fs-xs); }
 .project-meta span + span { position: relative; }
 .project-meta span + span::before { content: ""; position: absolute; left: -9px; top: .7em; width: 3px; height: 1px; background: var(--fg-faint); }
@@ -347,7 +350,7 @@ function formatIndex(index: number) {
 .project-card.featured .project-card-link { grid-template-columns: 58px minmax(0, 1fr) 76px; padding: 26px 24px 14px 20px; }
 .featured .project-number { color: var(--paper-muted); font-size: var(--fs-5xl); }
 .project-card.featured h3 { color: var(--paper); font-size: var(--fs-5xl); line-height: 1.3; }
-.featured .project-meta, .featured .project-date, .featured .project-mode { color: var(--paper-muted); }
+.featured .project-meta, .featured .project-date, .featured .project-mode, .featured .project-premise { color: var(--paper-muted); }
 .featured .project-progress strong { color: var(--paper); font-size: var(--fs-6xl); }
 .featured .project-progress span { color: var(--paper-muted); }
 .featured .project-card-foot { padding: 0 24px 20px 98px; }
