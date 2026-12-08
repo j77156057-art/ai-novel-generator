@@ -53,15 +53,35 @@ def looks_like_dialogue_fragment(text: str | None) -> bool:
     False
     >>> looks_like_dialogue_fragment("周郎中留下一句「刀别离手」")
     False
+    >>> looks_like_dialogue_fragment("谁干的？")
+    False
+
+    ## 为什么「含问号」单独不算台词（2026-12-08 修正）
+
+    旧判据把「含问号」直接判成台词，理由是「疑问句是对话」。但**悬念本身
+    就常常是疑问句**：「谁干的？」「师父之死是谁下的手？」——这些是 KG 抽取
+    出来的**真悬念**，不是台词。旧判据把它们全剔了，等于把最有价值的伏笔
+    从约束块里删掉。
+
+    实测反例：`test_p0_regression.py` 的 P0-2 断言「谁干的？」必须保留在
+    system 提示里，而旧判据让它消失——origin/main 上这条测试与这个判据
+    同时存在，说明那是既有缺陷，不是本分支引入的。
+
+    真正的台词特征是**引号包裹**（`“…”` / `「…」`）或**冒号+引号**
+    （`他说：“…”`）。问号只在**同时被引号包着**时才算台词证据。
     """
     s = (text or "").strip()
     if not s:
         return False
-    if any(m in s for m in _QUESTION_MARKS):
-        return True
+    # 冒号 + 引号：明确有人在说话。
     if any(m in s for m in _SPEECH_MARKS):
         return True
+    # 以引号开头：整条就是一句台词。
     if s.startswith(_QUOTE_HEADS):
+        return True
+    # 问号单独不算：悬念本身常是疑问句（「谁干的？」）。
+    # 只有「问号 + 引号」同时出现才算台词证据（如 `他问“在哪？”`）。
+    if any(m in s for m in _QUESTION_MARKS) and any(q in s for q in _QUOTE_HEADS):
         return True
     return False
 
