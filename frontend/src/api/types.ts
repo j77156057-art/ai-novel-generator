@@ -1336,6 +1336,13 @@ export interface AssistantQaRequest {
   version_id?: number | null;
   /** 本轮带的文本附件（`/assistant/attachments` 上传后得到的 id）。 */
   attachment_ids?: string[];
+  /**
+   * 前端本机会话 id（`assistant:sessions:v1:*`）。
+   *
+   * 后端按它只取本会话的「最近对话」：新建会话后不再继承旧会话上下文。
+   * 不传 = 旧行为（按项目取最近几轮），仅为兼容旧调用方。
+   */
+  chat_session_id?: string | null;
 }
 
 /** GET /api/assistant/attachments/{id}/preview —— 投放前的清洗预览（只读）。 */

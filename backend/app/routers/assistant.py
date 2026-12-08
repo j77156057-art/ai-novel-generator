@@ -139,6 +139,9 @@ class AssistantQARequest(_AssistantRequestBase):
     # 附件只作**不可信资料**：工具结果会标 untrusted，且元数据里的 preview
     # 不会进入规划器/工具循环提示词（见 agents/attachment_chat.py）。
     attachment_ids: list[str] = []
+    # 前端本机会话 id（`assistant:sessions:v1:*`）：后端按它隔离「最近对话」，
+    # 新建会话后不再继承旧会话上下文。缺省 None = 旧客户端，行为不变。
+    chat_session_id: str | None = None
 
 
 class AssistantDiagnoseRequest(_AssistantRequestBase):
@@ -1657,7 +1660,11 @@ def assistant_qa(body: AssistantQARequest, db: Session = Depends(get_db)) -> dic
     # 记忆（长期 + 最近对话）在调模型前一次性拼好：两条路径用同一份文本，
     # 避免「模型路径记得、回落路径忘了」这种只在故障时才暴露的不一致。
     memory_block = memory_prompt_block(
-        db, project.id, query=body.query, exclude_text=body.query
+        db,
+        project.id,
+        query=body.query,
+        exclude_text=body.query,
+        chat_session_id=body.chat_session_id,
     )
     # —— 实验性诊断的用户授权：凭据是**用户这条消息的原话** ——
     # 模型能传的 `allow_experimental` 只是「请求」，放行与否由这里定。
@@ -1849,7 +1856,14 @@ def assistant_qa(body: AssistantQARequest, db: Session = Depends(get_db)) -> dic
     # 6) 对话记录落库（跨退出存活）：用户问题 + 助手回答。
     #    只存文本最小集：evidence / 工具结果体量大且会随时间失效，
     #    历史只需要回答「当时说过什么」。
-    record_message(db, project.id, role="user", kind="plain", text=body.query)
+    record_message(
+        db,
+        project.id,
+        role="user",
+        kind="plain",
+        text=body.query,
+        chat_session_id=body.chat_session_id,
+    )
     record_message(
         db,
         project.id,
@@ -1857,6 +1871,7 @@ def assistant_qa(body: AssistantQARequest, db: Session = Depends(get_db)) -> dic
         kind="plain",
         text=answer,
         payload={"agent_run_id": run_id},
+        chat_session_id=body.chat_session_id,
     )
 
     # 6.5) 自动记忆抽取：只对陈述句跑（问句在 auto_extract 里就跳过了），
@@ -2451,7 +2466,11 @@ def assistant_chat_stream(
                 sdb, project_row, query, run.id
             )
             memory_block = memory_prompt_block(
-                sdb, project_id, query=None, exclude_text=query
+                sdb,
+                project_id,
+                query=None,
+                exclude_text=query,
+                chat_session_id=body.chat_session_id,
             )
 
             # 先跑一轮有界工具取证（素材包 / 正文 / 图谱等只读工具），再流式作答。
@@ -2712,7 +2731,14 @@ def assistant_chat_stream(
                 run.note = "剧情讨论：模型返回空正文"
             sdb.commit()
 
-            record_message(sdb, project_id, role="user", kind="plain", text=query)
+            record_message(
+                sdb,
+                project_id,
+                role="user",
+                kind="plain",
+                text=query,
+                chat_session_id=body.chat_session_id,
+            )
             record_message(
                 sdb,
                 project_id,
@@ -2720,6 +2746,7 @@ def assistant_chat_stream(
                 kind="plain",
                 text=answer,
                 payload={"agent_run_id": run.id},
+                chat_session_id=body.chat_session_id,
             )
 
             pending_actions = _collect_pending_actions(

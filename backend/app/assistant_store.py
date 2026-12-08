@@ -35,9 +35,17 @@ def record_message(
     text: str = "",
     payload: dict[str, Any] | None = None,
     session_id: int | None = None,
+    chat_session_id: str | None = None,
     dedupe_key: str | None = None,
 ) -> AssistantMessage | None:
-    """写一条对话消息（幂等：`dedupe_key` 命中已有行时直接返回它）。"""
+    """写一条对话消息（幂等：`dedupe_key` 命中已有行时直接返回它）。
+
+    `chat_session_id` 是**前端本机会话**（`assistant:sessions:v1:*` 里的 id）。
+    普通问答存进 `payload.chat_session_id`，而不是 `session_id` 列——后者是
+    引导会话（`assistant_wizard_sessions`）的外键语义，两者不能混用。
+    有了它，`_recent_dialog` 才能按会话取上文：新开的会话不再继承旧会话的
+    对话，旧会话里说错的话也不会跨会话传染。
+    """
     try:
         if dedupe_key:
             existing = db.scalar(
@@ -54,7 +62,11 @@ def record_message(
             role=role,
             kind=kind,
             text=text or "",
-            payload=payload,
+            payload=(
+                {**(payload or {}), "chat_session_id": chat_session_id}
+                if chat_session_id
+                else payload
+            ),
             dedupe_key=dedupe_key,
         )
         db.add(row)

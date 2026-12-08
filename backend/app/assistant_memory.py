@@ -271,19 +271,33 @@ def _needs_dialog(query: str | None) -> bool:
 
 
 def _recent_dialog(
-    db: Session, project_id: int, *, exclude_text: str | None = None
+    db: Session,
+    project_id: int,
+    *,
+    exclude_text: str | None = None,
+    chat_session_id: str | None = None,
 ) -> list[tuple[str, str]]:
-    """最近几轮普通问答（一问一答配对），按时间正序。"""
+    """最近几轮普通问答（一问一答配对），按时间正序。
+
+    `chat_session_id` 给了就只取**本会话**的消息：前端「新建会话」后不该
+    接着旧会话的上下文回答，旧会话里说错的话也不该跨会话传染。
+    没给（旧客户端 / 引导 / 通知以外的一次性调用）保持原行为：取项目最近几轮。
+    """
     limit = RECENT_TURNS * 2
-    rows = db.scalars(
-        select(AssistantMessage)
-        .where(
-            AssistantMessage.project_id == project_id,
-            AssistantMessage.kind == "plain",
-            AssistantMessage.role.in_(("user", "assistant")),
+    stmt = select(AssistantMessage).where(
+        AssistantMessage.project_id == project_id,
+        AssistantMessage.kind == "plain",
+        AssistantMessage.role.in_(("user", "assistant")),
+    )
+    if chat_session_id:
+        # 会话 id 存在 payload 里（session_id 列是引导会话的外键语义，不能混用）。
+        # 老消息没有这个键 → JSON 取值为 NULL → 不匹配，等价于「新会话从零开始」。
+        stmt = stmt.where(
+            AssistantMessage.payload["chat_session_id"].as_string()
+            == chat_session_id
         )
-        .order_by(AssistantMessage.id.desc())
-        .limit(limit + 1)
+    rows = db.scalars(
+        stmt.order_by(AssistantMessage.id.desc()).limit(limit + 1)
     ).all()
     ordered = list(reversed(rows))
     if exclude_text:
@@ -309,11 +323,13 @@ def prompt_block(
     *,
     query: str | None = None,
     exclude_text: str | None = None,
+    chat_session_id: str | None = None,
 ) -> str:
     """拼「长期记忆 + 最近对话」两段提示词。取不到就返回空串。
 
     `query` 给了就按需决定要不要带最近对话：只有出现指代词/承接语时才带。
     长期记忆无条件带——它是长期生效的约束，不是上下文。
+    `chat_session_id` 给了就按会话取最近对话（长期记忆仍是项目级）。
     """
     parts: list[str] = []
     try:
@@ -328,7 +344,12 @@ def prompt_block(
 
     try:
         dialog = (
-            _recent_dialog(db, project_id, exclude_text=exclude_text)
+            _recent_dialog(
+                db,
+                project_id,
+                exclude_text=exclude_text,
+                chat_session_id=chat_session_id,
+            )
             if _needs_dialog(query)
             else []
         )

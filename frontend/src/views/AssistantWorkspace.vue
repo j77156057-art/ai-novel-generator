@@ -87,6 +87,7 @@ import type {
   AssistantIssue,
   AssistantMemory,
   AssistantPendingAction,
+  AssistantQaRequest,
   AssistantQaResponse,
   AssistantQaStagnation,
   AssistantAttachmentPlan,
@@ -724,8 +725,21 @@ function flushHistory(): void {
   saveHistory(true);
 }
 
-/** 把落盘的轮次还原成气泡：只还原文字，所有可交互字段保持空值。 */
-function restoreTurnsFromStored(parsed: StoredTurn[]): Turn[] {
+/**
+ * 发消息前确保有一个本机会话 id。
+ *
+ * 后端按它隔离「最近对话」：没有 id 时新会话会继承旧会话上文，旧会话里
+ * 说错的话也会跟着进新对话。这里只补 id、不建会话对象——落盘仍由
+ * saveHistory 负责（它会给没有对象的 id 补一条记录）。
+ */
+function ensureChatSessionId(): string {
+  if (activeSessionId.value) return activeSessionId.value;
+  const id = newSessionId();
+  activeSessionId.value = id;
+  return id;
+}
+
+/** 把落盘的轮次还原成气泡：只还原文字，所有可交互字段保持空值。 */function restoreTurnsFromStored(parsed: StoredTurn[]): Turn[] {
   const restored: Turn[] = [];
   let index = 0;
   for (const raw of parsed) {
@@ -2075,7 +2089,11 @@ async function send(): Promise<void> {
       turn.loading = false;
       return;
     }
-    const request = body ?? { project_id: projectId, query: q };
+    const request: AssistantQaRequest = {
+      ...(body ?? { project_id: projectId, query: q }),
+      // 后端按会话取「最近对话」：带上当前本机会话 id，新建会话就不续旧上下文。
+      chat_session_id: ensureChatSessionId(),
+    };
     let res: AssistantQaResponse | null = null;
     turn.streaming = true;
     try {
