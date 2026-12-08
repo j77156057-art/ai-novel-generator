@@ -1,9 +1,11 @@
 <script setup lang="ts">
-import type { AssistantPendingAction } from "@/api/types";
+import type { AssistantPendingAction, ForeignBlocksReport } from "@/api/types";
+import { computed } from "vue";
 import {
   pendingActionKindLabel,
   pendingActionRiskMeta,
 } from "@/utils/assistantDisplay";
+import ForeignBlocksNotice from "@/components/ForeignBlocksNotice.vue";
 
 interface CardRow {
   key: string;
@@ -41,6 +43,8 @@ const props = defineProps<{
   proposalId: number | null;
   /** 展开态查询（与父组件的明细展开共用一份状态）。 */
   isOpen: (key: string) => boolean;
+  /** 附件投放：是否剔除检出的混书块（默认 false，只报不删）。 */
+  dropForeignBlocks?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -48,6 +52,7 @@ const emit = defineEmits<{
   (e: "cancel"): void;
   (e: "approve"): void;
   (e: "toggle", key: string): void;
+  (e: "drop-foreign-blocks", value: boolean): void;
 }>();
 
 function riskMetaOf(card: ActionCardView): { label: string; tag: string; hint: string } {
@@ -86,6 +91,21 @@ function resultExtras(
 function rowKey(index: number): string {
   return `rx-${props.card.key}-${index}`;
 }
+
+/**
+ * 附件投放卡上的混书体检结论（没检出 → null，界面上不出现这段噪音）。
+ *
+ * 服务端在 `detail.foreign_blocks` 里下发（`attachments.propose_ingest` 现算），
+ * 用户点确认前就该看到「这份 txt 里混进了别的书」—— 而不是投进去之后
+ * 才在语料页发现。
+ */
+const foreignReport = computed<ForeignBlocksReport | null>(() => {
+  if (props.card.action.kind !== "ingest_attachment") return null;
+  const raw = props.card.action.detail?.foreign_blocks;
+  if (!raw || typeof raw !== "object") return null;
+  const report = raw as ForeignBlocksReport;
+  return report.detected ? report : null;
+});
 </script>
 
 <template>
@@ -106,6 +126,18 @@ function rowKey(index: number): string {
         <div class="mono" style="font-size: var(--fs-xs)">{{ row.value }}</div>
       </div>
     </div>
+
+    <!--
+      附件投放：混书体检结论（检出才出现）。
+      只报不删是默认 —— 勾选框默认不勾，要删得人主动点。
+    -->
+    <ForeignBlocksNotice
+      v-if="foreignReport"
+      :report="foreignReport"
+      selectable
+      :model-value="dropForeignBlocks"
+      @update:model-value="emit('drop-foreign-blocks', $event)"
+    />
 
     <!-- 待确认时明确告知按下去会发生什么：用户有权知道后果 -->
     <div v-if="props.card.state === 'pending'" class="faint endpoint">

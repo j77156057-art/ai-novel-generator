@@ -54,7 +54,11 @@ import { useLlmConfig } from "@/composables/useLlmConfig";
 import { useDistillPolling } from "@/composables/useDistillPolling";
 import { useProposalApproval } from "@/composables/useProposalApproval";
 import { createAttachmentDraft } from "@/utils/assistantAttachments";
-import { wizardActionLabel, wizardTargetLabel } from "@/utils/assistantDisplay";
+import {
+  ingestAttachmentResultText,
+  wizardActionLabel,
+  wizardTargetLabel,
+} from "@/utils/assistantDisplay";
 import { errorText as textOf } from "@/utils/errors";
 import { renderMarkdown } from "@/utils/markdown";
 // import removed: 阶段卡不再用线性进度条
@@ -2208,12 +2212,24 @@ async function pollCardTrace(card: ActionCard): Promise<void> {
 }
 
 /**
+ * 附件投放卡上的「剔除混书块」勾选（按 card.key 存）。
+ *
+ * 这是**唯一**一处前端会改服务端下发的 body：`drop_foreign_blocks` 本来就是
+ * 给用户选的开关（服务端默认 False = 只报不删），勾选框在卡上，值只能由
+ * 用户点出来。其余字段仍然原样回传，不在这里拼。
+ */
+const dropForeignBlocks = reactive<Record<string, boolean>>({});
+
+/**
  * 执行卡片。
  *
  * 关键约定：这里**不构造任何请求字段**。endpoint / method / body 全部来自
  * 服务端下发的 action，请求由 `api.assistantRunPendingAction` 原样发出。
  * 前端一旦开始「拼」body（比如补 project_id、填 after_text），契约就变成
  * 两份各改一半，漂移时表现为运行期 422 且极难定位。
+ *
+ * 唯一例外是附件投放的 `drop_foreign_blocks`：它是服务端显式留给用户选的
+ * 开关（默认 False），勾选框就在卡上，见 `dropForeignBlocks`。
  */
 async function confirmCard(card: ActionCard): Promise<void> {
   if (card.state !== "pending" && card.state !== "failed") return;
@@ -2232,14 +2248,18 @@ async function confirmCard(card: ActionCard): Promise<void> {
   // 立刻取一次基线，再把「落库」判断留给 2 秒一次的轮询。
   void pollCardTrace(card);
   try {
+    const body =
+      card.action.kind === "ingest_attachment" && dropForeignBlocks[card.key]
+        ? { ...card.action.body, drop_foreign_blocks: true }
+        : card.action.body;
     const res = await api.assistantRunPendingAction(
       card.action.endpoint,
       card.action.method,
-      card.action.body,
+      body,
     );
     card.state = "confirmed";
     card.result = res;
-    card.notice = describeResult(res);
+    card.notice = describeResult(res, card.action.kind);
     pushTrace(card, `完成，总耗时 ${elapsedText(card)}`, "ok");
     // 正文可能刚落库：目录和字数跟着刷新（失败也不影响卡片结论）。
     void loadDesk();
@@ -2843,8 +2863,19 @@ const { promoteBusy, proposalIdOf, approveAndApplyCard } =
  *
  * 只取后端明确回的字段（proposal.status / segment.segment_no / note），**不编造**
  * 「已生效」「已完成」这类界面自造的状态 —— 到底写没写库，数据库说了算。
+ *
+ * `kind` 决定读哪一组字段：附件投放回的是 `UploadResult`（novel_id / chapters /
+ * chunks / check_status），与提案、生成完全不同。不按 kind 分派的话，投放成功
+ * 也会落到「没拿到可读摘要」——用户看不出到底投进去没有。
  */
-function describeResult(res: Record<string, unknown>): string {
+function describeResult(
+  res: Record<string, unknown>,
+  kind?: AssistantPendingAction["kind"],
+): string {
+  if (kind === "ingest_attachment") {
+    const text = ingestAttachmentResultText(res);
+    if (text) return text;
+  }
   const parts: string[] = [];
   const proposal = res.proposal;
   if (proposal && typeof proposal === "object") {
@@ -2907,6 +2938,9 @@ const DETAIL_LABELS: Record<string, string> = {
   from_issue: "关联问题",
   // 通用
   max_chars: "字数上限",
+  // 附件投放（服务端 attachments.propose_ingest 下发）
+  filename: "文件名",
+  description: "说明",
   // 改设定卡片（对话里【写设定】标记折叠成的提案）
   character: "角色",
   field: "字段",
@@ -2921,6 +2955,10 @@ const DETAIL_HIDDEN_KEYS = new Set([
   "target_id",
   "draft_field",
   "draft_editable",
+  // 附件投放：附件编号是内部主键；混书体检由 ForeignBlocksNotice 专门渲染
+  // （带逐块证据与剔除勾选），摊成一行 JSON 反而看不清。
+  "attachment_id",
+  "foreign_blocks",
 ]);
 
 /** 枚举值 → 人话（只对已知键翻译，指令原文等自由文本原样保留）。 */
@@ -4116,10 +4154,12 @@ onMounted(async () => {
                   :primary-label="primaryLabel(card)"
                   :proposal-id="proposalIdOf(card)"
                   :is-open="isOpen"
+                  :drop-foreign-blocks="!!dropForeignBlocks[card.key]"
                   @confirm="confirmCard(card)"
                   @cancel="cancelCard(turn, card)"
                   @approve="approveAndApplyCard(card)"
                   @toggle="toggle"
+                  @drop-foreign-blocks="dropForeignBlocks[card.key] = $event"
                 />
               </template>
             </div>

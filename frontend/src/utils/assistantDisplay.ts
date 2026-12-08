@@ -98,6 +98,18 @@ export function pendingActionRiskMeta(
           : "确认后只创建待批动作提案，业务数据还没动；批准并执行后才会生效。",
     };
   }
+  if (action.kind === "ingest_attachment") {
+    // 附件投放：确认后清洗附件、抽样复核并**新增一本参考语料**。
+    // 它不写正文，也不碰已有段落 —— 落到默认分支说成「追加新段落」是错的。
+    return {
+      label: "中风险 · 新增参考语料",
+      tag: "warn",
+      hint:
+        typeof detail.risk_hint === "string" && detail.risk_hint
+          ? detail.risk_hint
+          : "确认后清洗附件、抽样复核并新增参考语料；不确定的残留会保留待复查，已有正文不受影响。",
+    };
+  }
   return {
     label: "中风险 · 追加新段落",
     tag: "warn",
@@ -110,6 +122,7 @@ export function pendingActionRiskMeta(
 
 /** 卡片类型的人话说法；原始 kind 并列显示，便于对账。 */
 export function pendingActionKindLabel(kind: string): string {
+  if (kind === "ingest_attachment") return "附件投放";
   if (kind === "proposal") return "提案";
   if (kind === "invoke_generation") return "调动生成";
   if (kind === "action_proposal") return "动作提案";
@@ -194,4 +207,52 @@ export function sourceLabel(source: string): string {
 export function shortHash(hash: string | null | undefined): string {
   if (!hash) return "哈希未知";
   return hash.length > 20 ? `${hash.slice(0, 12)}…${hash.slice(-4)}` : hash;
+}
+
+/**
+ * 附件投放的复核结论 → 人话。
+ *
+ * 三档语义完全不同，不能共用一句「已检查」：
+ *   - `sample_reviewed`：模型抽样看过，没发现问题（**只是抽样**，不等于全书合格）；
+ *   - `review_required`：有残留或模型没跑成，语料已入库但标成待人工确认；
+ *   - `blocked`：确定性残留没清干净，**没有入库**。
+ */
+export function checkStatusLabel(status: string): string {
+  if (status === "sample_reviewed") return "抽样复核通过";
+  if (status === "review_required") return "待人工复核";
+  if (status === "blocked") return "未通过，未入库";
+  return "复核状态未知";
+}
+
+/**
+ * 附件投放成功后的回执文案。
+ *
+ * 后端 `POST /api/assistant/attachments/ingest` 返回的是 `UploadResult`：
+ * `novel_id` / `chapters` / `chunks` / `check_status` / `clean_report`。
+ * 这些字段此前在卡片上完全没展示 —— 用户点完确认只看到一句「请求已成功送达，
+ * 但没拿到可读摘要」，等于「投放成功了没有、投进去多少、要不要复核」全靠猜。
+ */
+export function ingestAttachmentResultText(res: Record<string, unknown>): string {
+  const parts: string[] = [];
+  const novelId = res.novel_id;
+  if (typeof novelId === "number") parts.push(`参考语料 #${novelId}`);
+  if (typeof res.title === "string" && res.title) parts.push(`《${res.title}》`);
+  if (typeof res.chapters === "number") parts.push(`${res.chapters} 章`);
+  if (typeof res.chunks === "number") parts.push(`${res.chunks} 个文本块`);
+
+  const report = res.clean_report;
+  if (report && typeof report === "object") {
+    const r = report as Record<string, unknown>;
+    if (typeof r.removed_chars === "number" && r.removed_chars > 0) {
+      parts.push(`清洗删除 ${r.removed_chars.toLocaleString()} 字`);
+    } else if (r.cleaned === false) {
+      parts.push("未检出需要清洗的内容");
+    }
+  }
+
+  if (typeof res.check_status === "string" && res.check_status) {
+    parts.push(checkStatusLabel(res.check_status));
+  }
+  if (!parts.length) return "";
+  return `${parts.join("；")}。`;
 }
