@@ -611,6 +611,30 @@ const previewTitle = computed(() => {
   return latestGeneration.value ? `第 ${latestGeneration.value.segment_no} 段` : "等待第一段正文";
 });
 
+/**
+ * 阅读区（2026-12-08 阅读化）：左侧章节目录 + 右侧正文。
+ *
+ * 为什么改：写作台的「最近正文」此前只给最新 400 字，作者想重读某一段
+ * 必须开写作面板再翻；现在像阅读器一样按段点开就读，改字仍走面板。
+ * `readingSegmentNo` 为 null 时默认落在最新一段。
+ */
+const readingSegmentNo = ref<number | null>(null);
+const readingList = computed(() =>
+  [...generations.value].sort((a, b) => a.segment_no - b.segment_no),
+);
+const readingSegment = computed(() => {
+  const list = readingList.value;
+  if (!list.length) return null;
+  if (readingSegmentNo.value == null) return list[list.length - 1];
+  return (
+    list.find((g) => g.segment_no === readingSegmentNo.value)
+    ?? list[list.length - 1]
+  );
+});
+function selectReadingSegment(segmentNo: number): void {
+  readingSegmentNo.value = segmentNo;
+}
+
 // 阅读区展开/收起（默认给足高度，长文可一键全展开，不再被小框憋住）
 const expandLive = ref(false);
 const expandedSegs = reactive<Record<number, boolean>>({});
@@ -4584,20 +4608,41 @@ onUnmounted(() => {
       </ul>
     </div>
 
-    <!-- 最近正文：只给最新一段的开头，完整正文在写作面板里 -->
-    <div class="desk-latest">
-      <div class="desk-latest-head">
-        <span>{{ previewTitle }}</span>
-        <span class="faint">{{ previewText.length }} 字</span>
+    <!-- 阅读区：左目录 + 右正文（像阅读器，而不是一张「最近 400 字」摘要卡）。
+         只读展示：改字仍走写作面板 / 选中段落的操作，不在阅读态里直接改。 -->
+    <div class="reader">
+      <nav class="reader-toc" aria-label="正文章节目录">
+        <div class="reader-toc-head">
+          正文 <span class="faint">{{ generations.length }} 段</span>
+        </div>
+        <div v-if="!readingList.length" class="faint reader-empty">还没写正文</div>
         <button
-          v-if="previewText"
-          class="link-btn"
-          style="margin-left: auto"
-          @click="openWritingPanel('view')"
-        >在面板里读全文 →</button>
-      </div>
-      <p v-if="previewText" class="desk-latest-text">{{ previewText.slice(0, 400) }}<template v-if="previewText.length > 400">…</template></p>
-      <p v-else class="faint">还没有正文。点上面的「开始写第一段」。</p>
+          v-for="g in readingList"
+          :key="g.id"
+          type="button"
+          class="reader-toc-item"
+          :class="{ on: readingSegment?.id === g.id }"
+          @click="selectReadingSegment(g.segment_no)"
+        >第 {{ g.segment_no }} 段</button>
+      </nav>
+      <article class="reader-body">
+        <div class="reader-body-head">
+          <span v-if="streaming">正在生成</span>
+          <span v-else-if="readingSegment">第 {{ readingSegment.segment_no }} 段</span>
+          <span v-else>{{ previewTitle }}</span>
+          <span v-if="readingSegment?.text" class="faint mono">
+            {{ readingSegment.text.length }} 字
+          </span>
+          <button
+            class="link-btn"
+            style="margin-left: auto"
+            @click="openWritingPanel('view')"
+          >在面板里读 / 改 →</button>
+        </div>
+        <p v-if="streaming" class="reader-text">{{ streamedText }}</p>
+        <p v-else-if="readingSegment?.text" class="reader-text">{{ readingSegment.text }}</p>
+        <p v-else class="faint">还没有正文。点上面的「开始写第一段」。</p>
+      </article>
     </div>
 
     <!-- 设定与素材：分两组，避免 7 个 chip 平铺成一排看不出主次 -->
@@ -7615,26 +7660,85 @@ onUnmounted(() => {
 .desk-todo li.warn { color: var(--fg-muted); }
 .desk-next { margin: 0; font-size: var(--fs-xs); color: var(--fg-muted); }
 
-.desk-latest {
-  padding: 16px 18px;
+/* ===== 阅读区：左目录 + 右正文 ===== */
+.reader {
+  display: grid;
+  grid-template-columns: 176px minmax(0, 1fr);
+  min-height: 340px;
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
   background: var(--bg-elev);
+  overflow: hidden;
 }
-.desk-latest-head {
+.reader-toc {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 10px 6px;
+  border-right: 1px solid var(--border);
+  background: var(--bg-sunken);
+  overflow-y: auto;
+  max-height: 560px;
+}
+.reader-toc-head {
+  padding: 2px 8px 8px;
+  color: var(--fg-muted);
+  font-size: var(--fs-xs);
+  font-weight: 700;
+}
+.reader-empty { padding: 4px 8px; font-size: var(--fs-xs); }
+.reader-toc-item {
+  width: 100%;
+  padding: 7px 9px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--fg-muted);
+  font: inherit;
+  font-size: var(--fs-sm);
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.reader-toc-item:hover { background: var(--bg); color: var(--fg); }
+.reader-toc-item.on {
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-weight: 600;
+}
+.reader-body {
+  padding: 20px 24px;
+  overflow-y: auto;
+  max-height: 560px;
+}
+.reader-body-head {
   display: flex;
   align-items: baseline;
-  gap: 8px;
+  gap: 10px;
+  margin-bottom: 14px;
   font-size: var(--fs-sm);
   font-weight: 600;
-  margin-bottom: 8px;
 }
-.desk-latest-text {
+.reader-text {
   margin: 0;
-  font-size: var(--fs-md);
-  line-height: 1.85;
-  white-space: pre-wrap;
   color: var(--fg);
+  font-size: var(--fs-md);
+  line-height: 2;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+@media (max-width: 880px) {
+  .reader { grid-template-columns: 1fr; }
+  .reader-toc {
+    flex-direction: row;
+    max-height: none;
+    border-right: 0;
+    border-bottom: 1px solid var(--border);
+    overflow-x: auto;
+  }
+  .reader-toc-head { display: none; }
+  .reader-toc-item { width: auto; }
+  .reader-body { max-height: none; }
 }
 
 .desk-shelf-group { display: flex; flex-direction: column; gap: 8px; }

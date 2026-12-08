@@ -31,6 +31,10 @@ const props = defineProps<{
   models: { label: string; value: string }[];
   writtenChapters: number;
   latestWrittenChapter: number | null;
+  /** 产物预览（最新一段正文 / 章纲原文）；null = 还没有，不渲染该块。 */
+  latestSegmentText?: string | null;
+  latestSegmentNo?: number | null;
+  outlineText?: string | null;
 }>();
 
 const emit = defineEmits<{
@@ -93,6 +97,29 @@ defineExpose({ reloadWorkflow });
           :class="{ accent: chip.accent }"
         >{{ chip.label }}</span>
       </div>
+    </div>
+
+    <!--
+      产物：不跳页就能读回结果。
+      正文与章纲都放在可折叠块里（默认收起），避免右栏被几百字撑开；
+      这里只展示，不提供编辑 —— 改正文仍走写作面板 / 卡片确认。
+    -->
+    <div
+      v-if="props.latestSegmentText || props.outlineText"
+      class="ctx-card"
+    >
+      <h3>产物 <span class="mini">正文 / 章纲</span></h3>
+      <details v-if="props.latestSegmentText" class="ctx-artifact">
+        <summary>
+          {{ props.latestSegmentNo ? `第 ${props.latestSegmentNo} 段正文` : "最新正文" }}
+          <span class="mini">{{ props.latestSegmentText.length.toLocaleString() }} 字</span>
+        </summary>
+        <p class="ctx-artifact-text">{{ props.latestSegmentText }}</p>
+      </details>
+      <details v-if="props.outlineText" class="ctx-artifact">
+        <summary>章纲 <span class="mini">{{ props.outlineText.length.toLocaleString() }} 字</span></summary>
+        <p class="ctx-artifact-text">{{ props.outlineText }}</p>
+      </details>
     </div>
 
     <div class="ctx-card">
@@ -167,6 +194,31 @@ defineExpose({ reloadWorkflow });
 }
 .ctx-card + .ctx-card {
   border-top: 1px solid var(--border);
+}
+/* 产物预览：可折叠，默认收起，长文不撑开右栏 */
+.ctx-artifact {
+  margin-top: 4px;
+  font-size: var(--fs-xs);
+}
+.ctx-artifact summary {
+  cursor: pointer;
+  color: var(--fg-muted);
+  font-weight: 600;
+  line-height: 1.8;
+}
+.ctx-artifact summary:hover { color: var(--accent-ink); }
+.ctx-artifact-text {
+  margin: 6px 0 0;
+  max-height: 220px;
+  overflow: auto;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-sunken);
+  color: var(--fg);
+  font-size: var(--fs-xs);
+  line-height: 1.9;
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 .ctx-card h3 {
   display: flex;

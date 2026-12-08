@@ -195,6 +195,24 @@ describe("ProjectWorkspace", () => {
     wrapper.unmount();
   });
 
+  it("阅读区按段切换，默认落在最新一段", async () => {
+    apiMock.listGenerations.mockResolvedValue([
+      { id: 1, project_id: 8, segment_no: 1, text: "第一段正文。", chars: 6, materials: [] },
+      { id: 2, project_id: 8, segment_no: 2, text: "第二段正文。", chars: 6, materials: [] },
+    ]);
+    const wrapper = await mountWorkspace();
+
+    const items = wrapper.findAll(".reader-toc-item");
+    expect(items.map((i) => i.text())).toEqual(["第 1 段", "第 2 段"]);
+    // 默认读最新一段，不用先点
+    expect(wrapper.find(".reader-body").text()).toContain("第二段正文");
+
+    await items[0].trigger("click");
+    expect(wrapper.find(".reader-body").text()).toContain("第一段正文");
+
+    wrapper.unmount();
+  });
+
   it("重写快照行标出「局部改写被整段重写 / 篇幅跌幅偏大」", async () => {
     apiMock.listSnapshots.mockResolvedValue({
       items: [

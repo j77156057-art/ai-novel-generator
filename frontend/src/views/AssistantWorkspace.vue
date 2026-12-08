@@ -2611,6 +2611,20 @@ const inline = reactive({
 });
 
 const generationMap = ref<Record<number, GenerationOut>>({});
+
+/**
+ * 右栏「产物」预览用的最新一段正文。
+ *
+ * 只用于读回结果：不提供编辑，改正文仍走写作面板或卡片确认。
+ * 段号缺失时按 0 兜底排序，保证不会因为脏数据把整块打崩。
+ */
+const latestSegment = computed<GenerationOut | null>(() => {
+  const list = Object.values(generationMap.value);
+  if (!list.length) return null;
+  return [...list].sort(
+    (a, b) => (a.segment_no ?? 0) - (b.segment_no ?? 0),
+  )[list.length - 1];
+});
 const sentenceMap = ref<Record<number, GenerationSentence[]>>({});
 const chapterNotes = reactive<Record<number, string>>({});
 const writingProgress = ref<WritingProgress | null>(null);
@@ -3582,7 +3596,12 @@ async function loadWorkflow(): Promise<void> {
   }
 }
 
-/** 工序链组件（含「等着你批准的动作」）已随右栏拆到 AssistantContextPanel。 */
+/** 章纲原文（ProjectOut.outline 既可能是字符串，也可能是逐条数组）。 */
+const outlineText = computed<string | null>(() => {
+  const o = project.value?.outline;
+  if (!o) return null;
+  return Array.isArray(o) ? o.join("\n") : o;
+});
 
 /**
  * 当前焦点阶段：服务端按产物算好的第一张未完成阶段卡。
@@ -4423,6 +4442,9 @@ onMounted(async () => {
       :models="modelRows"
       :written-chapters="writtenChapterCount"
       :latest-written-chapter="latestWrittenChapter"
+      :latest-segment-text="latestSegment?.text ?? null"
+      :latest-segment-no="latestSegment?.segment_no ?? null"
+      :outline-text="outlineText"
       @close="ctxOpen = false"
       @deepen="onStageDeepen"
       @manage-memory="toggleMemory"
