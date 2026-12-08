@@ -1443,7 +1443,10 @@ export type AssistantPendingActionKind =
   | "kg_exemption_delete"
   | "bible_character_remove"
   | "corpus_clean"
-  | "genre_pack_research";
+  | "genre_pack_research"
+  // 章纲编辑（2026-12-08）：单章改写 / 单章清空
+  | "chapter_outline_put"
+  | "chapter_outline_remove";
 
 /** 选择框的一个选项（服务端下发：id/标题/说明 + 对应的请求体补丁）。 */
 export interface AssistantChoiceOption {

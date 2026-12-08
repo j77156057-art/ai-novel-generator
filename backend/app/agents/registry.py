@@ -1760,6 +1760,20 @@ def _latest_applied_snapshot(db: Any, project_id: int, *,
     return db.scalars(q.order_by(GenerationSnapshot.id.desc()).limit(1)).first()
 
 
+def _operation_spec(action_key: str):
+    """按 key 在动作目录里找 ActionSpec；找不到返回 None。
+
+    目录是唯一真源：`propose_operation` 不维护第二份可执行清单，
+    新增写操作只改 `action_catalog` 与本文件的参数补全分支。
+    """
+    from app.agents.action_catalog import ACTIONS
+
+    for spec in ACTIONS:
+        if spec.key == action_key:
+            return spec
+    return None
+
+
 def _operation_payload(db: Any, project: Any, key: str,
                        params: dict[str, Any]) -> dict[str, Any]:
     """按 action key 组装（kind, title, detail, body, path_params, query）。
@@ -2053,6 +2067,98 @@ def _operation_payload(db: Any, project: Any, key: str,
             "detail": {"genre": genre,
                        "hint": "只产出草稿，不自动启用；确认后再保存。"},
             "body": {"genre": genre},
+        }
+
+    if key in ("chapter_outline_edit", "chapter_outline_remove"):
+        from app.generation.chapter_outline import normalize_outline
+        from app.generation.planning import source_fingerprint
+
+        # 短篇没有章：与章纲路由同一口径，先说清楚，不提必然 409 的卡。
+        try:
+            from app.generation.engine import is_short_project
+
+            if is_short_project(project):
+                return {"note": "短篇按整篇一段写，不分章，也没有章纲"}
+        except Exception:  # noqa: BLE001 - 判断失败按长篇处理，路由仍会兜底
+            pass
+
+        try:
+            chapter = int(params.get("chapter"))
+        except (TypeError, ValueError):
+            return {"note": "要改第几章？请给出章号（从 1 开始）"}
+        if chapter < 1:
+            return {"note": "章号必须从 1 开始"}
+
+        outline = normalize_outline(project.outline)
+        old_entry = outline[chapter - 1] if chapter <= len(outline) else None
+        fingerprint = source_fingerprint(project)
+
+        if key == "chapter_outline_remove":
+            if chapter > len(outline):
+                return {"note": f"第 {chapter} 章不在章纲范围内（当前 {len(outline)} 章）"}
+            if not (old_entry or "").strip():
+                return {"note": f"第 {chapter} 章本来就是空的，不需要再清空"}
+            return {
+                "kind": "chapter_outline_remove",
+                "title": f"清空第 {chapter} 章章纲（不可撤销）",
+                "detail": {
+                    "chapter": chapter,
+                    "old_entry": old_entry,
+                    "risk_hint": (
+                        "这一章的章纲会被写成空串；已写正文不受影响，"
+                        "但重新生成该章时没有章纲可注入。"
+                    ),
+                },
+                "body": {},
+                "path_params": {"project_id": pid, "chapter": chapter},
+                "query": {"expected_fingerprint": fingerprint},
+            }
+
+        entry = str(params.get("entry") or "").strip()
+        if not entry:
+            return {"note": "新的章纲内容不能为空；要清空这一章请用「清空章纲」"}
+
+        from app.generation.chapter_outline import validate_single_chapter
+        from app.generation.outline_notice import validation_kwargs
+
+        # 提卡前先跑写入侧同一份校验：不通过就说明原因，不构造必然 422 的卡。
+        report = validate_single_chapter(
+            chapter, entry, **validation_kwargs(db, project)
+        )
+        if not report.get("ok"):
+            messages = [
+                str(item.get("message") or "").strip()
+                for item in (report.get("errors") or [])[:5]
+            ]
+            return {
+                "note": (
+                    "这条章纲没通过校验，先别提卡："
+                    + "；".join(m for m in messages if m)
+                    + "。请按「第N章《标题》：事件」改写后重试。"
+                )
+            }
+        warnings = [
+            str(item.get("message") or "").strip()
+            for item in (report.get("warnings") or [])[:4]
+        ]
+        return {
+            "kind": "chapter_outline_put",
+            "title": f"改写第 {chapter} 章章纲",
+            "detail": {
+                "chapter": chapter,
+                "entry": entry,
+                "old_entry": old_entry,
+                "warnings": [w for w in warnings if w],
+                "risk_hint": "确认后会覆盖这一章现有章纲；已写正文不变。",
+            },
+            # 指纹在提卡时取：用户确认时项目若已被改过，后端会 409 stale，
+            # 而不是拿旧章纲覆盖新设定 —— 这正是「漂移即失效」。
+            "body": {
+                "entry": entry,
+                "expected_fingerprint": fingerprint,
+                "confirm": True,
+            },
+            "path_params": {"project_id": pid, "chapter": chapter},
         }
 
     return {"note": f"这个操作（{key}）已经放权，但服务端还没实现参数补全"}

@@ -4577,6 +4577,11 @@ onUnmounted(() => {
             class="more-pages-item"
             @click="askAssistant('帮我看看这本书接下来该做什么，按工序给我排一下。')"
           >问下一步</button>
+          <button
+            type="button"
+            class="more-pages-item"
+            @click="askAssistant('帮我改一下第 3 章的章纲：')"
+          >改章纲</button>
           <div class="more-pages-group">打开页面</div>
           <router-link
             v-for="page in morePages"

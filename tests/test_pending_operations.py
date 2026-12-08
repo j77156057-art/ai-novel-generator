@@ -35,8 +35,30 @@ def test_new_kinds_are_registered():
         "distill_apply", "kg_rebuild", "kg_worker_requeue",
         "kg_worker_recover", "kg_worker_backfill", "kg_exemption_delete",
         "bible_character_remove", "corpus_clean", "genre_pack_research",
+        "chapter_outline_put", "chapter_outline_remove",
     ):
         assert kind in PENDING_ACTION_KINDS, kind
+
+
+def test_chapter_outline_endpoints_and_methods():
+    """章纲编辑：单章 PUT / 单章 DELETE，路径参数是 chapter。"""
+    put = _card(
+        "chapter_outline_put",
+        body={"entry": "第2章《验证》：陈默去查铜镜。", "confirm": True,
+              "expected_fingerprint": "fp"},
+        path_params={"project_id": 7, "chapter": 2},
+    )
+    assert put["endpoint"] == "/api/projects/7/chapter-outline/2"
+    assert put["method"] == "PUT"
+
+    delete = _card(
+        "chapter_outline_remove",
+        path_params={"project_id": 7, "chapter": 2},
+        query={"expected_fingerprint": "fp"},
+    )
+    assert delete["endpoint"].startswith("/api/projects/7/chapter-outline/2?")
+    assert delete["method"] == "DELETE"
+    assert delete["detail"]["destructive"] is True
 
 
 def test_endpoints_and_methods_match_backend_routes():

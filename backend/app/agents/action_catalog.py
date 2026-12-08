@@ -309,6 +309,48 @@ ACTIONS: tuple[ActionSpec, ...] = (
         triggers=("提案", "改成", "替换成", "建议修改"),
         requires_confirmation=True,
     ),
+    # ---- 章纲编辑（2026-12-08 补写）：让 agent 能改章纲，不必跳章纲页 ----
+    ActionSpec(
+        key="chapter_outline_edit",
+        title="编辑单章章纲",
+        summary=(
+            "改写某一章的章纲正文。提卡前先跑确定性校验（章号/时间窗/权威外物件），"
+            "不通过就如实说明哪里不合规、不提必然失败的卡。"
+            "写入要求确认 + 项目指纹一致；设定在此期间改过会 409 让你重读。"
+        ),
+        category="write",
+        policy="propose_write",
+        endpoint="/api/projects/{project_id}/chapter-outline/{chapter}",
+        method="PUT",
+        frontend_entry="章纲页逐章编辑（或交给助手提卡）",
+        params_schema={
+            "chapter": {"type": "integer", "minimum": 1,
+                        "description": "要改第几章"},
+            "entry": {"type": "string",
+                      "description": "这一章的新章纲全文，格式「第N章《标题》：事件」"},
+        },
+        triggers=("章纲", "改章纲", "大纲", "第几章写什么", "补章纲", "调整章节"),
+        requires_confirmation=True,
+    ),
+    ActionSpec(
+        key="chapter_outline_remove",
+        title="清空单章章纲",
+        summary=(
+            "把某一章显式标记为缺失（写空串）。章纲会从该章起留空，"
+            "不可撤销（需要重新编辑）；已写正文不受影响。"
+        ),
+        category="destructive",
+        policy="propose_write",
+        endpoint="/api/projects/{project_id}/chapter-outline/{chapter}",
+        method="DELETE",
+        frontend_entry="章纲页逐章删除（或交给助手提卡）",
+        params_schema={
+            "chapter": {"type": "integer", "minimum": 1,
+                        "description": "要清空第几章"},
+        },
+        triggers=("删除章纲", "清空章纲", "去掉这章", "这章不用了"),
+        requires_confirmation=True,
+    ),
 
     # ---------- frontend_only：破坏性 / 批量 / 配置 / 密钥 ----------
     ActionSpec(

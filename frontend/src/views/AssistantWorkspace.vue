@@ -2986,6 +2986,8 @@ const OPERATION_DONE_LABELS: Partial<Record<AssistantPendingAction["kind"], stri
   bible_character_remove: "已从设定表删除该角色",
   corpus_clean: "已扫描语料并产出待批修正提案",
   genre_pack_research: "已生成流派方法包草稿，确认后才会启用",
+  chapter_outline_put: "已更新该章章纲",
+  chapter_outline_remove: "已把该章章纲清空",
 };
 
 /** 提案状态 → 人话（后端 status 是 pending / applied / rejected 这类枚举）。 */

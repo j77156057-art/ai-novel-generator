@@ -27,6 +27,8 @@ const OPERATION_KIND_LABELS: Record<string, string> = {
   bible_character_remove: "删除角色",
   corpus_clean: "清洗语料",
   genre_pack_research: "研究流派",
+  chapter_outline_put: "编辑章纲",
+  chapter_outline_remove: "清空章纲",
 };
 
 const BATCH2_KINDS = new Set(Object.keys(OPERATION_KIND_LABELS));
