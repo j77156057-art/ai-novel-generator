@@ -35,6 +35,12 @@ const OPERATION_KIND_LABELS: Record<string, string> = {
   story_card_add: "新增设定卡",
   story_card_update: "修改设定卡",
   story_card_delete: "删除设定卡",
+  power_system_save: "保存力量体系",
+  power_system_clear: "清空力量体系",
+  dungeons_save: "保存副本结构",
+  dungeons_clear: "清空副本结构",
+  character_template_apply: "应用人物模板",
+  character_template_clear: "取消应用人物模板",
 };
 
 const BATCH2_KINDS = new Set(Object.keys(OPERATION_KIND_LABELS));

@@ -2994,6 +2994,12 @@ const OPERATION_DONE_LABELS: Partial<Record<AssistantPendingAction["kind"], stri
   story_card_add: "已新增一张设定卡",
   story_card_update: "已更新这张设定卡",
   story_card_delete: "已删除这张设定卡",
+  power_system_save: "已保存力量体系与档位分层",
+  power_system_clear: "已清空力量体系与档位分层",
+  dungeons_save: "已保存副本结构",
+  dungeons_clear: "已清空副本结构",
+  character_template_apply: "已应用这份人物模板",
+  character_template_clear: "已取消应用人物模板",
 };
 
 /** 提案状态 → 人话（后端 status 是 pending / applied / rejected 这类枚举）。 */

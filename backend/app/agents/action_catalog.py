@@ -477,6 +477,126 @@ ACTIONS: tuple[ActionSpec, ...] = (
                   "删张卡"),
         requires_confirmation=True,
     ),
+    # ---- 力量体系 / 副本结构 / 人物模板（2026-12-08 收敛项目资产的第二段）----
+    # 三者都是「整表保存」端点：卡片里给的是**保存后的完整结构**，
+    # 服务端会先读现状把没点名的部分补齐，避免只改分层却清空体系。
+    ActionSpec(
+        key="power_system_save",
+        title="保存力量体系与档位分层",
+        summary=(
+            "改写项目的修炼体系（体系 → 境界 → 小境界）与群像档位分层。"
+            "只保存用户确认过的结构，不改正文；不给的字段保留现状。"
+        ),
+        category="write",
+        policy="propose_write",
+        endpoint="/api/projects/{project_id}/power-system",
+        method="POST",
+        frontend_entry="项目资产 → 力量体系「保存」（或交给助手提卡）",
+        params_schema={
+            "systems": {
+                "type": "array",
+                "items": {"type": "object"},
+                "description": (
+                    "体系数组，每项 {名称, 说明, 类型, 境界:[{名称, 说明, "
+                    "档位, 小境界:[{名称, 说明}]}]}；不给 = 保留现有体系"
+                ),
+            },
+            "tiers": {
+                "type": "array",
+                "items": {"type": "object"},
+                "description": "档位分层数组，每项 {名称, 档位, 人数, 特征}；不给 = 保留现有分层",
+            },
+        },
+        triggers=("力量体系", "修炼体系", "境界体系", "境界阶梯", "改境界",
+                  "设境界", "加境界", "档位分层", "设计一套体系"),
+        requires_confirmation=True,
+    ),
+    ActionSpec(
+        key="power_system_clear",
+        title="清空力量体系",
+        summary="把项目的体系与档位分层一起清空；不可撤销。",
+        category="destructive",
+        policy="propose_write",
+        endpoint="/api/projects/{project_id}/power-system",
+        method="POST",
+        frontend_entry="项目资产 → 力量体系（或交给助手提卡）",
+        params_schema={},
+        triggers=("清空力量体系", "清空修炼体系", "删掉修炼体系", "删力量体系",
+                  "去掉境界体系", "清空境界"),
+        requires_confirmation=True,
+    ),
+    ActionSpec(
+        key="dungeons_save",
+        title="保存副本结构",
+        summary=(
+            "写入副本表（无限流 / 规则怪谈的骨架）：每个副本含背景、准入、规则、"
+            "通路、结算与代价继承；会覆盖整张副本表。"
+        ),
+        category="write",
+        policy="propose_write",
+        endpoint="/api/projects/{project_id}/dungeons",
+        method="POST",
+        frontend_entry="项目资产 → 副本结构「保存」（或交给助手提卡）",
+        params_schema={
+            "dungeons": {
+                "type": "array",
+                "items": {"type": "object"},
+                "description": (
+                    "副本数组，每项 {seq?, title(必填), background, entry, "
+                    "rules, routes, settle, cost, chapter_from?, chapter_to?}；"
+                    "rules 可以是字符串或字符串数组"
+                ),
+            },
+        },
+        triggers=("加副本", "新增副本", "改副本", "副本结构", "副本表",
+                  "加一个副本", "设计副本", "写副本"),
+        requires_confirmation=True,
+    ),
+    ActionSpec(
+        key="dungeons_clear",
+        title="清空副本结构",
+        summary="删掉全部副本；不可撤销。",
+        category="destructive",
+        policy="propose_write",
+        endpoint="/api/projects/{project_id}/dungeons",
+        method="POST",
+        frontend_entry="项目资产 → 副本结构（或交给助手提卡）",
+        params_schema={},
+        triggers=("清空副本", "删掉副本", "删除副本", "副本全删", "不要副本了"),
+        requires_confirmation=True,
+    ),
+    ActionSpec(
+        key="character_template_apply",
+        title="应用人物塑造模板",
+        summary="把模板库里某一份人物模板应用到本项目；只记引用，不改正文。",
+        category="write",
+        policy="propose_write",
+        endpoint="/api/projects/{project_id}/character-templates/apply",
+        method="POST",
+        frontend_entry="项目资产 → 人物模板「应用」（或交给助手提卡）",
+        params_schema={
+            "template_id": {
+                "type": "string",
+                "description": "模板产物 id（形如 full:9a3f1166f4e6:1f2a3b4c，人物模板页能看到）",
+            },
+        },
+        triggers=("应用人物模板", "换人物模板", "套用人物模板", "人物塑造模板",
+                  "用这个模板"),
+        requires_confirmation=True,
+    ),
+    ActionSpec(
+        key="character_template_clear",
+        title="取消应用人物模板",
+        summary="只清掉项目上的模板引用；模板库产物与正文都不动。",
+        category="write",
+        policy="propose_write",
+        endpoint="/api/projects/{project_id}/character-template",
+        method="DELETE",
+        frontend_entry="项目资产 → 人物模板「取消应用」（或交给助手提卡）",
+        params_schema={},
+        triggers=("取消人物模板", "清掉人物模板", "移除人物模板", "不用人物模板"),
+        requires_confirmation=True,
+    ),
 
     # ---------- frontend_only：破坏性 / 批量 / 配置 / 密钥 ----------
     ActionSpec(

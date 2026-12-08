@@ -4592,6 +4592,21 @@ onUnmounted(() => {
             class="more-pages-item"
             @click="askAssistant('帮我改一张设定卡：')"
           >改设定卡</button>
+          <button
+            type="button"
+            class="more-pages-item"
+            @click="askAssistant('帮我调整力量体系：')"
+          >改力量体系</button>
+          <button
+            type="button"
+            class="more-pages-item"
+            @click="askAssistant('往副本结构里加一个副本：')"
+          >加副本</button>
+          <button
+            type="button"
+            class="more-pages-item"
+            @click="askAssistant('帮我换人物模板：')"
+          >换人物模板</button>
           <div class="more-pages-group">打开页面</div>
           <router-link
             v-for="page in morePages"

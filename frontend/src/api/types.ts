@@ -1453,7 +1453,14 @@ export type AssistantPendingActionKind =
   | "material_delete"
   | "story_card_add"
   | "story_card_update"
-  | "story_card_delete";
+  | "story_card_delete"
+  // 力量体系 / 副本结构 / 人物模板（2026-12-08 收敛项目资产第二段）
+  | "power_system_save"
+  | "power_system_clear"
+  | "dungeons_save"
+  | "dungeons_clear"
+  | "character_template_apply"
+  | "character_template_clear";
 
 /** 选择框的一个选项（服务端下发：id/标题/说明 + 对应的请求体补丁）。 */
 export interface AssistantChoiceOption {

@@ -88,6 +88,13 @@ PENDING_ACTION_KINDS: tuple[str, ...] = (
     "story_card_add",
     "story_card_update",
     "story_card_delete",
+    # 力量体系 / 副本结构 / 人物模板（2026-12-08 收敛项目资产的第二段）。
+    "power_system_save",
+    "power_system_clear",
+    "dungeons_save",
+    "dungeons_clear",
+    "character_template_apply",
+    "character_template_clear",
 )
 
 #: kind → 用户确认后前端实际调用的端点（模板；带 `{}` 的须由调用方给路径参数）。
@@ -127,6 +134,14 @@ _ENDPOINT_BY_KIND: Mapping[str, str] = {
     "story_card_add": "/api/projects/{project_id}/story-cards",
     "story_card_update": "/api/projects/{project_id}/story-cards/{card_id}",
     "story_card_delete": "/api/projects/{project_id}/story-cards/{card_id}",
+    # 力量体系 / 副本结构：都走整表保存（POST），清空用空结构。
+    "power_system_save": "/api/projects/{project_id}/power-system",
+    "power_system_clear": "/api/projects/{project_id}/power-system",
+    "dungeons_save": "/api/projects/{project_id}/dungeons",
+    "dungeons_clear": "/api/projects/{project_id}/dungeons",
+    # 人物模板：应用 POST / 取消应用 DELETE（都只动项目引用，不删模板库）。
+    "character_template_apply": "/api/projects/{project_id}/character-templates/apply",
+    "character_template_clear": "/api/projects/{project_id}/character-template",
 }
 
 #: kind → HTTP 方法。除删除豁免是 DELETE，其余都 POST。
@@ -158,6 +173,12 @@ _METHOD_BY_KIND: Mapping[str, str] = {
     "story_card_add": "POST",
     "story_card_update": "PATCH",
     "story_card_delete": "DELETE",
+    "power_system_save": "POST",
+    "power_system_clear": "POST",
+    "dungeons_save": "POST",
+    "dungeons_clear": "POST",
+    "character_template_apply": "POST",
+    "character_template_clear": "DELETE",
 }
 
 #: 需要用户在卡上输入确认词的 kind（破坏性 / 覆盖型）。
@@ -176,6 +197,8 @@ _DESTRUCTIVE_KINDS: frozenset[str] = frozenset({
     "chapter_outline_remove",
     "material_delete",
     "story_card_delete",
+    "power_system_clear",
+    "dungeons_clear",
 })
 
 

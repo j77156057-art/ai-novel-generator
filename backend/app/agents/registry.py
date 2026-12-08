@@ -2318,6 +2318,155 @@ def _operation_payload(db: Any, project: Any, key: str,
             "path_params": {"project_id": pid, "card_id": card.id},
         }
 
+    if key in ("power_system_save", "power_system_clear"):
+        from app.generation.cultivation import normalize_tiers
+        from app.generation.power_system import normalize_power_system, systems_of
+
+        bible = project.plot_bible if isinstance(project.plot_bible, dict) else {}
+        current_systems = systems_of(bible)
+        current_tiers = normalize_tiers(bible.get("tier_layers") or [])
+
+        if key == "power_system_clear":
+            if not current_systems and not current_tiers:
+                return {"note": "这个项目还没有力量体系或档位分层，不需要清空"}
+            return {
+                "kind": "power_system_clear",
+                "title": "清空力量体系与档位分层（不可撤销）",
+                "detail": {
+                    "systems": len(current_systems),
+                    "tiers": len(current_tiers),
+                    "risk_hint": (
+                        "体系与分层会被一起清空；已写正文不变，"
+                        "但之后的生成没有境界阶梯可注入。"
+                    ),
+                },
+                "body": {"power_system": {}, "tiers": []},
+                "path_params": {"project_id": pid},
+            }
+
+        raw_systems = params.get("systems")
+        raw_tiers = params.get("tiers")
+        if raw_systems is None and raw_tiers is None:
+            return {"note": "要保存什么？请给出体系（systems）或档位分层（tiers）"}
+
+        systems = (
+            normalize_power_system(raw_systems)["体系"]
+            if raw_systems is not None else current_systems
+        )
+        if raw_systems and not systems:
+            return {"note": "体系结构不合规：每个体系至少要有非空的「名称」"}
+        tiers = normalize_tiers(raw_tiers) if raw_tiers is not None else current_tiers
+        if raw_tiers and not tiers:
+            return {"note": "档位分层不合规：每一层至少要有非空的「名称」"}
+        if not systems and not tiers:
+            return {"note": "体系和分层都是空的；要清空请明确说「清空力量体系」"}
+
+        realm_count = sum(len(s.get("境界") or []) for s in systems)
+        return {
+            "kind": "power_system_save",
+            "title": (
+                f"保存力量体系（{len(systems)} 套 / {realm_count} 个境界 / "
+                f"{len(tiers)} 层档位）"
+            ),
+            "detail": {
+                "systems": len(systems),
+                "realms": realm_count,
+                "tiers": len(tiers),
+                "risk_hint": "确认后覆盖项目的体系与档位分层；已写正文不变。",
+            },
+            # 端点要求整表：没点名的部分由上面用现状补齐，避免「只改分层」
+            # 顺手把体系清空（save 端点的空 dict 语义就是删除该键）。
+            "body": {"power_system": {"体系": systems}, "tiers": tiers},
+            "path_params": {"project_id": pid},
+        }
+
+    if key in ("dungeons_save", "dungeons_clear"):
+        from app.generation.dungeons import dungeons_of, normalize
+
+        bible = project.plot_bible if isinstance(project.plot_bible, dict) else {}
+        current = dungeons_of(bible)
+
+        if key == "dungeons_clear":
+            if not current:
+                return {"note": "这个项目还没有副本，不需要清空"}
+            return {
+                "kind": "dungeons_clear",
+                "title": f"清空副本结构（{len(current)} 个副本，不可撤销）",
+                "detail": {
+                    "count": len(current),
+                    "titles": [str(d.get("title") or "") for d in current][:8],
+                    "risk_hint": "整张副本表会被删除；已写正文不变。",
+                },
+                "body": {"dungeons": []},
+                "path_params": {"project_id": pid},
+            }
+
+        raw = params.get("dungeons")
+        if raw is None:
+            return {"note": "要写入哪些副本？请给出副本数组（每项至少含 title）"}
+        if not isinstance(raw, list):
+            return {"note": "dungeons 必须是数组"}
+        if not raw:
+            return {"note": "副本数组为空；要清空请明确说「清空副本」"}
+        missing = [
+            index for index, item in enumerate(raw, start=1)
+            if not isinstance(item, dict)
+            or not str(item.get("title") or "").strip()
+        ]
+        if missing:
+            return {"note": f"第 {missing[0]} 个副本缺少 title（名称必填）"}
+        items = normalize(raw)
+        if not items:
+            return {"note": "这些副本没有可写入的内容；请补齐背景/准入/规则等字段"}
+        return {
+            "kind": "dungeons_save",
+            "title": f"保存副本结构（{len(items)} 个副本）",
+            "detail": {
+                "count": len(items),
+                "titles": [str(d.get("title") or "") for d in items][:8],
+                "risk_hint": "确认后整张副本表被替换；已写正文不变。",
+            },
+            "body": {"dungeons": items},
+            "path_params": {"project_id": pid},
+        }
+
+    if key == "character_template_apply":
+        template_id = str(params.get("template_id") or "").strip()
+        if not template_id:
+            return {"note": "要应用哪一份人物模板？请给出模板 id（人物模板页能看到）"}
+        from app.models import CharacterTemplate
+
+        row = db.get(CharacterTemplate, template_id)
+        if row is None:
+            return {"note": "这份人物模板不存在；请刷新人物模板页后重选"}
+        return {
+            "kind": "character_template_apply",
+            "title": f"应用人物模板 {row.id}（{row.tier} 档）",
+            "detail": {
+                "template_id": row.id,
+                "tier": row.tier,
+                "n_chunks": row.n_chunks,
+                "risk_hint": "只记引用，不改正文；之后的生成会套用这份模板。",
+            },
+            "body": {"template_id": row.id},
+            "path_params": {"project_id": pid},
+        }
+
+    if key == "character_template_clear":
+        current = str(getattr(project, "character_template_id", "") or "").strip()
+        if not current:
+            return {"note": "本项目当前没有应用人物模板，不需要取消"}
+        return {
+            "kind": "character_template_clear",
+            "title": "取消应用人物模板",
+            "detail": {
+                "template_id": current,
+                "risk_hint": "只清项目引用；模板库产物与正文都不动。",
+            },
+            "body": {},
+            "path_params": {"project_id": pid},
+        }
+
     return {"note": f"这个操作（{key}）已经放权，但服务端还没实现参数补全"}
 
 
@@ -3017,6 +3166,28 @@ _MODEL_TOOL_PARAMETERS: dict[str, dict] = {
                     "novel_id": {"type": "integer", "minimum": 1},
                     "limit": {"type": "integer", "minimum": 1},
                     "genre": {"type": "string"},
+                    # 章纲
+                    "chapter": {"type": "integer", "minimum": 1},
+                    "entry": {"type": "string"},
+                    # 素材包 / 设定卡
+                    "material_id": {"type": "integer", "minimum": 1},
+                    "card_id": {"type": "integer", "minimum": 1},
+                    "kind": {"type": "string"},
+                    "title": {"type": "string"},
+                    "summary": {"type": "string"},
+                    "use_case": {"type": "string"},
+                    "category": {"type": "string"},
+                    "published_year": {"type": "integer"},
+                    "url": {"type": "string"},
+                    "tags": {"type": "array", "items": {"type": "string"}},
+                    "status": {"type": "string", "enum": ["raw", "usable", "hidden"]},
+                    "fields": {"type": "object"},
+                    "enabled": {"type": "boolean"},
+                    # 力量体系 / 副本结构 / 人物模板
+                    "systems": {"type": "array", "items": {"type": "object"}},
+                    "tiers": {"type": "array", "items": {"type": "object"}},
+                    "dungeons": {"type": "array", "items": {"type": "object"}},
+                    "template_id": {"type": "string"},
                 },
             },
         },
@@ -3623,7 +3794,9 @@ _DEFAULT_SPECS: tuple[ToolSpec, ...] = (
         description=(
             "对任意一条**已放权的写操作**提出待确认卡（只构造卡，不执行、不落库）："
             "快照回滚、版本恢复、应用提案、启动/应用文风提炼、重建图谱、"
-            "批抽重排/恢复/补抽、撤销图谱豁免、删除角色、清洗语料、研究流派。"
+            "批抽重排/恢复/补抽、撤销图谱豁免、删除角色、清洗语料、研究流派、"
+            "改章纲、素材包与设定卡增改删、力量体系/副本结构保存与清空、"
+            "人物模板应用与取消。"
             "用法：先调 list_actions 看本次问题命中的操作与它们的 params_schema，"
             "再把 action_key 与 params 传给本工具。"
             "policy=frontend_only 的操作（模型密钥、播种演示数据）会被拒绝并告知页面入口。"

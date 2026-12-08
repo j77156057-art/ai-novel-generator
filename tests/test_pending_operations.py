@@ -36,6 +36,11 @@ def test_new_kinds_are_registered():
         "kg_worker_recover", "kg_worker_backfill", "kg_exemption_delete",
         "bible_character_remove", "corpus_clean", "genre_pack_research",
         "chapter_outline_put", "chapter_outline_remove",
+        "material_add", "material_update", "material_delete",
+        "story_card_add", "story_card_update", "story_card_delete",
+        "power_system_save", "power_system_clear",
+        "dungeons_save", "dungeons_clear",
+        "character_template_apply", "character_template_clear",
     ):
         assert kind in PENDING_ACTION_KINDS, kind
 
@@ -173,6 +178,51 @@ def test_material_and_story_card_endpoints():
     )
     assert card_rm["method"] == "DELETE"
     assert card_rm["detail"]["destructive"] is True
+
+
+def test_project_asset_endpoints_and_methods():
+    """力量体系 / 副本结构 / 人物模板：整表保存是 POST，取消模板是 DELETE。"""
+    power = _card(
+        "power_system_save",
+        body={"power_system": {"体系": []}, "tiers": []},
+        path_params={"project_id": 7},
+    )
+    assert power["endpoint"] == "/api/projects/7/power-system"
+    assert power["method"] == "POST"
+
+    power_clear = _card(
+        "power_system_clear",
+        body={"power_system": {}, "tiers": []},
+        path_params={"project_id": 7},
+    )
+    assert power_clear["method"] == "POST"
+    assert power_clear["detail"]["destructive"] is True
+
+    dungeons = _card(
+        "dungeons_save", body={"dungeons": []},
+        path_params={"project_id": 7},
+    )
+    assert dungeons["endpoint"] == "/api/projects/7/dungeons"
+    assert dungeons["method"] == "POST"
+
+    dungeons_clear = _card(
+        "dungeons_clear", body={"dungeons": []},
+        path_params={"project_id": 7},
+    )
+    assert dungeons_clear["detail"]["destructive"] is True
+    assert dungeons_clear["detail"]["confirm_phrase"]
+
+    apply = _card(
+        "character_template_apply",
+        body={"template_id": "full:abc:12345678"},
+        path_params={"project_id": 7},
+    )
+    assert apply["endpoint"] == "/api/projects/7/character-templates/apply"
+    assert apply["method"] == "POST"
+
+    clear = _card("character_template_clear", path_params={"project_id": 7})
+    assert clear["endpoint"] == "/api/projects/7/character-template"
+    assert clear["method"] == "DELETE"
 
 
 def test_collect_operation_cards_filters_by_project_and_prefix():
