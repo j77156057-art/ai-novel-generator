@@ -9,7 +9,7 @@ defineOptions({ name: "ChapterOutlineView" });
  * 3. **不许静默**：校验错误带命中词与原文位置，checks / skipped_checks 原样列出。
  */
 import { computed, onActivated, onMounted, reactive, ref } from "vue";
-import { useRoute, useRouter } from "vue-router";
+import { useRoute } from "vue-router";
 import { ApiError, api } from "@/api/client";
 import ProjectNav from "@/components/ProjectNav.vue";
 import type {
@@ -24,7 +24,6 @@ import type {
 } from "@/api/types";
 
 const route = useRoute();
-const router = useRouter();
 const projectId = computed(() => Number(route.params.id));
 
 const project = ref<ProjectOut | null>(null);
@@ -538,11 +537,6 @@ onActivated(() => {
       逐章可见：已确认、缺失、超出末章、正文已写但无章纲。写入必须勾选确认；校验未通过时整批都不会写入，
       错误会带命中词与原文位置。
     </p>
-    <div class="head-actions">
-      <button type="button" class="btn ghost sm" @click="router.push(`/projects/${projectId}`)">
-        返回工作台
-      </button>
-    </div>
   </header>
 
   <div class="outline-scroll">
@@ -842,11 +836,6 @@ onActivated(() => {
 </template>
 
 <style scoped>
-.head-actions {
-  display: flex;
-  gap: var(--gap-sm);
-  margin-top: var(--gap-sm);
-}
 .flash {
   margin-bottom: var(--gap-md);
   padding: 11px 15px;
