@@ -197,6 +197,15 @@ PROVIDER_META: dict[str, dict] = {
         ),
         "default_models": ["deepseek/deepseek-v4.1-flash"],
     },
+    "opencode-go": {
+        "label": "opencode Go",
+        "key_hint": "opencode.ai → Go 套餐 → API Keys（形如 oc_sk-...）",
+        "free_note": (
+            "按量计费；deepseek-v4.1-flash 上下文 1M token（max output 384K）。"
+            "必需请求头由后端自动补齐，不需要手填"
+        ),
+        "default_models": ["deepseek-v4.1-flash"],
+    },
     "ollama": {
         "label": "本地模型（Ollama）",
         "key_hint": (
@@ -226,6 +235,7 @@ _KEY_FIELD = {
     "dashscope": "dashscope_api_key",
     "openai": "openai_api_key",
     "command-code": "command_code_api_key",
+    "opencode-go": "opencode_go_api_key",
     "ollama": "local_llm_api_key",
 }
 _MODEL_FIELD = {
@@ -236,6 +246,7 @@ _MODEL_FIELD = {
     "dashscope": "llm_model",
     "openai": "openai_model",
     "command-code": "command_code_model",
+    "opencode-go": "opencode_go_model",
     "ollama": "local_llm_model",
 }
 _MODELS_FIELD = {
@@ -246,6 +257,7 @@ _MODELS_FIELD = {
     "dashscope": "dashscope_models",
     "openai": "openai_models",
     "command-code": "command_code_models",
+    "opencode-go": "opencode_go_models",
     "ollama": "local_llm_models",
 }
 

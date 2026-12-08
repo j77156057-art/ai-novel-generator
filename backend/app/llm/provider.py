@@ -1971,6 +1971,21 @@ def _build_channel_provider(
                 max_tokens=max_tokens,
                 **_timeouts,
             )
+    elif channel == "opencode-go" and settings.opencode_go_api_key:
+        # opencode Go：key 来自设置页（oc_sk-...）；必需请求头由
+        # OpenCodeGoChatProvider 自己补，Writer 单例也必须走这一支，
+        # 否则会把「已配置」静默降级成本地模板。
+        _think = _writer_think(settings.opencode_go_model)
+        return OpenCodeGoChatProvider(
+            settings.opencode_go_api_key,
+            settings.opencode_go_base_url,
+            settings.opencode_go_model,
+            models=settings.opencode_go_model_list,
+            thinking_off=_think.get("thinking_off"),
+            floor_enabled=floor_on,
+            max_tokens=max_tokens,
+            **_timeouts,
+        )
     elif channel == "ollama":
         # 本地模型：Ollama 不校验 Bearer，但父类要求非空 key，给占位串。
         return GenericOpenAIChatProvider(

@@ -68,6 +68,8 @@ _LEGACY_CHANNEL_FIELDS: dict[str, tuple[str, str]] = {
     "openai": ("openai_api_key", "openai_base_url"),
     # Command Code：key 只从环境变量 COMMAND_CODE_GOAT_KEY 读（本字段可空）。
     "command-code": ("command_code_api_key", "command_code_base_url"),
+    # opencode go：按量计费网关，key 形如 oc_sk-...，端点有厂商默认值。
+    "opencode-go": ("opencode_go_api_key", "opencode_go_base_url"),
     # 本地模型（Ollama / LM Studio）：无需 key，端点默认本机 11434。
     # 注意字段名用 local_llm_* 而不是 ollama_*：Ollama 自己的服务端也会读
     # OLLAMA_MODELS / OLLAMA_HOST，同名会把「模型目录」误当成「模型链」。
@@ -303,6 +305,19 @@ class Settings(BaseSettings):
     command_code_base_url: str = "https://api.commandcode.ai/provider/v1"
     command_code_model: str = "deepseek/deepseek-v4.1-flash"
     command_code_models: str = "deepseek/deepseek-v4.1-flash"
+
+    # ------------------------------------------------------------------
+    # opencode go（OpenAI 兼容网关，按量计费）
+    #
+    # 与 command-code 是两条独立通道（额度独立），模型 id 也不同：
+    # 这里不带厂商前缀（`deepseek-v4.1-flash`）。
+    # 必需请求头（浏览器 UA + x-opencode-session）由
+    # `OpenCodeGoChatProvider` 负责补齐，配置层只管 key / 端点 / 模型。
+    # ------------------------------------------------------------------
+    opencode_go_api_key: str = ""
+    opencode_go_base_url: str = "https://opencode.ai/inference/go/openai/v1"
+    opencode_go_model: str = "deepseek-v4.1-flash"
+    opencode_go_models: str = "deepseek-v4.1-flash"
 
     # ------------------------------------------------------------------
     # 本地模型（Ollama / LM Studio，OpenAI 兼容）
@@ -825,6 +840,10 @@ class Settings(BaseSettings):
     @property
     def command_code_model_list(self) -> list[str]:
         return self._dedup_models(self.command_code_models)
+
+    @property
+    def opencode_go_model_list(self) -> list[str]:
+        return self._dedup_models(self.opencode_go_models)
 
     @property
     def ollama_model_list(self) -> list[str]:
