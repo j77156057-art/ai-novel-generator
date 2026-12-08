@@ -5,6 +5,7 @@ import { useRoute, useRouter } from "vue-router";
 import { api, ApiError, planGateStatus } from "@/api/client";
 import type { PlanGateStatus } from "@/api/client";
 import { errorText } from "@/utils/errors";
+import { rewriteFeedbackLines } from "@/utils/assistantDisplay";
 import { actionRiskLabel, proposalTypeLabel, versionKindLabel } from "@/utils/workflowDisplay";
 import ProjectNav from "@/components/ProjectNav.vue";
 import WritingPanel from "@/components/WritingPanel.vue";
@@ -3043,7 +3044,11 @@ async function callLocalRewrite(
     s.notice = `${res.message}（第 ${res.round}/${res.max_rounds} 轮，每个候选最多 ${res.limit} 句）`;
     return;
   }
-  s.notice = `已改写：${res.chars} 字`;
+  // 正文已落库，但后端可能带回「没完全照做」的提示（局部指令被整段重写 /
+  // 篇幅跌幅过大 / 文风硬指标未达标）。这些提示自带具体字数与比例，直接列出，
+  // 不合并、不改写 —— 否则用户只看到「已改写：N 字」，以为一切照办。
+  const feedback = rewriteFeedbackLines(res);
+  s.notice = [`已改写：${res.chars} 字`, ...feedback].join("\n");
   delete segmentSaved[g.id]; // 模型改写同样覆盖了手动保存的版本
   s.candidates = [];
   s.clarificationId = null;
@@ -3187,9 +3192,14 @@ async function runTargetedRepair(g: SegmentRef): Promise<void> {
     delete segmentSaved[g.id];
     s.open = false;
     s.plan = null;
+    // 定向返修同样可能「已保存但没完全照做」，提示与局部改写共用一份口径。
+    const feedback = rewriteFeedbackLines(res);
     actionNotice.value = {
       kind: "ok",
-      text: `已定向返修第 ${g.segment_no} 段：${res.chars} 字。可在下方「重写快照与回滚」退回。`,
+      text: [
+        `已定向返修第 ${g.segment_no} 段：${res.chars} 字。可在下方「重写快照与回滚」退回。`,
+        ...feedback,
+      ].join("\n"),
     };
     await loadGenerations();
   } catch (err) {
@@ -7563,6 +7573,7 @@ onUnmounted(() => {
   border-bottom: 1px solid var(--border);
 }
 .action-notice { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 16px; }
+.action-notice > span { white-space: pre-line; }
 .action-notice .link-btn { flex: none; color: inherit; }
 .inline-retry { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .inline-retry .link-btn { flex: none; color: inherit; }
@@ -8325,6 +8336,8 @@ onUnmounted(() => {
 .local-rewrite-notice {
   font-size: var(--fs-xs);
   color: var(--fg-muted);
+  /* 回执可能带多行（已改写 + 后端提示），保留换行，不挤成一段。 */
+  white-space: pre-line;
 }
 /* 定向返修：不套框，只用一条虚线分隔和左侧细线标出每条规则 */
 .targeted-repair {

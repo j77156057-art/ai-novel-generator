@@ -57,6 +57,7 @@ import { createAttachmentDraft } from "@/utils/assistantAttachments";
 import {
   claimKindLabel,
   ingestAttachmentResultText,
+  rewriteFeedbackLines,
   wizardActionLabel,
   wizardTargetLabel,
 } from "@/utils/assistantDisplay";
@@ -2841,7 +2842,7 @@ async function rewriteChapterSentence(
       segment_no: gen.segment_no,
       instruction: `改写第 ${payload.index} 句：${payload.problem}`,
     });
-    if ((res as { status?: string }).status === "needs_clarification") {
+    if (res.status === "needs_clarification") {
       chapterNotes[genId] = "这句没定位准，请把问题说得更具体一点再试。";
       return;
     }
@@ -2852,7 +2853,10 @@ async function rewriteChapterSentence(
     }
     delete sentenceMap.value[genId];
     await loadSentencesFor(genId);
-    chapterNotes[genId] = "这一句已重写。";
+    // 正文已落库，但后端可能带回「没完全照做」的提示（局部指令被整段重写 /
+    // 篇幅跌幅过大 / 文风硬指标未达标）。这些提示自带具体字数与比例，直接列出。
+    const feedback = rewriteFeedbackLines(res);
+    chapterNotes[genId] = ["这一句已重写。", ...feedback].join("\n");
     await loadWritingProgress();
   } catch (err) {
     chapterNotes[genId] = `重写失败：${textOf(err)}`;

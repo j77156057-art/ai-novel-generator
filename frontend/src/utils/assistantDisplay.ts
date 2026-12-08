@@ -257,6 +257,38 @@ export function claimKindLabel(claim: {
 }
 
 /**
+ * 重写结果的三类「已保存但没完全照做」提示 → 人话行。
+ *
+ * 后端 `invoke-generation` 在正文**已落库**之后仍会带回三组提示，每条都自带
+ * 现成的 `message`（含具体字数与比例）：
+ *   - `scope_mismatch`：指令限定了局部，结果却像整段重写；
+ *   - `length_drop`：篇幅跌幅超过 20%（用户明确要求精简时不出现）；
+ *   - `warnings`：文风硬指标 / 篇幅 / 截断 / 复读等本段告警。
+ * 三者都**只提示**，不拦截、不重试。此前前端一个都没读，用户只看到
+ * 「已改写：N 字」，等于把「模型没照做」这件事藏起来了。
+ */
+export function rewriteFeedbackLines(res: {
+  scope_mismatch?: Record<string, unknown> | null;
+  length_drop?: Record<string, unknown> | null;
+  warnings?: string[] | null;
+}): string[] {
+  const lines: string[] = [];
+  const messageOf = (v: Record<string, unknown> | null | undefined): string => {
+    if (!v || typeof v !== "object") return "";
+    const msg = v.message;
+    return typeof msg === "string" ? msg.trim() : "";
+  };
+  const scope = messageOf(res.scope_mismatch);
+  if (scope) lines.push(scope);
+  const drop = messageOf(res.length_drop);
+  if (drop) lines.push(drop);
+  for (const w of res.warnings ?? []) {
+    if (typeof w === "string" && w.trim()) lines.push(w.trim());
+  }
+  return lines;
+}
+
+/**
  * 附件投放成功后的回执文案。
  *
  * 后端 `POST /api/assistant/attachments/ingest` 返回的是 `UploadResult`：

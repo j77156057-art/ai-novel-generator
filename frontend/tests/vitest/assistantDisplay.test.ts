@@ -4,6 +4,7 @@ import {
   ingestAttachmentResultText,
   pendingActionKindLabel,
   pendingActionRiskMeta,
+  rewriteFeedbackLines,
 } from "@/utils/assistantDisplay";
 import type { AssistantPendingAction } from "@/api/types";
 
@@ -91,5 +92,43 @@ describe("附件投放卡片的展示", () => {
 
   it("没有可读字段时返回空串，交给调用方回退", () => {
     expect(ingestAttachmentResultText({})).toBe("");
+  });
+});
+
+describe("重写结果的三类提示", () => {
+  it("局部指令被整段重写时，把后端原话列出来", () => {
+    const lines = rewriteFeedbackLines({
+      scope_mismatch: {
+        message: "你的指令限定了局部修改（命中「段尾」），但这次新旧正文只有开头 0 字、结尾 0 字相同。",
+      },
+    });
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain("限定了局部修改");
+  });
+
+  it("篇幅跌幅提示与局部范围提示分列，不互相覆盖", () => {
+    const lines = rewriteFeedbackLines({
+      scope_mismatch: { message: "更像整段重写。" },
+      length_drop: { message: "原文 2273 字，重写后 1212 字（53.3%）。" },
+    });
+    expect(lines).toEqual(["更像整段重写。", "原文 2273 字，重写后 1212 字（53.3%）。"]);
+  });
+
+  it("warnings 逐条列出，空串与非法值被丢掉", () => {
+    const lines = rewriteFeedbackLines({
+      warnings: ["文风硬指标未达标：极短纯对白段占比 0.039", "  ", ""],
+    });
+    expect(lines).toEqual(["文风硬指标未达标：极短纯对白段占比 0.039"]);
+  });
+
+  it("三类都为空时返回空数组，调用方只显示「已改写」", () => {
+    expect(rewriteFeedbackLines({})).toEqual([]);
+    expect(
+      rewriteFeedbackLines({ scope_mismatch: null, length_drop: null, warnings: [] }),
+    ).toEqual([]);
+  });
+
+  it("结构里没有 message 时不编造提示", () => {
+    expect(rewriteFeedbackLines({ scope_mismatch: { before_chars: 100 } })).toEqual([]);
   });
 });

@@ -2016,6 +2016,11 @@ export interface AssistantInvokeGenerationResponse {
   } | null;
   scope_mismatch?: Record<string, unknown> | null;
   length_drop?: Record<string, unknown> | null;
+  /**
+   * 本段生成告警（文风硬指标 / 篇幅 / 截断 / 复读等）。
+   * 后端两条分支都恒返回该键（缺省 `[]`），正文已落库，只提示不拦截。
+   */
+  warnings?: string[];
   /** generate_next 另带；regenerate 只带 summary / summary_tree。 */
   summary?: string;
   kg_update?: Record<string, unknown>;

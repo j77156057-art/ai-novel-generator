@@ -229,6 +229,8 @@ function submitProblem(): void {
   margin: 8px 0 0;
   font-size: var(--fs-xs);
   color: var(--fg-faint);
+  /* 回执可能带多行（已重写 + 后端提示），保留换行。 */
+  white-space: pre-line;
 }
 .sentence-actions {
   margin-top: 12px;
