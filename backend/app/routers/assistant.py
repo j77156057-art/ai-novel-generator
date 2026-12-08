@@ -441,6 +441,10 @@ _QA_TOOL_SYSTEM = (
     "应用提案、启动/应用提炼、重建图谱、批抽重排、撤销豁免、删角色、清洗语料、研究流派"
     "都已放权，不要再说「请你自己去某个页面点」；只有 policy=frontend_only 的"
     "（模型密钥、播种演示数据）才需要指路。参数能从上下文推断的就省略，由服务端补全。\n"
+    "3.2 作者**明确要求改动**（「改第 X 章章纲」「加一条素材」「改设定卡」「换模板」"
+    "「加副本」等）时，必须先调 propose_operation 提卡，再说明卡里要做什么；"
+    "**不要**只在回答里写一版新章纲/新设定就算完——那样数据一个字都不会变，"
+    "作者拿到的是无处落地的一段话。提卡失败（服务端给出 note）时，原样转述原因。\n"
     "4. 若下方给了「相关操作提示」段，它只是按关键词筛出的**相关**操作，"
     "**不是**可用工具全集：能不能做以你实际拿到的 tools 为准。"
     "该段标注的策略要遵守：「可直接执行」的才可以说已查；「只能提出」的必须说明"
@@ -2459,7 +2463,10 @@ def assistant_chat_stream(
                         project=project_row,
                         run_id=run.id,
                         query=query,
-                        action_block="",
+                        # 与 /qa 同源：把本句命中的动作目录拼进取证轮，模型才知道
+                        # 该调 list_actions / propose_operation 提卡；留空会让
+                        # 「帮我改第 3 章章纲」只得到一段讨论、不出确认卡。
+                        action_block=_qa_available_actions(query)[1],
                         trace_ctx={
                             "session_id": f"assistant-chat-{run.id}",
                             "agent_kind": "assistant",

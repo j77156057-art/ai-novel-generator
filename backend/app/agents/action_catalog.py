@@ -1251,6 +1251,12 @@ ACTIONS: tuple[ActionSpec, ...] = (
 # ====================================================================
 
 
+#: 提卡控制工具：不对应任何 ActionSpec 的 read_tool，但必须让模型看见。
+#: 两者都是只读工具（list_actions 只查目录，propose_operation 只构造确认卡），
+#: 仍在 ALLOWED_READ_ONLY_TOOLS 白名单内。
+_CONTROL_TOOLS: tuple[str, ...] = ("list_actions", "propose_operation")
+
+
 def model_tool_names() -> tuple[str, ...]:
     """**唯一**的「哪些工具可以给模型看」真源。
 
@@ -1260,9 +1266,16 @@ def model_tool_names() -> tuple[str, ...]:
         它们的 `read_tool` 一律为 None，只有 endpoint）；
       - 必须同时出现在注册表白名单 `ALLOWED_READ_ONLY_TOOLS` 里。
 
-    档 2（`propose_write`）与档 3（`frontend_only`）**永不**进入本集合：
-    它们没有 `read_tool`，也不是注册表里的工具。这样「模型能调用什么」
-    与「用户必须确认什么」在数据层面就是两个不相交的集合。
+    档 2（`propose_write`）与档 3（`frontend_only`）的**操作 key 永不**进入
+    本集合：它们没有 `read_tool`，也不是注册表里的工具。这样「模型能调用
+    什么」与「用户必须确认什么」在数据层面就是两个不相交的集合。
+
+    例外（2026-12-09 修）：`list_actions` / `propose_operation` 这两个
+    **控制工具**本身只读（一个查目录、一个只构造确认卡，都不写库），但
+    它们不对应任何 ActionSpec 的 `read_tool` —— 如果只按上面规则收集，
+    模型根本看不到提卡入口，「帮我改第 3 章章纲」永远只会得到一段讨论。
+    因此显式并入；它们仍受 `ALLOWED_READ_ONLY_TOOLS` 与 `read_only=True`
+    双重约束，真正的写操作依旧只能由用户点确认卡执行。
     """
     from app.agents.registry import ALLOWED_READ_ONLY_TOOLS
 
@@ -1274,6 +1287,9 @@ def model_tool_names() -> tuple[str, ...]:
             continue
         if spec.read_tool not in names:
             names.append(spec.read_tool)
+    for tool in _CONTROL_TOOLS:
+        if tool in ALLOWED_READ_ONLY_TOOLS and tool not in names:
+            names.append(tool)
     return tuple(names)
 
 

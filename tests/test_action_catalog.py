@@ -133,6 +133,22 @@ def test_declared_endpoints_exist_in_the_app():
     assert not missing, f"目录声明的端点在后端不存在：{missing}"
 
 
+def test_card_control_tools_are_visible_to_model():
+    """提卡控制工具必须真的下发给模型。
+
+    2026-12-09 实测：两者都不对应任何 ActionSpec 的 read_tool，按旧的收集规则
+    不会进入 `model_tool_names()` → 模型看不到 `list_actions` / `propose_operation`，
+    「帮我改第 3 章章纲」只得到一段讨论、永远不出确认卡。
+    """
+    from app.agents.registry import describe_tools
+
+    names = model_tool_names()
+    assert "list_actions" in names
+    assert "propose_operation" in names
+    got = {item["function"]["name"] for item in describe_tools(only=names)}
+    assert {"list_actions", "propose_operation"} <= got
+
+
 def test_narrative_rebuild_points_users_to_the_background_job():
     """`narrative_rebuild` 的入口必须指向后台任务，不能指向同步阻塞端点。
 
