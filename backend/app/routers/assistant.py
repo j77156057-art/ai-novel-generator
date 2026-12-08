@@ -2274,7 +2274,7 @@ def _build_chat_context(
     head = (
         f"《{project.title or '未命名'}》"
         f"｜题材：{project.genre or '未定'}"
-        f"｜平台调性：{project.style or '未定'}"
+        f"｜文风：{project.style or '未定'}"
         f"｜单段字数：{project.generation_length or 3000}"
     )
     if project.target_length:

@@ -3624,7 +3624,7 @@ const priorIssues = computed(() => {
   if (sp && !sp.available && sp.reason?.includes("拟合失败")) {
     out.push({
       severity: "warn",
-      text: `文风档案不可用：${sp.reason}。本次系统提示里没有文风档案，生成只能靠【风格】的平台调性。`,
+      text: `文风档案不可用：${sp.reason}。本次系统提示里没有文风档案，生成只能靠你选定的文风。`,
     });
   }
   if (sp?.available && !sp.cleaned && (sp.marks?.length || 0) > 0) {

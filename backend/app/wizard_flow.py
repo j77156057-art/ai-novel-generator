@@ -528,7 +528,7 @@ def _msg_corpus(kind: str | None, answers: dict[str, Any], ctx: dict[str, Any]) 
     return (
         opening
         + "\n\n"
-        "不投喂的好处是快、可控：生成时不用等提炼，风格靠题材和平台调性兜。"
+        "不投喂的好处是快、可控：生成时不用等提炼，文风按题材和所选的文风来。"
         "如果你想「像某本书那样写」，就选那本书；只是想要个能读的故事，可以不投喂。"
     )
 
@@ -864,7 +864,7 @@ def ack_for(step: str, value: Any, answers: dict[str, Any], ctx: dict[str, Any])
         return f"好，{KIND_LABELS.get(value, '这个方向')}。"
     if step == "corpus":
         if not value:
-            return "好，不投喂语料，接下来的文风全靠题材和平台调性。"
+            return "好，不投喂语料，接下来的文风全按你选的文风来。"
         titles = {int(n["id"]): _display_title(n) for n in (ctx.get("novels") or [])}
         names = [titles.get(int(v)) or "未命名语料" for v in value]
         return "好，参考" + "、".join("《" + n + "》" for n in names) + "。"

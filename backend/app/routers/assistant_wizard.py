@@ -211,7 +211,7 @@ def _fill_defaults(
         if value is None or value == "":
             value = story.default_for(key, answers, keys, project.genre)
         if value is None or value == "":
-            # 风格卡没有默认值，但「别问了」要求不再追问：取第一个平台调性。
+            # 文风卡没有默认值，但「别问了」要求不再追问：取第一个文风。
             if key == "style":
                 value = next(iter(flow.STYLE_HINTS), "")
         if value is None or value == "":

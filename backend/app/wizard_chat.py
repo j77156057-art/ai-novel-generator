@@ -168,7 +168,7 @@ _CONTROL_PATTERNS = (
     ),
     ("set_length", re.compile(r"字数|篇幅")),
     ("set_genre", re.compile(r"题材|类型")),
-    ("set_style", re.compile(r"风格|平台调性")),
+    ("set_style", re.compile(r"风格|文风|平台调性")),
     (
         "edit_character",
         re.compile(r"(主角|人物|角色|设定|背景|朝代|世界观).{0,8}(改成|改为|换成|变成|设为|调整)"),
