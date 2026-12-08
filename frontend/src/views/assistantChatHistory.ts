@@ -93,6 +93,25 @@ export function newSessionId(): string {
   return `s-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
 }
 
+/**
+ * 删除一条会话后的落点（`sessions` 按界面显示顺序传入）。
+ *
+ * - 删的不是当前会话：当前会话不变；
+ * - 删的是当前会话：落到原位置的下一条，没有下一条就落到最后一条；
+ * - 删空了：返回 null，由调用方补一条空会话（界面不进入「没有会话」的中间态）。
+ */
+export function nextActiveAfterDelete(
+  sessions: ChatSession[],
+  removedIndex: number,
+  removedId: string,
+  activeId: string,
+): string | null {
+  const rest = sessions.filter((s) => s.id !== removedId);
+  if (!rest.length) return null;
+  if (activeId !== removedId) return activeId;
+  return rest[Math.min(removedIndex, rest.length - 1)].id;
+}
+
 /** 会话标题取第一句用户原话（不做模型总结，避免标题与内容漂移）。 */
 export function sessionTitleFromTurns(list: StoredTurn[]): string {
   const first = list.find((t) => t.role === "user" && t.text.trim());

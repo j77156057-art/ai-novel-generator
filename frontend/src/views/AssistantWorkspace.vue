@@ -72,6 +72,7 @@ import {
   historyKeyFor,
   migrateLegacyHistory,
   newSessionId,
+  nextActiveAfterDelete,
   readStoredSessions,
   sessionPreview,
   sessionTimeLabel,
@@ -903,6 +904,60 @@ function newChatSession(): void {
     /* 写不进去只影响刷新后的恢复 */
   }
   nextTick(() => composerRef.value?.focus());
+}
+
+/**
+ * 删除一条本机会话。
+ *
+ * 只删本机 localStorage 里的记录，不删后端 `assistant_messages`——那是项目
+ * 的历史证据，不属于本机 UI 状态。删除当前会话时落到原位置的下一条；
+ * 删空了就补一条空会话，界面不会进入「没有会话」的中间态。
+ */
+function deleteSession(id: string): void {
+  // 正在流式回答时不许删：这一轮的 turn 还挂在被删的会话上，删了就等于把回答丢掉。
+  if (wizardActive.value || roleMode.value || sending.value) return;
+  const ordered = sortedSessions.value;
+  const index = ordered.findIndex((s) => s.id === id);
+  if (index < 0) return;
+  const target = ordered[index];
+  const label = target.title && target.title !== "新对话" ? `「${target.title}」` : "这条对话";
+  if (!window.confirm(`删除${label}？只删本机记录，不影响正文和设定。`)) return;
+
+  const nextId = nextActiveAfterDelete(
+    ordered,
+    index,
+    id,
+    activeSessionId.value,
+  );
+  chatSessions.value = chatSessions.value.filter((s) => s.id !== id);
+
+  if (nextId === null) {
+    const now = Date.now();
+    const session: ChatSession = {
+      id: newSessionId(),
+      title: "新对话",
+      createdAt: now,
+      updatedAt: now,
+      turns: [],
+    };
+    chatSessions.value.push(session);
+    activeSessionId.value = session.id;
+    turns.value = [];
+    lastStreamScrollTop = 0;
+    stickToBottom.value = true;
+  } else if (nextId !== activeSessionId.value) {
+    // 删掉的是当前会话：切到邻居，别让界面停在一条已不存在的会话上。
+    const next = chatSessions.value.find((s) => s.id === nextId);
+    activeSessionId.value = nextId;
+    turns.value = next ? restoreTurnsFromStored(next.turns) : [];
+  }
+
+  try {
+    localStorage.setItem(sessionsKey(), JSON.stringify(chatSessions.value));
+    localStorage.setItem(activeSessionKey(), activeSessionId.value);
+  } catch {
+    /* 写不进去只影响刷新后的恢复 */
+  }
 }
 
 const activeSession = computed<ChatSession | null>(
@@ -3860,21 +3915,33 @@ onMounted(async () => {
 
       <div class="sr-group">本机对话</div>
       <div class="session-list">
-        <button
+        <div
           v-for="s in sortedSessions"
           :key="s.id"
-          type="button"
           class="session-item"
           :class="{ on: s.id === activeSessionId }"
-          :disabled="wizardActive || !!roleMode"
-          @click="switchSession(s.id)"
         >
-          <span class="session-row">
-            <span class="session-title">{{ s.title }}</span>
-            <span class="session-time">{{ sessionTimeLabel(s) }}</span>
-          </span>
-          <span class="session-preview">{{ sessionPreview(s) }}</span>
-        </button>
+          <button
+            type="button"
+            class="session-pick"
+            :disabled="wizardActive || !!roleMode"
+            @click="switchSession(s.id)"
+          >
+            <span class="session-row">
+              <span class="session-title">{{ s.title }}</span>
+              <span class="session-time">{{ sessionTimeLabel(s) }}</span>
+            </span>
+            <span class="session-preview">{{ sessionPreview(s) }}</span>
+          </button>
+          <button
+            type="button"
+            class="session-del"
+            title="删除这条本机会话"
+            aria-label="删除会话"
+            :disabled="wizardActive || !!roleMode || sending"
+            @click.stop="deleteSession(s.id)"
+          >×</button>
+        </div>
       </div>
 
       <div class="sr-foot">
@@ -5616,18 +5683,11 @@ onMounted(async () => {
 .session-item {
   position: relative;
   display: flex;
-  flex-direction: column;
-  gap: 3px;
-  width: 100%;
-  padding: 8px 9px 9px 11px;
   border: 1px solid transparent;
   border-radius: var(--radius-sm);
-  background: transparent;
-  text-align: left;
-  cursor: pointer;
   transition: background 0.12s ease;
 }
-.session-item:hover:not(:disabled) {
+.session-item:hover {
   background: color-mix(in srgb, var(--bg-elev) 55%, transparent);
 }
 .session-item.on {
@@ -5645,7 +5705,50 @@ onMounted(async () => {
   border-radius: 2px;
   background: var(--accent);
 }
-.session-item:disabled { cursor: not-allowed; opacity: 0.6; }
+.session-pick {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  /* 右侧给删除按钮留位：标题与时间不会钻到 × 下面 */
+  padding: 8px 28px 9px 11px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+.session-pick:disabled { cursor: not-allowed; opacity: 0.6; }
+/* 删除：悬停/聚焦时才出现，避免列表看起来到处是叉。 */
+.session-del {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 26px;
+  height: 26px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--fg-faint);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.12s ease, background 0.12s ease, color 0.12s ease;
+}
+.session-item:hover .session-del,
+.session-item:focus-within .session-del { opacity: 1; }
+.session-del:hover:not(:disabled) { background: var(--bg-sunken); color: var(--fg); }
+.session-del:disabled { display: none; }
+/* 触屏没有 hover：删除按钮常显，并给够触摸面积。 */
+@media (hover: none) {
+  .session-del { opacity: 0.75; width: 32px; height: 32px; }
+  .session-pick { padding-right: 36px; }
+}
 .session-row { display: flex; align-items: center; gap: 6px; }
 .session-title {
   font-family: var(--font-display);
