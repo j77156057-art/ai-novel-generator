@@ -249,6 +249,9 @@ def test_find_unregistered_names_is_conservative():
         "第1章：护士说没事。",
         "第2章：护士问床位。",
         "第3章：护士答不知道。",
+        "第4章：直接说没事。",
+        "第5章：转头问床位。",
+        "第6章：直接答不知道。",
     ]
     assert find_unregistered_names(generic, set()) == []
 
