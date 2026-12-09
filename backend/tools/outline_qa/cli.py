@@ -165,9 +165,30 @@ def cmd_timeline(args) -> int:
         _, changed = normalize_timeline(timeline)
         metrics["normalize_preview"] = changed
         print(f"归一化预览：将改动 {changed} 个标签（未写库）")
+
+    applied = None
+    if args.apply:
+        from .timeline_io import apply_timeline_to_db
+
+        backup_dir = args.backup_dir or str(BACKEND / "backups" / "outline-qa")
+        db = SessionLocal()
+        try:
+            applied = apply_timeline_to_db(
+                db, args.project, backup_dir=backup_dir)
+        finally:
+            db.close()
+        metrics["apply"] = applied
+        if applied.get("applied"):
+            print(f"已写库：改动 {applied['changed']} 个标签；"
+                  f"备份：{applied.get('backup')}")
+        else:
+            print("无需写库：时间线已经是单调递增。")
+
     if args.json_path:
         _write_json(args.json_path, _payload(
             "timeline", args.project, issues, metrics))
+    if args.apply:
+        return EXIT_PASS
     return EXIT_WARN if issues else EXIT_PASS
 
 
@@ -491,8 +512,13 @@ def build_parser() -> argparse.ArgumentParser:
     timeline = subparsers.add_parser("timeline", help="时间线回退检查")
     _add_common(timeline)
     timeline.add_argument("--check", action="store_true", help="只检查（默认行为）")
-    timeline.add_argument("--normalize-preview", action="store_true",
-                          help="预览归一化会改动多少标签（不写库）")
+    timeline_mode = timeline.add_mutually_exclusive_group()
+    timeline_mode.add_argument("--normalize-preview", action="store_true",
+                               help="预览归一化会改动多少标签（不写库）")
+    timeline_mode.add_argument("--apply", action="store_true",
+                               help="显式写库（先备份）")
+    timeline.add_argument("--backup-dir",
+                          help="回滚快照目录；默认 backend/backups/outline-qa")
     timeline.set_defaults(func=cmd_timeline)
 
     characters = subparsers.add_parser("characters", help="人物档案检查")
