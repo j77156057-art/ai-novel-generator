@@ -19,6 +19,7 @@ def apply_dedup_to_db(
     *,
     backup_dir: str | Path,
     prefix_outline: list[str] | None = None,
+    prefix_chapters: int = 0,
 ) -> dict:
     """把改写提案写入项目；返回应用结果。"""
     project = db.get(Project, project_id)
@@ -29,12 +30,14 @@ def apply_dedup_to_db(
     bible = project.plot_bible if isinstance(project.plot_bible, dict) else {}
 
     prefix = [str(item) for item in prefix_outline] if prefix_outline is not None else []
-    if prefix:
-        if outline[:len(prefix)] != prefix:
-            raise ValueError("前缀章纲与备份不一致，拒绝写入")
-        protected = [chapter for chapter in proposals if chapter <= len(prefix)]
+    if prefix and outline[:len(prefix)] != prefix:
+        raise ValueError("前缀章纲与备份不一致，拒绝写入")
+    protected_limit = len(prefix) if prefix else max(0, int(prefix_chapters or 0))
+    if protected_limit:
+        protected = [chapter for chapter in proposals if chapter <= protected_limit]
         if protected:
-            raise ValueError(f"禁止改写前 {len(prefix)} 章：{protected[:5]}")
+            raise ValueError(
+                f"禁止改写前 {protected_limit} 章：{protected[:5]}")
 
     new_outline, new_bible, applied, skipped = merge_dedup(outline, bible, proposals)
     if not applied:

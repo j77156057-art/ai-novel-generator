@@ -41,6 +41,7 @@ from app.routers import writing_assist as writing_assist_router
 from app.routers import materials as materials_router
 from app.routers import web_search_settings as web_search_settings_router
 from app.routers import genre_packs as genre_packs_router
+from app.routers import outline_qa as outline_qa_router
 
 # uvicorn 默认只配自己的 logger，不接管 root；不显式配置的话，模块里的
 # logger.info（如向导里的角色增删）会被默认 WARNING 级别过滤掉，等于没记录。
@@ -223,6 +224,8 @@ app.include_router(assistant_attachments_router.router)
 app.include_router(assistant_memory_router.router)
 # 章纲写入/编辑：/api/projects/{id}/chapter-outline/*。
 app.include_router(chapter_outline_router.router)
+# 章纲质检：/api/projects/{id}/outline/qa/*（审计/去重/门禁/报告）。
+app.include_router(outline_qa_router.router)
 app.include_router(drafts_router.router)
 # 时间线节点（B2）：/api/projects/{id}/timeline*。
 app.include_router(timeline_router.router)
