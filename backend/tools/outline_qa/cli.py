@@ -310,6 +310,13 @@ def cmd_audit(args) -> int:
     return EXIT_WARN if issues else EXIT_PASS
 
 
+def _as_int(value) -> int | None:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
 def _load_audit_issues(path: str) -> list[dict]:
     data = json.loads(Path(path).read_text(encoding="utf-8"))
     issues = data.get("issues") if isinstance(data, dict) else None
@@ -330,27 +337,56 @@ def _load_prefix_outline(path: str) -> list[str]:
     return [str(item) for item in prefix]
 
 
+def _load_plan_proposals(path: str) -> dict[int, dict]:
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    rows = data.get("proposals") if isinstance(data, dict) else None
+    if not isinstance(rows, list):
+        raise SystemExit("--plan-json 需要包含 proposals 数组的 JSON")
+    proposals: dict[int, dict] = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        chapter = _as_int(row.get("chapter"))
+        summary = str(row.get("summary") or "").strip()
+        if chapter is None or chapter < 1 or not summary:
+            continue
+        proposals[chapter] = {
+            "title": str(row.get("title") or "").strip(),
+            "summary": summary,
+        }
+    return proposals
+
+
 def cmd_dedup(args) -> int:
     outline, bible, title = _load_project_data(args.project)
     issues = _load_audit_issues(args.audit)
     characters = _characters(bible)
 
-    from app.llm.registry import get_provider_registry
-    from app.routers.settings import load_persisted_llm_config
+    if args.plan_json:
+        proposals = _load_plan_proposals(args.plan_json)
+        plan = {
+            "targets": [{"chapter": chapter} for chapter in sorted(proposals)],
+            "proposals": proposals,
+            "chunks": 0,
+            "failed_batches": [],
+        }
+    else:
+        from app.llm.registry import get_provider_registry
+        from app.routers.settings import load_persisted_llm_config
 
-    db = SessionLocal()
-    try:
-        load_persisted_llm_config(db)
-        provider = get_provider_registry().get("assistant")
-    finally:
-        db.close()
+        db = SessionLocal()
+        try:
+            load_persisted_llm_config(db)
+            provider = get_provider_registry().get("assistant")
+        finally:
+            db.close()
 
-    plan = plan_dedup(
-        provider, title, outline, characters, issues,
-        batch_size=args.batch,
-        max_chapters=args.max_chapters,
-        context=args.context,
-    )
+        plan = plan_dedup(
+            provider, title, outline, characters, issues,
+            batch_size=args.batch,
+            max_chapters=args.max_chapters,
+            context=args.context,
+        )
     proposals = plan["proposals"]
     print(
         f"目标章：{len(plan['targets'])}，提案：{len(proposals)}，"
@@ -438,6 +474,8 @@ def build_parser() -> argparse.ArgumentParser:
     _add_common(dedup, ranges=False)
     dedup.add_argument("--audit", required=True,
                        help="C2 审计输出的 JSON（含 issues 数组）")
+    dedup.add_argument("--plan-json",
+                       help="复用已审过的 proposals JSON，不重新调用模型")
     dedup.add_argument("--batch", type=int, default=15)
     dedup.add_argument("--max-chapters", type=int, default=60)
     dedup.add_argument("--context", type=int, default=3)
