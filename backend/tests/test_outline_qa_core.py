@@ -218,6 +218,17 @@ def test_candidates_need_outline_to_scan():
     assert check_characters([_character()], candidates=["老赵"]) == []
 
 
+def test_aliases_are_treated_as_registered():
+    outline = [
+        "第1章：常客来了。",
+        "第2章：常客又来了。",
+        "第3章：常客走了。",
+    ]
+    character = _character(name="李想", alias=["常客"], first_chapter=1)
+    assert check_characters(
+        [character], candidates=["常客"], outline=outline) == []
+
+
 # ---------------------------------------------------------------- 标题
 
 

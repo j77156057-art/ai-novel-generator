@@ -21,6 +21,8 @@ _PENDING_WORDS = ("未明确", "待补", "待定", "未知")
 #: 兼容旧数据的中文字段名；新增数据统一写英文键。
 _FIRST_CHAPTER_KEYS = ("first_chapter", "首次出场章节")
 _ARC_KEYS = ("arc", "成长弧线")
+#: 同一角色的其他称呼；用于避免把「常客」这类别名当成未登记角色。
+_ALIAS_KEYS = ("alias", "aliases", "别名", "曾用名")
 
 
 def _value(character: dict, *keys: str) -> object:
@@ -63,6 +65,12 @@ def check_characters(
         if not name:
             continue
         known.add(name)
+        for key in _ALIAS_KEYS:
+            value = character.get(key)
+            if isinstance(value, str) and value.strip():
+                known.add(value.strip())
+            elif isinstance(value, (list, tuple, set)):
+                known.update(str(item).strip() for item in value if str(item).strip())
         chapter = _chapter_of(character)
 
         missing = [
