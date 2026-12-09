@@ -19,6 +19,15 @@ from app.outline_qa.characters import (
     check_characters,
     find_unregistered_names,
 )
+from app.outline_qa.dedup import (
+    THREADS,
+    build_dedup_prompt,
+    merge_dedup,
+    parse_dedup_response,
+    plan_dedup,
+    select_targets,
+    write_backup,
+)
 from app.outline_qa.gate import GateResult, evaluate_gate
 from app.outline_qa.report import (
     build_report,
@@ -58,9 +67,11 @@ __all__ = [
     "QAIssue",
     "QAReport",
     "REQUIRED_FIELDS",
+    "THREADS",
     "adjacent_similarities",
     "audit_outline",
     "build_audit_prompt",
+    "build_dedup_prompt",
     "build_report",
     "char_ngrams",
     "check_characters",
@@ -72,13 +83,18 @@ __all__ = [
     "find_adjacent_duplicates",
     "find_unregistered_names",
     "jaccard",
+    "merge_dedup",
     "normalize_text",
     "normalize_timeline",
     "outline_body",
     "parse_audit_issues",
     "parse_day",
+    "parse_dedup_response",
     "parse_title",
+    "plan_dedup",
     "report_to_dict",
+    "select_targets",
     "summarize_issues",
     "title_stats",
+    "write_backup",
 ]

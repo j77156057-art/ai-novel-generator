@@ -4,6 +4,7 @@
 用法（仓库根目录）：
     python -m backend.tools.outline_qa similarity --project 50
     python -m backend.tools.outline_qa audit --project 50 --from 35 --to 134
+    python -m backend.tools.outline_qa dedup --project 50 --audit <audit.json>
     python -m backend.tools.outline_qa timeline --project 50 --check
     python -m backend.tools.outline_qa characters --project 50
     python -m backend.tools.outline_qa titles --project 50
@@ -37,6 +38,7 @@ from app.outline_qa import (  # noqa: E402
     evaluate_gate,
     find_adjacent_duplicates,
     normalize_timeline,
+    plan_dedup,
     title_stats,
 )
 
@@ -308,6 +310,100 @@ def cmd_audit(args) -> int:
     return EXIT_WARN if issues else EXIT_PASS
 
 
+def _load_audit_issues(path: str) -> list[dict]:
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    issues = data.get("issues") if isinstance(data, dict) else None
+    if issues is None and isinstance(data, dict):
+        result = data.get("result")
+        if isinstance(result, dict):
+            issues = result.get("issues")
+    if not isinstance(issues, list):
+        raise SystemExit("--audit 需要包含 issues 数组的 JSON")
+    return [item for item in issues if isinstance(item, dict)]
+
+
+def _load_prefix_outline(path: str) -> list[str]:
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    prefix = data.get("outline") if isinstance(data, dict) else data
+    if not isinstance(prefix, list):
+        raise SystemExit("--prefix-backup 需要包含 outline 数组的 JSON")
+    return [str(item) for item in prefix]
+
+
+def cmd_dedup(args) -> int:
+    outline, bible, title = _load_project_data(args.project)
+    issues = _load_audit_issues(args.audit)
+    characters = _characters(bible)
+
+    from app.llm.registry import get_provider_registry
+    from app.routers.settings import load_persisted_llm_config
+
+    db = SessionLocal()
+    try:
+        load_persisted_llm_config(db)
+        provider = get_provider_registry().get("assistant")
+    finally:
+        db.close()
+
+    plan = plan_dedup(
+        provider, title, outline, characters, issues,
+        batch_size=args.batch,
+        max_chapters=args.max_chapters,
+        context=args.context,
+    )
+    proposals = plan["proposals"]
+    print(
+        f"目标章：{len(plan['targets'])}，提案：{len(proposals)}，"
+        f"分块：{plan['chunks']}，失败批次：{len(plan['failed_batches'])}"
+    )
+    for chapter, proposal in sorted(proposals.items()):
+        print(f"  第{chapter}章《{proposal['title'] or '沿用旧题'}》："
+              f"{proposal['summary'][:80]}")
+
+    applied: dict = {}
+    mode = "apply" if args.apply else "dry-run"
+    if args.apply:
+        from .dedup_io import apply_dedup_to_db
+
+        prefix = _load_prefix_outline(args.prefix_backup) if args.prefix_backup else None
+        backup_dir = args.backup_dir or str(BACKEND / "backups" / "outline-qa")
+        db = SessionLocal()
+        try:
+            applied = apply_dedup_to_db(
+                db, args.project, proposals,
+                backup_dir=backup_dir, prefix_outline=prefix)
+        finally:
+            db.close()
+        print(f"已应用：{len(applied.get('applied') or [])} 章；"
+              f"跳过：{len(applied.get('skipped') or [])}；"
+              f"备份：{applied.get('backup')}")
+    else:
+        print("dry-run：未写库；加 --apply 才会落库。")
+
+    payload = {
+        "command": "dedup",
+        "project_id": args.project,
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "mode": mode,
+        "targets": [target["chapter"] for target in plan["targets"]],
+        "proposals": [
+            {"chapter": chapter, **proposal}
+            for chapter, proposal in sorted(proposals.items())
+        ],
+        "chunks": plan["chunks"],
+        "failed_batches": plan["failed_batches"],
+        "result": applied,
+    }
+    if args.json_path:
+        _write_json(args.json_path, payload)
+
+    if args.apply:
+        return EXIT_PASS if applied.get("applied") else EXIT_WARN
+    if plan["targets"] and not proposals:
+        return EXIT_WARN
+    return EXIT_PASS
+
+
 def _add_common(parser, *, ranges: bool = True) -> None:
     parser.add_argument("--project", type=int, required=True, help="项目 ID")
     parser.add_argument("--json", dest="json_path", help="报告输出 JSON 路径")
@@ -336,6 +432,23 @@ def build_parser() -> argparse.ArgumentParser:
     audit.add_argument("--cache", help="审计缓存 JSON 路径")
     audit.add_argument("--retries", type=int, default=1)
     audit.set_defaults(func=cmd_audit)
+
+    dedup = subparsers.add_parser(
+        "dedup", help="按审计清单改写（默认 dry-run）")
+    _add_common(dedup, ranges=False)
+    dedup.add_argument("--audit", required=True,
+                       help="C2 审计输出的 JSON（含 issues 数组）")
+    dedup.add_argument("--batch", type=int, default=15)
+    dedup.add_argument("--max-chapters", type=int, default=60)
+    dedup.add_argument("--context", type=int, default=3)
+    dedup.add_argument("--prefix-backup",
+                       help="包含 outline 数组的备份 JSON；校验并保护前缀")
+    dedup.add_argument("--backup-dir",
+                       help="回滚快照目录；默认 backend/backups/outline-qa")
+    mode = dedup.add_mutually_exclusive_group()
+    mode.add_argument("--apply", action="store_true", help="显式写库")
+    mode.add_argument("--dry-run", action="store_true", help="只出提案（默认）")
+    dedup.set_defaults(func=cmd_dedup)
 
     timeline = subparsers.add_parser("timeline", help="时间线回退检查")
     _add_common(timeline)
