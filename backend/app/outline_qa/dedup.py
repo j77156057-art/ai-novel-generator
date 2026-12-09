@@ -11,6 +11,7 @@ from __future__ import annotations
 import copy
 import json
 import re
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -19,6 +20,10 @@ PROMPT_VERSION = "dedup-v1"
 DEFAULT_BATCH = 15
 DEFAULT_MAX_CHAPTERS = 60
 DEFAULT_CONTEXT = 3
+#: 单轮改写硬上限：超过 60 章的成本与风险都不可控。
+HARD_MAX_CHAPTERS = 60
+#: 每个项目保留的最近快照份数；<=0 表示不清理。
+DEFAULT_BACKUP_KEEP = 20
 
 #: 可切换的支线；按章号轮换，避免所有改写都落在同一条线上。
 THREADS = (
@@ -102,7 +107,7 @@ def select_targets(
             pair[0],
         ),
     )
-    selected = ordered[:max(1, max_chapters)]
+    selected = ordered[:min(max(1, max_chapters), HARD_MAX_CHAPTERS)]
     selected.sort(key=lambda pair: pair[0])
     targets = []
     for index, (chapter, rows) in enumerate(selected):
@@ -212,10 +217,21 @@ def plan_dedup(
             "proposals": {},
             "chunks": 0,
             "failed_batches": [],
+            "calls": 0,
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "total_tokens": 0,
+            "model": str(getattr(provider, "model", "") or ""),
+            "elapsed_seconds": 0.0,
         }
     proposals: dict[int, dict] = {}
     failed_batches: list[list[int]] = []
     chunks = 0
+    calls = 0
+    prompt_tokens = 0
+    completion_tokens = 0
+    total_tokens = 0
+    started = time.perf_counter()
     for start in range(0, len(targets), max(1, batch_size)):
         batch = targets[start:start + max(1, batch_size)]
         chapters = {int(target["chapter"]) for target in batch}
@@ -225,7 +241,14 @@ def plan_dedup(
         succeeded = False
         for attempt in range(retries + 1):
             try:
-                parsed = parse_dedup_response(provider.chat(SYSTEM, prompt), chapters)
+                calls += 1
+                raw = provider.chat(SYSTEM, prompt)
+                usage = getattr(provider, "last_usage", None)
+                if isinstance(usage, dict):
+                    prompt_tokens += int(usage.get("prompt_tokens") or 0)
+                    completion_tokens += int(usage.get("completion_tokens") or 0)
+                    total_tokens += int(usage.get("total_tokens") or 0)
+                parsed = parse_dedup_response(raw, chapters)
                 succeeded = True
                 break
             except Exception:  # noqa: BLE001 —— 单批失败不拖垮整轮
@@ -253,6 +276,12 @@ def plan_dedup(
         "proposals": proposals,
         "chunks": chunks,
         "failed_batches": failed_batches,
+        "calls": calls,
+        "prompt_tokens": prompt_tokens,
+        "completion_tokens": completion_tokens,
+        "total_tokens": total_tokens,
+        "model": str(getattr(provider, "model", "") or ""),
+        "elapsed_seconds": round(time.perf_counter() - started, 3),
     }
 
 
@@ -329,14 +358,39 @@ def write_backup(
     bible: dict,
     *,
     prefix: str = "before_dedup",
+    keep: int = DEFAULT_BACKUP_KEEP,
 ) -> str:
-    """写回滚快照；返回文件路径。"""
-    target_dir = Path(backup_dir)
+    """写回滚快照；返回文件路径。
+
+    快照按日期分目录：`<backup_dir>/<YYYY-MM-DD>/`。写完后只保留该项目
+    最近 `keep` 份快照（跨日期目录统计），`keep<=0` 表示不清理。
+    """
+    base_dir = Path(backup_dir)
+    stamp = datetime.now(timezone.utc)
+    target_dir = base_dir / stamp.strftime("%Y-%m-%d")
     target_dir.mkdir(parents=True, exist_ok=True)
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-%f")
-    path = target_dir / f"project{project_id}_{prefix}_{stamp}.json"
+    path = target_dir / (
+        f"project{project_id}_{prefix}_{stamp.strftime('%Y%m%d-%H%M%S-%f')}.json"
+    )
     path.write_text(json.dumps(
         {"outline": outline, "plot_bible": bible},
         ensure_ascii=False, indent=1,
     ), encoding="utf-8")
+    _prune_backups(base_dir, project_id, keep=keep)
     return str(path)
+
+
+def _prune_backups(base_dir: Path, project_id: int, *, keep: int) -> None:
+    """只清理本模块命名的项目快照，避免误删手工备份。"""
+    if keep <= 0:
+        return
+    files = sorted(
+        base_dir.rglob(f"project{project_id}_*.json"),
+        key=lambda item: item.stat().st_mtime,
+    )
+    for path in files[:-keep]:
+        try:
+            path.unlink()
+        except OSError:
+            # 清理失败不影响本次快照落盘；下次写入会再试。
+            continue

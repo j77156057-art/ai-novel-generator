@@ -9,7 +9,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from app.models import Project
-from app.outline_qa.dedup import merge_dedup, write_backup
+from app.outline_qa.dedup import DEFAULT_BACKUP_KEEP, merge_dedup, write_backup
 
 
 def apply_dedup_to_db(
@@ -20,6 +20,7 @@ def apply_dedup_to_db(
     backup_dir: str | Path,
     prefix_outline: list[str] | None = None,
     prefix_chapters: int = 0,
+    keep_backups: int = DEFAULT_BACKUP_KEEP,
 ) -> dict:
     """把改写提案写入项目；返回应用结果。"""
     project = db.get(Project, project_id)
@@ -50,7 +51,8 @@ def apply_dedup_to_db(
     if len(new_outline) != len(outline):
         raise RuntimeError("去重改写了章节数量，拒绝写入")
 
-    backup = write_backup(backup_dir, project_id, outline, bible)
+    backup = write_backup(
+        backup_dir, project_id, outline, bible, keep=keep_backups)
     project.outline = new_outline
     project.plot_bible = new_bible
     db.commit()

@@ -86,3 +86,63 @@ def compare_reports(before: QAReport, after: QAReport) -> dict[str, Any]:
         "summary_after": after.metrics.get("summary"),
     })
     return result
+
+
+def evaluate_rounds(
+    reports: Sequence[QAReport],
+    *,
+    min_improvement: float = 0.3,
+    consecutive: int = 2,
+) -> dict[str, Any]:
+    """按时间顺序评估多轮体检，给出「是否应停止继续改写」的建议。
+
+    改善率 = 本轮修掉的问题数 / 上一轮问题数（按 `(章号, 类型)` 计）。
+    连续 `consecutive` 轮改善低于 `min_improvement` 时建议停止；最新一轮
+    已无问题也直接停止。报告数量不足时不会误判为停止。
+    """
+    if not reports:
+        return {
+            "stop": True,
+            "reason": "没有审计报告",
+            "min_improvement": min_improvement,
+            "consecutive": consecutive,
+            "rounds": [],
+        }
+    rounds: list[dict[str, Any]] = []
+    low_streak = 0
+    for index in range(1, len(reports)):
+        diff = compare_reports(reports[index - 1], reports[index])
+        before_total = int(diff["before"])
+        improvement = (
+            int(diff["fixed"]) / before_total if before_total else 0.0
+        )
+        below = improvement < min_improvement
+        low_streak = low_streak + 1 if below else 0
+        rounds.append({
+            "round": index,
+            "before": diff["before"],
+            "after": diff["after"],
+            "fixed": diff["fixed"],
+            "new": diff["new"],
+            "persisting": diff["persisting"],
+            "improvement": round(improvement, 4),
+            "below_threshold": below,
+        })
+
+    if not reports[-1].issues:
+        stop, reason = True, "最新一轮已无问题"
+    elif len(reports) < consecutive + 1:
+        stop = False
+        reason = f"至少需要 {consecutive + 1} 轮报告才能判断"
+    elif low_streak >= consecutive:
+        stop = True
+        reason = f"连续 {consecutive} 轮改善低于 {min_improvement:.0%}"
+    else:
+        stop, reason = False, "改善仍高于阈值，可继续"
+    return {
+        "stop": stop,
+        "reason": reason,
+        "min_improvement": min_improvement,
+        "consecutive": consecutive,
+        "rounds": rounds,
+    }

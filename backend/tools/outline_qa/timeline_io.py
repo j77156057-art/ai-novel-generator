@@ -9,7 +9,7 @@ import copy
 from pathlib import Path
 
 from app.models import Project
-from app.outline_qa.dedup import write_backup
+from app.outline_qa.dedup import DEFAULT_BACKUP_KEEP, write_backup
 from app.outline_qa.timeline import normalize_timeline
 
 
@@ -18,6 +18,7 @@ def apply_timeline_to_db(
     project_id: int,
     *,
     backup_dir: str | Path,
+    keep_backups: int = DEFAULT_BACKUP_KEEP,
 ) -> dict:
     """把 `outline_agent.timeline` 归一化后写回；无改动则不写。"""
     project = db.get(Project, project_id)
@@ -41,7 +42,7 @@ def apply_timeline_to_db(
 
     backup = write_backup(
         backup_dir, project_id, project.outline or [], bible,
-        prefix="before_timeline")
+        prefix="before_timeline", keep=keep_backups)
     new_bible = copy.deepcopy(bible)
     new_agent = (
         new_bible.get("outline_agent")

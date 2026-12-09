@@ -10,12 +10,14 @@ import copy
 import json
 import logging
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 from app.db import SessionLocal
 from app.agents.outline_jobs import outline_run_to_dict
 from app.models import OutlineRun, Project
 from app.outline_qa import (
+    AuditCache,
     audit_outline,
     build_report,
     plan_dedup,
@@ -23,10 +25,20 @@ from app.outline_qa import (
 
 logger = logging.getLogger(__name__)
 
+BACKEND = Path(__file__).resolve().parents[2]
+
 STATUS_PENDING = "pending"
 STATUS_RUNNING = "running"
 STATUS_SUCCESS = "success"
 STATUS_FAILED = "failed"
+
+
+def default_audit_cache_path(project_id: int) -> Path:
+    """API 审计的默认缓存位置；按项目隔离，避免提示词哈希串项目。"""
+    return (
+        BACKEND / "backups" / "outline-qa" / "cache"
+        / f"project{project_id}_audit.json"
+    )
 
 
 def _now() -> datetime:
@@ -108,6 +120,8 @@ def run_qa_audit_job(job_id: int, project_id: int, payload: dict[str, Any]) -> N
         if start > end:
             raise ValueError(f"章节范围无效：{start}-{end}")
 
+        cache_path = payload.get("cache_path")
+        cache = AuditCache(str(cache_path)) if cache_path else None
         result = audit_outline(
             provider,
             str(project.title or ""),
@@ -118,7 +132,13 @@ def run_qa_audit_job(job_id: int, project_id: int, payload: dict[str, Any]) -> N
             chunk_size=int(payload.get("chunk_size") or 100),
             overlap=int(payload.get("overlap") or 5),
             severities=tuple(payload.get("severity") or ("high", "medium")),
+            cache=cache,
         )
+        if cache is not None:
+            try:
+                cache.save()
+            except OSError:
+                logger.warning("审计缓存写入失败：%s", cache_path, exc_info=True)
         if result["failed_chunks"] and not result["issues"]:
             raise RuntimeError("审计全部失败，没有拿到任何结果")
         report = build_report(
@@ -130,6 +150,14 @@ def run_qa_audit_job(job_id: int, project_id: int, payload: dict[str, Any]) -> N
                 "chunks": result["chunks"],
                 "cached_chunks": result["cached_chunks"],
                 "failed_chunks": result["failed_chunks"],
+                "calls": result["calls"],
+                "prompt_tokens": result["prompt_tokens"],
+                "completion_tokens": result["completion_tokens"],
+                "total_tokens": result["total_tokens"],
+                "model": result["model"],
+                "elapsed_seconds": result["elapsed_seconds"],
+                "cache_hit_rate": result["cache_hit_rate"],
+                "cache_path": str(cache_path) if cache_path else None,
             },
         )
         report_dict = report.to_dict()
@@ -202,6 +230,12 @@ def run_qa_dedup_plan_job(job_id: int, project_id: int, payload: dict[str, Any])
             ],
             "chunks": plan["chunks"],
             "failed_batches": plan["failed_batches"],
+            "calls": plan["calls"],
+            "prompt_tokens": plan["prompt_tokens"],
+            "completion_tokens": plan["completion_tokens"],
+            "total_tokens": plan["total_tokens"],
+            "model": plan["model"],
+            "elapsed_seconds": plan["elapsed_seconds"],
             "prefix_chapters": int(payload.get("prefix_chapters") or 0),
             "generated_at": _now().isoformat(),
         }

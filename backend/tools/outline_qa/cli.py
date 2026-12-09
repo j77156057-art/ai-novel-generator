@@ -9,6 +9,7 @@
     python -m backend.tools.outline_qa characters --project 50
     python -m backend.tools.outline_qa titles --project 50
     python -m backend.tools.outline_qa gate --project 50
+    python -m backend.tools.outline_qa restore --project 50 --backup <快照.json> --confirm
 
 所有命令默认只读；需要写库的归一化/去重能力在后续 C4/C3 中显式加 `--apply`。
 """
@@ -31,6 +32,7 @@ from app.db import SessionLocal  # noqa: E402
 from app.models import Project  # noqa: E402
 from app.outline_qa import (  # noqa: E402
     AuditCache,
+    DEFAULT_BACKUP_KEEP,
     audit_outline,
     check_characters,
     check_timeline,
@@ -174,7 +176,8 @@ def cmd_timeline(args) -> int:
         db = SessionLocal()
         try:
             applied = apply_timeline_to_db(
-                db, args.project, backup_dir=backup_dir)
+                db, args.project, backup_dir=backup_dir,
+                keep_backups=args.keep_backups)
         finally:
             db.close()
         metrics["apply"] = applied
@@ -277,6 +280,26 @@ def cmd_gate(args) -> int:
     return {"pass": EXIT_PASS, "warn": EXIT_WARN, "block": EXIT_BLOCK}[result.status]
 
 
+def cmd_restore(args) -> int:
+    from .restore_io import restore_from_backup
+
+    backup_dir = args.backup_dir or str(BACKEND / "backups" / "outline-qa")
+    db = SessionLocal()
+    try:
+        result = restore_from_backup(
+            db, args.project, args.backup,
+            backup_dir=backup_dir,
+            confirm=args.confirm,
+            keep_backups=args.keep_backups,
+        )
+    finally:
+        db.close()
+    print(json.dumps(result, ensure_ascii=False))
+    if not result.get("restored"):
+        print("dry-run：未写库；加 --confirm 才会恢复。")
+    return EXIT_PASS
+
+
 def cmd_audit(args) -> int:
     outline, bible, title = _load_project_data(args.project)
     start, end = _resolve_range(outline, args)
@@ -313,14 +336,24 @@ def cmd_audit(args) -> int:
     issues = result["issues"]
     _print_issues(issues)
     print(
-        f"分块：{result['chunks']}，缓存命中：{result['cached_chunks']}，"
-        f"失败：{len(result['failed_chunks'])}"
+        f"分块：{result['chunks']}，模型调用：{result['calls']}，"
+        f"缓存命中：{result['cached_chunks']}（{result['cache_hit_rate']:.0%}），"
+        f"失败：{len(result['failed_chunks'])}，"
+        f"tokens：{result['prompt_tokens']}/{result['completion_tokens']}，"
+        f"耗时：{result['elapsed_seconds']}s"
     )
     metrics = {
         "range": [start, end],
         "chunks": result["chunks"],
         "cached_chunks": result["cached_chunks"],
         "failed_chunks": result["failed_chunks"],
+        "calls": result["calls"],
+        "prompt_tokens": result["prompt_tokens"],
+        "completion_tokens": result["completion_tokens"],
+        "total_tokens": result["total_tokens"],
+        "model": result["model"],
+        "elapsed_seconds": result["elapsed_seconds"],
+        "cache_hit_rate": result["cache_hit_rate"],
         "severity": list(severities),
     }
     if args.json_path:
@@ -411,7 +444,10 @@ def cmd_dedup(args) -> int:
     proposals = plan["proposals"]
     print(
         f"目标章：{len(plan['targets'])}，提案：{len(proposals)}，"
-        f"分块：{plan['chunks']}，失败批次：{len(plan['failed_batches'])}"
+        f"分块：{plan['chunks']}，失败批次：{len(plan['failed_batches'])}，"
+        f"模型调用：{plan.get('calls', 0)}，"
+        f"tokens：{plan.get('prompt_tokens', 0)}/{plan.get('completion_tokens', 0)}，"
+        f"耗时：{plan.get('elapsed_seconds', 0)}s"
     )
     for chapter, proposal in sorted(proposals.items()):
         print(f"  第{chapter}章《{proposal['title'] or '沿用旧题'}》："
@@ -428,7 +464,8 @@ def cmd_dedup(args) -> int:
         try:
             applied = apply_dedup_to_db(
                 db, args.project, proposals,
-                backup_dir=backup_dir, prefix_outline=prefix)
+                backup_dir=backup_dir, prefix_outline=prefix,
+                keep_backups=args.keep_backups)
         finally:
             db.close()
         print(f"已应用：{len(applied.get('applied') or [])} 章；"
@@ -449,6 +486,12 @@ def cmd_dedup(args) -> int:
         ],
         "chunks": plan["chunks"],
         "failed_batches": plan["failed_batches"],
+        "calls": plan.get("calls", 0),
+        "prompt_tokens": plan.get("prompt_tokens", 0),
+        "completion_tokens": plan.get("completion_tokens", 0),
+        "total_tokens": plan.get("total_tokens", 0),
+        "model": plan.get("model", ""),
+        "elapsed_seconds": plan.get("elapsed_seconds", 0.0),
         "result": applied,
     }
     if args.json_path:
@@ -504,6 +547,8 @@ def build_parser() -> argparse.ArgumentParser:
                        help="包含 outline 数组的备份 JSON；校验并保护前缀")
     dedup.add_argument("--backup-dir",
                        help="回滚快照目录；默认 backend/backups/outline-qa")
+    dedup.add_argument("--keep-backups", type=int, default=DEFAULT_BACKUP_KEEP,
+                       help="每个项目保留最近 N 份快照；0 = 不清理")
     mode = dedup.add_mutually_exclusive_group()
     mode.add_argument("--apply", action="store_true", help="显式写库")
     mode.add_argument("--dry-run", action="store_true", help="只出提案（默认）")
@@ -519,6 +564,8 @@ def build_parser() -> argparse.ArgumentParser:
                                help="显式写库（先备份）")
     timeline.add_argument("--backup-dir",
                           help="回滚快照目录；默认 backend/backups/outline-qa")
+    timeline.add_argument("--keep-backups", type=int, default=DEFAULT_BACKUP_KEEP,
+                          help="每个项目保留最近 N 份快照；0 = 不清理")
     timeline.set_defaults(func=cmd_timeline)
 
     characters = subparsers.add_parser("characters", help="人物档案检查")
@@ -548,6 +595,17 @@ def build_parser() -> argparse.ArgumentParser:
     gate.add_argument("--prefix-backup",
                       help="包含 outline 数组的备份 JSON；校验前缀不变")
     gate.set_defaults(func=cmd_gate)
+
+    restore = subparsers.add_parser(
+        "restore", help="从快照回滚章纲与 plot_bible（默认 dry-run）")
+    _add_common(restore, ranges=False)
+    restore.add_argument("--backup", required=True, help="快照 JSON 路径")
+    restore.add_argument("--backup-dir",
+                         help="恢复前快照目录；默认 backend/backups/outline-qa")
+    restore.add_argument("--keep-backups", type=int, default=DEFAULT_BACKUP_KEEP,
+                         help="每个项目保留最近 N 份快照；0 = 不清理")
+    restore.add_argument("--confirm", action="store_true", help="确认写库")
+    restore.set_defaults(func=cmd_restore)
 
     return parser
 

@@ -14,19 +14,21 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import time
 from pathlib import Path
 from typing import Any
 
 from app.outline_qa.schemas import QAIssue
 
-PROMPT_VERSION = "audit-v1"
+PROMPT_VERSION = "audit-v3"
 DEFAULT_CHUNK_SIZE = 100
 DEFAULT_OVERLAP = 5
 DEFAULT_SEVERITIES = ("high", "medium")
 
 SYSTEM = (
-    "你是网文责编，专门做「去水」审稿。宁缺毋滥：只有能指出具体重复/"
-    "无推进证据时才标记。只输出 JSON，不要解释、不要 Markdown。"
+    "你是网文责编，专门做「去水」审稿。宁缺毋滥：每条问题必须引用原文；"
+    "找不到前后章的具体句子或时间锚点，就不要报。只输出 JSON，不要解释、"
+    "不要 Markdown。"
 )
 
 _ALLOWED_TYPES = {
@@ -74,11 +76,33 @@ def build_audit_prompt(
         "",
         "判定标准（只标记确实有证据的）：",
         "1. filler：本章没有推进主线、人物关系或世界观，只是原地解释/闲聊/重复已知信息。",
-        "2. repetitive：与相邻章高度同构，例如连续多章都是「某人来报信→陈默追问→林甜甜解释」。",
-        "3. semantic_duplicate：后一章与前一章讲同一事件/同一决定，只换了说法。",
-        "4. timeline：本章时间与前后章矛盾或倒退。",
-        "5. character：人物动机、称呼、关系与上下文矛盾。",
-        "6. plot_hole：关键因果缺失或自相矛盾。",
+        "2. repetitive：与相邻章高度同构，连续两章以上重复同一个 beat；"
+        "正常的「决定→执行→受阻」三章推进不算。",
+        "3. semantic_duplicate：后一章重复前一章的事件/决定；"
+        "只重复解释、只补充后果不算。",
+        "4. timeline：两个明确时间锚点直接冲突才报；过夜、等待、"
+        "后章已解释的改口不算。",
+        "5. character：同一人物在同一情境下的动机、称呼、关系直接冲突才报；"
+        "新规则揭示、提议→受阻、缺少铺垫不算。",
+        "6. plot_hole：同一事实在两处直接冲突，或本章明确承诺过的因果未兑现才报；"
+        "「前文没有铺垫」「突然揭示」不算，除非本章声称前文已经发生过。",
+        "",
+        "以下情况一律不要报：",
+        "- 新规则揭示、新信息补充；",
+        "- 提议→受阻→改口；",
+        "- 前文没有铺垫（除非本章声称前文发生过）；",
+        "- 后章已经解释的时间改口；",
+        "- 正常的决定→执行→后果推进。",
+        "",
+        "证据规则（不满足就不要输出该条）：",
+        "- semantic_duplicate / repetitive：evidence 必须引用两章的重复动作或决定，"
+        "写成「第A章：…；第B章：…」。",
+        "- timeline：evidence 必须引用两章的时间锚点，"
+        "写成「第A章：第X天…；第B章：第Y天…」。",
+        "- character：evidence 必须引用前文冲突原句，写成「第A章：…」。",
+        "- plot_hole：evidence 必须指出缺失的因果链，写成「从…到…缺少…」。",
+        "- filler：evidence 必须引用本章重复或空转的原文，并说明为什么没有新信息。",
+        "找不到可引用的原文，就不要输出该条；不要凭印象补证据。",
         "",
         "只输出 high 或 medium，不要输出 low；只标记第 "
         f"{start}–{end} 章内的问题。",
@@ -86,7 +110,8 @@ def build_audit_prompt(
         "输出 JSON：",
         '{"issues":[{"chapter":123,"type":"filler|repetitive|semantic_duplicate|'
         'timeline|character|plot_hole","severity":"high|medium",'
-        '"reason":"具体证据，30 字内","fix":"一句话改法"}]}',
+        '"reason":"问题结论，30 字内","evidence":"必须引用原文：重复类写前后两章，'
+        '时间线写两个时间锚点","fix":"一句话改法"}]}',
         "",
         "章纲：",
         *lines,
@@ -117,11 +142,15 @@ def parse_audit_issues(
         issue_type = str(item.get("type") or "").strip()
         severity = str(item.get("severity") or "").strip()
         reason = str(item.get("reason") or "").strip()
+        evidence = str(item.get("evidence") or "").strip()
         if issue_type not in _ALLOWED_TYPES:
             continue
         if severity not in severities:
             continue
         if not reason:
+            continue
+        if not evidence:
+            # rubric v2：没有原文引用的条目一律丢弃，避免“凭印象”误报。
             continue
         key = (chapter, issue_type, reason)
         if key in seen:
@@ -132,7 +161,7 @@ def parse_audit_issues(
             type=issue_type,
             severity=severity,
             reason=reason,
-            evidence=str(item.get("evidence") or "").strip(),
+            evidence=evidence,
             suggestion=str(item.get("fix") or "").strip(),
             source="llm",
         ))
@@ -188,6 +217,12 @@ def _cache_key(prompt: str) -> str:
     return hashlib.sha256(blob).hexdigest()
 
 
+def _provider_usage(provider) -> dict | None:
+    """读取 provider 最近一次调用的 usage；不支持时返回 None。"""
+    usage = getattr(provider, "last_usage", None)
+    return usage if isinstance(usage, dict) else None
+
+
 def audit_outline(
     provider,
     title: str,
@@ -211,6 +246,12 @@ def audit_outline(
     failed_chunks: list[list[int]] = []
     chunks = 0
     cached_chunks = 0
+    calls = 0
+    prompt_tokens = 0
+    completion_tokens = 0
+    total_tokens = 0
+    model = str(getattr(provider, "model", "") or "")
+    started = time.perf_counter()
 
     cursor = start
     while cursor <= end:
@@ -230,7 +271,13 @@ def audit_outline(
         succeeded = False
         for attempt in range(retries + 1):
             try:
+                calls += 1
                 raw = provider.chat(SYSTEM, prompt)
+                usage = _provider_usage(provider)
+                if usage:
+                    prompt_tokens += int(usage.get("prompt_tokens") or 0)
+                    completion_tokens += int(usage.get("completion_tokens") or 0)
+                    total_tokens += int(usage.get("total_tokens") or 0)
                 parsed = parse_audit_issues(
                     raw, cursor, chunk_end, severities=severities)
                 succeeded = True
@@ -249,4 +296,13 @@ def audit_outline(
         "chunks": chunks,
         "cached_chunks": cached_chunks,
         "failed_chunks": failed_chunks,
+        "calls": calls,
+        "prompt_tokens": prompt_tokens,
+        "completion_tokens": completion_tokens,
+        "total_tokens": total_tokens,
+        "model": model,
+        "elapsed_seconds": round(time.perf_counter() - started, 3),
+        "cache_hit_rate": (
+            round(cached_chunks / chunks, 4) if chunks else 0.0
+        ),
     }

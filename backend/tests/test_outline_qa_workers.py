@@ -60,7 +60,8 @@ def test_audit_job_persists_report(monkeypatch):
     project_id = project.id
 
     reply = json.dumps({"issues": [{
-        "chapter": 1, "type": "filler", "severity": "high", "reason": "无推进",
+        "chapter": 1, "type": "filler", "severity": "high",
+        "reason": "无推进", "evidence": "第1章：事件1推进",
     }]}, ensure_ascii=False)
     provider = _Provider(reply)
     monkeypatch.setattr(qa_jobs, "_load_provider", lambda _db: provider)

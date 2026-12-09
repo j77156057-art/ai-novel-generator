@@ -20,6 +20,8 @@ from app.outline_qa.characters import (
     find_unregistered_names,
 )
 from app.outline_qa.dedup import (
+    DEFAULT_BACKUP_KEEP,
+    HARD_MAX_CHAPTERS,
     THREADS,
     build_dedup_prompt,
     merge_dedup,
@@ -33,6 +35,7 @@ from app.outline_qa.report import (
     build_report,
     compare_issue_sets,
     compare_reports,
+    evaluate_rounds,
     report_to_dict,
     summarize_issues,
 )
@@ -63,7 +66,9 @@ __all__ = [
     "SEVERITIES",
     "AuditCache",
     "DedupPlan",
+    "DEFAULT_BACKUP_KEEP",
     "GateResult",
+    "HARD_MAX_CHAPTERS",
     "QAIssue",
     "QAReport",
     "REQUIRED_FIELDS",
@@ -80,6 +85,7 @@ __all__ = [
     "compare_issue_sets",
     "compare_reports",
     "evaluate_gate",
+    "evaluate_rounds",
     "find_adjacent_duplicates",
     "find_unregistered_names",
     "jaccard",

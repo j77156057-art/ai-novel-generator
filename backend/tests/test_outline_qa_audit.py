@@ -45,22 +45,31 @@ def test_build_audit_prompt_contains_range_and_context():
     assert "第1章" in prompt
     assert "第4章" in prompt
     assert "第5章" not in prompt
+    assert "证据规则" in prompt
+    assert '"evidence"' in prompt
 
 
 def test_parse_filters_out_of_range_unknown_and_low():
     raw = json.dumps({
         "issues": [
-            {"chapter": 1, "type": "filler", "severity": "high", "reason": "越界"},
-            {"chapter": 3, "type": "filler", "severity": "high", "reason": "原地解释"},
-            {"chapter": 4, "type": "weird", "severity": "high", "reason": "未知类型"},
-            {"chapter": 4, "type": "repetitive", "severity": "low", "reason": "低严重度"},
-            {"chapter": 3, "type": "filler", "severity": "high", "reason": "原地解释"},
-            {"chapter": 3, "type": "repetitive", "severity": "medium", "reason": ""},
+            {"chapter": 1, "type": "filler", "severity": "high",
+             "reason": "越界", "evidence": "第1章：…"},
+            {"chapter": 3, "type": "filler", "severity": "high",
+             "reason": "原地解释", "evidence": "第3章：原地解释"},
+            {"chapter": 4, "type": "weird", "severity": "high",
+             "reason": "未知类型", "evidence": "第4章：…"},
+            {"chapter": 4, "type": "repetitive", "severity": "low",
+             "reason": "低严重度", "evidence": "第3章：…；第4章：…"},
+            {"chapter": 3, "type": "filler", "severity": "high",
+             "reason": "原地解释", "evidence": "第3章：原地解释"},
+            {"chapter": 3, "type": "repetitive", "severity": "medium",
+             "reason": "", "evidence": "第3章：…"},
         ]
     }, ensure_ascii=False)
     issues = parse_audit_issues(raw, 2, 4)
     assert len(issues) == 1
     assert issues[0].chapter == 3
+    assert issues[0].evidence == "第3章：原地解释"
     assert issues[0].source == "llm"
 
 
@@ -68,7 +77,8 @@ def test_parse_accepts_semantic_duplicate():
     raw = json.dumps({
         "issues": [
             {"chapter": 2, "type": "semantic_duplicate", "severity": "high",
-             "reason": "同一事件换说法"},
+             "reason": "同一事件换说法",
+             "evidence": "第1章：他去开门；第2章：他又去开门"},
         ]
     }, ensure_ascii=False)
     issues = parse_audit_issues(raw, 1, 3)
@@ -76,12 +86,24 @@ def test_parse_accepts_semantic_duplicate():
     assert issues[0].type == "semantic_duplicate"
 
 
+def test_parse_drops_issue_without_evidence():
+    raw = json.dumps({
+        "issues": [
+            {"chapter": 2, "type": "timeline", "severity": "high",
+             "reason": "时间倒退"},
+            {"chapter": 3, "type": "filler", "severity": "medium",
+             "reason": "没有推进", "evidence": ""},
+        ]
+    }, ensure_ascii=False)
+    assert parse_audit_issues(raw, 1, 3) == []
+
+
 def test_audit_outline_chunks_and_collects_issues():
     outline = _outline(250)
     payload = json.dumps({
         "issues": [
             {"chapter": i, "type": "filler", "severity": "high",
-             "reason": f"第{i}章无推进"}
+             "reason": f"第{i}章无推进", "evidence": f"第{i}章：事件{i}推进"}
             for i in range(1, 251)
         ]
     }, ensure_ascii=False)
@@ -97,7 +119,7 @@ def test_audit_outline_cache_hits_without_second_provider_call():
     payload = json.dumps({
         "issues": [
             {"chapter": i, "type": "filler", "severity": "high",
-             "reason": f"第{i}章无推进"}
+             "reason": f"第{i}章无推进", "evidence": f"第{i}章：事件{i}推进"}
             for i in range(1, 151)
         ]
     }, ensure_ascii=False)

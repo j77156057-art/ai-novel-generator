@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 
 from app.agents.qa_jobs import (
     create_qa_run,
+    default_audit_cache_path,
     outline_run_to_dict,
     run_qa_audit_job,
     run_qa_dedup_plan_job,
@@ -122,6 +123,7 @@ def start_qa_audit(
     payload = body.model_dump()
     payload["from_chapter"] = start
     payload["to_chapter"] = end
+    payload["cache_path"] = str(default_audit_cache_path(project_id))
     background_tasks.add_task(run_qa_audit_job, run.id, project_id, payload)
     return {"status": "pending", "job_id": run.id}
 
