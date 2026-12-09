@@ -1,0 +1,51 @@
+# -*- coding: utf-8 -*-
+"""章纲质量检查的确定性内核。
+
+模块边界：
+- 只做计算，不读数据库、不调用模型；
+- 语义审计与改写分别放在 `audit` / `dedup`（后续能力），不混进这里；
+- CLI、API 与测试共用同一套 `QAIssue / QAReport` 数据结构。
+"""
+from __future__ import annotations
+
+from app.outline_qa.characters import REQUIRED_FIELDS, check_characters
+from app.outline_qa.report import build_report, report_to_dict, summarize_issues
+from app.outline_qa.schemas import ISSUE_TYPES, SEVERITIES, QAIssue, QAReport
+from app.outline_qa.similarity import (
+    adjacent_similarities,
+    char_ngrams,
+    find_adjacent_duplicates,
+    jaccard,
+    normalize_text,
+    outline_body,
+)
+from app.outline_qa.timeline import check_timeline, normalize_timeline, parse_day
+from app.outline_qa.titles import (
+    check_titles,
+    parse_title,
+    title_stats,
+)
+
+__all__ = [
+    "ISSUE_TYPES",
+    "SEVERITIES",
+    "QAIssue",
+    "QAReport",
+    "REQUIRED_FIELDS",
+    "adjacent_similarities",
+    "build_report",
+    "char_ngrams",
+    "check_characters",
+    "check_timeline",
+    "check_titles",
+    "find_adjacent_duplicates",
+    "jaccard",
+    "normalize_text",
+    "normalize_timeline",
+    "outline_body",
+    "parse_day",
+    "parse_title",
+    "report_to_dict",
+    "summarize_issues",
+    "title_stats",
+]
