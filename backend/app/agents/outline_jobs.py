@@ -53,6 +53,7 @@ def run_outline_job(
     project_id: int,
     chapters: int | None,
     force: bool,
+    keep_existing: bool = False,
 ) -> None:
     """后台执行全量大纲生成。使用独立 session，异常一律落库。"""
     db = SessionLocal()
@@ -82,6 +83,7 @@ def run_outline_job(
         result = run_outline_agent(
             db, project, provider,
             mode="full", force=bool(force), chapters=chapters,
+            keep_existing=bool(keep_existing),
         )
         outcome = str(result.get("status") or "")
         run.result_json = json.dumps(result, ensure_ascii=False)

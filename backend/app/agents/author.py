@@ -86,8 +86,8 @@ def _build_full_outline_prompt(
     end = int(end or chapters)
     first = start <= 1
     # 已有章纲尽量多带：3M 字长篇经常是「已写几十章、再扩到上千章」，
-    # 只带前 5 条会让新大纲和已写正文脱节。上限 60 条，避免提示词失控。
-    existing_lines = [str(x)[:120] for x in (project.outline or [])][:60]
+    # 只带前 5 条会让新大纲和已写正文脱节。取最近 60 条，避免提示词失控。
+    existing_lines = [str(x)[:120] for x in (project.outline or [])][-60:]
     existing = "\n".join(existing_lines)
     system = (
         "你是小说大纲规划 agent。一次性输出完整、可执行的全书大纲；"
@@ -103,7 +103,7 @@ def _build_full_outline_prompt(
         f"全书计划章节数：{chapters}",
         f"本次产出：第 {start} 章到第 {end} 章",
         f"核心设定：{project.premise or '未提供'}",
-        f"已有章纲（前 {len(existing_lines)} 章，务必保持一致）：{existing or '无'}",
+        f"现有章纲（最近 {len(existing_lines)} 章，务必保持一致）：{existing or '无'}",
     ]
     if prior:
         parts += ["", "上一批已规划的结尾（衔接用，不要重复输出）："]
@@ -151,7 +151,11 @@ def _build_full_outline_prompt(
             "要求：",
             f"1. events 必须覆盖第 {start} 章到第 {end} 章，每章一条，"
             "summary 40~80 字，写清冲突与推进；与上一批结尾自然衔接。",
-            "2. 人物沿用上面的人物表，不要新增或改名。",
+            (
+                "2. 人物沿用上面的人物表，不要新增或改名。"
+                if characters
+                else "2. 沿用已有设定与已写章节里的人物，不要另起一套。"
+            ),
             "3. timeline 与 events 对齐，标出故事内时间。",
             "4. 不要输出 JSON 以外的任何字符。",
         ]
@@ -170,6 +174,13 @@ def _parse_json_object(raw: str) -> dict:
     return json.loads(text[start:end + 1])
 
 
+def _event_chapter(item: dict) -> int | None:
+    try:
+        return int(item.get("chapter"))
+    except (TypeError, ValueError):
+        return None
+
+
 def generate_full_outline(
     db,
     project: Project,
@@ -177,13 +188,19 @@ def generate_full_outline(
     *,
     force: bool = False,
     chapters: int | None = None,
+    keep_existing: bool = False,
 ) -> dict:
     """一次性生成全书大纲/人物/事件/时间线（不设 max_tokens）。
 
-    已有大纲且未 `force` 时**不覆盖**，返回 skipped——重规划是显式动作，
-    不能因为换模型或重试就静默冲掉作者已确认的规划。
+    已有大纲的三种处理：
+    - 默认（``force=False``）→ ``skipped``，不静默覆盖作者已确认的规划；
+    - ``keep_existing=True`` → **保留现有章纲**，只补后面的章（扩写模式）；
+    - ``force=True`` → 整本重写。
+
+    章数超过 200 时自动分批，每批带上一批结尾与人物表做衔接。
     """
-    if project.outline and not force:
+    existing_outline = [str(x) for x in (project.outline or [])]
+    if project.outline and not force and not keep_existing:
         return {
             "role": "outline", "status": "skipped",
             "reason": "已有大纲，未覆盖（force=True 才重规划）",
@@ -193,12 +210,47 @@ def generate_full_outline(
         max(1, int(chapters or _default_chapter_count(project))),
         MAX_FULL_OUTLINE_CHAPTERS,
     )
+    prefix_count = len(existing_outline) if keep_existing else 0
+    if keep_existing and count <= prefix_count:
+        return {
+            "role": "outline", "status": "generated",
+            "reason": f"现有章纲已有 {prefix_count} 章，目标 {count} 章无需扩写",
+            "chapters": prefix_count,
+            "expected": count,
+            "missing": [],
+            "characters": 0,
+            "events": 0,
+            "timeline": 0,
+            "chunks": 0,
+            "kept": prefix_count,
+        }
     merged_events: list[dict] = []
     merged_timeline: list[dict] = []
+    bible = project.plot_bible if isinstance(project.plot_bible, dict) else {}
+    existing_agent = (
+        bible.get("outline_agent")
+        if isinstance(bible.get("outline_agent"), dict)
+        else {}
+    )
     characters: list[dict] = []
     logline = ""
+    kept_events: list[dict] = []
+    kept_timeline: list[dict] = []
+    if keep_existing:
+        raw_chars = existing_agent.get("characters")
+        if not isinstance(raw_chars, list):
+            raw_chars = bible.get("characters")
+        if isinstance(raw_chars, list):
+            characters = [c for c in raw_chars if isinstance(c, dict)]
+        logline = str(existing_agent.get("logline") or "")
+        raw = existing_agent.get("events")
+        if isinstance(raw, list):
+            kept_events = [e for e in raw if isinstance(e, dict)]
+        raw = existing_agent.get("timeline")
+        if isinstance(raw, list):
+            kept_timeline = [t for t in raw if isinstance(t, dict)]
     chunks = 0
-    start = 1
+    start = prefix_count + 1
     while start <= count:
         end = min(count, start + _FULL_OUTLINE_CHUNK - 1)
         system, user = _build_full_outline_prompt(
@@ -221,10 +273,22 @@ def generate_full_outline(
                 characters = [c for c in raw_chars if isinstance(c, dict)]
         raw_events = payload.get("events")
         if isinstance(raw_events, list):
-            merged_events.extend(e for e in raw_events if isinstance(e, dict))
+            merged_events.extend(
+                e for e in raw_events
+                if isinstance(e, dict) and (
+                    not keep_existing
+                    or (_event_chapter(e) or 0) > prefix_count
+                )
+            )
         raw_timeline = payload.get("timeline")
         if isinstance(raw_timeline, list):
-            merged_timeline.extend(t for t in raw_timeline if isinstance(t, dict))
+            merged_timeline.extend(
+                t for t in raw_timeline
+                if isinstance(t, dict) and (
+                    not keep_existing
+                    or (_event_chapter(t) or 0) > prefix_count
+                )
+            )
         start = end + 1
 
     # 按章号去重（后一批若重复了上一批的章，以最后一条为准）。
@@ -236,15 +300,19 @@ def generate_full_outline(
             continue
         if chapter < 1 or chapter > count:
             continue
+        if keep_existing and chapter <= prefix_count:
+            # 扩写模式：已有章纲原样保留，模型重复输出也不覆盖。
+            continue
         by_chapter[chapter] = (
             f"第{chapter}章《{item.get('title') or ''}》：{item.get('summary') or ''}"
         )
-    outline = [by_chapter[c] for c in sorted(by_chapter)]
-    if not outline:
+    generated = [by_chapter[c] for c in sorted(by_chapter)]
+    if not generated:
         return {
             "role": "outline", "status": "failed",
             "reason": "模型没有产出章节事件",
         }
+    outline = existing_outline + generated if keep_existing else generated
 
     project.outline = outline
     bible = project.plot_bible if isinstance(project.plot_bible, dict) else {}
@@ -254,13 +322,16 @@ def generate_full_outline(
         "outline_agent": {
             "logline": logline,
             "characters": characters,
-            "events": merged_events,
-            "timeline": merged_timeline,
+            "events": kept_events + merged_events,
+            "timeline": kept_timeline + merged_timeline,
         },
     }
     db.commit()
 
-    missing = [c for c in range(1, count + 1) if c not in by_chapter]
+    present = set(by_chapter) | (
+        set(range(1, prefix_count + 1)) if keep_existing else set()
+    )
+    missing = [c for c in range(1, count + 1) if c not in present]
     return {
         "role": "outline",
         "status": "generated" if not missing else "incomplete",
@@ -268,9 +339,10 @@ def generate_full_outline(
         "expected": count,
         "missing": missing,
         "characters": len(characters),
-        "events": len(merged_events),
-        "timeline": len(merged_timeline),
+        "events": len(kept_events) + len(merged_events),
+        "timeline": len(kept_timeline) + len(merged_timeline),
         "chunks": chunks,
+        "kept": prefix_count,
     }
 
 
@@ -280,11 +352,13 @@ def run_outline_agent(
     mode: str = "ensure",
     force: bool = False,
     chapters: int | None = None,
+    keep_existing: bool = False,
 ) -> dict:
     """大纲 Agent：`mode="ensure"` 补当前章；`mode="full"` 一次性出全书大纲。"""
     if mode == "full":
         return generate_full_outline(
-            db, project, provider, force=force, chapters=chapters)
+            db, project, provider,
+            force=force, chapters=chapters, keep_existing=keep_existing)
     outline = project.outline if isinstance(project.outline, list) else []
     if not outline:
         return {

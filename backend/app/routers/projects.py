@@ -82,6 +82,8 @@ class FullOutlineRequest(StrictRequest):
     chapters: int | None = None
     #: 已有大纲时是否覆盖（默认 False，不静默冲掉作者已确认的规划）。
     force: bool = False
+    #: 保留现有章纲，只补后面的章（长篇扩写模式）。
+    keep_existing: bool = False
 
 
 class ArtifactReworkRequest(StrictRequest):
@@ -144,7 +146,7 @@ def generate_full_outline_endpoint(
     模型调用是分钟级长任务，这里只登记 `OutlineRun` 并立刻返回 job_id；
     前端轮询 `GET .../outline/jobs/{job_id}` 看进度与结果。
 
-    已有大纲且未 `force` → 直接 `skipped`，不建任务、不浪费额度。
+    已有大纲且未 `force`/`keep_existing` → 直接 `skipped`，不建任务、不浪费额度。
     """
     from app.agents.outline_jobs import (
         create_outline_run,
@@ -156,12 +158,13 @@ def generate_full_outline_endpoint(
         raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
 
     outline = proj.outline if isinstance(proj.outline, list) else []
-    if outline and not body.force:
+    if outline and not body.force and not body.keep_existing:
         return {"status": "skipped", "chapters": len(outline)}
 
     run = create_outline_run(db, project_id, body.chapters, body.force)
     background_tasks.add_task(
-        run_outline_job, run.id, project_id, body.chapters, body.force
+        run_outline_job, run.id, project_id, body.chapters, body.force,
+        body.keep_existing,
     )
     return {"status": "pending", "job_id": run.id}
 

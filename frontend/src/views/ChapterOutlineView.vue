@@ -89,11 +89,14 @@ const applying = ref(false);
 // —— 大纲 Agent：一次性生成全书大纲（会写库，非草稿） ——
 const fullChapters = ref("");
 const generatingFull = ref(false);
+/** 已有章纲时默认保留，只补后面的章（长篇扩写）。 */
+const keepExisting = ref(true);
 const fullResult = ref<{
   status: string;
   chapters?: number;
   characters?: number;
   missing?: number[];
+  kept?: number;
   reason?: string;
 } | null>(null);
 
@@ -152,7 +155,9 @@ async function watchFullOutlineJob(jobId: number): Promise<void> {
     } else {
       flash.value = {
         kind: "ok",
-        text: `全书大纲已生成：${res.chapters ?? 0} 章 / ${res.characters ?? 0} 个人物`,
+        text: `全书大纲已生成：${res.chapters ?? 0} 章 / ${res.characters ?? 0} 个人物${
+          res.kept ? `（保留原有前 ${res.kept} 章）` : ""
+        }`,
       };
     }
     await load();
@@ -187,10 +192,19 @@ async function resumeStoredOutlineJob(): Promise<void> {
 }
 
 async function generateFullOutline() {
-  const hasOutline = (data.value?.entries ?? []).some(
-    (entry) => entry.status === "confirmed",
-  );
-  if (
+  const outlineLen = data.value?.outline_len ?? 0;
+  const hasOutline = outlineLen > 0;
+  const keep = hasOutline && keepExisting.value;
+  const raw = Number.parseInt(fullChapters.value || "", 10);
+  const target = Number.isFinite(raw) && raw > 0 ? raw : undefined;
+  if (hasOutline && keep) {
+    const tail = target
+      ? `第 ${outlineLen + 1}–${Math.max(target, outlineLen + 1)} 章`
+      : `第 ${outlineLen + 1} 章之后`;
+    if (!window.confirm(`保留现有前 ${outlineLen} 章章纲不变，只生成${tail}，确定继续？`)) {
+      return;
+    }
+  } else if (
     hasOutline &&
     !window.confirm("这会覆盖现有章纲并重写人物/事件旁路数据，确定继续？")
   ) {
@@ -200,10 +214,10 @@ async function generateFullOutline() {
   fullResult.value = null;
   flash.value = null;
   try {
-    const raw = Number.parseInt(fullChapters.value || "", 10);
     const created = await api.generateFullOutline(projectId.value, {
-      chapters: Number.isFinite(raw) && raw > 0 ? raw : undefined,
-      force: hasOutline,
+      chapters: target,
+      force: hasOutline && !keep,
+      keep_existing: keep,
     });
     if (created.status === "skipped") {
       flash.value = { kind: "warn", text: "已有大纲，未覆盖" };
@@ -811,9 +825,14 @@ onUnmounted(() => {
           {{ generatingFull ? "生成中…（可能几分钟）" : "生成全书大纲" }}
         </button>
       </div>
+      <label v-if="(data?.outline_len ?? 0) > 0" class="check-line">
+        <input v-model="keepExisting" type="checkbox" />
+        保留现有前 {{ data?.outline_len }} 章章纲不变，只补后面的章（长篇扩写）
+      </label>
       <p class="hint">
         分批产出完整章节、人物、事件、时间线，并直接写入项目；超过 200 章会自动分批。
-        已有章纲会先弹窗确认，生成完成后本页自动刷新。
+        勾选保留时只补缺失的后续章节；不勾选则覆盖现有章纲（会先弹窗确认）。
+        生成完成后本页自动刷新。
       </p>
       <p v-if="fullResult" class="note">
         结果：{{ fullResult.status }} · {{ fullResult.chapters ?? 0 }} 章 ·

@@ -193,6 +193,72 @@ def test_full_outline_chunks_large_books():
     ]
 
 
+def test_full_outline_keep_existing_appends_without_touching_prefix():
+    import json
+
+    class _Provider:
+        def __init__(self):
+            self.ranges = []
+            self.prompts = []
+
+        def chat(self, system, user, **kwargs):
+            matched = re.search(r"本次产出：第 (\d+) 章到第 (\d+) 章", user)
+            assert matched, user[:200]
+            start, end = int(matched.group(1)), int(matched.group(2))
+            self.ranges.append((start, end))
+            self.prompts.append(user)
+            # 故意把旧章也重复输出，验证扩写模式不会覆盖已有章纲。
+            payload = {
+                "events": [
+                    {"chapter": c, "title": f"新第{c}章", "summary": "新事件"}
+                    for c in range(1, end + 1)
+                ],
+                "timeline": [],
+            }
+            return json.dumps(payload, ensure_ascii=False)
+
+    old = ["第1章《旧一》：旧稿一", "第2章《旧二》：旧稿二", "第3章《旧三》：旧稿三"]
+    project = _project(outline=list(old))
+    project.plot_bible = {
+        "outline_agent": {
+            "logline": "旧主线",
+            "characters": [{"name": "甲", "role": "主角"}],
+            "events": [{"chapter": 1, "title": "旧一", "summary": "旧稿一"}],
+            "timeline": [{"chapter": 1, "in_story_time": "第一天", "event": "开端"}],
+        }
+    }
+    provider = _Provider()
+    result = generate_full_outline(
+        _DB(), project, provider, chapters=5, keep_existing=True)
+
+    assert provider.ranges == [(4, 5)]
+    assert "人物表（保持不变，本次不要重复输出）：甲" in provider.prompts[0]
+    assert result["status"] == "generated"
+    assert result["chapters"] == 5
+    assert result["kept"] == 3
+    assert result["missing"] == []
+    assert project.outline[:3] == old
+    assert project.outline[3].startswith("第4章《新第4章》")
+    assert project.outline[4].startswith("第5章《新第5章》")
+    agent = project.plot_bible["outline_agent"]
+    assert agent["logline"] == "旧主线"
+    assert agent["characters"] == [{"name": "甲", "role": "主角"}]
+    assert agent["events"][0]["summary"] == "旧稿一"
+    assert len(agent["events"]) == 3
+    assert len(agent["timeline"]) == 1
+
+
+def test_full_outline_keep_existing_noop_when_target_reached():
+    project = _project(outline=["第1章《旧一》：旧稿一", "第2章《旧二》：旧稿二"])
+    result = generate_full_outline(
+        _DB(), project, _Provider("{}"), chapters=2, keep_existing=True)
+    assert result["status"] == "generated"
+    assert result["chapters"] == 2
+    assert result["kept"] == 2
+    assert result["chunks"] == 0
+    assert project.outline == ["第1章《旧一》：旧稿一", "第2章《旧二》：旧稿二"]
+
+
 def test_assistant_passes_clean_result():
     review = run_assistant_agent(
         None, None,

@@ -1857,7 +1857,7 @@ export const api = {
   /** 大纲 Agent：登记异步任务（模型调用是分钟级，不阻塞请求）。 */
   generateFullOutline: (
     projectId: number,
-    body: { chapters?: number; force?: boolean } = {},
+    body: { chapters?: number; force?: boolean; keep_existing?: boolean } = {},
   ) =>
     request<{ status: string; job_id?: number; chapters?: number }>(
       `/projects/${projectId}/outline/full`,
@@ -1879,6 +1879,7 @@ export const api = {
         characters?: number;
         events?: number;
         timeline?: number;
+        kept?: number;
         reason?: string;
       } | null;
     }>(`/projects/${projectId}/outline/jobs/${jobId}`),
