@@ -8,6 +8,12 @@
 """
 from __future__ import annotations
 
+from app.outline_qa.audit import (
+    AuditCache,
+    audit_outline,
+    build_audit_prompt,
+    parse_audit_issues,
+)
 from app.outline_qa.characters import REQUIRED_FIELDS, check_characters
 from app.outline_qa.gate import GateResult, evaluate_gate
 from app.outline_qa.report import build_report, report_to_dict, summarize_issues
@@ -30,11 +36,14 @@ from app.outline_qa.titles import (
 __all__ = [
     "ISSUE_TYPES",
     "SEVERITIES",
+    "AuditCache",
     "GateResult",
     "QAIssue",
     "QAReport",
     "REQUIRED_FIELDS",
     "adjacent_similarities",
+    "audit_outline",
+    "build_audit_prompt",
     "build_report",
     "char_ngrams",
     "check_characters",
@@ -46,6 +55,7 @@ __all__ = [
     "normalize_text",
     "normalize_timeline",
     "outline_body",
+    "parse_audit_issues",
     "parse_day",
     "parse_title",
     "report_to_dict",

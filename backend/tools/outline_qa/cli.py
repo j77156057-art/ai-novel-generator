@@ -3,6 +3,7 @@
 
 用法（仓库根目录）：
     python -m backend.tools.outline_qa similarity --project 50
+    python -m backend.tools.outline_qa audit --project 50 --from 35 --to 134
     python -m backend.tools.outline_qa timeline --project 50 --check
     python -m backend.tools.outline_qa characters --project 50
     python -m backend.tools.outline_qa titles --project 50
@@ -28,6 +29,8 @@ os.environ.setdefault(
 from app.db import SessionLocal  # noqa: E402
 from app.models import Project  # noqa: E402
 from app.outline_qa import (  # noqa: E402
+    AuditCache,
+    audit_outline,
     check_characters,
     check_timeline,
     check_titles,
@@ -42,7 +45,7 @@ EXIT_WARN = 1
 EXIT_BLOCK = 2
 
 
-def _load_project(project_id: int) -> tuple[list[str], dict]:
+def _load_project_data(project_id: int) -> tuple[list[str], dict, str]:
     db = SessionLocal()
     try:
         project = db.get(Project, project_id)
@@ -50,9 +53,14 @@ def _load_project(project_id: int) -> tuple[list[str], dict]:
             raise SystemExit(f"项目不存在：{project_id}")
         outline = project.outline if isinstance(project.outline, list) else []
         bible = project.plot_bible if isinstance(project.plot_bible, dict) else {}
-        return [str(item) for item in outline], bible
+        return [str(item) for item in outline], bible, str(project.title or "")
     finally:
         db.close()
+
+
+def _load_project(project_id: int) -> tuple[list[str], dict]:
+    outline, bible, _ = _load_project_data(project_id)
+    return outline, bible
 
 
 def _characters(bible: dict) -> list[dict]:
@@ -245,6 +253,60 @@ def cmd_gate(args) -> int:
     return {"pass": EXIT_PASS, "warn": EXIT_WARN, "block": EXIT_BLOCK}[result.status]
 
 
+def cmd_audit(args) -> int:
+    outline, bible, title = _load_project_data(args.project)
+    start, end = _resolve_range(outline, args)
+    severities = tuple(
+        item.strip() for item in (args.severity or "").split(",") if item.strip()
+    )
+    if not severities or not set(severities) <= {"high", "medium", "low"}:
+        raise SystemExit("--severity 只接受 high,medium,low")
+    characters = _characters(bible)
+    cache = AuditCache(args.cache) if args.cache else None
+
+    from app.llm.registry import get_provider_registry
+    from app.routers.settings import load_persisted_llm_config
+
+    db = SessionLocal()
+    try:
+        load_persisted_llm_config(db)
+        provider = get_provider_registry().get("assistant")
+    finally:
+        db.close()
+
+    result = audit_outline(
+        provider, title, outline,
+        start=start, end=end,
+        characters=characters,
+        chunk_size=args.chunk_size,
+        overlap=args.overlap,
+        severities=severities,
+        cache=cache,
+        retries=args.retries,
+    )
+    if cache:
+        cache.save()
+    issues = result["issues"]
+    _print_issues(issues)
+    print(
+        f"分块：{result['chunks']}，缓存命中：{result['cached_chunks']}，"
+        f"失败：{len(result['failed_chunks'])}"
+    )
+    metrics = {
+        "range": [start, end],
+        "chunks": result["chunks"],
+        "cached_chunks": result["cached_chunks"],
+        "failed_chunks": result["failed_chunks"],
+        "severity": list(severities),
+    }
+    if args.json_path:
+        _write_json(args.json_path, _payload(
+            "audit", args.project, issues, metrics))
+    if result["failed_chunks"] and not issues:
+        return EXIT_BLOCK
+    return EXIT_WARN if issues else EXIT_PASS
+
+
 def _add_common(parser, *, ranges: bool = True) -> None:
     parser.add_argument("--project", type=int, required=True, help="项目 ID")
     parser.add_argument("--json", dest="json_path", help="报告输出 JSON 路径")
@@ -264,6 +326,15 @@ def build_parser() -> argparse.ArgumentParser:
     _add_common(similarity)
     similarity.add_argument("--threshold", type=float, default=0.4)
     similarity.set_defaults(func=cmd_similarity)
+
+    audit = subparsers.add_parser("audit", help="语义审计（调用模型，只读）")
+    _add_common(audit)
+    audit.add_argument("--severity", default="high,medium")
+    audit.add_argument("--chunk-size", type=int, default=100)
+    audit.add_argument("--overlap", type=int, default=5)
+    audit.add_argument("--cache", help="审计缓存 JSON 路径")
+    audit.add_argument("--retries", type=int, default=1)
+    audit.set_defaults(func=cmd_audit)
 
     timeline = subparsers.add_parser("timeline", help="时间线回退检查")
     _add_common(timeline)
