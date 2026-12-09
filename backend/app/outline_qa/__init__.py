@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 from app.outline_qa.characters import REQUIRED_FIELDS, check_characters
+from app.outline_qa.gate import GateResult, evaluate_gate
 from app.outline_qa.report import build_report, report_to_dict, summarize_issues
 from app.outline_qa.schemas import ISSUE_TYPES, SEVERITIES, QAIssue, QAReport
 from app.outline_qa.similarity import (
@@ -29,6 +30,7 @@ from app.outline_qa.titles import (
 __all__ = [
     "ISSUE_TYPES",
     "SEVERITIES",
+    "GateResult",
     "QAIssue",
     "QAReport",
     "REQUIRED_FIELDS",
@@ -38,6 +40,7 @@ __all__ = [
     "check_characters",
     "check_timeline",
     "check_titles",
+    "evaluate_gate",
     "find_adjacent_duplicates",
     "jaccard",
     "normalize_text",

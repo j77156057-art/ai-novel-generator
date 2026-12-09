@@ -1,0 +1,152 @@
+# -*- coding: utf-8 -*-
+"""章纲质量门禁：把确定性检查组合成 pass / warn / block。
+
+门禁只做确定性判断；语义审计（C2）未运行时显式标记 `semantic=not_run`，
+不把“没查”伪装成“通过”。
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import asdict, dataclass, field
+from typing import Any
+
+from app.outline_qa.characters import check_characters
+from app.outline_qa.schemas import QAIssue
+from app.outline_qa.similarity import find_adjacent_duplicates
+from app.outline_qa.timeline import check_timeline
+from app.outline_qa.titles import check_titles, title_stats
+
+_CHAPTER_RE = re.compile(r"第\s*(\d+)\s*章")
+
+STATUS_PASS = "pass"
+STATUS_WARN = "warn"
+STATUS_BLOCK = "block"
+
+
+@dataclass
+class GateResult:
+    """门禁回执。`blocking` / `warnings` 是给人看的原因列表。"""
+
+    status: str
+    checks: dict[str, Any] = field(default_factory=dict)
+    issues: list[QAIssue] = field(default_factory=list)
+    blocking: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "status": self.status,
+            "checks": self.checks,
+            "issues": [issue.to_dict() for issue in self.issues],
+            "blocking": self.blocking,
+            "warnings": self.warnings,
+        }
+
+
+def _chapter_numbers(outline: list[str]) -> list[int]:
+    numbers: list[int] = []
+    for item in outline:
+        matched = _CHAPTER_RE.search(str(item))
+        if matched:
+            numbers.append(int(matched.group(1)))
+    return numbers
+
+
+def evaluate_gate(
+    outline: list[str],
+    timeline: list[dict],
+    characters: list[dict],
+    *,
+    prefix_outline: list[str] | None = None,
+    threshold: float = 0.4,
+    stopwords: list[str] | None = None,
+    candidates: list[str] | None = None,
+    min_mentions: int = 3,
+    max_repeat: int = 3,
+    max_duplicate_types: int = 5,
+) -> GateResult:
+    """组合确定性检查并给出 pass / warn / block。"""
+    outline = [str(item) for item in (outline or [])]
+    timeline = [item for item in (timeline or []) if isinstance(item, dict)]
+    characters = [item for item in (characters or []) if isinstance(item, dict)]
+
+    numbers = _chapter_numbers(outline)
+    sequential = numbers == list(range(1, len(outline) + 1))
+    empty = sum(1 for item in outline if not item.strip())
+    prefix_ok: bool | None = None
+    if prefix_outline is not None:
+        prefix = [str(item) for item in prefix_outline]
+        prefix_ok = outline[:len(prefix)] == prefix
+
+    similarity_issues = find_adjacent_duplicates(
+        outline, threshold=threshold, stopwords=stopwords or ())
+    timeline_issues = check_timeline(timeline)
+    character_issues = check_characters(
+        characters, candidates=candidates, outline=outline,
+        min_mentions=min_mentions)
+    title_issues = check_titles(
+        outline, max_repeat=max_repeat,
+        max_duplicate_types=max_duplicate_types)
+    issues = (
+        similarity_issues + timeline_issues
+        + character_issues + title_issues
+    )
+
+    blocking: list[str] = []
+    warnings: list[str] = []
+    if not outline:
+        blocking.append("章纲为空")
+    if empty:
+        blocking.append(f"存在 {empty} 条空章纲")
+    if not sequential:
+        blocking.append("章号不是 1..N 连续")
+    if prefix_ok is False:
+        blocking.append("前缀章纲与备份不一致")
+    if similarity_issues:
+        blocking.append(
+            f"存在 {len(similarity_issues)} 处相邻章文本相似度 ≥ {threshold}")
+    if timeline_issues:
+        blocking.append(f"存在 {len(timeline_issues)} 处时间线回退")
+    if any(issue.severity in ("high", "medium") for issue in character_issues):
+        blocking.append("人物档案存在中高严重度问题")
+    if any(issue.severity == "high" for issue in title_issues):
+        blocking.append("存在相邻同名标题")
+
+    if any(issue.severity == "low" for issue in character_issues):
+        warnings.append("人物成长弧线不完整")
+    if any(issue.severity in ("medium", "low") for issue in title_issues):
+        warnings.append("重复标题种数超过上限")
+
+    if blocking:
+        status = STATUS_BLOCK
+    elif warnings:
+        status = STATUS_WARN
+    else:
+        status = STATUS_PASS
+
+    checks = {
+        "chapters": {
+            "total": len(outline),
+            "sequential": sequential,
+            "empty": empty,
+            "prefix_ok": prefix_ok,
+        },
+        "similarity": {
+            "threshold": threshold,
+            "issues": len(similarity_issues),
+        },
+        "timeline": {"issues": len(timeline_issues)},
+        "characters": {
+            "total": len(characters),
+            "issues": len(character_issues),
+        },
+        "titles": title_stats(outline, max_repeat=max_repeat),
+        "semantic": "not_run",
+    }
+    return GateResult(
+        status=status,
+        checks=checks,
+        issues=issues,
+        blocking=blocking,
+        warnings=warnings,
+    )
