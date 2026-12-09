@@ -140,6 +140,12 @@ import type {
   PowerTier,
   PremiseProposal,
   ProjectCreate,
+  OutlineQaApplyResult,
+  OutlineQaAuditReport,
+  OutlineQaDedupPlan,
+  OutlineQaGateResult,
+  OutlineQaJob,
+  OutlineQaReportBundle,
   ProjectOut,
   ProjectPatch,
   ProjectSummary,
@@ -1883,6 +1889,72 @@ export const api = {
         reason?: string;
       } | null;
     }>(`/projects/${projectId}/outline/jobs/${jobId}`),
+
+  /** 章纲体检：登记语义审计任务（后台跑，轮询）。 */
+  startOutlineQaAudit: (
+    projectId: number,
+    body: {
+      from_chapter?: number;
+      to_chapter?: number;
+      chunk_size?: number;
+      overlap?: number;
+      severity?: string[];
+    } = {},
+  ) =>
+    request<{ status: string; job_id?: number }>(
+      `/projects/${projectId}/outline/qa/audit`,
+      jsonInit("POST", body),
+    ),
+
+  /** 章纲体检：轮询审计/去重计划任务。 */
+  getOutlineQaJob: (projectId: number, jobId: number) =>
+    request<OutlineQaJob>(
+      `/projects/${projectId}/outline/qa/jobs/${jobId}`,
+    ),
+
+  /** 章纲体检：读取最近审计 / 计划 / 门禁 / 应用回执。 */
+  getOutlineQaReport: (projectId: number) =>
+    request<OutlineQaReportBundle>(
+      `/projects/${projectId}/outline/qa/report`,
+    ),
+
+  /** 章纲体检：同步运行确定性门禁。 */
+  runOutlineQaGate: (
+    projectId: number,
+    body: {
+      threshold?: number;
+      scan_names?: boolean;
+      candidates?: string[];
+      max_repeat?: number;
+      max_duplicate_types?: number;
+    } = {},
+  ) =>
+    request<OutlineQaGateResult>(
+      `/projects/${projectId}/outline/qa/gate`,
+      jsonInit("POST", body),
+    ),
+
+  /** 章纲体检：按最近审计生成去重计划（后台跑）。 */
+  startOutlineQaDedup: (
+    projectId: number,
+    body: {
+      max_chapters?: number;
+      batch_size?: number;
+      context?: number;
+      prefix_chapters?: number;
+    } = {},
+  ) =>
+    request<{ status: string; job_id?: number }>(
+      `/projects/${projectId}/outline/qa/dedup`,
+      jsonInit("POST", body),
+    ),
+
+  /** 章纲体检：应用已生成的去重计划（写库）。 */
+  applyOutlineQaDedup: (projectId: number) =>
+    request<OutlineQaApplyResult>(
+      `/projects/${projectId}/outline/qa/dedup/apply`,
+      jsonInit("POST", { confirm: true }),
+    ),
 
   /** 作者 Agent：登记异步编排任务（大纲 → 写手 → 助理终审）。 */
   runAuthorAgent: (

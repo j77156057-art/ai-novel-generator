@@ -8,7 +8,7 @@ defineOptions({ name: "ChapterOutlineView" });
  * 2. **写入必须人工确认**：单章保存与草稿应用都要勾选确认，AI 起草只出候选；
  * 3. **不许静默**：校验错误带命中词与原文位置，checks / skipped_checks 原样列出。
  */
-import { computed, onActivated, onDeactivated, onMounted, onUnmounted, reactive, ref } from "vue";
+import { computed, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, reactive, ref } from "vue";
 import { useRoute } from "vue-router";
 import { ApiError, api } from "@/api/client";
 import ProjectNav from "@/components/ProjectNav.vue";
@@ -20,6 +20,11 @@ import type {
   ChapterOutlineListResponse,
   ChapterOutlineValidation,
   ChapterOutlineWriteResponse,
+  OutlineQaApplyResult,
+  OutlineQaAuditReport,
+  OutlineQaDedupPlan,
+  OutlineQaGateResult,
+  OutlineQaIssue,
   ProjectOut,
 } from "@/api/types";
 
@@ -588,10 +593,279 @@ async function applyDraft() {
   }
 }
 
+// —— 章纲体检（C9 API） ——
+const qaFrom = ref("1");
+const qaTo = ref("");
+const qaPrefix = ref("0");
+const qaScanNames = ref(false);
+const qaShowAll = ref(false);
+const qaRunning = ref<"gate" | "audit" | "dedup" | "apply" | null>(null);
+const qaError = ref<string | null>(null);
+const qaGate = ref<OutlineQaGateResult | null>(null);
+const qaAudit = ref<OutlineQaAuditReport | null>(null);
+const qaPlan = ref<OutlineQaDedupPlan | null>(null);
+const qaApply = ref<OutlineQaApplyResult | null>(null);
+const qaJobKey = `outline-qa-job:${projectId.value}`;
+
+const qaRunningLabel = computed(() => {
+  if (qaRunning.value === "gate") return "运行门禁";
+  if (qaRunning.value === "audit") return "语义体检";
+  if (qaRunning.value === "dedup") return "生成去重计划";
+  if (qaRunning.value === "apply") return "应用改写";
+  return "";
+});
+
+const qaIssueCounts = computed(() => {
+  const list = qaAudit.value?.issues ?? [];
+  const count = (severity: OutlineQaIssue["severity"]) =>
+    list.filter((item) => item.severity === severity).length;
+  return {
+    total: list.length,
+    high: count("high"),
+    medium: count("medium"),
+    low: count("low"),
+  };
+});
+
+const qaVisibleIssues = computed(() => {
+  const rank: Record<string, number> = { high: 0, medium: 1, low: 2 };
+  const sorted = [...(qaAudit.value?.issues ?? [])].sort(
+    (a, b) => (rank[a.severity] ?? 9) - (rank[b.severity] ?? 9) || a.chapter - b.chapter,
+  );
+  return qaShowAll.value ? sorted : sorted.slice(0, 30);
+});
+
+/** 体检成本小字：分块、模型调用、缓存命中率、tokens 与耗时。 */
+const qaAuditMetrics = computed(() => {
+  const metrics = qaAudit.value?.metrics;
+  if (!metrics) return "";
+  const num = (key: string): number | null => {
+    const value = metrics[key];
+    return typeof value === "number" ? value : null;
+  };
+  const chunks = num("chunks");
+  if (chunks == null) return "";
+  const parts = [`分块 ${chunks}`];
+  const calls = num("calls");
+  if (calls != null) parts.push(`模型调用 ${calls}`);
+  const cached = num("cached_chunks");
+  if (cached != null) parts.push(`缓存命中 ${cached}`);
+  const rate = num("cache_hit_rate");
+  if (rate != null) parts.push(`命中率 ${Math.round(rate * 100)}%`);
+  const failed = metrics.failed_chunks;
+  if (Array.isArray(failed) && failed.length) parts.push(`失败 ${failed.length}`);
+  const prompt = num("prompt_tokens");
+  const completion = num("completion_tokens");
+  if (prompt || completion) parts.push(`tokens ${prompt ?? 0}/${completion ?? 0}`);
+  const model = metrics.model;
+  if (typeof model === "string" && model) parts.push(model);
+  const elapsed = num("elapsed_seconds");
+  if (elapsed != null) parts.push(`耗时 ${elapsed}s`);
+  return parts.join(" · ");
+});
+
+function rememberQaJob(jobId: number | null, kind: "audit" | "dedup" | null): void {
+  try {
+    if (jobId && kind) sessionStorage.setItem(qaJobKey, JSON.stringify({ jobId, kind }));
+    else sessionStorage.removeItem(qaJobKey);
+  } catch {
+    /* 隐私模式 / 配额满：只影响刷新后的续看 */
+  }
+}
+
+async function refreshQaReport(): Promise<void> {
+  try {
+    const report = await api.getOutlineQaReport(projectId.value);
+    qaAudit.value = report.audit ?? null;
+    qaGate.value = report.gate ?? null;
+    qaPlan.value = report.dedup_plan ?? null;
+    qaApply.value = report.dedup_apply ?? null;
+  } catch {
+    /* 体检报告不是页面主数据：失败不打断章纲主流程 */
+  }
+}
+
+async function jumpToChapter(chapter: number): Promise<void> {
+  fromInput.value = String(Math.max(1, chapter - 3));
+  toInput.value = String(chapter + 3);
+  await load();
+  await nextTick();
+  openChapters[chapter] = true;
+  document.getElementById(`chapter-${chapter}`)?.scrollIntoView({
+    behavior: "smooth",
+    block: "center",
+  });
+}
+
+async function watchQaJob(jobId: number, kind: "audit" | "dedup"): Promise<void> {
+  let stopByUnmount = false;
+  try {
+    let job = await api.getOutlineQaJob(projectId.value, jobId);
+    let attempts = 0;
+    while (job.status === "pending" || job.status === "running") {
+      if (++attempts > 900) throw new Error("体检任务超时，请稍后刷新页面查看");
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+      if (!pageAlive.value) {
+        const resumed = await waitUntilActive();
+        if (!resumed) {
+          stopByUnmount = true;
+          return;
+        }
+      }
+      job = await api.getOutlineQaJob(projectId.value, jobId);
+    }
+    if (job.status === "failed") throw new Error(job.error || "体检任务失败");
+
+    if (kind === "audit") {
+      qaAudit.value = (job.result as OutlineQaAuditReport) ?? null;
+      flash.value = {
+        kind: "ok",
+        text: `语义体检完成：${qaAudit.value?.issues.length ?? 0} 条问题`,
+      };
+    } else {
+      qaPlan.value = (job.result as OutlineQaDedupPlan) ?? null;
+      flash.value = {
+        kind: "ok",
+        text: `去重计划已生成：${qaPlan.value?.proposals.length ?? 0} 个提案`,
+      };
+    }
+    await refreshQaReport();
+  } finally {
+    if (!stopByUnmount) {
+      rememberQaJob(null, null);
+      qaRunning.value = null;
+    }
+  }
+}
+
+async function resumeStoredQaJob(): Promise<void> {
+  let raw = "";
+  try {
+    raw = sessionStorage.getItem(qaJobKey) || "";
+  } catch {
+    return;
+  }
+  if (!raw) return;
+  let data: { jobId?: number; kind?: string };
+  try {
+    data = JSON.parse(raw) as { jobId?: number; kind?: string };
+  } catch {
+    rememberQaJob(null, null);
+    return;
+  }
+  const jobId = Number(data.jobId);
+  const kind = data.kind;
+  if (!Number.isInteger(jobId) || jobId <= 0 || (kind !== "audit" && kind !== "dedup")) {
+    rememberQaJob(null, null);
+    return;
+  }
+  qaRunning.value = kind;
+  try {
+    await watchQaJob(jobId, kind);
+  } catch (err) {
+    qaError.value = describeError(err);
+    qaRunning.value = null;
+    rememberQaJob(null, null);
+  }
+}
+
+async function runQaGate(): Promise<void> {
+  qaRunning.value = "gate";
+  qaError.value = null;
+  try {
+    qaGate.value = await api.runOutlineQaGate(projectId.value, {
+      scan_names: qaScanNames.value,
+    });
+    flash.value = {
+      kind: qaGate.value.status === "block" ? "err" : "ok",
+      text: `门禁：${qaGate.value.status}`,
+    };
+  } catch (err) {
+    qaError.value = describeError(err);
+  } finally {
+    if (qaRunning.value === "gate") qaRunning.value = null;
+  }
+}
+
+async function runQaAudit(): Promise<void> {
+  qaRunning.value = "audit";
+  qaError.value = null;
+  qaPlan.value = null;
+  qaApply.value = null;
+  try {
+    const from = parseChapter(qaFrom.value) ?? 1;
+    const to = parseChapter(qaTo.value) ?? undefined;
+    const created = await api.startOutlineQaAudit(projectId.value, {
+      from_chapter: from,
+      to_chapter: to,
+      chunk_size: 100,
+      overlap: 5,
+    });
+    if (!created.job_id) throw new Error("任务创建失败，请重试");
+    rememberQaJob(created.job_id, "audit");
+    await watchQaJob(created.job_id, "audit");
+  } catch (err) {
+    qaError.value = describeError(err);
+    qaRunning.value = null;
+    rememberQaJob(null, null);
+  }
+}
+
+async function runQaDedup(): Promise<void> {
+  if (!qaAudit.value?.issues.length) {
+    qaError.value = "请先运行语义体检，再生成去重计划。";
+    return;
+  }
+  qaRunning.value = "dedup";
+  qaError.value = null;
+  try {
+    const prefix = parseChapter(qaPrefix.value) ?? 0;
+    const created = await api.startOutlineQaDedup(projectId.value, {
+      max_chapters: 60,
+      batch_size: 15,
+      context: 3,
+      prefix_chapters: prefix,
+    });
+    if (!created.job_id) throw new Error("任务创建失败，请重试");
+    rememberQaJob(created.job_id, "dedup");
+    await watchQaJob(created.job_id, "dedup");
+  } catch (err) {
+    qaError.value = describeError(err);
+    qaRunning.value = null;
+    rememberQaJob(null, null);
+  }
+}
+
+async function applyQaPlan(): Promise<void> {
+  const count = qaPlan.value?.proposals.length ?? 0;
+  if (!count) return;
+  if (!window.confirm(`将应用 ${count} 章改写并写库，确定继续？`)) return;
+  qaRunning.value = "apply";
+  qaError.value = null;
+  try {
+    qaApply.value = await api.applyOutlineQaDedup(projectId.value);
+    flash.value = {
+      kind: "ok",
+      text: `已应用 ${qaApply.value.applied.length} 章改写`,
+    };
+    await load();
+    await refreshQaReport();
+    qaGate.value = await api.runOutlineQaGate(projectId.value, {
+      scan_names: qaScanNames.value,
+    });
+  } catch (err) {
+    qaError.value = describeError(err);
+  } finally {
+    if (qaRunning.value === "apply") qaRunning.value = null;
+  }
+}
+
 onMounted(async () => {
   await load();
   // 上次离开时还在跑的全书大纲任务：直接接上，不用用户重新点。
   void resumeStoredOutlineJob();
+  void refreshQaReport();
+  void resumeStoredQaJob();
 });
 
 // keep-alive 回来时重拉一次章纲：助手可能刚改过。正在编辑就不动，
@@ -603,6 +877,7 @@ onActivated(() => {
   const waiters = resumeWaiters;
   resumeWaiters = [];
   for (const resolve of waiters) resolve(true);
+  void refreshQaReport();
 
   if (!outlineActivated) {
     outlineActivated = true;
@@ -728,6 +1003,7 @@ onUnmounted(() => {
       <details
         v-for="entry in data.entries"
         :key="entry.chapter"
+        :id="`chapter-${entry.chapter}`"
         class="chapter-row"
         :open="!!openChapters[entry.chapter]"
         @toggle="onChapterToggle(entry.chapter, $event)"
@@ -841,6 +1117,143 @@ onUnmounted(() => {
           · 缺第 {{ (fullResult.missing || []).join("、") }} 章
         </span>
       </p>
+    </section>
+
+    <section v-if="!isShort" class="card">
+      <div class="card-title">章纲体检</div>
+      <div class="range-row">
+        <div class="field">
+          <label for="qa-from">起始章</label>
+          <input id="qa-from" v-model="qaFrom" class="input" type="number" min="1" />
+        </div>
+        <div class="field">
+          <label for="qa-to">结束章（留空 = 末章）</label>
+          <input id="qa-to" v-model="qaTo" class="input" type="number" min="1" />
+        </div>
+        <div class="field">
+          <label for="qa-prefix">保护前 N 章</label>
+          <input id="qa-prefix" v-model="qaPrefix" class="input" type="number" min="0" />
+        </div>
+      </div>
+      <div class="actions">
+        <button type="button" class="btn" :disabled="qaRunning !== null" @click="runQaGate">
+          运行门禁
+        </button>
+        <button type="button" class="btn" :disabled="qaRunning !== null" @click="runQaAudit">
+          语义体检
+        </button>
+        <button
+          type="button"
+          class="btn"
+          :disabled="qaRunning !== null || !qaAudit?.issues.length"
+          @click="runQaDedup"
+        >
+          生成去重计划
+        </button>
+        <button
+          type="button"
+          class="btn primary"
+          :disabled="qaRunning !== null || !qaPlan?.proposals.length"
+          @click="applyQaPlan"
+        >
+          应用改写
+        </button>
+      </div>
+      <label class="check-line">
+        <input v-model="qaScanNames" type="checkbox" />
+        门禁同时扫描未登记名字
+      </label>
+      <p class="hint">
+        语义体检只读；去重计划只出提案；应用改写会写库并自动备份。
+        保护前 N 章用于避免改动已确认的原始章节（项目 50 可填 34）。
+      </p>
+      <p v-if="qaError" class="note err">{{ qaError }}</p>
+      <p v-if="qaRunning" class="note">正在{{ qaRunningLabel }}…</p>
+
+      <div v-if="qaGate" class="qa-block">
+        <div class="sub-title">最近门禁</div>
+        <p
+          class="note"
+          :class="qaGate.status === 'pass' ? 'ok' : qaGate.status === 'block' ? 'err' : 'warn'"
+        >
+          门禁：{{ qaGate.status }}；阻断 {{ qaGate.blocking.length }}，
+          警告 {{ qaGate.warnings.length }}。
+        </p>
+        <p v-if="qaGate.blocking.length" class="hint">
+          阻断：{{ qaGate.blocking.join("；") }}
+        </p>
+        <p v-if="qaGate.warnings.length" class="hint">
+          警告：{{ qaGate.warnings.join("；") }}
+        </p>
+      </div>
+
+      <div v-if="qaAudit" class="qa-block">
+        <div class="sub-title">最近语义体检</div>
+        <p class="note">
+          共 {{ qaIssueCounts.total }} 条：high {{ qaIssueCounts.high }} /
+          medium {{ qaIssueCounts.medium }}
+          <template v-if="qaIssueCounts.low">/ low {{ qaIssueCounts.low }}</template>
+        </p>
+        <p v-if="qaAuditMetrics" class="hint">{{ qaAuditMetrics }}</p>
+        <ul v-if="qaVisibleIssues.length" class="issue-list">
+          <li
+            v-for="issue in qaVisibleIssues"
+            :key="`${issue.chapter}-${issue.type}-${issue.reason}`"
+          >
+            <span
+              class="tag"
+              :class="issue.severity === 'high' ? 'err' : issue.severity === 'medium' ? 'warn' : 'info'"
+            >
+              {{ issue.severity }}
+            </span>
+            <span>第 {{ issue.chapter }} 章 · {{ issue.type }}：{{ issue.reason }}</span>
+            <button type="button" class="btn ghost sm" @click="jumpToChapter(issue.chapter)">
+              查看
+            </button>
+          </li>
+        </ul>
+        <p v-else class="note ok">没有发现问题。</p>
+        <button
+          v-if="qaIssueCounts.total > 30"
+          type="button"
+          class="btn ghost sm"
+          @click="qaShowAll = !qaShowAll"
+        >
+          {{ qaShowAll ? "收起" : `展开全部 ${qaIssueCounts.total} 条` }}
+        </button>
+      </div>
+
+      <div v-if="qaPlan" class="qa-block">
+        <div class="sub-title">去重计划</div>
+        <p class="note">
+          目标 {{ qaPlan.targets.length }} 章，提案 {{ qaPlan.proposals.length }} 个，
+          失败批次 {{ qaPlan.failed_batches.length }}。
+        </p>
+        <ul class="issue-list">
+          <li v-for="proposal in qaPlan.proposals.slice(0, 12)" :key="proposal.chapter">
+            <span class="tag info">第 {{ proposal.chapter }} 章</span>
+            <span>
+              {{ proposal.title ? `《${proposal.title}》` : "沿用旧题" }}：
+              {{ proposal.summary }}
+            </span>
+            <button type="button" class="btn ghost sm" @click="jumpToChapter(proposal.chapter)">
+              查看
+            </button>
+          </li>
+        </ul>
+        <p v-if="qaPlan.proposals.length > 12" class="hint">
+          只显示前 12 条，共 {{ qaPlan.proposals.length }} 条；应用时会再次确认。
+        </p>
+      </div>
+
+      <div v-if="qaApply" class="qa-block">
+        <div class="sub-title">最近应用</div>
+        <p class="note ok">
+          已改写 {{ qaApply.applied.length }} 章，跳过 {{ qaApply.skipped.length }} 章；
+          当前 {{ qaApply.chapters }} 章。
+        </p>
+        <p v-if="qaApply.backup" class="hint mono">备份：{{ qaApply.backup }}</p>
+      </div>
     </section>
 
     <section v-if="!isShort" class="card">
@@ -1173,5 +1586,11 @@ onUnmounted(() => {
     height: calc(100vh - 134px);
     height: calc(100dvh - 134px);
   }
+}
+/* 章纲体检：每块结果之间用细线分隔，避免和上方表单混在一起。 */
+.qa-block {
+  margin-top: 14px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line, rgba(127, 127, 127, 0.25));
 }
 </style>

@@ -3851,6 +3851,88 @@ export interface ChapterOutlineListResponse {
   warnings: ChapterOutlineIssue[];
 }
 
+/** 章纲体检：单条问题。 */
+export interface OutlineQaIssue {
+  chapter: number;
+  type: string;
+  severity: "high" | "medium" | "low";
+  reason: string;
+  evidence?: string;
+  suggestion?: string;
+  source?: string;
+  meta?: Record<string, unknown>;
+}
+
+/** 语义审计报告。 */
+export interface OutlineQaAuditReport {
+  project_id: number;
+  total_chapters: number;
+  issues: OutlineQaIssue[];
+  metrics: Record<string, unknown>;
+  generated_at: string;
+  version: string;
+  range?: [number, number];
+}
+
+/** 门禁结果。 */
+export interface OutlineQaGateResult {
+  status: "pass" | "warn" | "block";
+  checks: Record<string, unknown>;
+  issues: OutlineQaIssue[];
+  blocking: string[];
+  warnings: string[];
+  generated_at?: string;
+}
+
+/** 去重提案。 */
+export interface OutlineQaDedupProposal {
+  chapter: number;
+  title: string;
+  summary: string;
+}
+
+/** 去重计划。 */
+export interface OutlineQaDedupPlan {
+  targets: number[];
+  proposals: OutlineQaDedupProposal[];
+  chunks: number;
+  failed_batches: number[][];
+  prefix_chapters: number;
+  generated_at: string;
+}
+
+/** 去重应用回执。 */
+export interface OutlineQaApplyResult {
+  applied: number[];
+  skipped: number[];
+  backup: string | null;
+  chapters: number;
+  generated_at?: string;
+}
+
+/** 质检任务轮询回执。 */
+export interface OutlineQaJob {
+  job_id: number;
+  project_id?: number;
+  status: string;
+  stage?: string | null;
+  chapters?: number | null;
+  result?: OutlineQaAuditReport | OutlineQaDedupPlan | null;
+  error?: string | null;
+  created_at?: string | null;
+  started_at?: string | null;
+  finished_at?: string | null;
+}
+
+/** GET /projects/{id}/outline/qa/report 的响应。 */
+export interface OutlineQaReportBundle {
+  project_id: number;
+  audit?: OutlineQaAuditReport | null;
+  dedup_plan?: OutlineQaDedupPlan | null;
+  dedup_apply?: OutlineQaApplyResult | null;
+  gate?: OutlineQaGateResult | null;
+}
+
 /** 改章纲对时间线的影响：默认只回执，不重建节点。 */
 export interface ChapterOutlineTimelineImpact {
   outline_len_before: number;
