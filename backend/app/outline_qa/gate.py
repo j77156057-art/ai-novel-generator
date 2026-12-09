@@ -65,14 +65,29 @@ def evaluate_gate(
     scan_names: bool = False,
     max_repeat: int = 3,
     max_duplicate_types: int = 5,
+    require_start_at_one: bool = True,
 ) -> GateResult:
-    """组合确定性检查并给出 pass / warn / block。"""
+    """组合确定性检查并给出 pass / warn / block。
+
+    `require_start_at_one=False` 用于写作接入：章纲可以是局部区间（如从第 43
+    章开始），只要求章号连续，不要求必须从 1 开始。
+    """
     outline = [str(item) for item in (outline or [])]
     timeline = [item for item in (timeline or []) if isinstance(item, dict)]
     characters = [item for item in (characters or []) if isinstance(item, dict)]
 
     numbers = _chapter_numbers(outline)
-    sequential = numbers == list(range(1, len(outline) + 1))
+    if require_start_at_one:
+        sequential = (
+            len(numbers) == len(outline)
+            and numbers == list(range(1, len(outline) + 1))
+        )
+    else:
+        sequential = (
+            bool(numbers)
+            and len(numbers) == len(outline)
+            and numbers == list(range(numbers[0], numbers[0] + len(numbers)))
+        )
     empty = sum(1 for item in outline if not item.strip())
     prefix_ok: bool | None = None
     if prefix_outline is not None:
@@ -129,6 +144,7 @@ def evaluate_gate(
         "chapters": {
             "total": len(outline),
             "sequential": sequential,
+            "start_at_one": require_start_at_one,
             "empty": empty,
             "prefix_ok": prefix_ok,
         },

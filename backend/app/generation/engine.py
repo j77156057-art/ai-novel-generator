@@ -10381,12 +10381,31 @@ def generate_loop(
     if labels and len(labels) != segments:
         raise ValueError(
             f"chapter_labels 长度 {len(labels)} 与 segments {segments} 不一致")
+    from app.generation.writing_gate import (
+        ensure_writing_gate,
+        run_writing_gate,
+        watermark_chapter,
+    )
+
+    if not is_short_project(project):
+        # 批量写作前先过确定性门禁；block 时直接拒绝，不烧模型额度。
+        ensure_writing_gate(db, project, stage="prewrite")
     results: list[dict] = []
     for idx in range(segments):
-        results.append(generate_next_segment(
+        result = generate_next_segment(
             db, project, novel_ids, provider, max_chars,
             chapter_range=(labels[idx] if labels else None),
-        ))
+        )
+        results.append(result)
+        # 每 10 章水位检查：block 时保留已写章节，停止后续段。
+        boundary = watermark_chapter(labels[idx] if labels else None)
+        if boundary:
+            watermark = run_writing_gate(
+                db, project, stage="watermark", chapter=boundary)
+            result["watermark"] = watermark
+            if watermark.get("status") == "block":
+                result["watermark_blocked"] = True
+                break
     project.status = "loop_done" if project.status == "generating" else project.status
     db.commit()
     return results

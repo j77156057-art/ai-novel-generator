@@ -33,6 +33,7 @@ from app.generation.engine import _apply_gate_limits, _catalog_skeleton, _charac
 from app.generation.continuity_guard import ContinuityBlocked
 from app.generation.length_guard import LengthBlocked
 from app.generation.outline_notice import build_notice
+from app.generation.writing_gate import WritingGateBlocked, run_writing_gate
 from app.generation.prompts import build_system_prompt, build_user_prompt, chapter_outline_entry, tone_directive
 from app.generation.repetition import parse_quality
 from app.generation.story_cards import render_for_project as _render_story_cards
@@ -551,6 +552,8 @@ def generate_loop_endpoint(body: GenerateLoopBody, db: Session = Depends(get_db)
             segments=1 if short else body.segments, max_chars=body.max_chars,
             chapter_labels=[p["label"] for p in plans],
         )
+    except WritingGateBlocked as exc:
+        raise HTTPException(status_code=409, detail=exc.to_dict()) from exc
     except (LengthBlocked, chapter_labels.ChapterIdentityError,
             ContinuityBlocked) as exc:
         # 前几段已按序落库，阻断段不落；回执里带 blocked 明细与段号。
@@ -560,6 +563,7 @@ def generate_loop_endpoint(body: GenerateLoopBody, db: Session = Depends(get_db)
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     finally:
         _end_generation(proj.id)
+    watermarks = [r.get("watermark") for r in results if r.get("watermark")]
     return {
         "segments": [
             {**_to_generation_out(_generation_by_no(db, proj.id, r["segment_no"])),
@@ -570,11 +574,15 @@ def generate_loop_endpoint(body: GenerateLoopBody, db: Session = Depends(get_db)
              "dialogue_colloquial": r.get("dialogue_colloquial"),
              "narrative_repetition": r.get("narrative_repetition"),
              "warnings": r.get("warnings") or [],
-             "outline": outline_notices[index] if index < len(outline_notices) else None}
+             "outline": outline_notices[index] if index < len(outline_notices) else None,
+             "watermark": r.get("watermark")}
             for index, r in enumerate(results)
         ],
         "last_system_prompt": results[-1]["system_prompt"],
         "constraints": results[-1]["constraints"],
+        # 水位检查 block 时已写章节保留，后续段不再生成。
+        "blocked": any(bool(r.get("watermark_blocked")) for r in results),
+        "watermark": watermarks[-1] if watermarks else None,
     }
 
 
@@ -678,6 +686,9 @@ def generate_plan(body: GeneratePlanBody, db: Session = Depends(get_db)) -> dict
         # 预检页同时暴露规划缺口（占位节点/上次规划失败），
         # 即使 `planning_guard_mode=report` 也能提前看到「这一章没有真实剧情点」。
         "planning": _planning_notice(proj),
+        # 写作前门禁预览：只读，不写 last_gate；block 时预检页应直接提示。
+        "writing_gate": run_writing_gate(
+            db, proj, stage="preview", persist=False),
     }
 
 

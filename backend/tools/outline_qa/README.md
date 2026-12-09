@@ -95,6 +95,17 @@ python -m backend.tools.outline_qa gate --project 50
 
 对应 API：`POST /api/projects/{id}/outline/qa/gate`；前端在同卡片点 `运行门禁`。
 
+## 5.1 写作接入
+
+- `POST /api/generate-loop` 开始前自动跑 `prewrite` 门禁；`block` 时返回 409：
+  `{"error":"writing_gate_blocked","stage":"prewrite","gate":{...}}`，不烧模型额度；
+- 章标签跨过 10 的整数倍时自动跑 `watermark` 门禁，写入
+  `plot_bible.outline_qa.last_watermark`；
+- 水位检查 `block` 时保留已写章节、停止后续段，响应带 `blocked: true` 与 `watermark`；
+- 局部章纲允许从第 N 章开始（如第 43 章），只要求章号连续；
+- `POST /api/generate-plan` 返回只读 `writing_gate` 预览，不写库；
+- 短篇或没有章纲的项目自动 `skipped`，不会误拦。
+
 ## 6. 备份规范
 
 - 目录：`backend/backups/outline-qa/<YYYY-MM-DD>/`；
