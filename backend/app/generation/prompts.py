@@ -1125,6 +1125,42 @@ def _card_first_chapter(card: dict) -> int | None:
     return character_first_chapter(card)
 
 
+def _card_aliases(card: dict) -> list[str]:
+    """角色别名列表；只接受字符串或字符串列表。"""
+    raw = card.get("aliases") or card.get("alias") or []
+    if isinstance(raw, str):
+        return [raw.strip()] if raw.strip() else []
+    if isinstance(raw, (list, tuple, set)):
+        return [str(item).strip() for item in raw if str(item).strip()]
+    return []
+
+
+def _card_alias_first_chapter(card: dict) -> int | None:
+    """别名从哪一章开始可用；没有这个字段就只在 `first_chapter` 启用。"""
+    try:
+        return int(card.get("alias_first_chapter"))
+    except (TypeError, ValueError):
+        return None
+
+
+def character_display_name(card: dict, chapter: int | None = None) -> str:
+    """角色在本章提示词里的显示名。
+
+    别名窗口内（`alias_first_chapter <= chapter < first_chapter`）返回别名，
+    避免正文在名字揭晓前就使用本名；其余情况返回本名。
+    """
+    name = str(card.get("name") or "").strip()
+    if chapter is None or not name:
+        return name
+    first = _card_first_chapter(card)
+    alias_first = _card_alias_first_chapter(card)
+    if first is not None and alias_first is not None and alias_first <= chapter < first:
+        aliases = _card_aliases(card)
+        if aliases:
+            return aliases[0]
+    return name
+
+
 def _character_available(
     card: dict,
     *,
@@ -1136,6 +1172,7 @@ def _character_available(
 
     优先级（前者覆盖后者）：
     1. 角色卡写了 first_chapter / 首次出场章节 → 章号 <= 当前章才可用；
+       若写了 `alias_first_chapter`，别名窗口内且上下文提到别名，也允许；
     2. 第一章开篇 → 允许（没有前文可依据，不能把开篇角色全滤掉）；
     3. 当前章大纲 / 当前剧情点明确提到名字 → 允许（本章就要写他）；
     4. 名字已在前序已定稿章节出现 → 允许（连续性）；
@@ -1146,7 +1183,16 @@ def _character_available(
     """
     first = _card_first_chapter(card)
     if first is not None:
-        return chapter is None or first <= chapter
+        if chapter is None or first <= chapter:
+            return True
+        alias_first = _card_alias_first_chapter(card)
+        if alias_first is not None and alias_first <= chapter:
+            aliases = _card_aliases(card)
+            if chapter_context and any(alias in chapter_context for alias in aliases):
+                return True
+            if appeared_names and any(alias in appeared_names for alias in aliases):
+                return True
+        return False
     if chapter is None:
         return True
     if chapter <= 1:
@@ -1213,7 +1259,7 @@ def chapter_outline_entry(outline, chapter: int | None) -> str | None:
     return entry or None
 
 
-def _char_line(card: dict, *, opening: bool = False) -> str:
+def _char_line(card: dict, *, opening: bool = False, chapter: int | None = None) -> str:
     """一个角色一行。只渲染 bible 键契约里**登记为支持**的字段（B2）。
 
     字段顺序固定：role → gender → motivation → background → voice → sample_lines。
@@ -1259,6 +1305,10 @@ def _char_line(card: dict, *, opening: bool = False) -> str:
     samples = _as_text_list(card.get("sample_lines"))[:3]
     if samples:
         bits.append("台词参考：" + " / ".join(f"“{x}”" for x in samples))
+    display = character_display_name(card, chapter)
+    canonical = str(card.get("name") or "").strip()
+    if display and canonical and display != canonical:
+        bits.append(f"本章只用「{display}」称呼，不要另起名字或提前改名")
     # 角色卡（身份/能力/声纹/关系 分组结构）是 persona 之外的结构化补充。
     # 老数据没有 card 或 card 是 persona 形状时 render_card 返回空串，
     # 输出与旧版逐字节相同；有卡时才追加一条压缩的人话。
@@ -1270,7 +1320,7 @@ def _char_line(card: dict, *, opening: bool = False) -> str:
         detail = render_card(grouped, skip_fields=("性别",) if gender else ())
         if detail:
             bits.append(detail)
-    return f"  · {card.get('name')}（{'；'.join(bits)}）"
+    return f"  · {display or canonical}（{'；'.join(bits)}）"
 
 
 #: 作品形态。serial=连载（默认，逐节续写、留钩子、不收束）；
@@ -1389,7 +1439,7 @@ def build_system_prompt(
             appeared_names=appeared_names,
         )
         char_lines = (
-            "\n".join(_char_line(c, opening=is_opening) for c in eligible)
+            "\n".join(_char_line(c, opening=is_opening, chapter=chapter) for c in eligible)
             or "  · 本章暂无确定出场角色（按本章大纲推进，不要从在册名单外抓人）"
         )
         roster_header = (
@@ -1400,7 +1450,7 @@ def build_system_prompt(
         )
         if withheld:
             withheld_note = (
-                f"\n  · 另有 {withheld} 名在册角色尚未到首次出场章节，本章不要启用；"
+                f"\n  · 另有 {withheld} 名在册角色尚未到可出场章节，本章不要启用；"
                 "他们会在后续章节按大纲出场。"
             )
     if withheld_note:

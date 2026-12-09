@@ -38,6 +38,7 @@ from app.generation.prompts import (
     build_system_prompt,
     build_user_prompt,
     chapter_outline_entry,
+    character_display_name,
     filter_available_characters,
     merged_constraint_items,
     render_item_holding_section,
@@ -7876,7 +7877,8 @@ def _prepare_generation(
     # 尾部 constraints 又把全量名字念一遍，两条约束继续打架。
     if eligible_chars is not None:
         ctx["constraints"]["characters"] = [
-            c.get("name") for c in eligible_chars if c.get("name")
+            character_display_name(c, chapter)
+            for c in eligible_chars if c.get("name")
         ]
     era_block, era_prompt_meta, power_block, power_meta = _guard_blocks(project)
     # v12：闸门带（含对白配比参考线）必须在拼提示**之前**写入当前 context——
@@ -9631,7 +9633,10 @@ def regenerate_segment_stream(
     )
     if eligible_chars is not None:
         reminders.setdefault("character_constraints", [])
-        allowed = {c.get("name") for c in eligible_chars if c.get("name")}
+        allowed = {
+            character_display_name(c, chapter)
+            for c in eligible_chars if c.get("name")
+        }
         reminders["character_constraints"] = [
             c for c in reminders["character_constraints"]
             if not c.get("name") or c.get("name") in allowed
