@@ -12,9 +12,18 @@ BACKEND = pathlib.Path(__file__).resolve().parents[1]
 if str(BACKEND) not in sys.path:
     sys.path.insert(0, str(BACKEND))
 
-from app.outline_qa.characters import check_characters  # noqa: E402
-from app.outline_qa.report import build_report, report_to_dict, summarize_issues  # noqa: E402
-from app.outline_qa.schemas import QAIssue, QAReport  # noqa: E402
+from app.outline_qa.characters import (  # noqa: E402
+    check_characters,
+    find_unregistered_names,
+)
+from app.outline_qa.report import (  # noqa: E402
+    build_report,
+    compare_issue_sets,
+    compare_reports,
+    report_to_dict,
+    summarize_issues,
+)
+from app.outline_qa.schemas import DedupPlan, QAIssue, QAReport  # noqa: E402
 from app.outline_qa.similarity import (  # noqa: E402
     adjacent_similarities,
     find_adjacent_duplicates,
@@ -77,6 +86,15 @@ def test_adjacent_similarities_length_and_order():
     rows = adjacent_similarities(outline)
     assert rows[0][:2] == (1, 2)
     assert rows[1][:2] == (2, 3)
+
+
+def test_trigram_similarity_and_detection():
+    a = "第1章《甲》：陈默进门看见倒计时。"
+    b = "第2章《乙》：陈默进门看见倒计时。"
+    assert jaccard(a, b, n=3) == 1.0
+    issues = find_adjacent_duplicates([a, b], n=3)
+    assert len(issues) == 1
+    assert issues[0].chapter == 2
 
 
 # ---------------------------------------------------------------- 时间线
@@ -218,6 +236,35 @@ def test_candidates_need_outline_to_scan():
     assert check_characters([_character()], candidates=["老赵"]) == []
 
 
+def test_find_unregistered_names_is_conservative():
+    outline = [
+        "第1章：老赵说这事不对。",
+        "第2章：老赵问钱去哪了。",
+        "第3章：老赵走前留了话。",
+    ]
+    assert find_unregistered_names(outline, {"陈默"}) == [("老赵", 3)]
+    assert find_unregistered_names(outline, {"陈默", "老赵"}) == []
+
+    generic = [
+        "第1章：护士说没事。",
+        "第2章：护士问床位。",
+        "第3章：护士答不知道。",
+    ]
+    assert find_unregistered_names(generic, set()) == []
+
+
+def test_check_characters_scan_names_is_opt_in():
+    outline = [
+        "第1章：老赵说这事不对。",
+        "第2章：老赵问钱去哪了。",
+        "第3章：老赵走前留了话。",
+    ]
+    assert check_characters([_character()], outline=outline) == []
+    issues = check_characters(
+        [_character()], outline=outline, scan_names=True)
+    assert any(issue.meta.get("name") == "老赵" for issue in issues)
+
+
 def test_aliases_are_treated_as_registered():
     outline = [
         "第1章：常客来了。",
@@ -306,6 +353,46 @@ def test_summarize_issues_empty():
         "by_severity": {},
         "chapters": 0,
     }
+
+
+def test_compare_reports_counts_fixed_new_and_persisting():
+    before = build_report(
+        50,
+        [
+            QAIssue(chapter=2, type="repetitive", severity="high", reason="重复"),
+            QAIssue(chapter=0, type="title", severity="low", reason="标题"),
+        ],
+        total_chapters=100,
+        generated_at="2026-12-09T00:00:00+00:00",
+    )
+    after = build_report(
+        50,
+        [QAIssue(chapter=0, type="title", severity="low", reason="标题")],
+        total_chapters=100,
+        generated_at="2026-12-09T00:00:00+00:00",
+    )
+    diff = compare_reports(before, after)
+    assert diff["fixed"] == 1
+    assert diff["new"] == 0
+    assert diff["persisting"] == 1
+    assert diff["fixed_keys"] == [[2, "repetitive"]]
+
+    raw = compare_issue_sets([], [])
+    assert raw["before"] == 0 and raw["after"] == 0
+
+
+def test_dedup_plan_schema():
+    plan = DedupPlan(
+        chapter=2,
+        reason="与上一章重复",
+        thread="赵小满线",
+        target_info="新地址对不上",
+    )
+    assert plan.to_dict()["thread"] == "赵小满线"
+    with pytest.raises(ValueError):
+        DedupPlan(chapter=-1, reason="x")
+    with pytest.raises(ValueError):
+        DedupPlan(chapter=1, reason="")
 
 
 def test_issue_rejects_unknown_type_and_severity():

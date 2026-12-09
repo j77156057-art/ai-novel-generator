@@ -117,3 +117,15 @@ def test_gate_prefix_match_passes():
         prefix_outline=outline[:2])
     assert result.status == STATUS_PASS
     assert result.checks["chapters"]["prefix_ok"] is True
+
+
+def test_gate_scan_names_is_opt_in():
+    texts = ["老赵说这事不对。", "老赵问钱去哪了。", "老赵走前留了话。"]
+    outline = _outline(["一", "二", "三"], texts=texts)
+    result_off = evaluate_gate(outline, _timeline(3), [_character()])
+    assert result_off.status == STATUS_PASS
+
+    result_on = evaluate_gate(
+        outline, _timeline(3), [_character()], scan_names=True)
+    assert result_on.status == STATUS_BLOCK
+    assert any("人物" in reason for reason in result_on.blocking)

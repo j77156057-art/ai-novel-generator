@@ -62,6 +62,7 @@ def evaluate_gate(
     stopwords: list[str] | None = None,
     candidates: list[str] | None = None,
     min_mentions: int = 3,
+    scan_names: bool = False,
     max_repeat: int = 3,
     max_duplicate_types: int = 5,
 ) -> GateResult:
@@ -83,7 +84,7 @@ def evaluate_gate(
     timeline_issues = check_timeline(timeline)
     character_issues = check_characters(
         characters, candidates=candidates, outline=outline,
-        min_mentions=min_mentions)
+        min_mentions=min_mentions, scan_names=scan_names)
     title_issues = check_titles(
         outline, max_repeat=max_repeat,
         max_duplicate_types=max_duplicate_types)

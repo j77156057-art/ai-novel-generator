@@ -14,10 +14,26 @@ from app.outline_qa.audit import (
     build_audit_prompt,
     parse_audit_issues,
 )
-from app.outline_qa.characters import REQUIRED_FIELDS, check_characters
+from app.outline_qa.characters import (
+    REQUIRED_FIELDS,
+    check_characters,
+    find_unregistered_names,
+)
 from app.outline_qa.gate import GateResult, evaluate_gate
-from app.outline_qa.report import build_report, report_to_dict, summarize_issues
-from app.outline_qa.schemas import ISSUE_TYPES, SEVERITIES, QAIssue, QAReport
+from app.outline_qa.report import (
+    build_report,
+    compare_issue_sets,
+    compare_reports,
+    report_to_dict,
+    summarize_issues,
+)
+from app.outline_qa.schemas import (
+    ISSUE_TYPES,
+    SEVERITIES,
+    DedupPlan,
+    QAIssue,
+    QAReport,
+)
 from app.outline_qa.similarity import (
     adjacent_similarities,
     char_ngrams,
@@ -37,6 +53,7 @@ __all__ = [
     "ISSUE_TYPES",
     "SEVERITIES",
     "AuditCache",
+    "DedupPlan",
     "GateResult",
     "QAIssue",
     "QAReport",
@@ -49,8 +66,11 @@ __all__ = [
     "check_characters",
     "check_timeline",
     "check_titles",
+    "compare_issue_sets",
+    "compare_reports",
     "evaluate_gate",
     "find_adjacent_duplicates",
+    "find_unregistered_names",
     "jaccard",
     "normalize_text",
     "normalize_timeline",

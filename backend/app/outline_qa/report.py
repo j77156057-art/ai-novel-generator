@@ -45,3 +45,44 @@ def build_report(
 def report_to_dict(report: QAReport) -> dict[str, Any]:
     """报告转 dict，保证可直接 JSON 序列化。"""
     return report.to_dict()
+
+
+def _issue_keys(issues: Sequence[QAIssue]) -> set[tuple[int, str]]:
+    return {(issue.chapter, issue.type) for issue in issues}
+
+
+def compare_issue_sets(
+    before: Sequence[QAIssue],
+    after: Sequence[QAIssue],
+) -> dict[str, Any]:
+    """按 `(章号, 类型)` 对比两批问题：修复 / 新增 / 仍存在。
+
+    不用 reason 做键：同一类问题换一句描述仍算同一处，避免对比噪声。
+    """
+    before_keys = _issue_keys(before)
+    after_keys = _issue_keys(after)
+    fixed = sorted(before_keys - after_keys)
+    new = sorted(after_keys - before_keys)
+    persisting = sorted(before_keys & after_keys)
+    return {
+        "before": len(before_keys),
+        "after": len(after_keys),
+        "fixed": len(fixed),
+        "new": len(new),
+        "persisting": len(persisting),
+        "fixed_keys": [list(key) for key in fixed],
+        "new_keys": [list(key) for key in new],
+        "persisting_keys": [list(key) for key in persisting],
+    }
+
+
+def compare_reports(before: QAReport, after: QAReport) -> dict[str, Any]:
+    """对比两份体检回执，附上各自的 summary。"""
+    result = compare_issue_sets(before.issues, after.issues)
+    result.update({
+        "before_project": before.project_id,
+        "after_project": after.project_id,
+        "summary_before": before.metrics.get("summary"),
+        "summary_after": after.metrics.get("summary"),
+    })
+    return result

@@ -179,7 +179,7 @@ def cmd_characters(args) -> int:
     issues = [
         issue for issue in check_characters(
             characters, candidates=candidates, outline=outline,
-            min_mentions=args.min_mentions)
+            min_mentions=args.min_mentions, scan_names=args.scan)
         if _in_range(issue, start, end)
     ]
     print(f"人物：{len(characters)}")
@@ -229,6 +229,7 @@ def cmd_gate(args) -> int:
         stopwords=_names(characters),
         candidates=candidates,
         min_mentions=args.min_mentions,
+        scan_names=args.scan,
         max_repeat=args.max_repeat,
         max_duplicate_types=args.max_duplicate_types,
     )
@@ -348,6 +349,8 @@ def build_parser() -> argparse.ArgumentParser:
     characters.add_argument("--candidates", default="",
                             help="额外扫描的候选名字，逗号分隔")
     characters.add_argument("--min-mentions", type=int, default=3)
+    characters.add_argument("--scan", action="store_true",
+                            help="自动扫描章纲中高频但未登记的名字")
     characters.set_defaults(func=cmd_characters)
 
     titles = subparsers.add_parser("titles", help="标题唯一性检查")
@@ -361,6 +364,8 @@ def build_parser() -> argparse.ArgumentParser:
     gate.add_argument("--threshold", type=float, default=0.4)
     gate.add_argument("--candidates", default="")
     gate.add_argument("--min-mentions", type=int, default=3)
+    gate.add_argument("--scan", action="store_true",
+                      help="自动扫描章纲中高频但未登记的名字")
     gate.add_argument("--max-repeat", type=int, default=3)
     gate.add_argument("--max-duplicate-types", type=int, default=5)
     gate.add_argument("--prefix-backup",
