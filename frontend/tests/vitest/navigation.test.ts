@@ -140,15 +140,15 @@ describe("返回上一页", () => {
 });
 
 describe("项目导航：两项", () => {
-  it("只有「写作 / 助手」，不再有章纲/图谱/素材/资产", () => {
+  it("助手在前、写在后，不再有章纲/图谱/素材/资产", () => {
     const wrapper = mount(ProjectNav, {
       props: { projectId: 8 },
       global: { stubs: { RouterLink: RouterLinkStub } },
     });
     const links = wrapper.findAll("a");
-    expect(links.map((a) => a.text())).toEqual(["写作", "助手"]);
-    expect(links[0].attributes("href")).toBe("/projects/8");
-    expect(links[1].attributes("href")).toBe("/projects/8/assistant");
+    expect(links.map((a) => a.text())).toEqual(["助手", "写作"]);
+    expect(links[0].attributes("href")).toBe("/projects/8/assistant");
+    expect(links[1].attributes("href")).toBe("/projects/8");
     wrapper.unmount();
   });
 });

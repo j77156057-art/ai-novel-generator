@@ -155,7 +155,7 @@ describe("ProjectWorkspace", () => {
     applyDefaults();
   });
 
-  it("默认进入写作台：书头 + 待处理 + 设定入口", async () => {
+  it("默认进入写作台：书头 + 待处理 + 项目设置入口", async () => {
     // plot_bible 非空也不再决定「落在第几步」——默认视图是写作台。
     apiMock.getProject.mockResolvedValue(projectFixture({ plot_bible: {} }));
     const wrapper = await mountWorkspace();
@@ -163,9 +163,10 @@ describe("ProjectWorkspace", () => {
     expect(wrapper.find('[aria-label="写作台"]').exists()).toBe(true);
     expect(text).toContain("待处理");
     expect(text).toContain("开始写第一段");
-    expect(text).toContain("参考语料");
-    expect(text).toContain("剧情圣经");
-    // 向导不再是首屏：写作看板收进了「设定与素材」抽屉。
+    // 首屏只留正文 / 阅读 / 待处理；6 个设定 chip 已收进「项目设置」。
+    expect(text).toContain("项目设置");
+    expect(wrapper.find(".desk-shelf").exists()).toBe(false);
+    // 向导不再是首屏：写作看板收进了「项目设置」抽屉。
     expect(wrapper.find('[aria-label="写作执行看板"]').exists()).toBe(false);
 
     wrapper.unmount();
@@ -193,15 +194,21 @@ describe("ProjectWorkspace", () => {
     wrapper.unmount();
   });
 
-  it("从写作台进抽屉后，步骤 5 伏笔台账可从 KG 一键登记未填坑", async () => {
+  it("从写作台进「项目设置」后，步骤 5 伏笔台账可从 KG 一键登记未填坑", async () => {
     // 只有 premise → inferStep() = 5。
     const wrapper = await mountWorkspace();
-    // 写作台的「剧情圣经」chip 会打开抽屉并定位到第 5 页。
-    const shelf = wrapper
+    // 写作台只保留一个「项目设置」入口，设定分页在抽屉里直达。
+    const settingsEntry = wrapper
       .findAll("button")
-      .find((item) => item.text().includes("剧情圣经"));
-    expect(shelf, "写作台应有「剧情圣经」入口").toBeTruthy();
-    await shelf!.trigger("click");
+      .find((item) => item.text().includes("项目设置"));
+    expect(settingsEntry, "写作台应有「项目设置」入口").toBeTruthy();
+    await settingsEntry!.trigger("click");
+    await flushPromises();
+    const bibleStep = wrapper
+      .findAll("button")
+      .find((item) => item.text().includes("构思剧情"));
+    expect(bibleStep, "项目设置分页导航应有「构思剧情」").toBeTruthy();
+    await bibleStep!.trigger("click");
     await flushPromises();
 
     const button = wrapper
@@ -269,12 +276,12 @@ describe("ProjectWorkspace", () => {
       ],
     });
     const wrapper = await mountWorkspace();
-    // 打开抽屉（剧情圣经 chip）→ 点「生成控制台」页（step 6）。
-    const shelf = wrapper
+    // 打开「项目设置」→ 点「生成控制台」页（step 6）。
+    const settingsEntry = wrapper
       .findAll("button")
-      .find((item) => item.text().includes("剧情圣经"));
-    expect(shelf, "写作台应有「剧情圣经」入口").toBeTruthy();
-    await shelf!.trigger("click");
+      .find((item) => item.text().includes("项目设置"));
+    expect(settingsEntry, "写作台应有「项目设置」入口").toBeTruthy();
+    await settingsEntry!.trigger("click");
     await flushPromises();
     const consoleStep = wrapper
       .findAll("button")

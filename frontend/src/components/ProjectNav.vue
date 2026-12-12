@@ -17,8 +17,8 @@ const route = useRoute();
 const base = computed(() => `/projects/${props.projectId}`);
 
 const items = computed(() => [
-  { key: "workspace", label: "写作", to: base.value, hint: "正文、设定与生成" },
   { key: "assistant", label: "助手", to: `${base.value}/assistant`, hint: "对话式创作与续写" },
+  { key: "workspace", label: "写作", to: base.value, hint: "正文、设定与生成" },
 ]);
 
 const activeKey = computed(() => {

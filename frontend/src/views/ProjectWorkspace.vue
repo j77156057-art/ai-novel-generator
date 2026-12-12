@@ -4941,6 +4941,7 @@ onUnmounted(() => {
           {{ generations.length ? "继续写下一段" : "开始写第一段" }}
         </button>
         <button class="btn" @click="openWritingPanel('view')">打开写作面板</button>
+        <button class="btn ghost" @click="openSettings(1)">项目设置</button>
       </div>
     </div>
 
@@ -5005,65 +5006,15 @@ onUnmounted(() => {
       </article>
     </div>
 
-    <!-- 设定与素材：分两组，避免 7 个 chip 平铺成一排看不出主次 -->
-    <div class="desk-shelf-group">
-      <div class="shelf-label">这本书的设定</div>
-      <div class="desk-shelf">
-        <button
-          class="shelf-item"
-          :class="{ 'shelf-hint': !selectedRefs.length && novels.length }"
-          @click="openSettings(1)"
-        >
-          <span class="shelf-k">参考语料</span>
-          <span class="shelf-v">
-            {{ selectedRefs.length ? `${selectedRefs.length} 本` : (novels.length ? "未选 · 建议先选" : "自由生成") }}
-          </span>
-        </button>
-        <button class="shelf-item" @click="openSettings(2)">
-          <span class="shelf-k">类型</span>
-          <span class="shelf-v">{{ project?.genre || "未选" }}</span>
-        </button>
-        <button class="shelf-item" @click="openSettings(3)">
-          <span class="shelf-k">风格</span>
-          <span class="shelf-v">{{ project?.style || "未选" }}</span>
-        </button>
-        <button class="shelf-item" @click="openSettings(5)">
-          <span class="shelf-k">剧情圣经</span>
-          <span class="shelf-v">{{ bible ? "已建" : "未建" }}</span>
-        </button>
-        <button class="shelf-item" @click="openSettings(6)">
-          <span class="shelf-k">设定卡</span>
-          <span class="shelf-v">{{ enabledStoryCardCount }} / {{ storyCards.length }}</span>
-        </button>
-        <button class="shelf-item" @click="openSettings(7)">
-          <span class="shelf-k">知识图谱</span>
-          <!-- 与「待处理」同口径：优先报 KG 里还没登记台账的坑，
-               否则会和台账里的 0 个未填坑互相矛盾。 -->
-          <span class="shelf-v">
-            {{ foreshadowKg.importable.length
-              ? `${foreshadowKg.importable.length} 个待登记`
-              : `${plotholes.length} 个未填坑` }}
-          </span>
-        </button>
-      </div>
-    </div>
-
-    <div class="desk-shelf-group">
-      <div class="shelf-label">更多</div>
-      <div class="desk-shelf">
-        <button class="shelf-item" @click="roleplayOpen = true">
-          <span class="shelf-k">角色对话</span>
-          <span class="shelf-v">和书里的人物聊</span>
-        </button>
-      </div>
-    </div>
+    <!-- 设定与素材已收进「项目设置」：写作台只留正文、阅读与待处理，
+         不再把 6 个设定 chip 平铺在首屏。 -->
   </section>
 
   <!-- ============ 设定与素材（抽屉） ============ -->
   <template v-if="settingsOpen && !roleplayOpen">
     <div class="drawer-bar">
       <button class="btn ghost" @click="settingsOpen = false">← 返回写作台</button>
-      <span class="faint">设定与素材 · 改完随时回写作台</span>
+      <span class="faint">项目设置 · 改完随时回写作台</span>
     </div>
     <!-- 分页导航（不再是「必须按顺序走」的向导：任意页可直达） -->
     <div class="stepper">
@@ -7530,6 +7481,13 @@ onUnmounted(() => {
       </div>
     </div>
 
+    <!-- ===== 高级工具：回滚 / 提案 / 版本（默认折叠，避免常驻版面） ===== -->
+    <details class="advanced-tools">
+      <summary class="advanced-summary">
+        高级：回滚 / 提案 / 版本
+        <span class="hint">平时不用展开；要退回旧稿或批量应用时再用</span>
+      </summary>
+
     <!-- ===== 重写快照与回滚（档 3：前端显式入口，助手不代执行） ===== -->
     <div class="card" style="margin-top: var(--gap); box-shadow: none">
       <div class="card-title" style="font-size: var(--fs-md)">
@@ -7898,6 +7856,7 @@ onUnmounted(() => {
         </div>
       </div>
     </div>
+    </details>
 
     <div class="row" style="margin-top: var(--gap)">
       <button class="btn" @click="goStep(7)">下一步：看知识图谱 →</button>
@@ -8340,37 +8299,27 @@ button.more-pages-item {
   .reader-body { max-height: none; }
 }
 
-.desk-shelf-group { display: flex; flex-direction: column; gap: 8px; }
-.shelf-label {
-  font-size: var(--fs-xs);
-  font-weight: 600;
-  color: var(--fg-muted);
-  letter-spacing: 0.02em;
-}
-.desk-shelf {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
-  gap: 8px;
-}
-.shelf-item {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 2px;
-  padding: 10px 12px;
+/* 高级工具：回滚 / 提案 / 版本，默认折叠，不占常驻版面。 */
+.advanced-tools {
+  margin-top: var(--gap);
+  padding: 0 14px;
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
   background: var(--bg-elev);
-  cursor: pointer;
-  text-align: left;
-  transition: border-color 0.14s ease, background 0.14s ease;
 }
-.shelf-item:hover { border-color: var(--accent-line); background: var(--accent-soft); }
-/* 未选参考语料：边框提示，不靠颜色单独承载信息（文案已写「未选 · 建议先选」）。 */
-.shelf-item.shelf-hint { border-color: var(--accent-line); }
-.shelf-item.shelf-hint .shelf-v { color: var(--accent-ink); }
-.shelf-k { font-size: var(--fs-xs); color: var(--fg-muted); }
-.shelf-v { font-size: var(--fs-sm); font-weight: 550; color: var(--fg); }
+.advanced-tools[open] { padding-bottom: var(--gap); }
+.advanced-summary {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 11px 0;
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--fg-muted);
+  cursor: pointer;
+}
+.advanced-summary .hint { font-weight: 400; }
+.advanced-tools[open] > .advanced-summary { border-bottom: 1px solid var(--border); }
 
 .drawer-bar {
   display: flex;
