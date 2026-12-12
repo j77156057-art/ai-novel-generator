@@ -150,7 +150,7 @@ def test_voice_rewrite_retries_after_empty_output():
     s.commit()
 
     original = "许照站在门口，没开口。许照换了个手，还是没说话。"
-    check = _dialogue_voice_check(p, original)
+    check = _dialogue_voice_check(s, p, original)
     assert check["weak"] == ["许照"]
 
     fixed = "许照说：「我得嘞，水表我看过。」许照说：「这楼我熟。」"

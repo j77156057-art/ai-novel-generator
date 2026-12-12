@@ -63,7 +63,9 @@ _UPLIFT_TAIL = re.compile(
     r"(这才是|这就是|正是|终究是|说到底|归根结底|不过是为了|从来不是|"
     r"的意义|的代价|的底色|的分量|最好的|最贵的)[^。！？]{0,14}$"
 )
-_SIMILE_MARKERS = re.compile(r"仿佛|宛如|犹如|好似|如同|像一|像是|就像|恰似")
+#: 含单独的「像」：单「像」是中文最常用的比喻词，旧集合只收「像一/像是/
+#: 就像」，把「像在报天气预报」这类最典型的 AI 比喻漏掉了。
+_SIMILE_MARKERS = re.compile(r"仿佛|彷佛|宛如|犹如|好似|如同|像")
 _SEQUENCE_MARKERS = re.compile(r"(首先|其次|再次|最后)[，、：]")
 _NUMBERING = re.compile(r"第[一二三四][，、：]")
 #: 量词表：用于识别「一张桌子、两把椅子、一台录音笔…」式道具/陈设清点。
@@ -211,8 +213,9 @@ RULES: tuple[Rule, ...] = (
          hint="这是评论腔；直接写判断本身。"),
     # ── 写法：标点、比喻、段尾、排比 ────────────────────────────────
     Rule("p_dash", "破折号过密", "prose", SEVERITY_HIGH, "dash_density",
-         threshold=8.0,
-         hint="破折号每千字不超过几处；停顿优先用句号和逗号。"),
+         threshold=3.0,
+         hint="破折号每千字不超过 3 处；停顿优先用句号和逗号。参考书实测"
+              "云边 0/千、你凭什么 0.1/千、青梅 0.3/千。"),
     Rule("p_uplift", "段尾升华", "prose", SEVERITY_HIGH, "uplift_ratio",
          threshold=0.20,
          hint="段落收在动作、物件或对白上，不要总结拔高。"),
@@ -220,8 +223,9 @@ RULES: tuple[Rule, ...] = (
          threshold=10.0,
          hint="小说不是提纲；一句里不要多个冒号分号。"),
     Rule("p_simile", "比喻过密", "prose", SEVERITY_MID, "simile_density",
-         threshold=8.0,
-         hint="比喻要少而准；两三句一个比喻会让人跳段。"),
+         threshold=3.0,
+         hint="比喻要少而准；三本言情实测 0.7–2.1/千字，超过 3/千字就该删；"
+              "只允许落在具体物件/动作上，不要用比喻解释心理。"),
     Rule("p_parallel", "三连排比/工整对仗", "prose", SEVERITY_MID, "regex",
          pattern=r"(既[^，。]{1,10}又[^，。]{1,10}还|有的[^，。]{1,12}有的[^，。]{1,12}有的)",
          threshold=1,

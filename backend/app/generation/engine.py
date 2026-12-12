@@ -10,6 +10,7 @@ import hashlib
 import json
 import logging
 import math
+import os
 import re
 import time
 from dataclasses import dataclass
@@ -127,7 +128,8 @@ from app.models import (
     NovelChunk,
     Project,
 )
-from app.retrieval.search import hybrid_search
+from app.ingestion.clean import strip_site_marker_lines
+from app.retrieval.search import hybrid_search, weighted_search
 from app.style import stylometry
 from app.style.deterministic_repair import (
     bible_character_names,
@@ -152,6 +154,7 @@ from app.style.consistency import (
     hanzi_count,
     length_limits,
     merge_ultra_short_dialogue,
+    split_dialogue_turns,
     paragraph_floor_limits,
     percentile_row,
     set_dialogue_mix_reference,
@@ -2793,19 +2796,172 @@ def _voice_card(project: Project) -> dict[str, dict]:
     return out
 
 
-def _dialogue_voice_check(project: Project, text: str) -> dict:
+def _reference_voice_targets(db, project: Project) -> dict[str, dict]:
+    """项目人物 → 参考书声纹卡目标（句长/短句率/问句率/感叹率）+ 书级阈值。
+
+    阈值按每本参考书自己的声纹分布算（`voice_gate_thresholds`），不同书
+    的短句/问句/感叹基线不同，不能都套云边的分位。
+
+    开关关闭、没有声纹卡、映射不到人物时返回空字典——此时
+    `_dialogue_voice_check` 的行为与加这块之前完全一致。
+    """
+    if not bool(getattr(settings, "voice_card_consistency_enabled", True)):
+        return {}
+    if os.environ.get("DISABLE_VOICE_CARD_CONSISTENCY") == "1":
+        return {}
+    try:
+        from app.style.voice_cards import (
+            retrieve_voice_cards,
+            voice_book_profile,
+            voice_gate_thresholds,
+            voice_target_stats,
+        )
+
+        pairs, _ = retrieve_voice_cards(db, project, limit=6)
+    except Exception as exc:  # noqa: BLE001 —— 一致性检查是增强，不阻断生成
+        logging.getLogger(__name__).warning("参考声纹目标读取失败: %s", exc)
+        return {}
+    by_novel: dict[int, list] = {}
+    for pair in pairs:
+        card = pair["card"]
+        by_novel.setdefault(int(card.novel_id), []).append(card)
+    books = {
+        novel_id: voice_book_profile(cards)
+        for novel_id, cards in by_novel.items()
+    }
+    out: dict[str, dict] = {}
+    for pair in pairs:
+        name = str(pair["project"].get("name") or "").strip()
+        if not name:
+            continue
+        card = pair["card"]
+        samples = [
+            str(item.get("text") or "").strip()
+            for item in (card.lines or [])
+            if isinstance(item, dict) and str(item.get("text") or "").strip()
+        ][:2]
+        book = books.get(int(card.novel_id)) or {}
+        out[name] = {
+            "stats": voice_target_stats(card),
+            "book": book,
+            "gate": voice_gate_thresholds(book),
+            "habits": card.habits,
+            "samples": samples,
+            "reference_name": card.name,
+        }
+    return out
+
+
+def _voice_gate_value(gate: dict | None, key: str) -> float:
+    """取书级阈值；缺项退回云边标定值。"""
+    from app.style.voice_cards import DEFAULT_VOICE_GATE
+
+    gate = gate if isinstance(gate, dict) else {}
+    try:
+        return float(gate.get(key) or DEFAULT_VOICE_GATE[key])
+    except (KeyError, TypeError, ValueError):
+        return float(DEFAULT_VOICE_GATE.get(key) or 0.0)
+
+
+def _voice_deviation(
+    name: str, said: list[str], target: dict,
+    gate: dict | None = None,
+) -> tuple[list[str], list[str], float]:
+    """实际台词 vs 参考声纹：返回（flag 列表，最多两条原因，偏差分）。
+
+    阈值来自参考书自己的声纹分布（`voice_gate_thresholds`），只抓
+    「明显不是同一种说话方式」的偏。样本不足 3 句不判。
+    """
+    if len(said) < 3 or not target:
+        return [], [], 0.0
+    lengths = [len(line) for line in said]
+    avg = sum(lengths) / len(lengths)
+    short = sum(1 for length in lengths if length <= 8) / len(lengths)
+    question = sum(1 for line in said if "？" in line or "?" in line) / len(said)
+    exclaim = sum(1 for line in said if "！" in line or "!" in line) / len(said)
+    target_avg = float(target.get("avg_len") or 0)
+    target_short = float(target.get("short_ratio") or 0)
+    target_question = float(target.get("question_ratio") or 0)
+    target_exclaim = float(target.get("exclaim_ratio") or 0)
+
+    flags: list[str] = []
+    reasons: list[str] = []
+    deviation = 0.0
+    if target_avg >= 6:
+        ratio = avg / target_avg
+        long_ratio = _voice_gate_value(gate, "long_ratio")
+        if ratio > long_ratio:
+            flags.append("length_long")
+            reasons.append(
+                f"{name}：台词平均 {avg:.0f} 字，参考声纹是 {target_avg:.0f} 字（句子偏长）"
+            )
+            deviation += min(2.0, ratio - long_ratio)
+        elif avg < max(3.0, target_avg * 0.45):
+            flags.append("length_short")
+            reasons.append(
+                f"{name}：台词平均 {avg:.0f} 字，参考声纹是 {target_avg:.0f} 字（句子过短）"
+            )
+            deviation += min(2.0, 1 - avg / max(1.0, target_avg * 0.45))
+    short_target = _voice_gate_value(gate, "short_target")
+    short_floor = _voice_gate_value(gate, "short_floor")
+    if target_short >= short_target and short < short_floor and len(said) >= 4:
+        flags.append("not_short")
+        reasons.append(
+            f"{name}：短句占比 {short:.0%}，参考声纹是 {target_short:.0%}（句子不够短）"
+        )
+        deviation += (short_floor - short) * 2
+    # 问句/感叹句是弱信号：只在参考声纹里占比高于本书基线、且实际几乎
+    # 一句都没有时才判，避免每章都因为「少了两个感叹号」触发一次改写。
+    question_target = _voice_gate_value(gate, "question_target")
+    question_floor = _voice_gate_value(gate, "question_floor")
+    if target_question >= question_target and question < question_floor and len(said) >= 5:
+        flags.append("no_question")
+        reasons.append(
+            f"{name}：问句占比 {question:.0%}，参考声纹是 {target_question:.0%}"
+            "（缺少追问语气）"
+        )
+        deviation += question_floor - question
+    exclaim_target = _voice_gate_value(gate, "exclaim_target")
+    exclaim_floor = _voice_gate_value(gate, "exclaim_floor")
+    if target_exclaim >= exclaim_target and exclaim < exclaim_floor and len(said) >= 5:
+        flags.append("no_exclaim")
+        reasons.append(
+            f"{name}：感叹句占比 {exclaim:.0%}，参考声纹是 {target_exclaim:.0%}"
+            "（语气不够外露）"
+        )
+        deviation += exclaim_floor - exclaim
+    # 最多报两条，避免一次给模型太多要求。
+    return flags[:2], reasons[:2], round(deviation, 2)
+
+
+def _voice_score(check: dict) -> tuple[int, int, int, float]:
+    """声纹检查结果的排序键：弱项数 → 原因数 → 声纹 flag 数 → 偏差分，越小越好。"""
+    return (
+        len(check.get("weak") or []),
+        len(check.get("reasons") or []),
+        int(check.get("flag_count") or 0),
+        float(check.get("deviation") or 0.0),
+    )
+
+
+def _dialogue_voice_check(db, project: Project, text: str) -> dict:
     """按角色统计台词，找「有出场但没立起来」的人（只读，不改正文）。
 
     判定（可解释、可复核）：
     - `no_lines`：本章被提到 ≥2 次却一句台词都没有；
     - `one_line`：只有 1 条台词；
-    - `flat`：台词里既没有自称/口头禅，也没有语气词（吧吗啊呢嘛…）。
-    这三类都写进 `reasons`；`weak` 是去重后的角色名列表。
+    - `flat`：台词里既没有自称/口头禅，也没有语气词（吧吗啊呢嘛…）；
+    - 参考声纹卡偏得离谱：句长/短句率/问句率/感叹率与参考书不一致
+      （`voice_flags`，由 `voice_card_consistency_enabled` 控制；阈值按
+      每本参考书自己的声纹分布标定，见 `voice_gate_thresholds`）。
+    这些都写进 `reasons`；`weak` 是去重后的角色名列表。
     """
     cards = _voice_card(project)
-    if not cards or not (text or "").strip():
-        return {"characters": {}, "weak": [], "reasons": [], "note": "没有角色声纹卡"}
-    names = sorted(cards, key=len, reverse=True)
+    targets = _reference_voice_targets(db, project)
+    names = sorted(set(cards) | set(targets), key=len, reverse=True)
+    if not names or not (text or "").strip():
+        return {"characters": {}, "weak": [], "reasons": [], "deviation": 0.0,
+                "note": "没有角色声纹卡"}
     lines: dict[str, list[str]] = {n: [] for n in names}
     for m in _VOICE_QUOTE_RE.finditer(text):
         speaker = _speaker_of_quote(text, m.start(), m.end(), names)
@@ -2815,8 +2971,11 @@ def _dialogue_voice_check(project: Project, text: str) -> dict:
     chars: dict[str, dict] = {}
     weak: list[str] = []
     reasons: list[str] = []
-    for name, info in cards.items():
-        voice = (info["card"].get("声纹") or {}) if isinstance(info["card"], dict) else {}
+    deviation_total = 0.0
+    for name in names:
+        info = cards.get(name) or {}
+        voice = (info.get("card", {}).get("声纹") or {}) if info.get("card") else {}
+        voice = voice if isinstance(voice, dict) else {}
         said = lines.get(name) or []
         mentioned = text.count(name)
         if not mentioned and not said:
@@ -2838,6 +2997,9 @@ def _dialogue_voice_check(project: Project, text: str) -> dict:
             "avg_len": avg_len,
             "tic_hit": tic_hit,
             "particle_hit": particle_hit,
+            "voice_flags": [],
+            "voice_target": (targets.get(name) or {}).get("stats"),
+            "deviation": 0.0,
         }
         flag = ""
         if mentioned >= 2 and not said:
@@ -2846,16 +3008,49 @@ def _dialogue_voice_check(project: Project, text: str) -> dict:
         elif len(said) == 1:
             flag = "one_line"
             reasons.append(f"{name}：只有 1 条台词，声纹立不住")
-        elif said and not tic_hit and not particle_hit:
+        elif len(said) >= 3 and not tic_hit and not particle_hit and info:
+            # 只对剧情圣经里自带声纹卡的角色判「平」；参考声纹卡覆盖的角色
+            # 由下面的 voice_flags 判，避免两套标准重复扣分。
+            # 少于 3 句不判：两句短对白看不出声纹，容易误伤。
             flag = "flat"
             reasons.append(
                 f"{name}：{len(said)} 条台词里没有自称/口头禅/语气词，听不出是谁在说"
             )
+        # 参考声纹卡一致性：只在有足够台词时判，避免一两句话误伤；
+        # 阈值按参考书自己的声纹分布标定（书级），不是全局固定分位。
+        target = targets.get(name) or {}
+        voice_flags, voice_reasons, deviation = _voice_deviation(
+            name, said, target.get("stats") or {}, target.get("gate")
+        )
+        if voice_flags:
+            row["voice_flags"] = voice_flags
+            row["deviation"] = deviation
+            deviation_total += deviation
+            reasons.extend(voice_reasons)
+            if not flag:
+                flag = "off_voice"
         row["flag"] = flag or None
         chars[name] = row
         if flag:
             weak.append(name)
-    return {"characters": chars, "weak": weak, "reasons": reasons}
+    return {
+        "characters": chars,
+        "weak": weak,
+        "reasons": reasons,
+        "flag_count": sum(
+            len(row.get("voice_flags") or []) for row in chars.values()
+        ),
+        "deviation": round(deviation_total, 2),
+        "targets": {
+            name: {
+                "habits": info.get("habits") or "",
+                "samples": info.get("samples") or [],
+                "reference_name": info.get("reference_name") or "",
+                "gate": info.get("gate") or {},
+            }
+            for name, info in targets.items()
+        },
+    }
 
 
 def _voice_rewrite_once(db, project, provider, text, check: dict, max_chars: int | None,
@@ -2873,14 +3068,17 @@ def _voice_rewrite_once(db, project, provider, text, check: dict, max_chars: int
     if not bool(getattr(settings, "voice_rewrite_enabled", True)):
         return text, {"applied": False, "reason": "声纹重写开关关闭"}
     cards = _voice_card(project)
-    weak_names = [n for n in check.get("weak") or [] if n in cards]
+    targets = check.get("targets") or {}
+    weak_names = [
+        n for n in check.get("weak") or [] if n in cards or n in targets
+    ]
     if not weak_names:
         return text, {"applied": False, "reason": "没有可改的角色"}
 
     detail: list[str] = []
     for name in weak_names:
-        info = cards[name]
-        voice = info["card"].get("声纹") if isinstance(info["card"], dict) else {}
+        info = cards.get(name) or {}
+        voice = (info.get("card", {}).get("声纹") or {}) if info.get("card") else {}
         voice = voice if isinstance(voice, dict) else {}
         bits = [
             f"{k}：{v}" for k, v in (
@@ -2894,6 +3092,15 @@ def _voice_rewrite_once(db, project, provider, text, check: dict, max_chars: int
         samples = info.get("sample_lines") or []
         if samples:
             bits.append("台词参考：" + " / ".join(f"“{x}”" for x in samples))
+        # 参考书声纹卡：句长/短句率/问句率是硬指标，习惯与样本只借语气。
+        reference = targets.get(name) or {}
+        if reference.get("habits"):
+            bits.append("参考声纹：" + str(reference["habits"]))
+        if reference.get("samples"):
+            bits.append(
+                "参考台词（只学语气，不要照搬内容）："
+                + " / ".join(f"“{x}”" for x in reference["samples"])
+            )
         why = next((r for r in check["reasons"] if r.startswith(name + "：")), "")
         detail.append(f"- {name}（{why}）\n  " + "；".join(bits))
     limit = length_limits(max_chars)
@@ -2906,7 +3113,8 @@ def _voice_rewrite_once(db, project, provider, text, check: dict, max_chars: int
 
 请只改**对白、说话人归属、紧邻的动作/神态**，其余一律不动：
 1. 每个列出的角色至少 2 条台词，必须体现他的自称/句长/句末习惯/口头禅/
-   说话目的；配角不能只报信息，要带自己的算计或口头习惯；
+   说话目的；有「参考声纹」的，句长/短句率/问句率按参考声纹来，
+   但不要照搬参考台词的内容；配角不能只报信息，要带自己的算计或口头习惯；
 2. 引出方式混着来：优先用动作/神态/心理句自然带出；需要「说」时，
    说/问/答/嘟囔/接了句换着用；「X道：」全章不超过 6 次，不得连续两条都用；
 3. 不要新造人物、不要新增事件、不要改情节顺序；可以调整同一场对话的
@@ -2959,12 +3167,8 @@ def _voice_rewrite_once(db, project, provider, text, check: dict, max_chars: int
                 last = {"applied": False,
                         "reason": f"字数越界 {len(got)}（允许 {lo}–{hi}）"}
                 continue
-        after = _dialogue_voice_check(project, got)
-        improved = (
-            len(after["weak"]) < len(check["weak"])
-            or (len(after["weak"]) == len(check["weak"])
-                and len(after["reasons"]) < len(check["reasons"]))
-        )
+        after = _dialogue_voice_check(db, project, got)
+        improved = _voice_score(after) < _voice_score(check)
         if not improved:
             last = {"applied": False, "reason": "声纹没有改善", "after": after}
             continue
@@ -3654,6 +3858,9 @@ def build_context(db, project: Project, novel_ids: list[int] | None = None,
     visibility = VisibilityPolicy(project, novel_ids, unbounded_paths=_unbounded)
 
     rag_context: list[str] = []
+    # RAG 命中的 chunk_id：样例采样必须排除同一块，避免「相关剧情」与
+    # 「风格样例」重复注入同一段原文。
+    rag_chunk_ids: set[int] = set()
     # Phase 0.5：查询词由「本段目标 + 衔接侧」拼成（见 _rag_query_targeted）。
     # 未选语料时不检索、也不报非空查询词——可观测字段必须与真实检索一致。
     # 原创路径整块关掉：参考书原文进 prompt 等于把它的世界观灌进本书
@@ -3663,10 +3870,26 @@ def build_context(db, project: Project, novel_ids: list[int] | None = None,
         rag_query = _rag_query_targeted(reminders, prior, project)
         for nid in novel_ids:
             try:
-                hits = hybrid_search(db, nid, rag_query, k=4)
-                rag_context.extend(h["text"] for h in hits)
+                # 用归一化线性融合而不是 RRF：RRF 把 BM25 的分数差压平，
+                # 擦边块与真正相关块排位几乎一样；embedding 失败时也不会
+                # 再按章序给早期章补分。
+                hits = weighted_search(db, nid, rag_query, k=4)
             except Exception:  # noqa: BLE001 - 单本检索失败不阻断其余语料续写
                 continue
+            if not hits:
+                continue
+            # 相对阈值：低于 top1 25% 的块视为擦边，不注入。无阈值时
+            # 「检索上下文」经常塞进无关块与站点残句。
+            floor = float(hits[0]["score"]) * 0.25
+            for hit in hits:
+                if float(hit["score"]) < floor:
+                    continue
+                text, _ = strip_site_marker_lines(hit["text"] or "")
+                text = text.strip()
+                if not text:
+                    continue
+                rag_context.append(text)
+                rag_chunk_ids.add(int(hit["chunk_id"]))
 
     # RAG 结果可能含反向禁忌词（原文确实用了这些词，但反向禁忌禁止生成时使用）。
     # 不删除 RAG 结果（它们是相关剧情素材），但在注入 prompt 时标注清楚。
@@ -3684,6 +3907,7 @@ def build_context(db, project: Project, novel_ids: list[int] | None = None,
     # 内容随段号变，进 system 会击穿提示词缓存）。
     style_exemplars = sample_style_exemplars(
         db, project, novel_ids, exclude_texts=set(rag_context),
+        exclude_chunk_ids=rag_chunk_ids,
         visibility=visibility,
     ) if novel_ids else []
     # 采样阶段已按 visibility 逐 chunk 过滤；这里再按命中形状兜一层
@@ -3692,6 +3916,12 @@ def build_context(db, project: Project, novel_ids: list[int] | None = None,
     # 原创路径把样例里的专名换成等长占位符（续写路径原样给）；没有专名表的书
     # 不给样例。见 `_style_exemplars_for_profile` 的 docstring。
     style_exemplars = _style_exemplars_for_profile(project, style_exemplars, novel_ids)
+    if not style_exemplars:
+        # 原创项目 + 参考书没有专名表时，上面的脱敏会整批丢弃样例；
+        # 用人工脱敏的声纹样例兜底（只对引用了云边的项目生效）。
+        from app.style.voice_exemplars import voice_exemplars_for_project
+
+        style_exemplars = voice_exemplars_for_project(project)
 
     # constraints = 真正下发进 prompt 的锁定名单（口径与 system 提示同源，
     # 详见 _constraints_from 的 docstring）。
@@ -4044,6 +4274,163 @@ def _style_narrative(db, project: Project) -> dict | None:
     profile = attach_adopted_dimension_guidance(db, profile)
     # 第四层反馈权重：挂到副本上（不改项目缓存），渲染选条时乘进总分。
     return attach_rule_weights(db, profile, getattr(project, "id", None))
+
+
+def _lens_prompt_block(project: Project,
+                       used_lenses: list[dict] | None = None) -> str:
+    """镜头档案块（并行产物）：读 `project.narrative_lenses`，渲染成静态短块。
+
+    与 `_style_narrative` 完全独立：旧档案是 None/损坏都不影响本块；
+    本块为空时返回 ""，提示词与加这一块之前逐字节一致。
+    """
+    payload = getattr(project, "narrative_lenses", None)
+    if not isinstance(payload, dict):
+        return ""
+    try:
+        from app.eval.injection import render_lens_block
+
+        return render_lens_block(payload, used_lenses=used_lenses)
+    except Exception as exc:  # noqa: BLE001 —— 镜头块是增强，不阻断生成
+        logging.getLogger(__name__).warning("镜头档案渲染失败: %s", exc)
+        return ""
+
+
+def _dynamic_rule_block(db, project: Project, chapter_outline: str | None,
+                        chapter: int | None,
+                        *, used_ids: list[str] | None = None) -> str:
+    """按本章大纲检索写法卡；首次调用时懒建索引。失败返回空串。
+
+    卡来自 `style_rule_cards`（项目 shortlist 的索引），只借写法、不含参考书
+    角色/剧情；没有卡或项目没有叙事档案时返回空串，提示词逐字节不变。
+    `DISABLE_DYNAMIC_RULE_CARDS=1` 是 A/B 对照开关。
+
+    `used_ids` 收集本次真正注入的卡 ID，供生成后 rule_win 判定使用。
+    """
+    if os.environ.get("DISABLE_DYNAMIC_RULE_CARDS") == "1":
+        return ""
+    try:
+        from app.style.rule_cards import (
+            build_cards_for_project,
+            render_cards_block,
+            retrieve_cards,
+        )
+
+        query = " ".join(
+            part for part in (
+                str(chapter_outline or ""),
+                str(getattr(project, "genre", "") or ""),
+                str(getattr(project, "premise", "") or "")[:200],
+            ) if part
+        ).strip()
+        cards = retrieve_cards(db, project.id, query, k=8)
+        if not cards:
+            build_cards_for_project(db, project)
+            cards = retrieve_cards(db, project.id, query, k=8)
+        if used_ids is not None:
+            used_ids.extend(card.card_id for card in cards)
+        return render_cards_block(cards)
+    except Exception as exc:  # noqa: BLE001 - 写法卡是增强，不阻断生成
+        logging.getLogger(__name__).warning("动态写法卡检索失败: %s", exc)
+        return ""
+
+
+def _voice_card_block(db, project: Project, chapter_outline: str | None) -> str:
+    """人物声纹块：按项目人物映射参考角色，只给「怎么说话」。
+
+    与写法卡独立：没有声纹卡、项目没有参考语料、映射不到人物时都返回空串，
+    提示词与加这一块之前逐字节一致。`DISABLE_VOICE_CARDS=1` 是 A/B 开关。
+    """
+    if os.environ.get("DISABLE_VOICE_CARDS") == "1":
+        return ""
+    try:
+        from app.style.voice_cards import render_voice_block_for_project
+
+        return render_voice_block_for_project(
+            db, project, query=str(chapter_outline or "")
+        )
+    except Exception as exc:  # noqa: BLE001 - 声纹卡是增强，不阻断生成
+        logging.getLogger(__name__).warning("人物声纹卡渲染失败: %s", exc)
+        return ""
+
+
+def _prose_contract_block(project: Project) -> str:
+    """参考书语感硬指标块：从 `style_narrative` 的文笔量化审计抽数字。
+
+    没有审计数据（自由生成/旧档案）时返回 ""，提示词逐字节不变。
+    """
+    try:
+        from app.style.prose_contract import render_contract
+
+        return render_contract(getattr(project, "style_narrative", None))
+    except Exception as exc:  # noqa: BLE001 —— 合同是增强，不阻断生成
+        logging.getLogger(__name__).warning("语感合同渲染失败: %s", exc)
+        return ""
+
+
+def _prior_opening_texts(db, project: Project, limit: int = 2) -> list[str]:
+    """取最近 N 章正文，用于判断章首是否连续都用时间词。"""
+    try:
+        rows = db.execute(
+            select(Generation.text)
+            .where(Generation.project_id == project.id)
+            .order_by(Generation.segment_no.desc())
+            .limit(limit)
+        ).scalars().all()
+    except Exception:  # noqa: BLE001 —— 读不到就当没有前章
+        return []
+    return [t for t in reversed(rows) if t]
+
+
+def _semantic_metaphor_guard(
+    provider,
+    project: Project,
+    text: str,
+    bands: dict,
+    base_check: dict | None,
+    max_chars: int | None,
+) -> tuple[str, dict | None]:
+    """语义审校“错喻”并定向改写；无合同/无候选/失败时原样返回。
+
+    只对**有语感合同**的项目启用：这是参考书风格项目的质量增强，不是所有
+    项目的默认开销。审校失败绝不阻断生成，正文按原样继续。
+    """
+    if not _prose_contract_block(project):
+        return text, None
+    try:
+        from app.generation.metaphor_audit import semantic_metaphor_audit
+
+        audit = semantic_metaphor_audit(provider, text)
+    except Exception as exc:  # noqa: BLE001 —— 语义审校是增强项
+        logging.getLogger(__name__).warning("比喻语义审校失败: %s", exc)
+        return text, {"audit": {"checked": False, "error": str(exc)},
+                      "rewrite": {"applied": False, "reason": "audit_failed"}}
+    if not audit.get("count"):
+        return text, {"audit": audit, "rewrite": {"applied": False, "reason": "no_bad"}}
+
+    base = dict(base_check or {})
+    if not base.get("density"):
+        base = simile_check(text, bands)
+    check = {
+        **base,
+        "exceeded": True,
+        "reason": "semantic",
+        "bad_count": int(audit["count"]),
+        "bad_samples": audit.get("samples") or [],
+    }
+    text, rewrite = simile_rewrite_once(provider, text, check, bands, max_chars)
+    return text, {"audit": audit, "rewrite": rewrite}
+
+
+def _allow_dialogue_merge(project: Project) -> bool:
+    """是否允许把极短纯对白段并进相邻段。
+
+    有语感合同（参考书风格项目）时**不允许**：确定性并段会把「嗯。」「没看。」
+    这类短对白并进上一段，读者分不清谁在说话——用户把这叫“逻辑乱”。
+    短篇本来就不并（见 `merge_ultra_short_dialogue` 的 docstring）。
+    """
+    if is_short_project(project):
+        return False
+    return not bool(_prose_contract_block(project))
 
 
 #: 关系类型优先级（R36-3，2026-11-12 用户定）：亲属/同门 > 敌对 > 隶属 > 位置/所有。
@@ -7905,6 +8292,8 @@ def _prepare_generation(
         _narrative_timeline(db, project, current_chapter=chapter)
         if narrative and narrative_mode == ANCHORED_PATH else None
     )
+    narrative_used_rules: list[dict] = []
+    lens_used: list[dict] = []
     system = build_system_prompt(
         project.title, ctx["reminders"], _style_info(project), project.plot_bible,
         _style_profile(db, project), narrative,
@@ -7917,6 +8306,8 @@ def _prepare_generation(
         is_opening=is_opening,
         narrative_mode=narrative_mode,
         narrative_timeline=narrative_timeline,
+        lens_block=_lens_prompt_block(project, lens_used),
+        prose_contract_block=_prose_contract_block(project),
         catalog_skeleton=None if is_short else _catalog_skeleton(db, project),
         max_chars=max_chars,
         chapter=chapter,
@@ -7929,12 +8320,25 @@ def _prepare_generation(
         work_type=getattr(project, "work_type", "serial"),
         short_part=short_part,
         is_final=is_final,
+        narrative_used_rules=narrative_used_rules,
     )
+    ctx["narrative_used_rules"] = narrative_used_rules
+    ctx["lens_used"] = lens_used
     continuity_block = "" if is_short else _continuity_prompt_block(
         db, project,
         before_chapter=chapter if chapter_based else None,
         before_segment=None if chapter_based else written + 1,
     )
+    dynamic_rule_ids: list[str] = []
+    dynamic_rule_block = _dynamic_rule_block(
+        db, project, chapter_outline, chapter, used_ids=dynamic_rule_ids,
+    )
+    ctx["dynamic_rule_ids"] = dynamic_rule_ids
+    voice_block = _voice_card_block(db, project, chapter_outline)
+    if voice_block:
+        dynamic_rule_block = "\n\n".join(
+            block for block in (dynamic_rule_block, voice_block) if block
+        )
     user = build_user_prompt(
         ctx["prior_summaries"],
         ctx["rag_context"],
@@ -7948,6 +8352,7 @@ def _prepare_generation(
         directive_suffix=overrides[PromptKey.DIRECTIVE],
         node_prompt=node_prompt,
         kg_slice=ctx.get("kg_slice") or None,
+        dynamic_rule_block=dynamic_rule_block or None,
         item_holding_block=ctx.get("item_holding_block") or None,
         continuity_block=continuity_block or None,
         chapter_outline=None if is_short else chapter_outline,
@@ -8113,7 +8518,7 @@ def _refine_draft(
     # 声纹检查 + 定向重写（v24）：归属校正会把台词统一盖成「X道：」，这里按角色
     # 统计台词，发现有人只报信息/没有声纹，就让模型只改对白与引出方式再试一次。
     # 不达标就保留原稿（`_voice_rewrite_once` 内部做字数与改善校验）。
-    voice_check = _dialogue_voice_check(project, text)
+    voice_check = _dialogue_voice_check(db, project, text)
     if fast_mode:
         voice_info = {"applied": False, "reason": "fast_mode"}
     else:
@@ -8121,7 +8526,7 @@ def _refine_draft(
             db, project, provider, text, voice_check, max_chars, chapter_range)
         if voice_info.get("applied"):
             summary_dirty = True
-            voice_check = voice_info.get("after") or _dialogue_voice_check(project, text)
+            voice_check = voice_info.get("after") or _dialogue_voice_check(db, project, text)
 
     # 「X把…」句式定向改写（2026-12-01）：同一主语以「X把」开头的叙述句过多时，
     # 只改这些句子的开头方式，其余正文逐字不动。放在声纹改写之后、复述闸门之前：
@@ -8136,8 +8541,9 @@ def _refine_draft(
             if subject_ba_info.get("applied"):
                 summary_dirty = True
 
-    # 比喻密度闸门：只有超出档案 p90 才触发，只改含比喻的句子。节奏校正只动句读，
-    # 这一项（用词习惯）必须单独处理；p90 以内不动，避免删掉正常的比喻。
+    # 比喻闸门：密度超档案 p90，或确定性审计命中抽象/陈词/装饰性收尾，就只改
+    # 含比喻的句子。随后再做一次**语义审校**，专抓“本体和喻体没有共同点”的
+    # 错喻——这类正则判不了，但用户一眼能看出来。
     simile_check_info = None
     simile_info = None
     if not fast_mode:
@@ -8147,6 +8553,12 @@ def _refine_draft(
             text, simile_info = simile_rewrite_once(
                 provider, text, simile_check_info, _bands, max_chars)
             if simile_info.get("applied"):
+                summary_dirty = True
+        text, semantic_simile = _semantic_metaphor_guard(
+            provider, project, text, _bands, simile_check_info, max_chars)
+        if semantic_simile:
+            simile_info = {**(simile_info or {}), "semantic": semantic_simile}
+            if (semantic_simile.get("rewrite") or {}).get("applied"):
                 summary_dirty = True
 
     # 节奏校正（普通模式）：句长/句号/长句/省略号/感叹号与参考带偏差过大时，
@@ -8172,6 +8584,27 @@ def _refine_draft(
                 provider, text, replay_check, replay_prior, max_chars)
             if replay_info.get("applied"):
                 summary_dirty = True
+
+    # 章首变化闸门：连续两章都用时间词起笔时，只改开头 1–2 段，换动作/对白/
+    # 物件/声音切入；时间锚点保留但后移。放在时间锚点检查之前，改完再验时间。
+    opening_check = None
+    opening_info = None
+    if not fast_mode and not is_short_project(project):
+        priors = _prior_opening_texts(db, project, 2)
+        if len(priors) >= 2:
+            from app.generation.opening_variety import (
+                opening_rewrite_once,
+                opening_variety_check,
+            )
+
+            opening_check = opening_variety_check(text, priors)
+            if opening_check.get("flagged"):
+                text, opening_info = opening_rewrite_once(
+                    provider, text, opening_check, max_chars)
+                if opening_info.get("applied"):
+                    summary_dirty = True
+                style_fix = {**(style_fix or {}), "opening_variety": {
+                    "check": opening_check, "rewrite": opening_info}}
 
     # 时间锚点闸门（写后）：开头「第二天」这类表述若与上一章/章纲矛盾，
     # 只改开头几段的时间表述；不达标保留原稿。快速模式跳过模型改写。
@@ -8203,6 +8636,10 @@ def _refine_draft(
         require_zero=_ultra_short_gate_requires_zero(),
         force_ratio=_ultra_short_gate_max_ratio(),
     )
+
+    # 对白换段：模型会把两三句对白挤进同一段（实测 52 段里 8 段有两人对白），
+    # 读者要反复判断谁在说话。只按引语边界拆段，不改一个字。
+    text, turn_split = split_dialogue_turns(text)
 
     # 段数下限兜底：只差一两段时按句末切分，不为一个排版指标再调模型。
     min_paras = (
@@ -8615,6 +9052,260 @@ def _assemble_quality(
     return quality, warnings, repetition
 
 
+#: 闸门违规关键词 → 叙事规则维度。只用于「失败降权」，不做通过升权，
+#: 避免把「本章没触发这条规则」误当成「这条规则有效」。
+_GATE_DIM_HINTS: tuple[tuple[str, str], ...] = (
+    ("短句", "节奏控制"),
+    ("长句", "节奏控制"),
+    ("句长", "节奏控制"),
+    ("对白", "对白风格"),
+    ("段", "段落编排"),
+    ("比喻", "比喻与修辞"),
+    ("情绪", "情绪表达"),
+    ("场景", "场景构建"),
+    ("人物", "人物描写手法"),
+    ("潜台词", "潜台词模式"),
+    ("节拍", "节拍序列"),
+)
+
+
+#: AI 腔规则库 category → 负责的叙事维度。
+#:
+#: category 是 catalog 的稳定契约（tone / prose / order），比逐条 id 维护便宜：
+#: - tone（套话 / 抽象大词 / 评论腔）→ 用词偏好、语气正式度；
+#: - prose（比喻过密 / 段尾升华 / 标点与排比）→ 比喻与修辞、段落过渡、节奏控制；
+#: - order（分点 / 结论先行）→ 段落过渡、语气正式度。
+#:
+#: 幽默手法没有可信的自动判据，不硬映射——宁可不动权重，也不误伤。
+_AI_FLAVOR_DIM_HINTS: dict[str, tuple[str, ...]] = {
+    "tone": ("用词偏好", "语气正式度"),
+    "prose": ("比喻与修辞", "段落过渡", "节奏控制"),
+    "order": ("段落过渡", "语气正式度"),
+}
+
+#: 已采纳动态维度与 AI 腔命中项的语义相似门槛。
+#:
+#: 动态维度语义未知（「语域混搭」本身就可能故意用现代词），只有名字与命中项
+#: 高度相近才降权，避免把「故意这么做」当成违规。
+_ADOPTED_DIM_SIMILARITY = 0.2
+
+
+def _narrative_blame_dims(db, quality, used_rules) -> tuple[set[str], list[str]]:
+    """本次生成该负责的维度 + 可读原因：闸门失败 + AI 腔规则命中。
+
+    只对**本次真正渲染过规则**的维度负责（`used_rules` 里的 dim），
+    没被注入的维度不该背锅。
+    """
+    dims: set[str] = set()
+    reasons: list[str] = []
+    gate = (quality or {}).get("style_gate") or {}
+    if not gate.get("passed"):
+        text = "；".join(str(x) for x in (gate.get("reasons") or []))
+        if text:
+            reasons.append(f"gate:{text[:80]}")
+            dims.update(dim for key, dim in _GATE_DIM_HINTS if key in text)
+
+    hits = [
+        hit for hit in (
+            ((quality or {}).get("ai_flavor_catalog") or {}).get("hits") or []
+        ) if isinstance(hit, dict)
+    ]
+    if hits:
+        adopted = None
+        ids: list[str] = []
+        for hit in hits:
+            ids.append(str(hit.get("id") or ""))
+            dims.update(_AI_FLAVOR_DIM_HINTS.get(
+                str(hit.get("category") or ""), ()))
+            label = str(hit.get("label") or "")
+            if not label:
+                continue
+            if adopted is None:
+                try:
+                    from app.style.dimension_registry import (
+                        adopted_dimension_definitions,
+                    )
+
+                    adopted = adopted_dimension_definitions(db)
+                except Exception:  # noqa: BLE001 —— 读不到就不扩动态维度
+                    adopted = []
+            if not adopted:
+                continue
+            from app.style.dimension_discovery import similarity
+
+            for item in adopted:
+                name = str(item.get("name") or "")
+                if name and similarity(name, label) >= _ADOPTED_DIM_SIMILARITY:
+                    dims.add(name)
+        ids = sorted({item for item in ids if item})
+        if ids:
+            reasons.append(f"ai_flavor:{','.join(ids)[:80]}")
+
+    used = {
+        str(item.get("dim") or "")
+        for item in used_rules if isinstance(item, dict)
+    }
+    return dims & used, reasons
+
+
+def _apply_narrative_rule_feedback(db, project, quality, used_rules) -> int:
+    """自进化：闸门未达标或 AI 腔规则命中时，把责任维度的已用规则降权（零 LLM）。
+
+    只在失败信号出现时降权：通过时无法判断「是规则起作用」还是「本章本来就好」，
+    升权会把噪声固化。返回实际调整条数；任何异常都不外抛。
+    """
+    if not used_rules:
+        return 0
+    dims, reasons = _narrative_blame_dims(db, quality, used_rules)
+    if not dims:
+        return 0
+    reason = "；".join(reasons)[:80]
+    from app.style.narrative import DEFAULT_RULE_SCORING, _bump_rule_weight
+
+    updated = 0
+    for item in used_rules:
+        if not isinstance(item, dict) or item.get("dim") not in dims:
+            continue
+        try:
+            _bump_rule_weight(
+                db, project.id, str(item.get("hash") or ""), hit=False,
+                reason=reason,
+                config=DEFAULT_RULE_SCORING,
+            )
+            updated += 1
+        except Exception:  # noqa: BLE001 - 反馈失败不阻断生成
+            continue
+    if updated:
+        db.commit()
+    return updated
+
+
+def _apply_style_card_feedback(db, project, provider, text, card_ids) -> dict:
+    """生成后判定：本次注入的写法卡有没有被正文执行（一次小模型调用）。
+
+    与 `_apply_narrative_rule_feedback` 的区别：后者只在闸门失败时按维度降权、
+    零 LLM；这里逐卡判定，成功/失败都回写，让「从没被执行的卡」自然沉底。
+    任何异常都不外抛，不阻断落库后的簿记。
+    """
+    if not card_ids:
+        return {"hits": 0, "misses": 0}
+    try:
+        from app.models import StyleRuleCard
+        from app.style.rule_feedback import (
+            enabled,
+            judge_rule_usage,
+            record_rule_usage,
+        )
+
+        if not enabled():
+            return {"hits": 0, "misses": 0}
+        rows = db.scalars(
+            select(StyleRuleCard).where(
+                StyleRuleCard.card_id.in_(list(card_ids)),
+                StyleRuleCard.status == "active",
+                StyleRuleCard.project_id.in_([project.id, 0]),
+            )
+        ).all()
+        by_id = {card.card_id: card for card in rows}
+        cards = [by_id[cid] for cid in card_ids if cid in by_id]
+        if not cards:
+            return {"hits": 0, "misses": 0}
+        followed = judge_rule_usage(_aux_provider(provider), text, cards)
+        stats = record_rule_usage(
+            db, cards, followed, reason="post_generation",
+        )
+        db.commit()
+        # 反馈积累后自动淘汰「观测够多、执行率低、场景占比小」的低频场景类型。
+        # 只在某张卡的累计观测跨过 10 的整数倍时跑，避免每章都重算全书场景。
+        try:
+            from app.models import StyleRuleUsage
+            from app.style.scene_types import (
+                PRUNE_MIN_OBSERVATIONS,
+                prune_scene_types_by_usage,
+            )
+
+            novel_ids = {
+                int((card.source or {}).get("novel_id") or 0)
+                for card in cards
+            } - {0}
+            if novel_ids:
+                rows = db.scalars(
+                    select(StyleRuleUsage).where(
+                        StyleRuleUsage.novel_id.in_(novel_ids)
+                    )
+                ).all()
+                due = any(
+                    (int(row.hits or 0) + int(row.misses or 0))
+                    % PRUNE_MIN_OBSERVATIONS == 0
+                    for row in rows
+                )
+                if due:
+                    for novel_id in novel_ids:
+                        prune_scene_types_by_usage(db, novel_id)
+        except Exception:  # noqa: BLE001 - 淘汰是增强，不阻断簿记
+            logging.getLogger(__name__).warning("低频场景类型淘汰失败", exc_info=True)
+        return stats
+    except Exception:  # noqa: BLE001 - 反馈是增强，不阻断落库后的簿记
+        logging.getLogger(__name__).warning("写法卡反馈失败", exc_info=True)
+        return {"hits": 0, "misses": 0}
+
+
+def _apply_lens_feedback(db, project, quality, lens_used) -> int:
+    """自进化：按本章闸门结果更新镜头的 usage / win_rate / status（零 LLM）。
+
+    指数平滑而不是增量平均：单章结果不会把胜率拉爆。usage ≥5 且胜率 <0.35
+    的 active 镜头自动 retired，下次渲染不再出现。
+    """
+    if not lens_used:
+        return 0
+    payload = getattr(project, "narrative_lenses", None)
+    if not isinstance(payload, dict):
+        return 0
+    lenses = payload.get("lenses")
+    if not isinstance(lenses, list):
+        return 0
+    passed = bool(((quality or {}).get("style_gate") or {}).get("passed"))
+    used_ids = {
+        str(item.get("id") or "")
+        for item in lens_used if isinstance(item, dict)
+    }
+    used_names = {
+        str(item.get("name") or "")
+        for item in lens_used if isinstance(item, dict)
+    }
+    updated = 0
+    new_lenses: list[dict] = []
+    for item in lenses:
+        if not isinstance(item, dict):
+            continue
+        # 不能在原地改 item：它与 SQLAlchemy 记录的「已提交值」是同一个 dict，
+        # 改完再赋回去，脏检查会认为值没变，整轮更新静默丢失（真机已踩）。
+        row = dict(item)
+        matched = (
+            str(item.get("id") or "") in used_ids
+            or str(item.get("name") or "") in used_names
+        )
+        if matched:
+            usage = int(row.get("usage") or 0) + 1
+            old = float(row.get("win_rate") or 0.0)
+            row["win_rate"] = round(
+                0.8 * old + 0.2 * (1.0 if passed else 0.0), 4)
+            row["usage"] = usage
+            if (
+                usage >= 5
+                and float(row["win_rate"]) < 0.35
+                and row.get("status") == "active"
+            ):
+                row["status"] = "retired"
+            updated += 1
+        new_lenses.append(row)
+    if updated:
+        # JSON 列必须赋一个**内容确实变化的新对象**才会被标记 dirty。
+        project.narrative_lenses = {**payload, "lenses": new_lenses}
+        db.commit()
+    return updated
+
+
 def _after_commit(
     db,
     project: Project,
@@ -8716,6 +9407,30 @@ def _after_commit(
             len(unlisted), unlisted[:10],  # 最多打 10 个，避免日志爆
         )
 
+    rule_feedback = 0
+    try:
+        rule_feedback = _apply_narrative_rule_feedback(
+            db, project, quality, ctx.get("narrative_used_rules") or []
+        )
+    except Exception:  # noqa: BLE001 - 反馈是增强，不阻断落库后的簿记
+        logging.getLogger(__name__).warning("叙事规则反馈失败", exc_info=True)
+
+    lens_feedback = 0
+    try:
+        lens_feedback = _apply_lens_feedback(
+            db, project, quality, ctx.get("lens_used") or []
+        )
+    except Exception:  # noqa: BLE001 - 反馈是增强，不阻断落库后的簿记
+        logging.getLogger(__name__).warning("镜头反馈失败", exc_info=True)
+
+    card_feedback = {"hits": 0, "misses": 0}
+    try:
+        card_feedback = _apply_style_card_feedback(
+            db, project, provider, text, ctx.get("dynamic_rule_ids") or []
+        )
+    except Exception:  # noqa: BLE001 - 反馈是增强，不阻断落库后的簿记
+        logging.getLogger(__name__).warning("写法卡反馈失败", exc_info=True)
+
     return {
         "node_judge": node_judge,
         "kg_stats": kg_stats,
@@ -8725,6 +9440,9 @@ def _after_commit(
         "tree_stats": tree_stats,
         "style_warning": style_warning,
         "unlisted": unlisted,
+        "rule_feedback": rule_feedback,
+        "lens_feedback": lens_feedback,
+        "card_feedback": card_feedback,
     }
 
 
@@ -8898,7 +9616,7 @@ def _generate_next_segment_once(
     text, summary, completion_info, merge_info = _complete_draft(
         provider, text, max_chars,
         ctx=ctx, rhythm=rhythm, appeared_names=appeared_names, merge_cap=merge_cap,
-        allow_dialogue_merge=not is_short_project(project),
+        allow_dialogue_merge=_allow_dialogue_merge(project),
     )
 
     # AI 味检测 + 针对性重写
@@ -8939,7 +9657,7 @@ def _generate_next_segment_once(
         written=written,
         novel_ids=novel_ids,
         fast_mode=fast_mode,
-        allow_dialogue_merge=not is_short_project(project),
+        allow_dialogue_merge=_allow_dialogue_merge(project),
     )
     text = refined.text
     summary = refined.summary
@@ -9016,6 +9734,7 @@ def _generate_next_segment_once(
         "rag_context": ctx["rag_context"],
         "style_warning": style_warning,
         "unlisted_characters": after["unlisted"],
+        "card_feedback": after["card_feedback"],
         "rewrite_info": refined.rewrite_info,
         "rewrite_rounds": refined.rewrite_rounds,
         "author_research": author_research,
@@ -9213,7 +9932,7 @@ def _generate_next_segment_stream_once(
     text, summary, completion_info, merge_info = _complete_draft(
         provider, text, max_chars,
         ctx=ctx, rhythm=rhythm, appeared_names=appeared_names, merge_cap=merge_cap,
-        allow_dialogue_merge=not is_short_project(project),
+        allow_dialogue_merge=_allow_dialogue_merge(project),
     )
 
     # AI 味检测 + 针对性重写（补救措施，与 system prompt 的预防互补）
@@ -9255,7 +9974,7 @@ def _generate_next_segment_stream_once(
         written=written,
         novel_ids=novel_ids,
         fast_mode=fast_mode,
-        allow_dialogue_merge=not is_short_project(project),
+        allow_dialogue_merge=_allow_dialogue_merge(project),
     )
     text = refined.text
     summary = refined.summary
@@ -9885,7 +10604,7 @@ def regenerate_segment_stream(
             text,
             names=list(appeared_names or []),
             spc_cap=_merge_spc_cap(gate_limits_meta),
-            allow_dialogue_merge=not is_short_project(project),
+            allow_dialogue_merge=_allow_dialogue_merge(project),
             require_zero=_ultra_short_gate_requires_zero(),
             force_ratio=_ultra_short_gate_max_ratio(),
         )
@@ -9970,7 +10689,7 @@ def regenerate_segment_stream(
         text, merge_after_rewrite = merge_ultra_short_dialogue(
             text, names=list(appeared_names or []),
             spc_cap=_merge_spc_cap(gate_limits_meta),
-            allow_dialogue_merge=not is_short_project(project),
+            allow_dialogue_merge=_allow_dialogue_merge(project),
             require_zero=_ultra_short_gate_requires_zero(),
             force_ratio=_ultra_short_gate_max_ratio(),
         )
@@ -9999,7 +10718,7 @@ def regenerate_segment_stream(
         yield {"type": "stage", "stage": "post",
                "label": "重算摘要与图谱", "percent": 78}
 
-    # 比喻密度闸门：重生成同样生效（超出档案 p90 才改，只动含比喻的句子）。
+    # 比喻闸门：重生成同样生效（密度/确定性质量 + 语义错喻）。
     simile_check_info = None
     simile_info = None
     if not local_patch and not fast_mode:
@@ -10009,6 +10728,12 @@ def regenerate_segment_stream(
             text, simile_info = simile_rewrite_once(
                 provider, text, simile_check_info, _bands, max_chars)
             if simile_info.get("applied"):
+                summary = provider.summarize(text)
+        text, semantic_simile = _semantic_metaphor_guard(
+            provider, project, text, _bands, simile_check_info, max_chars)
+        if semantic_simile:
+            simile_info = {**(simile_info or {}), "semantic": semantic_simile}
+            if (semantic_simile.get("rewrite") or {}).get("applied"):
                 summary = provider.summarize(text)
 
     # 节奏校正（普通模式）：重生成同样把句读拉回参考带；快速模式跳过。
@@ -11010,7 +11735,11 @@ def _maybe_correct_ellipsis(
         return text, {"applied": False, "reason": "量不出省略号目标", "before": before}
 
     gap = abs(before["rate"] - target["rate"])
-    if gap < MIN_GAP_TO_ELLIPSIS:
+    # 门槛不能只会看绝对值：云边对白里只有 4.7% 带省略号，低于 5% 的固定门槛
+    # ⇒ 生成侧 0% 也判「够近」，一次都不补。改成「绝对值 5% 与目标的一半取小」：
+    # 高目标书行为不变，低目标书也能按参考书比例补上。
+    gap_gate = min(MIN_GAP_TO_ELLIPSIS, target["rate"] * 0.5)
+    if gap < gap_gate:
         return text, {"applied": False, "reason": f"离目标够近（差 {gap:.0%}）",
                       "before": before, "target": target}
 

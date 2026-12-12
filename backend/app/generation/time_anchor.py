@@ -21,11 +21,12 @@ import re
 
 logger = logging.getLogger(__name__)
 
-#: 只看开头这么多字找时间锚点。
-OPENING_CHARS = 240
+#: 只看开头这么多字找时间锚点。400 字约覆盖前 3 个自然段——章首不再强制
+#: 第一段写时间，锚点允许出现在第二三段。
+OPENING_CHARS = 400
 
 #: 改写窗口：从开头累计到这么多字（至少 2 段、最多 4 段）。
-REWRITE_WINDOW_CHARS = 300
+REWRITE_WINDOW_CHARS = 420
 
 #: 改写接受的整章字数区间（相对原文）。
 REWRITE_MIN_RATIO = 0.90

@@ -294,7 +294,9 @@ def generate(body: GenerateBody, db: Session = Depends(get_db)) -> dict:
             ) from exc
         raise
     finally:
-        _end_generation(proj.id)
+        # 用入参 project_id 而不是 proj.id：会话一旦进入 PendingRollback，
+        # 访问 proj 的过期属性会再抛异常，把真实错误掩盖成 500。
+        _end_generation(body.project_id)
     # 写正文后质量不达标、且该流派仍无专属方法包 → 后台补一次调研（只出草稿）。
     # 同一流派只补一次，失败只记日志，绝不影响本次已落库的正文。
     try:
@@ -562,7 +564,9 @@ def generate_loop_endpoint(body: GenerateLoopBody, db: Session = Depends(get_db)
         # 档案预检失败（未蒸馏）→ 409 + 指引，不挂死、不 500
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     finally:
-        _end_generation(proj.id)
+        # 用入参 project_id 而不是 proj.id：会话一旦进入 PendingRollback，
+        # 访问 proj 的过期属性会再抛异常，把真实错误掩盖成 500。
+        _end_generation(body.project_id)
     watermarks = [r.get("watermark") for r in results if r.get("watermark")]
     return {
         "segments": [

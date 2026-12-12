@@ -113,7 +113,7 @@ def test_voice_check_recognizes_corner_quotes():
     }]})
     s.add(p)
     s.commit()
-    check = _dialogue_voice_check(p, "许照说：「今天收租。」")
+    check = _dialogue_voice_check(s, p, "许照说：「今天收租。」")
     assert check["characters"]["许照"]["lines"] == 1
     s.close()
     eng.dispose()
