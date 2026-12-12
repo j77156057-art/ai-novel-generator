@@ -1094,6 +1094,7 @@ def _qa_answer_with_tools_iter(
     """
     from app.agents.action_catalog import model_tool_names
     from app.agents.registry import describe_tools
+    from app.agents.subagent_history import record_invocation
     from app.llm.provider import LocalFallbackLLMProvider
 
     provider = _ensure_assistant_provider()
@@ -1396,6 +1397,19 @@ def _qa_answer_with_tools_iter(
                     evidence_lines.extend(lines)
                     generation_segment_nos.extend(segnos)
             tool_trace.append(entry)
+            record_invocation(
+                db,
+                project_id=project.id,
+                run_id=run_id,
+                session_id=trace_ctx.get("session_id"),
+                step=entry.get("step"),
+                seq=entry.get("seq"),
+                tool_name=name,
+                arguments=it["kwargs"],
+                status=entry.get("status") or "ok",
+                latency_ms=entry.get("latency_ms") or 0,
+                payload=payload,
+            )
             tool_message = _qa_tool_message(name, payload)
             observations.append({
                 "tool": name,
@@ -1749,9 +1763,22 @@ def assistant_qa(body: AssistantQARequest, db: Session = Depends(get_db)) -> dic
             answer=answer,
             query=body.query,
             executed_tools=executed_tools,
+            # tool_trace 只存 name / status / arguments，不含工具结果正文；
+            # 断言核对必须拿模型真正看到的输出，否则观察恒为空，正常引用
+            # 工具里的数字也会被误判成「无据断言」。
             observations=[
-                {"excerpt": str(entry.get("excerpt") or "")}
-                for entry in tool_trace
+                {"excerpt": _qa_tool_message(str(name), payload)}
+                for name, payload in tool_results.items()
+            ] + [
+                # 系统注入的事实（闸门 / 记忆 / 动作目录）也在模型输入里，
+                # 它们支撑的数字不该被当成「无据断言」。
+                {"excerpt": text}
+                for text in (
+                    memory_block,
+                    action_block,
+                    _qa_gate_block(db, project),
+                )
+                if text
             ],
         )
         unsupported = list(guard["unsupported"])

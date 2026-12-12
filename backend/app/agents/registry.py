@@ -94,6 +94,25 @@ ALLOWED_READ_ONLY_TOOLS: tuple[str, ...] = (
     "get_kg_timeline",
     "get_story_context",
     "get_style_distill_detail",
+    # 蒸馏融合（2026-12-12）：增量续跑预演 + 镜头档案读取。
+    # 两者都是纯只读：预演只算片级/补维/后台调用账，不启动任务；
+    # 镜头档案只读 `narrative_lenses`。续跑/生成镜头都是写动作，不在本表。
+    "preview_distill_plan",
+    "get_lens_archive",
+    # 提炼任务进度（2026-12-12）：只读 DistillRun + 既有健康判断，
+    # 让助手能回答「跑到哪了 / 是不是卡住了」，不启动任何任务。
+    "get_distill_progress",
+    # 规则归纳状态（2026-12-12）：只读 raw_novels.pipeline_json.rule_induction，
+    # 与本项目 reference_novel_ids 对齐，不跨项目查。
+    "get_rule_induction_status",
+    # 子 Agent 执行记录（2026-12-12）：只读 tool_invocations，
+    # 让助手能回答「刚才调用了哪些工具、输出如何」。
+    "list_subagent_runs",
+    # 角色个性 / 声纹卡 / 文风档案冲突（2026-12-12）：三条只读投影，
+    # 分别复用 persona / voice_cards / narrative_conflicts 的既有实现。
+    "list_project_personas",
+    "list_voice_cards",
+    "get_style_conflicts",
     # 无生成章检查（2026-11-21）：文本归属门 no_generation 累计，只读汇总。
     "get_text_gate_no_generation",
     # 文风维度自发现（2026-12-07）：列表 / 发现 / 验证 / 采纳拒绝。
@@ -986,6 +1005,286 @@ def _impl_investigate_corpus(*, db: Any, project_id: int,
         return {"status": "error", "error": exc.message}
 
 
+def _impl_preview_distill_plan(*, db: Any, project_id: int) -> dict:
+    """预览「继续提炼」的增量口径（只读、零模型调用）。
+
+    与 `GET /api/projects/{id}/distill/plan` 同源：复用多少片、待跑多少片、
+    aux 是否重建、补维几项、预计调用数与后台增强调用。续跑本身是写动作，
+    不在助手只读工具里执行。
+    """
+    from app.models import Project
+    from app.style.incremental import incremental_summary, plan_incremental
+
+    project = db.get(Project, int(project_id))
+    if project is None:
+        return {"status": "error", "error": "项目不存在"}
+    try:
+        plan = plan_incremental(db, project)
+    except Exception as exc:  # noqa: BLE001 —— 预览失败不影响问答
+        return {"status": "error", "error": str(exc)[:200]}
+    return {
+        "status": "ok",
+        "tier": plan.get("tier"),
+        "tier_name": plan.get("tier_name"),
+        **incremental_summary(plan),
+        "note": (
+            "只读预演，不启动蒸馏；真正续跑还要加蒸馏前调查/维度发现等后台调用，"
+            "由用户在前端点「继续提炼」触发。"
+        ),
+    }
+
+
+def _impl_get_lens_archive(*, db: Any, project_id: int,
+                           status: str = "active") -> dict:
+    """读项目镜头档案（只读、零模型调用）。"""
+    from app.models import Project
+
+    project = db.get(Project, int(project_id))
+    if project is None:
+        return {"status": "error", "error": "项目不存在"}
+    payload = (
+        project.narrative_lenses
+        if isinstance(project.narrative_lenses, dict) else {}
+    )
+    lenses = [
+        item for item in (payload.get("lenses") or [])
+        if isinstance(item, dict)
+    ]
+    wanted = str(status or "active")
+    selected = [
+        item for item in lenses
+        if wanted == "all" or str(item.get("status") or "") == wanted
+    ]
+    return {
+        "status": "ok",
+        "built_at": payload.get("built_at"),
+        "tier": payload.get("tier"),
+        "count": len(selected),
+        "active_count": sum(
+            1 for item in lenses if item.get("status") == "active"),
+        "pattern_count": len(payload.get("patterns") or []),
+        "lenses": [
+            {
+                key: item.get(key) for key in (
+                    "id", "name", "status", "meta_level", "question",
+                    "signals", "usage", "win_rate", "source_book", "coverage",
+                )
+            }
+            for item in selected
+        ],
+        "note": (
+            "镜头只注入生成提示词；生成后按闸门结果自动更新 usage/win_rate，"
+            "低胜率镜头会被自动 retired。"
+        ),
+    }
+
+
+#: 任务 kind → 人话（与 DistillRun.kind 的取值一一对应）。
+_DISTILL_KIND_LABELS: dict[str, str] = {
+    "narrative": "文风提炼",
+    "narrative_lens": "镜头蒸馏",
+    "book_digest": "全书摘要",
+    "character_template": "人物模板",
+}
+
+
+def _distill_progress_row(payload: dict[str, Any]) -> dict[str, Any]:
+    """把 `distill_run_to_dict` 的整行裁成「进度问答」需要的字段。
+
+    不带 `investigation`（语料画像可能几 KB）与档案全文：模型回答「跑到哪了」
+    用不到它们，带进来只会挤占上下文。
+    """
+    total = int(payload.get("progress_total") or 0)
+    current = int(payload.get("progress_current") or 0)
+    row: dict[str, Any] = {
+        key: payload.get(key) for key in (
+            "id", "kind", "status", "stage", "tier",
+            "progress_current", "progress_total",
+            "n_chapters", "rule_count", "rejected",
+            "health", "health_note", "elapsed_minutes", "expected_minutes",
+            "created_at", "started_at", "finished_at", "progress_at",
+        )
+    }
+    row["kind_label"] = _DISTILL_KIND_LABELS.get(
+        str(payload.get("kind") or ""), payload.get("kind"))
+    # 0 片已完成 ≠ 0%：progress_total=0 表示片数还没探明，percent 留空。
+    row["percent"] = round(current * 100 / total) if total > 0 else None
+    error = str(payload.get("error") or "").strip()
+    if error:
+        row["error"] = error[:300]
+    return row
+
+
+def _impl_get_distill_progress(*, db: Any, project_id: int,
+                               job_id: int | None = None,
+                               limit: int = 5) -> dict:
+    """查提炼任务进度（只读、零模型调用）。
+
+    不传 `job_id` 时返回最近几次任务并单列未终态任务；状态与健康判断
+    直接复用 `style.jobs.distill_run_to_dict`，不在这里复制阈值。
+    """
+    from sqlalchemy import select
+
+    from app.models import DistillRun, Project
+    from app.style.jobs import distill_run_to_dict
+
+    project = db.get(Project, int(project_id))
+    if project is None:
+        return {"status": "error", "error": "项目不存在"}
+    if job_id is not None:
+        run = db.get(DistillRun, int(job_id))
+        if run is None or run.project_id != int(project_id):
+            return {
+                "status": "error",
+                "error": "这个提炼任务不存在或不属于本项目",
+            }
+        rows = [run]
+    else:
+        rows = list(db.scalars(
+            select(DistillRun)
+            .where(DistillRun.project_id == int(project_id))
+            .order_by(DistillRun.id.desc())
+            .limit(max(1, min(int(limit or 5), 20)))
+        ).all())
+    jobs = [_distill_progress_row(distill_run_to_dict(run)) for run in rows]
+    active = [
+        job for job in jobs if job.get("status") in ("pending", "running")
+    ]
+    return {
+        "status": "ok",
+        "count": len(jobs),
+        "active_count": len(active),
+        "active": active,
+        "jobs": jobs,
+        "note": (
+            "progress_total=0 表示片数还没探明，不等于 0%；percent 为空。"
+            "status=success 只表示任务跑完。health=stalled/overdue 时"
+            "直接说明卡在哪一步，不要让用户干等。"
+        ),
+    }
+
+
+def _impl_get_rule_induction_status(*, db: Any, project_id: int,
+                                    novel_id: int | None = None) -> dict:
+    """规则归纳任务状态（只读、零模型调用）。
+
+    与 `GET /api/projects/{id}/rule-induction/status` 同源；额外返回书名与
+    上次结果摘要，让助手不必再查一次语料库。
+    """
+    from app.models import Project, RawNovel
+    from app.style.rule_induction import induction_status
+
+    project = db.get(Project, int(project_id))
+    if project is None:
+        return {"status": "error", "error": "项目不存在"}
+    ids: list[int] = []
+    for value in (project.reference_novel_ids or []):
+        text = str(value).strip()
+        if text.isdigit():
+            ids.append(int(text))
+    if novel_id is not None:
+        novel_id = int(novel_id)
+        if novel_id not in ids:
+            return {
+                "status": "error",
+                "error": f"参考书 #{novel_id} 不属于本项目的参考语料",
+            }
+        ids = [novel_id]
+
+    items: list[dict[str, Any]] = []
+    for nid in ids:
+        novel = db.get(RawNovel, nid)
+        job = induction_status(db, nid)
+        result = (
+            job.get("result") if isinstance(job.get("result"), dict) else {}
+        )
+        items.append({
+            "novel_id": nid,
+            "novel_title": getattr(novel, "title", None),
+            "status": job.get("status"),
+            "chapters": job.get("chapters"),
+            "max_pairs": job.get("max_pairs"),
+            "started_at": job.get("started_at"),
+            "finished_at": job.get("finished_at"),
+            "updated_at": job.get("updated_at"),
+            "error": (
+                str(job.get("error"))[:300] if job.get("error") else None
+            ),
+            "rules": result.get("rules"),
+            "passed": result.get("passed"),
+            "precision": result.get("precision"),
+            "written": result.get("written"),
+            "pairs": result.get("pairs"),
+            "scene_types": result.get("scene_types"),
+            "focus_dims": result.get("focus_dims"),
+        })
+    return {
+        "status": "ok",
+        "count": len(items),
+        "running_count": sum(
+            1 for item in items if item.get("status") == "running"),
+        "items": items,
+        "note": (
+            "not_started=还没归纳过；running 超过 30 分钟没有 updated_at 更新"
+            "视为疑似中断，可以重新归纳。"
+        ),
+    }
+
+
+def _impl_list_subagent_runs(*, db: Any, project_id: int,
+                             run_id: int | None = None,
+                             tool_name: str | None = None,
+                             limit: int = 10) -> dict:
+    """子 Agent 执行记录（只读）：最近的工具调用、参数与输出摘要。"""
+    from app.agents.subagent_history import list_invocations
+
+    return list_invocations(
+        db, project_id,
+        run_id=run_id, tool_name=tool_name, limit=limit,
+    )
+
+
+def _impl_list_project_personas(*, db: Any, project_id: int,
+                                name: str | None = None) -> dict:
+    """角色个性档案（只读）：不传 name 时返回全部角色。"""
+    from app.generation.persona import list_project_personas
+    from app.models import Project
+
+    project = db.get(Project, int(project_id))
+    if project is None:
+        return {"status": "error", "error": "项目不存在"}
+    payload = list_project_personas(project, name=name)
+    return {"status": "ok", "count": len(payload["items"]), **payload}
+
+
+def _impl_list_voice_cards(*, db: Any, project_id: int) -> dict:
+    """人物声纹卡列表（只读）。"""
+    from app.models import Project
+    from app.style.voice_cards import list_voice_cards
+
+    project = db.get(Project, int(project_id))
+    if project is None:
+        return {"status": "error", "error": "项目不存在"}
+    cards = list_voice_cards(db, project)
+    return {
+        "status": "ok",
+        "count": len(cards),
+        "cards": cards,
+        "note": "声纹卡只用于生成提示词，不代表正文已写这些台词。",
+    }
+
+
+def _impl_get_style_conflicts(*, db: Any, project_id: int) -> dict:
+    """文风档案禁用词冲突（只读）：与前端冲突面板同源。"""
+    from app.models import Project
+    from app.style.narrative_conflicts import analyze_project_conflicts
+
+    project = db.get(Project, int(project_id))
+    if project is None:
+        return {"status": "error", "error": "项目不存在"}
+    return {"status": "ok", **analyze_project_conflicts(project)}
+
+
 def _impl_capability_inventory(*, db: Any, project_id: int) -> dict:
     """盘点本项目已具备的能力与完善度（只读、确定性，不调模型）。"""
     from app.style.dimension_discovery import DimensionDiscoveryError, capability_inventory
@@ -1774,6 +2073,27 @@ def _operation_spec(action_key: str):
     return None
 
 
+def _induction_job_is_stale(status: Mapping[str, Any],
+                            *, minutes: int = 30) -> bool:
+    """`running` 状态超过阈值视为上次进程已死，允许重新归纳。
+
+    规则归纳没有心跳表；前端自己 10 分钟就判定超时。这里给更宽的 30 分钟：
+    宁可让用户重跑，也不要把「进程被杀」误判成「还在跑」而永久拦住。
+    """
+    raw = status.get("updated_at") or status.get("started_at")
+    if not raw:
+        return False
+    try:
+        from datetime import datetime, timedelta, timezone
+
+        stamp = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
+        if stamp.tzinfo is None:
+            stamp = stamp.replace(tzinfo=timezone.utc)
+        return datetime.now(timezone.utc) - stamp > timedelta(minutes=minutes)
+    except (TypeError, ValueError):
+        return False
+
+
 def _operation_payload(db: Any, project: Any, key: str,
                        params: dict[str, Any]) -> dict[str, Any]:
     """按 action key 组装（kind, title, detail, body, path_params, query）。
@@ -1927,6 +2247,312 @@ def _operation_payload(db: Any, project: Any, key: str,
                 "risk_hint": "会消耗模型额度；同档位已有结果时默认复用缓存。",
             },
             "body": {"tier": tier, "force": force},
+            "path_params": {"project_id": pid},
+        }
+
+    if key == "distill_resume":
+        if not (getattr(project, "reference_novel_ids", None) or []):
+            return {"note": "这个项目还没选参考语料，没有可续跑的提炼"}
+        from app.style.jobs import find_active_run as _find_active_distill
+
+        active = _find_active_distill(db, pid)
+        if active is not None:
+            # 续跑端点遇到未终态任务只会原样复用 job_id，不提一张点了也不动的卡。
+            return {
+                "note": (
+                    f"已有提炼任务在跑（#{active.id}，{active.status}），"
+                    "不用再启动；可以直接问进度，或等它结束后再续跑。"
+                )
+            }
+        try:
+            from app.style.incremental import incremental_summary, plan_incremental
+
+            incremental = incremental_summary(plan_incremental(db, project))
+        except Exception as exc:  # noqa: BLE001 —— 预演失败不影响续跑本身
+            incremental = {"plan_error": str(exc)[:200]}
+        reused = incremental.get("reusable_chunks")
+        pending = incremental.get("pending_chunks")
+        if isinstance(reused, int) and isinstance(pending, int):
+            title = f"从断点继续提炼（复用 {reused} 片 / 待跑 {pending} 片）"
+        else:
+            title = "从断点继续提炼（沿用上次进度）"
+        return {
+            "kind": "distill_resume",
+            "title": title,
+            "detail": {
+                **incremental,
+                "note": "后台任务，已完成的分片不会重复调用模型；只补未完成部分。",
+                "risk_hint": "会消耗模型额度；续跑不覆盖已完成的档案。",
+            },
+            "body": {},
+            "path_params": {"project_id": pid},
+        }
+
+    if key == "lens_distill_start":
+        tier = params.get("tier")
+        if tier is not None and tier not in ("full", "balanced", "fast"):
+            return {"note": "档位只能是 full / balanced / fast"}
+        force = bool(params.get("force") or False)
+        if not (getattr(project, "reference_novel_ids", None) or []):
+            return {"note": "这个项目还没选参考语料，无法提炼镜头档案"}
+        from app.style.jobs import find_active_run as _find_active_distill
+
+        active = _find_active_distill(db, pid, kind="narrative_lens")
+        if active is not None:
+            return {
+                "note": (
+                    f"已有镜头蒸馏任务在跑（#{active.id}，{active.status}），"
+                    "不用再启动；可以直接问进度。"
+                )
+            }
+        payload = (
+            project.narrative_lenses
+            if isinstance(project.narrative_lenses, dict) else {}
+        )
+        lenses = [
+            item for item in (payload.get("lenses") or [])
+            if isinstance(item, dict)
+        ]
+        active_lenses = sum(
+            1 for item in lenses if item.get("status") == "active")
+        return {
+            "kind": "lens_distill_start",
+            "title": f"启动镜头蒸馏（{tier or '项目当前档位'}）",
+            "detail": {
+                "tier": tier,
+                "force": force,
+                "existing_lenses": len(lenses),
+                "active_lenses": active_lenses,
+                "note": (
+                    "后台任务；与文风提炼并行，写镜头档案，不覆盖文风档案。"
+                ),
+                "risk_hint": (
+                    "会消耗模型额度；新结果会替换镜头档案，"
+                    "已有镜头的 usage / 胜率会按同 id 继承。"
+                ),
+            },
+            "body": {"kind": "narrative_lens", "tier": tier, "force": force},
+            "path_params": {"project_id": pid},
+        }
+
+    if key == "rule_induction_start":
+        raw_ids: list[int] = []
+        for value in (getattr(project, "reference_novel_ids", None) or []):
+            try:
+                raw_ids.append(int(value))
+            except (TypeError, ValueError):
+                continue
+        if not raw_ids:
+            return {"note": "这个项目还没选参考语料，无法归纳写作规则"}
+        novel_id = params.get("novel_id")
+        if novel_id is None:
+            novel_id = raw_ids[0]
+        try:
+            novel_id = int(novel_id)
+        except (TypeError, ValueError):
+            return {"note": "novel_id 必须是整数"}
+        if novel_id not in raw_ids:
+            return {"note": f"参考书 #{novel_id} 不属于本项目的参考语料"}
+        max_pairs = params.get("max_pairs")
+        if max_pairs is not None:
+            try:
+                max_pairs = int(max_pairs)
+            except (TypeError, ValueError):
+                return {"note": "max_pairs 必须是整数"}
+            if not 1 <= max_pairs <= 20:
+                return {"note": "max_pairs 只能是 1~20 之间的整数"}
+
+        from app.models import RawNovel
+        from app.style.rule_induction import induction_scale, induction_status
+
+        novel = db.get(RawNovel, novel_id)
+        title = str(
+            getattr(novel, "title", None) or f"参考书 #{novel_id}")
+        status = induction_status(db, novel_id)
+        stale_previous = (
+            status.get("status") == "running"
+            and _induction_job_is_stale(status)
+        )
+        if status.get("status") == "running" and not stale_previous:
+            return {
+                "note": f"《{title}》的规则归纳正在跑，等它结束再重新归纳"
+            }
+        from app.style.story_map import load_story_map
+
+        chapters = len((load_story_map(db, novel_id) or {}).get("chapters") or [])
+        if chapters <= 0:
+            return {
+                "note": (
+                    f"《{title}》还没有故事底图；先跑语料蒸馏/建故事底图，"
+                    "再归纳规则"
+                )
+            }
+        from app.llm.provider import LocalFallbackLLMProvider, get_llm_provider
+
+        try:
+            provider = get_llm_provider()
+        except Exception as exc:  # noqa: BLE001 —— 配置读不出来时如实说明
+            return {"note": f"读取模型配置失败：{str(exc)[:120]}"}
+        if isinstance(provider, LocalFallbackLLMProvider):
+            return {
+                "note": (
+                    "当前没有可用的模型渠道，规则归纳会失败；"
+                    "先到设置页配置生成模型"
+                )
+            }
+        _, default_pairs = induction_scale(chapters)
+        pairs = max_pairs or default_pairs
+        last = status.get("result") if isinstance(status.get("result"), dict) else {}
+        return {
+            "kind": "rule_induction_start",
+            "title": f"从《{title}》归纳写作规则（{pairs} 对正负例）",
+            "detail": {
+                "novel_id": novel_id,
+                "novel_title": title,
+                "chapters": chapters,
+                "pairs": pairs,
+                "max_pairs": max_pairs,
+                "last_status": status.get("status"),
+                "last_written": last.get("written"),
+                "last_precision": last.get("precision"),
+                "stale_previous": stale_previous,
+                "note": (
+                    "后台任务：读者打分 → 正负例 → 归纳 → 留出验证 → 写规则卡。"
+                ),
+                "risk_hint": (
+                    "会消耗模型额度；新规则卡按 card_id 去重后写入本项目，"
+                    "不改正文。"
+                ),
+            },
+            "body": {
+                "novel_id": novel_id,
+                "max_pairs": max_pairs,
+                "background": True,
+            },
+            "path_params": {"project_id": pid},
+        }
+
+    if key == "persona_save":
+        name = str(params.get("name") or "").strip()
+        if not name:
+            return {"note": "要保存哪个角色的个性？请给出角色名"}
+        persona = params.get("persona")
+        if not isinstance(persona, dict) or not persona:
+            return {"note": "persona 必须是非空对象（至少一个个性字段）"}
+        from app.generation.persona import list_project_personas
+
+        payload = list_project_personas(project, name=name)
+        if not payload["items"]:
+            return {"note": f"剧情圣经里没有角色「{name}」"}
+        current = payload["items"][0].get("persona") or {}
+        return {
+            "kind": "persona_save",
+            "title": f"保存角色个性：{name}",
+            "detail": {
+                "name": name,
+                "fields": sorted(str(key) for key in persona),
+                "current_fields": sorted(str(key) for key in current),
+                "note": (
+                    "只改 persona，不动姓名/身份/动机；落库后来源标为 user，"
+                    "之后从正文反推不会覆盖。"
+                ),
+                "risk_hint": "同名字段会被这次内容覆盖。",
+            },
+            "body": {"name": name, "persona": persona},
+            "path_params": {"project_id": pid},
+        }
+
+    if key == "voice_cards_build":
+        raw_ids: list[int] = []
+        for value in (getattr(project, "reference_novel_ids", None) or []):
+            try:
+                raw_ids.append(int(value))
+            except (TypeError, ValueError):
+                continue
+        if not raw_ids:
+            return {"note": "这个项目还没选参考语料，无法构建人物声纹卡"}
+        novel_id = params.get("novel_id")
+        if novel_id is None:
+            novel_id = raw_ids[0]
+        try:
+            novel_id = int(novel_id)
+        except (TypeError, ValueError):
+            return {"note": "novel_id 必须是整数"}
+        if novel_id not in raw_ids:
+            return {"note": f"参考书 #{novel_id} 不属于本项目的参考语料"}
+        force = bool(params.get("force") or False)
+        from app.models import RawNovel
+        from app.style.voice_cards import list_voice_cards
+
+        novel = db.get(RawNovel, novel_id)
+        title = str(getattr(novel, "title", None) or f"参考书 #{novel_id}")
+        existing = list_voice_cards(db, project)
+        return {
+            "kind": "voice_cards_build",
+            "title": f"从《{title}》构建人物声纹卡",
+            "detail": {
+                "novel_id": novel_id,
+                "novel_title": title,
+                "force": force,
+                "existing_cards": len(existing),
+                "note": (
+                    "确定性抽台词 + 模型标属性；同步接口，长书可能要几十秒。"
+                ),
+                "risk_hint": (
+                    "force=true 会重建已有声纹卡；不改正文。"
+                    if force else "已有同书声纹卡时默认复用，不重复调模型。"
+                ),
+            },
+            "body": {"novel_id": novel_id, "force": force},
+            "path_params": {"project_id": pid},
+        }
+
+    if key == "style_narrative_repair":
+        word = str(params.get("word") or "").strip()
+        if not word:
+            return {"note": "要修哪个禁用词？请给出 word"}
+        from app.style.forbidden_usage import REPAIR_MODES, REPAIR_MODE_LABELS
+
+        mode = str(params.get("mode") or "remove_word")
+        if mode not in REPAIR_MODES:
+            return {"note": f"mode 只能是 {list(REPAIR_MODES)} 之一"}
+        from app.style.narrative_conflicts import analyze_project_conflicts
+
+        conflicts = analyze_project_conflicts(project)
+        if not conflicts["has_archive"]:
+            return {"note": "这个项目还没有文风档案，没有可修的冲突"}
+        words = {
+            str(item.get("word"))
+            for item in (
+                list(conflicts["conflicts"]) + list(conflicts["attributive"])
+            )
+        }
+        if word not in words:
+            return {
+                "note": (
+                    f"「{word}」不在当前冲突清单里；"
+                    f"可用词：{sorted(words)[:10]}"
+                )
+            }
+        return {
+            "kind": "style_narrative_repair",
+            "title": f"修复文风档案冲突：「{word}」（{REPAIR_MODE_LABELS[mode]}）",
+            "detail": {
+                "word": word,
+                "mode": mode,
+                "mode_label": REPAIR_MODE_LABELS[mode],
+                "in_error_conflicts": any(
+                    item.get("word") == word
+                    for item in conflicts["conflicts"]
+                ),
+                "can_generate_before": conflicts["can_generate"],
+                "note": (
+                    "只改项目当前应用的文风档案，不动蒸馏库；"
+                    "改动会写进档案的 repair_history。"
+                ),
+                "risk_hint": "修复是删除型操作，只能靠 repair_history 里的原文回退。",
+            },
+            "body": {"word": word, "mode": mode, "preview": False},
             "path_params": {"project_id": pid},
         }
 
@@ -2984,6 +3610,71 @@ _MODEL_TOOL_PARAMETERS: dict[str, dict] = {
         }
     ),
     "get_text_gate_no_generation": _obj(),
+    "get_lens_archive": _obj(
+        {
+            "status": {
+                "type": "string",
+                "enum": ["active", "all", "rejected"],
+                "default": "active",
+                "description": "默认只看 active 镜头；all 含 rejected",
+            },
+        }
+    ),
+    "get_distill_progress": _obj(
+        {
+            "job_id": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "指定提炼任务 id；不传则返回最近几次任务",
+            },
+            "limit": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 20,
+                "default": 5,
+                "description": "不传 job_id 时返回最近几条，默认 5",
+            },
+        }
+    ),
+    "get_rule_induction_status": _obj(
+        {
+            "novel_id": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "只看某本参考书；不传则返回本项目全部参考书",
+            },
+        }
+    ),
+    "list_subagent_runs": _obj(
+        {
+            "run_id": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "只看某一轮问答（AgentRun id）",
+            },
+            "tool_name": {
+                "type": "string",
+                "description": "只看某个工具，如 get_distill_progress",
+            },
+            "limit": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 50,
+                "default": 10,
+                "description": "最近几次调用，默认 10",
+            },
+        }
+    ),
+    "list_project_personas": _obj(
+        {
+            "name": {
+                "type": "string",
+                "description": "只看某个角色；不传则列出全部角色",
+            },
+        }
+    ),
+    "list_voice_cards": _obj(),
+    "get_style_conflicts": _obj(),
     "list_dimension_candidates": _obj(
         {
             "status": {
@@ -3580,6 +4271,94 @@ _DEFAULT_SPECS: tuple[ToolSpec, ...] = (
         read_only=True,
         callable=_impl_get_style_distill_detail,
         parameters=_MODEL_TOOL_PARAMETERS["get_style_distill_detail"],
+    ),
+    ToolSpec(
+        name="preview_distill_plan",
+        description=(
+            "预览「继续提炼」会复用多少片、重跑多少片、aux 是否重建、补维几项、"
+            "预计片级/后台调用数。只读、零模型调用；不启动蒸馏。"
+            "用户问「继续提炼要花多少/会重跑吗」时调用。"
+        ),
+        read_only=True,
+        callable=_impl_preview_distill_plan,
+    ),
+    ToolSpec(
+        name="get_lens_archive",
+        description=(
+            "读项目的镜头档案：active 镜头的问题/信号/胜率/使用次数与模式卡数量。"
+            "只读、零模型调用。用户问「镜头档案里有什么/哪些镜头生效」时调用。"
+        ),
+        read_only=True,
+        callable=_impl_get_lens_archive,
+        parameters=_MODEL_TOOL_PARAMETERS["get_lens_archive"],
+    ),
+    ToolSpec(
+        name="get_distill_progress",
+        description=(
+            "查蒸馏任务进度：最近几次文风提炼 / 镜头蒸馏 / 全书摘要任务的"
+            "状态、当前阶段、片级进度（含 percent）与健康判断（是否卡住）。"
+            "只读、零模型调用；不启动也不续跑。用户问「跑到哪了/还在跑吗/"
+            "是不是卡住了」时调用。"
+        ),
+        read_only=True,
+        callable=_impl_get_distill_progress,
+        parameters=_MODEL_TOOL_PARAMETERS["get_distill_progress"],
+    ),
+    ToolSpec(
+        name="get_rule_induction_status",
+        description=(
+            "查规则归纳任务状态：本项目每本参考书的 not_started / running / "
+            "done / failed、章节数、正负例对数、上次的规则数/通过数/precision，"
+            "失败时带原因。只读、零模型调用；不启动归纳。用户问「规则归纳跑到哪了/"
+            "归纳完成了吗/为什么失败」时调用。"
+        ),
+        read_only=True,
+        callable=_impl_get_rule_induction_status,
+        parameters=_MODEL_TOOL_PARAMETERS["get_rule_induction_status"],
+    ),
+    ToolSpec(
+        name="list_subagent_runs",
+        description=(
+            "查子 Agent 执行记录：最近几轮问答调用过哪些工具、参数是什么、"
+            "状态（ok/empty/error/denied）、耗时与输出摘要。只读。用户问"
+            "「刚才调用了哪些工具/子 Agent 输出了什么/上次用了哪些工具」时调用。"
+            "可按 run_id 或 tool_name 过滤。"
+        ),
+        read_only=True,
+        callable=_impl_list_subagent_runs,
+        parameters=_MODEL_TOOL_PARAMETERS["list_subagent_runs"],
+    ),
+    ToolSpec(
+        name="list_project_personas",
+        description=(
+            "查角色个性档案：每个角色的身份/说话方式等 persona 字段与来源"
+            "（model / derived / user）。只读；可按角色名过滤。用户问"
+            "「角色个性是什么/谁的人设怎么写/这个人怎么说话」时调用。"
+        ),
+        read_only=True,
+        callable=_impl_list_project_personas,
+        parameters=_MODEL_TOOL_PARAMETERS["list_project_personas"],
+    ),
+    ToolSpec(
+        name="list_voice_cards",
+        description=(
+            "查人物声纹卡：从参考书抽出的人物说话习惯（口头禅、句长、用词）。"
+            "只读。用户问「有没有声纹卡/角色说话习惯」时调用。"
+        ),
+        read_only=True,
+        callable=_impl_list_voice_cards,
+        parameters=_MODEL_TOOL_PARAMETERS["list_voice_cards"],
+    ),
+    ToolSpec(
+        name="get_style_conflicts",
+        description=(
+            "查文风档案的禁用词冲突：档案正文是否在教模型用禁用清单里的词、"
+            "是否会挡住生成（can_generate）、哪些词是名词性用法不挡。只读。"
+            "用户问「文风档案有没有冲突/会不会挡生成」时调用。"
+        ),
+        read_only=True,
+        callable=_impl_get_style_conflicts,
+        parameters=_MODEL_TOOL_PARAMETERS["get_style_conflicts"],
     ),
     ToolSpec(
         name="get_text_gate_no_generation",

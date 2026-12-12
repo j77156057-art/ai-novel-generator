@@ -908,7 +908,10 @@ ACTIONS: tuple[ActionSpec, ...] = (
     ActionSpec(
         key="distill_start",
         title="启动文风提炼",
-        summary="启动或续跑文风提炼；耗时且消耗额度。",
+        summary=(
+            "启动一次新的文风提炼；耗时且消耗额度。已有完整结果时按指纹复用缓存；"
+            "被中断的半成品要从断点续跑，用 distill_resume。"
+        ),
         category="write",
         policy="propose_write",
         endpoint="/api/projects/{project_id}/distill",
@@ -921,6 +924,148 @@ ACTIONS: tuple[ActionSpec, ...] = (
         triggers=("提炼", "蒸馏", "文风提炼", "文风蒸馏", "风格提炼", "风格蒸馏"),
         requires_confirmation=True,
         touches_config=True,
+    ),
+    ActionSpec(
+        key="distill_resume",
+        title="从断点继续提炼",
+        summary=(
+            "从上次中断处继续文风提炼：已完成的片直接复用、不重复调模型，"
+            "只补未完成的部分；后台任务，可能持续几十分钟。"
+        ),
+        category="write",
+        policy="propose_write",
+        endpoint="/api/projects/{project_id}/distill/resume",
+        method="POST",
+        frontend_entry="项目页文风档位面板的「继续提炼」按钮",
+        params_schema={},
+        triggers=("继续提炼", "续跑", "断点续跑", "接着蒸馏", "接着提炼",
+                  "恢复提炼", "从中断处继续"),
+        requires_confirmation=True,
+        touches_config=True,
+    ),
+    ActionSpec(
+        key="lens_distill_start",
+        title="启动镜头蒸馏",
+        summary=(
+            "从参考语料提炼「叙事镜头」档案（问题/信号/胜率/模式卡）。"
+            "与文风提炼并行、写不同字段、互不覆盖；后台任务，会消耗模型额度。"
+        ),
+        category="write",
+        policy="propose_write",
+        endpoint="/api/projects/{project_id}/distill",
+        method="POST",
+        frontend_entry="项目页镜头档案面板的「提炼镜头」按钮",
+        params_schema={
+            "tier": {"type": "string", "enum": ["full", "balanced", "fast"],
+                     "description": "提炼档位；不传沿用项目当前档位"},
+            "force": {"type": "boolean",
+                      "description": "True = 同档位也强制重算，忽略缓存"},
+        },
+        triggers=("镜头蒸馏", "提炼镜头", "生成镜头", "重建镜头", "镜头档案",
+                  "观察镜头"),
+        requires_confirmation=True,
+        touches_config=True,
+    ),
+    ActionSpec(
+        key="rule_induction_start",
+        title="从参考书归纳写作规则",
+        summary=(
+            "对一本参考书跑规则归纳：读者打分 → 正负例 → 归纳 → 留出验证 → 写规则卡。"
+            "后台任务，会消耗模型额度；写的是规则卡，不改正文。"
+        ),
+        category="write",
+        policy="propose_write",
+        endpoint="/api/projects/{project_id}/rule-induction",
+        method="POST",
+        frontend_entry="项目页「规则归纳」卡片的「重新归纳规则」按钮",
+        params_schema={
+            "novel_id": {
+                "type": "integer", "minimum": 1,
+                "description": "要归纳的参考书 id；不传用项目第一本参考书",
+            },
+            "max_pairs": {
+                "type": "integer", "minimum": 1, "maximum": 20,
+                "description": "正负例对数；不传按书长自动缩放（短书 5、长书 9~20）",
+            },
+        },
+        triggers=("规则归纳", "归纳规则", "提炼规则", "规则卡", "重新归纳",
+                  "归纳写法", "规则提炼"),
+        requires_confirmation=True,
+        touches_config=True,
+    ),
+    ActionSpec(
+        key="persona_save",
+        title="保存角色个性",
+        summary=(
+            "把用户敲定的角色个性写进剧情圣经的 persona 字段；"
+            "只动 persona，不碰姓名/身份/动机，落库后标为 user 来源。"
+        ),
+        category="write",
+        policy="propose_write",
+        endpoint="/api/projects/{project_id}/style-narrative/personas",
+        method="POST",
+        frontend_entry="项目页角色个性编辑（或交给助手提卡）",
+        params_schema={
+            "name": {"type": "string", "description": "角色名（必须在剧情圣经里）"},
+            "persona": {
+                "type": "object",
+                "description": (
+                    "个性字段对象（身份 / 说话方式 / 行为倾向 / 性格底线 / "
+                    "关系网 / 关键经历 的子集）；至少给一个字段"
+                ),
+            },
+        },
+        triggers=("保存个性", "写角色个性", "改角色个性", "设定个性",
+                  "角色性格", "人物性格", "保存人设"),
+        requires_confirmation=True,
+    ),
+    ActionSpec(
+        key="voice_cards_build",
+        title="构建人物声纹卡",
+        summary=(
+            "从参考书确定性抽台词 + 模型标属性，构建人物声纹卡；"
+            "同步接口，长书可能要几十秒，写的是声纹卡、不改正文。"
+        ),
+        category="write",
+        policy="propose_write",
+        endpoint="/api/projects/{project_id}/voice-cards",
+        method="POST",
+        frontend_entry="项目资产 → 人物声纹「构建」按钮（或交给助手提卡）",
+        params_schema={
+            "novel_id": {
+                "type": "integer", "minimum": 1,
+                "description": "从哪本参考书抽；不传用项目第一本",
+            },
+            "force": {"type": "boolean",
+                      "description": "True = 已建过也重建"},
+        },
+        triggers=("建声纹卡", "构建声纹", "生成声纹卡", "人物声纹",
+                  "抽声纹", "声纹卡重建"),
+        requires_confirmation=True,
+    ),
+    ActionSpec(
+        key="style_narrative_repair",
+        title="修复文风档案冲突",
+        summary=(
+            "按体检报出的禁用词冲突修当前档案（删词 / 删规则 / 从清单去掉）；"
+            "会写项目当前文风档案，不动蒸馏库。"
+        ),
+        category="write",
+        policy="propose_write",
+        endpoint="/api/projects/{project_id}/style-narrative/repair",
+        method="POST",
+        frontend_entry="项目页文风档案冲突面板的「修复」按钮（或交给助手提卡）",
+        params_schema={
+            "word": {"type": "string", "description": "要处理的禁用词"},
+            "mode": {
+                "type": "string",
+                "enum": ["remove_word", "drop_rule", "unban"],
+                "description": "删词 / 删掉那条规则 / 从禁用清单去掉",
+            },
+        },
+        triggers=("修复文风档案", "修冲突", "删禁用词", "处理禁用词",
+                  "文风档案修复", "档案冲突修复"),
+        requires_confirmation=True,
     ),
     ActionSpec(
         key="distill_apply",
@@ -1153,6 +1298,117 @@ ACTIONS: tuple[ActionSpec, ...] = (
         policy="auto_read",
         read_tool="decide_dimension_candidate",
         triggers=("采纳维度", "拒绝维度", "启用维度", "去掉维度", "采纳候选"),
+    ),
+    ActionSpec(
+        key="distill_plan_preview",
+        title="续跑增量预演",
+        summary=(
+            "预览「继续提炼」会复用/重跑多少片、aux 是否重建、补维几项、"
+            "预计片级与后台调用；只读、零模型调用。"
+        ),
+        category="read",
+        policy="auto_read",
+        read_tool="preview_distill_plan",
+        triggers=(
+            "继续提炼", "续跑", "增量", "复用多少", "要重跑吗",
+            "蒸馏要花多少", "补维",
+        ),
+    ),
+    ActionSpec(
+        key="lens_archive",
+        title="看镜头档案",
+        summary=(
+            "列出 active 镜头的问题/信号/胜率/使用次数与模式卡数量；"
+            "只读、零模型调用。"
+        ),
+        category="read",
+        policy="auto_read",
+        read_tool="get_lens_archive",
+        triggers=("镜头", "镜头档案", "观察镜头", "胜率", "模式卡"),
+    ),
+    ActionSpec(
+        key="distill_progress",
+        title="查蒸馏进度",
+        summary=(
+            "查看最近几次文风提炼 / 镜头蒸馏 / 全书摘要任务的状态、当前阶段、"
+            "片级进度与健康判断（是否卡住）；只读、零模型调用。"
+        ),
+        category="read",
+        policy="auto_read",
+        read_tool="get_distill_progress",
+        triggers=(
+            "提炼进度", "蒸馏进度", "镜头蒸馏进度", "跑到哪", "提炼到哪",
+            "还在跑吗", "还在提炼", "提炼完成了吗", "蒸馏完成了吗",
+            "任务进度", "任务状态", "卡住了吗", "蒸馏卡住",
+        ),
+    ),
+    ActionSpec(
+        key="rule_induction_status",
+        title="查规则归纳状态",
+        summary=(
+            "查看本项目参考书的规则归纳状态、章节数、正负例对数与上次结果"
+            "（规则数/通过数/precision）；只读、零模型调用。"
+        ),
+        category="read",
+        policy="auto_read",
+        read_tool="get_rule_induction_status",
+        triggers=(
+            "规则归纳进度", "规则归纳状态", "归纳跑到哪", "归纳到哪",
+            "规则归纳完成了吗", "归纳完成了吗", "规则归纳失败", "归纳失败",
+            "规则归纳卡住",
+        ),
+    ),
+    ActionSpec(
+        key="subagent_history",
+        title="查子 Agent 执行记录",
+        summary=(
+            "查看最近几轮问答调用过哪些工具、参数、状态、耗时与输出摘要；"
+            "只读、零模型调用。"
+        ),
+        category="read",
+        policy="auto_read",
+        read_tool="list_subagent_runs",
+        triggers=(
+            "子agent", "子 Agent", "子代理", "工具调用记录", "调用过哪些工具",
+            "刚才调用了什么", "工具历史", "执行记录", "子 agent 输出",
+        ),
+    ),
+    ActionSpec(
+        key="persona_list",
+        title="查角色个性档案",
+        summary=(
+            "查看角色个性字段（身份/说话方式等）与来源标记；只读、零模型调用。"
+        ),
+        category="read",
+        policy="auto_read",
+        read_tool="list_project_personas",
+        triggers=(
+            "角色个性", "人物个性", "个性档案", "角色的性格", "人设档案",
+            "怎么说话", "说话方式", "persona",
+        ),
+    ),
+    ActionSpec(
+        key="voice_cards_list",
+        title="查人物声纹卡",
+        summary="查看从参考书抽出的人物说话习惯卡；只读、零模型调用。",
+        category="read",
+        policy="auto_read",
+        read_tool="list_voice_cards",
+        triggers=("声纹卡", "人物声纹", "角色声纹", "说话习惯卡", "口癖卡"),
+    ),
+    ActionSpec(
+        key="style_conflicts",
+        title="查文风档案冲突",
+        summary=(
+            "检查文风档案正文是否在用禁用词、会不会挡住生成；只读、零模型调用。"
+        ),
+        category="read",
+        policy="auto_read",
+        read_tool="get_style_conflicts",
+        triggers=(
+            "文风冲突", "禁用词冲突", "档案冲突", "会不会挡生成",
+            "文风档案干净吗", "禁用词自相矛盾",
+        ),
     ),
     ActionSpec(
         key="corpus_investigation",

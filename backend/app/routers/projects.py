@@ -55,6 +55,9 @@ class DistillStartRequest(StrictRequest):
     tier: str | None = None
     #: True = 同档位也强制重算（忽略指纹缓存）。
     force: bool = False
+    #: 产物种类：narrative=旧叙事档案（默认）；narrative_lens=并行镜头档案。
+    #: 两者共用 DistillRun / 进度 / 回执，但写不同字段、互不覆盖。
+    kind: str = "narrative"
 
 
 class StyleDistillApplyRequest(StrictRequest):
@@ -84,6 +87,21 @@ class FullOutlineRequest(StrictRequest):
     force: bool = False
     #: 保留现有章纲，只补后面的章（长篇扩写模式）。
     keep_existing: bool = False
+    #: 状态先行分块生成（先规划每章 states，再写 summary，逐块硬校验）。
+    state_first: bool = True
+    #: 每块章数；默认 10，与 10 章审计块对齐。
+    block_size: int = 10
+    #: 单块最多重写次数；0 = 不重写。
+    max_retries: int = 1
+    #: 本段创作要求（卷目标、白名单、节奏要求等）。
+    guidance: str | None = None
+    #: 本段禁写词（后期元素提前出现时会被校验拦下）。
+    forbidden_terms: list[str] | None = None
+    #: 区间重生成：只替换 [replace_start, replace_end]，前后章逐字保留。
+    replace_start: int | None = None
+    replace_end: int | None = None
+    #: 每 10 章块的质量目标（如 {"power": 2}）；空 = 用平台默认值。
+    quality_targets: dict[str, int] | None = None
 
 
 class ArtifactReworkRequest(StrictRequest):
@@ -158,13 +176,41 @@ def generate_full_outline_endpoint(
         raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
 
     outline = proj.outline if isinstance(proj.outline, list) else []
-    if outline and not body.force and not body.keep_existing:
+    range_mode = body.replace_start is not None or body.replace_end is not None
+    if range_mode:
+        if body.replace_start is None or body.replace_end is None:
+            raise HTTPException(
+                status_code=400,
+                detail="replace_start 和 replace_end 必须同时提供",
+            )
+        if body.replace_start < 1 or body.replace_end < body.replace_start:
+            raise HTTPException(status_code=400, detail="区间无效")
+        if not body.state_first:
+            raise HTTPException(
+                status_code=400,
+                detail="区间重生成需要 state_first=true",
+            )
+        if not outline:
+            raise HTTPException(status_code=400, detail="项目还没有大纲")
+        if body.replace_end > len(outline):
+            raise HTTPException(
+                status_code=400,
+                detail=f"区间超出当前章数 {len(outline)}",
+            )
+    if (
+        outline
+        and not body.force
+        and not body.keep_existing
+        and not range_mode
+    ):
         return {"status": "skipped", "chapters": len(outline)}
 
     run = create_outline_run(db, project_id, body.chapters, body.force)
     background_tasks.add_task(
         run_outline_job, run.id, project_id, body.chapters, body.force,
-        body.keep_existing,
+        body.keep_existing, body.state_first, body.block_size,
+        body.max_retries, body.guidance, body.forbidden_terms,
+        body.replace_start, body.replace_end, body.quality_targets,
     )
     return {"status": "pending", "job_id": run.id}
 
@@ -182,6 +228,40 @@ def get_outline_job(
     if run is None or run.project_id != project_id:
         raise HTTPException(status_code=404, detail="任务不存在")
     return outline_run_to_dict(run)
+
+
+@router.get("/{project_id}/story-plan")
+def get_story_plan(
+    project_id: int,
+    db: Session = Depends(get_db),
+) -> dict:
+    """全书剧情计划：预算 / 弧线 / 单元 / 账本，只读。
+
+    章纲页用它展示「1000 章被拆成多少弧、当前写到哪」，也方便人工核对
+    模型有没有把全书剧情压缩成一小段反复拖。
+    """
+    proj = db.get(Project, project_id)
+    if proj is None:
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
+    bible = proj.plot_bible if isinstance(proj.plot_bible, dict) else {}
+    plan = (
+        bible.get("story_plan")
+        if isinstance(bible.get("story_plan"), dict) else None
+    )
+    budget = (
+        bible.get("story_budget")
+        if isinstance(bible.get("story_budget"), dict) else None
+    )
+    agent = (
+        bible.get("outline_agent")
+        if isinstance(bible.get("outline_agent"), dict) else {}
+    )
+    return {
+        "budget": budget,
+        "plan": plan,
+        "outline_chapters": len(proj.outline or []),
+        "plot_state": agent.get("plot_state"),
+    }
 
 
 @router.post("/{project_id}/author/run")
@@ -424,6 +504,286 @@ class DimensionDiscoverRequest(StrictRequest):
     max_chapters: int = 20
 
 
+class RuleInductionRequest(BaseModel):
+    """P2 规则归纳请求：默认用项目第一本参考书。"""
+
+    novel_id: int | None = None
+    max_pairs: int | None = None
+    #: 默认后台跑；同步只留给脚本/调试（长书会超时）。
+    background: bool = True
+
+
+@router.post("/{project_id}/rule-induction")
+def run_project_rule_induction(
+    project_id: int,
+    body: RuleInductionRequest,
+    background: BackgroundTasks,
+    db: Session = Depends(get_db),
+) -> dict:
+    """对项目参考书跑一次规则归纳（读者打分 → 正负例 → 归纳 → 留出验证）。
+
+    默认后台任务：立即返回 `{status:"queued"}`，前端轮询
+    `GET /{project_id}/rule-induction/status`。`background=false` 保留同步行为。
+    对数按书长自动缩放（短书 5、长书 9–20），单次上限 120 条。
+    """
+    from app.llm.provider import LocalFallbackLLMProvider, get_llm_provider
+    from app.style.rule_induction import (
+        induction_scale,
+        run_induction,
+        save_induction_state,
+    )
+    from app.style.story_map import load_story_map
+
+    project = db.get(Project, project_id)
+    if project is None:
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
+    novel_id = body.novel_id
+    if novel_id is None:
+        ids = list(project.reference_novel_ids or [])
+        novel_id = ids[0] if ids else None
+    if not novel_id:
+        raise HTTPException(status_code=422, detail="项目没有参考语料，无法归纳规则")
+    provider = get_llm_provider()
+    if isinstance(provider, LocalFallbackLLMProvider):
+        raise HTTPException(status_code=503, detail="没有可用的 LLM 渠道，无法归纳")
+    if body.background:
+        from app.ingestion.queue import queue_rule_induction
+
+        queue_rule_induction(
+            background, project_id, int(novel_id), body.max_pairs,
+        )
+        return {
+            "status": "queued",
+            "novel_id": int(novel_id),
+            "max_pairs": body.max_pairs,
+        }
+
+    chapters = len(
+        (load_story_map(db, int(novel_id)) or {}).get("chapters") or []
+    )
+    n, default_pairs = induction_scale(chapters)
+    pairs = max(1, min(int(body.max_pairs or default_pairs), 20))
+    n = max(6, n if body.max_pairs is None else pairs + 1, pairs + 1)
+    save_induction_state(
+        db, int(novel_id),
+        status="running",
+        project_id=project_id,
+        chapters=chapters,
+        max_pairs=pairs,
+        n_high=n,
+        started_at=datetime.now(timezone.utc).isoformat(),
+        finished_at=None,
+        error=None,
+        result=None,
+    )
+    try:
+        result = run_induction(
+            db, project, int(novel_id), provider,
+            max_pairs=pairs, n_high=n, n_low=n,
+        )
+    except ValueError as exc:
+        save_induction_state(
+            db, int(novel_id),
+            status="failed",
+            error=str(exc),
+            finished_at=datetime.now(timezone.utc).isoformat(),
+        )
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    save_induction_state(
+        db, int(novel_id),
+        status="done",
+        finished_at=datetime.now(timezone.utc).isoformat(),
+        result={
+            key: result.get(key)
+            for key in (
+                "rules", "passed", "precision", "written",
+                "pairs", "scene_types", "focus_dims",
+            )
+        },
+    )
+    return {**result, "status": "done"}
+
+
+@router.get("/{project_id}/rule-induction/status")
+def get_project_rule_induction_status(
+    project_id: int,
+    novel_id: int | None = None,
+    db: Session = Depends(get_db),
+) -> dict:
+    """查规则归纳后台任务状态（done/failed/running/not_started）。"""
+    from app.style.rule_induction import induction_status
+
+    project = db.get(Project, project_id)
+    if project is None:
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
+    ids = [int(novel_id)] if novel_id else [
+        int(value) for value in (project.reference_novel_ids or [])
+        if str(value).strip().isdigit()
+    ]
+    return {
+        "novels": [
+            {"novel_id": nid, "status": induction_status(db, nid)}
+            for nid in ids
+        ]
+    }
+
+
+class VoiceCardRequest(BaseModel):
+    """人物声纹卡建卡请求：默认给项目所有参考书建卡。"""
+
+    novel_id: int | None = None
+    force: bool = False
+
+
+@router.post("/{project_id}/voice-cards")
+def build_project_voice_cards(
+    project_id: int,
+    body: VoiceCardRequest,
+    db: Session = Depends(get_db),
+) -> dict:
+    """从参考书抽人物声纹卡（确定性抽台词 + LLM 标属性/写习惯）。
+
+    同步接口：一本 200 万字的书约几十秒；建好后生成时只读不扫全本。
+    """
+    from app.llm.provider import LocalFallbackLLMProvider, get_llm_provider
+    from app.style.voice_cards import build_voice_cards_for_project
+
+    project = db.get(Project, project_id)
+    if project is None:
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
+    provider = get_llm_provider()
+    if isinstance(provider, LocalFallbackLLMProvider):
+        provider = None
+    try:
+        return build_voice_cards_for_project(
+            db, project, novel_id=body.novel_id, force=bool(body.force),
+            provider=provider,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.get("/{project_id}/voice-cards")
+def list_project_voice_cards(
+    project_id: int,
+    db: Session = Depends(get_db),
+) -> dict:
+    """列出项目参考书已建好的声纹卡（调试/前端展示用）。"""
+    from app.style.voice_cards import list_voice_cards
+
+    project = db.get(Project, project_id)
+    if project is None:
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
+    return {"cards": list_voice_cards(db, project)}
+
+
+class SceneTypeRequest(BaseModel):
+    """场景类型发现请求：默认用项目第一本参考书。"""
+
+    novel_id: int | None = None
+    force: bool = False
+
+
+@router.post("/{project_id}/scene-types/discover")
+def discover_project_scene_types(
+    project_id: int,
+    body: SceneTypeRequest,
+    db: Session = Depends(get_db),
+) -> dict:
+    """让模型读参考书的故事底图，归纳这本书自己的场景类型。
+
+    同步接口：一次 LLM 调用 + BM25 覆盖率验证；结果写 `style_scene_types`。
+    """
+    from app.llm.provider import LocalFallbackLLMProvider, get_llm_provider
+    from app.style.scene_types import ensure_scene_types
+
+    project = db.get(Project, project_id)
+    if project is None:
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
+    novel_id = body.novel_id
+    if novel_id is None:
+        ids = list(project.reference_novel_ids or [])
+        novel_id = ids[0] if ids else None
+    if not novel_id:
+        raise HTTPException(status_code=422, detail="项目没有参考语料，无法发现场景类型")
+    provider = get_llm_provider()
+    if isinstance(provider, LocalFallbackLLMProvider):
+        raise HTTPException(status_code=503, detail="没有可用的 LLM 渠道，无法发现")
+    types = ensure_scene_types(
+        db, int(novel_id), provider, force=bool(body.force),
+    )
+    return {
+        "novel_id": int(novel_id),
+        "types": [
+            {
+                "name": item.name,
+                "definition": item.definition,
+                "cues": item.cues or [],
+                "examples": item.examples or [],
+                "source": item.source or {},
+            }
+            for item in types
+        ],
+    }
+
+
+@router.post("/{project_id}/scene-types/prune")
+def prune_project_scene_types(
+    project_id: int,
+    novel_id: int | None = None,
+    db: Session = Depends(get_db),
+) -> dict:
+    """按生成端 hit/miss 反馈淘汰低频场景类型（status→weak，不删数据）。
+
+    没有使用反馈、或类型没有 active 卡时不动；0 卡的洞走定向补卡。
+    """
+    from app.style.scene_types import prune_scene_types_by_usage
+
+    project = db.get(Project, project_id)
+    if project is None:
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
+    ids = [int(novel_id)] if novel_id else [
+        int(value) for value in (project.reference_novel_ids or [])
+        if str(value).strip().isdigit()
+    ]
+    return {
+        "novels": [
+            {"novel_id": nid, "retired": prune_scene_types_by_usage(db, nid)}
+            for nid in ids
+        ]
+    }
+
+
+@router.get("/{project_id}/scene-types")
+def list_project_scene_types(
+    project_id: int,
+    novel_id: int | None = None,
+    db: Session = Depends(get_db),
+) -> dict:
+    """列出项目参考书已发现的场景类型。"""
+    from app.style.scene_types import load_scene_types
+
+    project = db.get(Project, project_id)
+    if project is None:
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
+    ids = [int(novel_id)] if novel_id else [
+        int(value) for value in (project.reference_novel_ids or [])
+        if str(value).strip().isdigit()
+    ]
+    out = []
+    for nid in ids:
+        for item in load_scene_types(db, nid):
+            out.append({
+                "novel_id": nid,
+                "name": item.name,
+                "definition": item.definition,
+                "cues": item.cues or [],
+                "examples": item.examples or [],
+                "source": item.source or {},
+            })
+    return {"types": out}
+
+
 @router.get("/dimension-candidates")
 def list_dimension_candidates(
     status: str | None = None,
@@ -548,6 +908,13 @@ def start_distill(
     if proj is None:
         raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
 
+    kind = (body.kind or "narrative").strip()
+    if kind not in ("narrative", "narrative_lens"):
+        raise HTTPException(
+            status_code=400,
+            detail="kind 只能是 narrative 或 narrative_lens",
+        )
+
     from app.style.narrative import resolve_tier, tier_with_sampling
 
     # 档位优先级：本次显式传的 > 项目已存的偏好 > 默认完整档。
@@ -560,8 +927,9 @@ def start_distill(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    # 选档是项目级偏好：存下来，之后不带 tier 的调用（含生成链路）也按它来。
-    if proj.narrative_tier != cfg.key:
+    # 选档是旧叙事蒸馏的项目级偏好：存下来，之后不带 tier 的调用也按它来。
+    # 镜头蒸馏不写这个偏好，避免「跑一次镜头把旧蒸馏档位改了」。
+    if kind == "narrative" and proj.narrative_tier != cfg.key:
         proj.narrative_tier = cfg.key
         db.commit()
 
@@ -574,7 +942,7 @@ def start_distill(
     from_cache = False
     cache_source = None
     content_hash = None
-    if not body.force:
+    if not body.force and kind == "narrative":
         ids = [int(i) for i in (proj.reference_novel_ids or [])]
         if ids:
             from app.style.narrative import (
@@ -601,25 +969,34 @@ def start_distill(
         # 并发防重：项目上已有未终态任务就直接复用它的 job_id（不分档位）。
         # 同档位才复用是旧契约——换档位放行会让两个后台线程共写
         # project.style_narrative 互相覆盖 + 写锁竞争（P2-1 修复）。
-        active = find_active_run(db, project_id)
+        active = find_active_run(db, project_id, kind=kind)
         if active is not None:
             return {
                 "job_id": active.id,
                 "status": active.status,
                 "tier": active.tier,
+                "kind": active.kind,
                 "reused": True,
                 "from_cache": False,
                 "cache_source": None,
             }
 
-    run = create_distill_run(db, project_id, cfg.key)
-    background_tasks.add_task(
-        run_distill_job, run.id, project_id, cfg.key, body.force, content_hash
-    )
+    run = create_distill_run(db, project_id, cfg.key, kind=kind)
+    if kind == "narrative_lens":
+        from app.style.lens_jobs import run_lens_distill_job
+
+        background_tasks.add_task(
+            run_lens_distill_job, run.id, project_id, cfg.key, body.force
+        )
+    else:
+        background_tasks.add_task(
+            run_distill_job, run.id, project_id, cfg.key, body.force, content_hash
+        )
     return {
         "job_id": run.id,
         "status": run.status,
         "tier": run.tier,
+        "kind": run.kind,
         "reused": False,
         "from_cache": from_cache,
         "cache_source": cache_source,
@@ -658,6 +1035,15 @@ def resume_distill(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    # 续跑前先算一份增量摘要（零调用）：前端能立刻看到会复用多少片、重跑多少片。
+    incremental = None
+    try:
+        from app.style.incremental import incremental_summary, plan_incremental
+
+        incremental = incremental_summary(plan_incremental(db, proj))
+    except Exception:  # noqa: BLE001 —— 计划失败不影响续跑
+        incremental = None
+
     # 已有未终态任务：直接复用，不重复起线程（同 start_distill 的并发防重口径）。
     active = find_active_run(db, project_id)
     if active is not None:
@@ -668,6 +1054,7 @@ def resume_distill(
             "reused": True,
             "from_cache": False,
             "cache_source": None,
+            "incremental": incremental,
         }
 
     run = create_distill_run(db, project_id, cfg.key)
@@ -681,6 +1068,82 @@ def resume_distill(
         "reused": False,
         "from_cache": False,
         "cache_source": None,
+        "incremental": incremental,
+    }
+
+
+@router.get("/{project_id}/distill/plan")
+def preview_distill_plan(project_id: int, db: Session = Depends(get_db)) -> dict:
+    """预览「继续提炼」的增量口径：复用多少片、待跑多少片、要不要重算 aux。
+
+    只读且**零 LLM 调用**：前端在用户点按钮之前就能把账算给用户看，
+    避免「点下去才发现其实一片都不用跑」或反过来。
+    """
+    proj = db.get(Project, project_id)
+    if proj is None:
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
+    if not (proj.reference_novel_ids or []):
+        raise HTTPException(status_code=400, detail="项目未选参考语料，无法规划提炼")
+
+    from app.style.narrative import resolve_tier, tier_with_sampling
+
+    try:
+        cfg = resolve_tier(getattr(proj, "narrative_tier", None))
+        cfg = tier_with_sampling(cfg, getattr(proj, "narrative_sample_chapters", None))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    from app.style.incremental import incremental_summary, plan_incremental
+
+    return {
+        "tier": cfg.key,
+        "tier_name": cfg.name,
+        **incremental_summary(plan_incremental(db, proj)),
+    }
+
+
+@router.get("/{project_id}/lenses")
+def get_lens_archive(project_id: int, db: Session = Depends(get_db)) -> dict:
+    """读项目的镜头档案（并行产物）；没跑过时返回空结构。
+
+    只读、零模型调用：前端用它渲染 active 镜头、问题/信号、胜率与模式卡。
+    """
+    proj = db.get(Project, project_id)
+    if proj is None:
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
+
+    payload = proj.narrative_lenses if isinstance(proj.narrative_lenses, dict) else {}
+    lenses = [
+        {
+            key: item.get(key) for key in (
+                "id", "name", "status", "meta_level", "question", "signals",
+                "source_book", "coverage", "usage", "win_rate",
+            )
+        }
+        for item in (payload.get("lenses") or [])
+        if isinstance(item, dict)
+    ]
+    # 模式卡只回摘要：证据/例句是蒸馏侧留痕，列表页用不上，全量返回会把
+    # 响应撑到几十 KB（项目 6 实测 46.8KB）。
+    patterns = [
+        {
+            key: item.get(key) for key in (
+                "id", "name", "function", "status", "source_book", "coverage",
+            )
+        }
+        for item in (payload.get("patterns") or [])
+        if isinstance(item, dict)
+    ]
+    return {
+        "version": payload.get("version"),
+        "built_at": payload.get("built_at"),
+        "tier": payload.get("tier"),
+        "books": payload.get("books") or [],
+        "patterns": patterns,
+        "lenses": lenses,
+        "active": [
+            item for item in lenses if item.get("status") == "active"
+        ],
     }
 
 
@@ -721,6 +1184,28 @@ def get_distill_job(
     if run is None or run.project_id != project_id:
         raise HTTPException(status_code=404, detail="提炼任务不存在")
     return distill_run_to_dict(run)
+
+
+@router.get("/{project_id}/tool-invocations")
+def list_project_tool_invocations(
+    project_id: int,
+    run_id: int | None = None,
+    tool_name: str | None = None,
+    limit: int = Query(default=20, ge=1, le=50),
+    db: Session = Depends(get_db),
+) -> dict:
+    """项目最近的工具调用记录（子 Agent 执行记录，只读）。
+
+    与助手工具 `list_subagent_runs` 同源：右侧栏刷新后仍能看到历史输出，
+    不必依赖前端内存。按项目隔离，可按轮次 / 工具过滤。
+    """
+    if db.get(Project, project_id) is None:
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
+    from app.agents.subagent_history import list_invocations
+
+    return list_invocations(
+        db, project_id, run_id=run_id, tool_name=tool_name, limit=limit,
+    )
 
 
 # ====================================================================
@@ -2719,32 +3204,13 @@ def list_personas(project_id: int, db: Session = Depends(get_db)) -> dict:
     来源：`model`=合成圣经时模型给的；`derived`=从已写正文反推的；
     `user`=用户自己写的（**受保护**：反推不会覆盖它）。
     """
+    from app.generation.persona import list_project_personas
+
     proj = db.get(Project, project_id)
     if proj is None:
         raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
-    bible = proj.plot_bible
-    if isinstance(bible, str):
-        try:
-            import json as _json
-
-            bible = _json.loads(bible)
-        except Exception:  # noqa: BLE001
-            bible = {}
-    if not isinstance(bible, dict):
-        bible = {}
-    out = []
-    for c in (bible.get("characters") or []):
-        if not isinstance(c, dict) or not c.get("name"):
-            continue
-        persona = c.get("persona") if isinstance(c.get("persona"), dict) else {}
-        out.append({
-            "name": c.get("name"),
-            "role": c.get("role"),
-            "motivation": c.get("motivation"),
-            "persona": persona,
-            "source": persona.get("来源") or "",
-        })
-    return {"items": out, "has_bible": bool(bible)}
+    payload = list_project_personas(proj)
+    return {"items": payload["items"], "has_bible": payload["has_bible"]}
 
 
 @router.post("/{project_id}/style-narrative/personas")
@@ -2809,57 +3275,14 @@ def style_narrative_conflicts(project_id: int, db: Session = Depends(get_db)) ->
     """查这个项目的文风档案里有没有「禁用词与正文自相矛盾」（**只读**）。
 
     给界面用的轻量版：不调模型、不写库，只把冲突列出来。
-    （体检本身走 `POST /api/assistant/diagnose` 或助理的 `audit_prompt`，
-    那两条都会调模型解释；这里只给「有哪些冲突、修不修」用。）
-
-    返回里的 `can_generate` = 现在生成会不会被体检挡住
-    （挡住的条件：有 **error 级**的冲突 —— 名词性用法的 warn 不挡）。
+    具体判据在 `app.style.narrative_conflicts`，与助手工具共用同一份实现。
     """
-    from app.style.forbidden_usage import analyze
-    from app.style.narrative import FORBIDDEN_SECTION_MARKER
-    from app.generation.prompts import _narrative_block
+    from app.style.narrative_conflicts import analyze_project_conflicts
 
     proj = db.get(Project, project_id)
     if proj is None:
         raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
-    narrative = proj.style_narrative
-    if not isinstance(narrative, dict) or not narrative:
-        return {
-            "has_archive": False,
-            "conflicts": [],
-            "attributive": [],
-            "can_generate": True,
-            "note": "这个项目还没有文风档案 —— 先提炼一份，或从文风档案库应用一份。",
-        }
-
-    block = _narrative_block(narrative)
-    rules_text = block.split(FORBIDDEN_SECTION_MARKER, 1)[0]
-    analysis = analyze(narrative, rules_text)
-
-    def _dump(usages: list) -> list[dict]:
-        out = []
-        for u in usages:
-            out.append({
-                "word": u.word,
-                "dimension": u.dimension,
-                "rule_dimension": u.rule_dimension,
-                "context": u.context,
-                "rule_text": u.rule_text,
-            })
-        return out
-
-    conflicts = _dump(analysis.conflicts)
-    attributive = _dump(analysis.attributive)
-    return {
-        "has_archive": True,
-        "conflicts": conflicts,
-        "attributive": attributive,
-        "can_generate": not conflicts,
-        "note": ("档案正文在教模型用禁用清单里的转折词 —— 生成会被挡住。"
-                 if conflicts else
-                 ("档案正文里出现了禁用词，但用的是名词性写法 —— 不挡生成。"
-                  if attributive else "档案干净，没有禁用词冲突。")),
-    }
+    return analyze_project_conflicts(proj)
 
 
 @router.post("/{project_id}/style-narrative/repair")
