@@ -1624,16 +1624,30 @@ export const api = {
     request<WizardStateResponse>(`/assistant/wizard/${projectId}`),
 
   /** 开始/恢复：restart=true 会放弃当前会话重新问。 */
-  startWizard: (projectId: number, restart = false) =>
+  startWizard: (
+    projectId: number,
+    restart = false,
+    prefs: { mode?: "flow" | "free"; auto_pilot?: boolean } = {},
+  ) =>
     request<WizardStateResponse>(
       "/assistant/wizard/start",
-      jsonInit("POST", { project_id: projectId, restart }),
+      jsonInit("POST", { project_id: projectId, restart, ...prefs }),
     ),
 
   /** 提交一步答案；skip=true 表示采用卡片默认值。 */
   answerWizard: (projectId: number, body: WizardAnswerRequest) =>
     request<WizardAnswerResponse>(
       `/assistant/wizard/${projectId}/answer`,
+      jsonInit("POST", body),
+    ),
+
+  /** AI 接管：打开/关闭并立即代答非关键项，停在下一个关键问题。 */
+  autoFillWizard: (
+    projectId: number,
+    body: { auto_pilot?: boolean; mode?: "flow" | "free" } = {},
+  ) =>
+    request<WizardStateResponse>(
+      `/assistant/wizard/${projectId}/auto-fill`,
       jsonInit("POST", body),
     ),
 
@@ -1731,10 +1745,14 @@ export const api = {
     ),
 
   /** 直接打字：可能被解析成作答，也可能是追问（追问不推进流程）。 */
-  sayWizard: (projectId: number, text: string) =>
+  sayWizard: (
+    projectId: number,
+    text: string,
+    prefs: { mode?: "flow" | "free"; auto_pilot?: boolean } = {},
+  ) =>
     request<WizardSayResponse>(
       `/assistant/wizard/${projectId}/say`,
-      jsonInit("POST", { text }),
+      jsonInit("POST", { text, ...prefs }),
     ),
 
   /**

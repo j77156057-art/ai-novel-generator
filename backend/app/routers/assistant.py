@@ -142,6 +142,10 @@ class AssistantQARequest(_AssistantRequestBase):
     # 前端本机会话 id（`assistant:sessions:v1:*`）：后端按它隔离「最近对话」，
     # 新建会话后不再继承旧会话上下文。缺省 None = 旧客户端，行为不变。
     chat_session_id: str | None = None
+    #: 协作模式：flow = 按现有流程逐题确认；free = 由 agent 自主创作。
+    mode: str = "flow"
+    #: AI 接管：自由模式下允许 agent 自行拍板，只问题材/字数/段数等关键项。
+    auto_pilot: bool = False
 
 
 class AssistantDiagnoseRequest(_AssistantRequestBase):
@@ -1033,6 +1037,33 @@ def _qa_invoke_tool_isolated(
         return invoke_tool(name, sdb, project_id=project_id, trace=trace, **kwargs)
 
 
+def _qa_mode_block(mode: str, auto_pilot: bool) -> str:
+    """自由创作模式的附加指令（附加在 system 末尾，不替换原诊断职责）。
+
+    自由模式是「用户只要结果」：选题、设定、主角、世界观、大纲与推进节奏都由
+    agent 拍板；只有题材、目标字数、计划段数三类问题必须先问用户。AI 接管
+    进一步允许非破坏性写操作自动执行，但破坏性操作仍需用户确认。
+    """
+    if str(mode or "").strip().lower() != "free":
+        return ""
+    lines = [
+        "【协作模式：自由创作】",
+        "你是作者的全权创作代理：从选题、设定、角色、大纲到正文推进都由你自主决定；"
+        "只有「题材、目标字数、计划段数」三类问题必须先问用户，其余决策自行拍板，"
+        "并在回答里用一句话说明理由。",
+        "只有真正需要用户在两种走向间抉择、或要删除/覆盖已有内容时才停下来问；"
+        "能从项目数据推断的，不要反问。",
+        "写操作仍通过 propose_operation 提确认卡，不要在文字里假装已经写入；"
+        "但该提卡时要直接提，不要只给建议让用户自己去页面点。",
+    ]
+    if auto_pilot:
+        lines.append(
+            "AI 接管已开启：非关键决策自行拍板，不要再反问；"
+            "非破坏性的写操作卡会被自动执行，破坏性操作仍需用户确认。"
+        )
+    return "\n".join(lines)
+
+
 def _qa_answer_with_tools(
     *,
     db: Session,
@@ -1044,6 +1075,8 @@ def _qa_answer_with_tools(
     attachment_plan: dict[str, Any] | None = None,
     memory_block: str = "",
     gather_only: bool = False,
+    mode: str = "flow",
+    auto_pilot: bool = False,
 ) -> dict[str, Any]:
     """工具轮结果（同步调用方入口）：丢弃进度事件，只返回最终结果。
 
@@ -1059,6 +1092,8 @@ def _qa_answer_with_tools(
         attachment_plan=attachment_plan,
         memory_block=memory_block,
         gather_only=gather_only,
+        mode=mode,
+        auto_pilot=auto_pilot,
     ):
         if kind == "result":
             return payload
@@ -1076,6 +1111,8 @@ def _qa_answer_with_tools_iter(
     attachment_plan: dict[str, Any] | None = None,
     memory_block: str = "",
     gather_only: bool = False,
+    mode: str = "flow",
+    auto_pilot: bool = False,
 ) -> Any:
     """模型自主选工具：有界循环（步数见 `_qa_max_tool_steps`），只允许只读白名单工具。
 
@@ -1121,8 +1158,10 @@ def _qa_answer_with_tools_iter(
         user = f"{user}\n\n{attachment_block}"
     if action_block:
         user = f"{user}\n\n{action_block}"
+    mode_block = _qa_mode_block(mode, auto_pilot)
+    system_content = _QA_TOOL_SYSTEM + (f"\n\n{mode_block}" if mode_block else "")
     messages: list[dict[str, Any]] = [
-        {"role": "system", "content": _QA_TOOL_SYSTEM},
+        {"role": "system", "content": system_content},
         {"role": "user", "content": user},
     ]
 
@@ -1496,6 +1535,8 @@ def _qa_answer_deterministic(
     fallback_reason: str,
     attachment_plan: dict[str, Any] | None = None,
     memory_block: str = "",
+    mode: str = "flow",
+    auto_pilot: bool = False,
 ) -> dict[str, Any]:
     """确定性路径（原主路径）：固定三工具 + 纯文本模型调用。"""
     evidence_rows, evidence_lines, generation_segment_nos, tool_results = (
@@ -1540,6 +1581,9 @@ def _qa_answer_deterministic(
             "9. 「时间线写前闸门」段是程序判定的事实：按其 status / plan_exhausted"
             "与推荐动作回答，不要声称生成会顺利进行。"
         )
+        mode_block = _qa_mode_block(mode, auto_pilot)
+        if mode_block:
+            system = f"{system}\n\n{mode_block}"
         missing_note = ""
         if (
             target_segment_no is not None
@@ -1703,6 +1747,8 @@ def assistant_qa(body: AssistantQARequest, db: Session = Depends(get_db)) -> dic
                 trace_ctx=trace_ctx,
                 attachment_plan=attachment_plan,
                 memory_block=memory_block,
+                mode=body.mode,
+                auto_pilot=body.auto_pilot,
             )
         except PermissionError:
             # 黑名单工具被 Assistant 误调：直接 fail-fast（绝不静默）
@@ -1725,6 +1771,8 @@ def assistant_qa(body: AssistantQARequest, db: Session = Depends(get_db)) -> dic
                 fallback_reason=fallback_reason,
                 attachment_plan=attachment_plan,
                 memory_block=memory_block,
+                mode=body.mode,
+                auto_pilot=body.auto_pilot,
             )
     finally:
         reset_experimental_consent(consent_token)
@@ -2543,6 +2591,8 @@ def assistant_chat_stream(
                         attachment_plan=attachment_plan,
                         memory_block=memory_block,
                         gather_only=True,
+                        mode=body.mode,
+                        auto_pilot=body.auto_pilot,
                     ):
                         if kind == "event":
                             # 增量进度：每完成一个工具就推一条，前端实时追加，
@@ -2715,7 +2765,11 @@ def assistant_chat_stream(
             user = "\n\n".join(user_parts)
 
             marker_filter = ActionMarkerFilter()
-            for chunk in provider.stream_chat(_CHAT_STREAM_SYSTEM, user):
+            stream_system = _CHAT_STREAM_SYSTEM
+            mode_block = _qa_mode_block(body.mode, body.auto_pilot)
+            if mode_block:
+                stream_system = f"{stream_system}\n\n{mode_block}"
+            for chunk in provider.stream_chat(stream_system, user):
                 text = chunk if isinstance(chunk, str) else str(chunk or "")
                 if not text:
                     continue

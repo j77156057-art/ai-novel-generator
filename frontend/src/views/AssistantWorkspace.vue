@@ -85,6 +85,13 @@ import {
   type StoredCard,
   type StoredTurn,
 } from "./assistantChatHistory";
+import {
+  ASSISTANT_MODE_META,
+  loadAssistantPrefs,
+  saveAssistantPrefs,
+  shouldStartWizard,
+  type AssistantMode,
+} from "@/utils/assistantMode";
 import type {
   AssistantEvidence,
   AssistantIssue,
@@ -124,6 +131,27 @@ const route = useRoute();
 const router = useRouter();
 const projectId = Number(route.params.id);
 const badId = !Number.isInteger(projectId) || projectId <= 0;
+
+// 协作模式与 AI 接管：按项目存本机，刷新/重开页面后保持上次选择。
+const savedPrefs = loadAssistantPrefs(projectId);
+const assistantMode = ref<AssistantMode>(savedPrefs.mode);
+const autoPilot = ref(savedPrefs.autoPilot);
+//: 自由模式 + AI 接管时自动执行的卡片：只收「推进创作」的非破坏性动作。
+//: 删除 / 回滚 / 清空类卡片仍必须用户亲手确认。
+const AUTO_RUN_KINDS: ReadonlySet<string> = new Set([
+  "invoke_generation",
+  "chapter_outline_put",
+  "distill_start",
+]);
+const MODE_OPTIONS = (Object.keys(ASSISTANT_MODE_META) as AssistantMode[]).map(
+  (key) => ({ key, ...ASSISTANT_MODE_META[key] }),
+);
+watch([assistantMode, autoPilot], () => {
+  saveAssistantPrefs(projectId, {
+    mode: assistantMode.value,
+    autoPilot: autoPilot.value,
+  });
+});
 
 // 页头：项目名 + 三个模型的生效徽标（一眼看出生成 / 助手 / 蒸馏是三件事）
 const project = ref<ProjectOut | null>(null);
@@ -1048,24 +1076,12 @@ function statusOf(err: unknown): number | null {
 /** 当前引导会话（服务端落库，刷新可续）。 */
 const wizard = ref<WizardSessionView | null>(null);
 /**
- * 「编排说明」面板开关：普通作者默认看不到技术细节，只有排查时才打开。
- * 持久化在 localStorage，刷新/重启后保持上次选择。
+ * agent 编排决策调试面板：**不设常规入口**，只在 URL 带 `?debug=1` 时显示。
+ * 这是排查用信息，普通作者不需要看到「规划器为什么跳过了某题」。
  */
-const PLAN_DEBUG_KEY = "ai-novel:wizard-plan-debug";
-const showPlanDebug = ref(false);
-try {
-  showPlanDebug.value = localStorage.getItem(PLAN_DEBUG_KEY) === "1";
-} catch {
-  // 隐私模式 / 禁用存储：保持默认关闭，不影响主流程
-}
-function togglePlanDebug() {
-  showPlanDebug.value = !showPlanDebug.value;
-  try {
-    localStorage.setItem(PLAN_DEBUG_KEY, showPlanDebug.value ? "1" : "0");
-  } catch {
-    // 存不了就只在本次会话生效
-  }
-}
+const showPlanDebug = computed(
+  () => String(route.query.debug ?? "") === "1",
+);
 const wizardBusy = ref(false);
 const runBusy = ref(false);
 /** 角色卡生成中的 key：all / missing / 具体角色名；null = 空闲。 */
@@ -1410,7 +1426,10 @@ async function startWizardFlow(intro = "", restart = false): Promise<void> {
   if (wizardBusy.value) return;
   wizardBusy.value = true;
   try {
-    const st = await api.startWizard(projectId, restart);
+    const st = await api.startWizard(projectId, restart, {
+      mode: assistantMode.value,
+      auto_pilot: autoPilot.value,
+    });
     wizard.value = st.session;
     if (st.question) pushWizardTurn(st.question, intro, st.cards_preview);
   } catch (err) {
@@ -1420,6 +1439,145 @@ async function startWizardFlow(intro = "", restart = false): Promise<void> {
     turns.value.push(t);
   } finally {
     wizardBusy.value = false;
+  }
+}
+
+/** 切换协作模式：自由模式不启动向导，流程模式保留现有题卡。 */
+function setAssistantMode(mode: AssistantMode): void {
+  if (assistantMode.value === mode) return;
+  assistantMode.value = mode;
+}
+
+/**
+ * 角色对话快捷入口：直接进引导的「角色对话」分支，省去在首题里再点一次。
+ *
+ * 三种现状：
+ * - 没有进行中的引导：新建并直接选「角色对话」，弹角色选择；
+ * - 引导停在首题：直接替用户选「角色对话」；
+ * - 已有其他创作引导：不覆盖用户答案，只提示先完成或重新开始。
+ */
+async function startRoleChat(): Promise<void> {
+  if (badId || wizardBusy.value || sending.value) return;
+  wizardBusy.value = true;
+  // 角色对话属于流程模式：切回流程并关闭接管，避免自动代答跳过角色/情境。
+  assistantMode.value = "flow";
+  autoPilot.value = false;
+  try {
+    const st = await api.getWizard(projectId);
+    wizard.value = st.session;
+    if (st.session?.status === "active" && st.question) {
+      const step = st.question.step;
+      if (step === "branch") {
+        await answerRoleChatBranch();
+        return;
+      }
+      if (st.session.kind === "role_chat") {
+        const already = turns.value.some(
+          (t) => t.wizard && !t.wizard.disabled && t.wizard.question.step === step,
+        );
+        if (!already) pushWizardTurn(st.question, "继续角色对话设置。");
+        else void scrollToBottom();
+        return;
+      }
+      const busy = makeAssistantTurn();
+      busy.loading = false;
+      busy.note = true;
+      busy.text = "当前有进行中的创作引导。先完成它，或在输入区说「重新开始」后再进角色对话。";
+      turns.value.push(busy);
+      void scrollToBottom();
+      return;
+    }
+    const started = await api.startWizard(projectId, false, {
+      mode: "flow",
+      auto_pilot: false,
+    });
+    wizard.value = started.session;
+    if (started.question?.step === "branch") {
+      await answerRoleChatBranch();
+      return;
+    }
+    if (started.question) {
+      pushWizardTurn(started.question, "先完成当前引导，随后可以再开角色对话。");
+    }
+  } catch (err) {
+    const t = makeAssistantTurn();
+    t.loading = false;
+    t.error = `无法开始角色对话：${textOf(err)}`;
+    turns.value.push(t);
+    void scrollToBottom();
+  } finally {
+    wizardBusy.value = false;
+  }
+}
+
+/** 把首题直接答成「角色对话」，并收起页面上可能已存在的首题卡。 */
+async function answerRoleChatBranch(): Promise<void> {
+  turns.value.push(makeUserTurn("和书里的角色聊几句"));
+  const last = [...turns.value].reverse().find((t) => t.wizard && !t.wizard.disabled);
+  if (last?.wizard) {
+    last.wizard.busy = false;
+    last.wizard.disabled = true;
+    last.wizard.answeredLabel = "角色对话";
+  }
+  const res = await api.answerWizard(projectId, {
+    step_key: "branch",
+    value: "role_chat",
+    mode: "flow",
+    auto_pilot: false,
+  });
+  wizard.value = res.session;
+  if (res.question) pushWizardTurn(res.question, "好，先选要和哪个角色聊。");
+}
+
+function onAutoPilotChange(event: Event): void {
+  const checked = (event.target as HTMLInputElement).checked;
+  void toggleAutoPilot(checked);
+}
+
+/**
+ * AI 接管。
+ *
+ * - 流程模式：立刻让后端代答当前题之后的非关键项，停在下一个关键问题
+ *   （题材/字数/段数）；关闭时只恢复「逐题问」，已代答的答案保留。
+ * - 自由模式：只切换「非破坏性卡片是否自动执行」，不做代答。
+ */
+async function toggleAutoPilot(next: boolean): Promise<void> {
+  autoPilot.value = next;
+  // 自由模式的接管只影响「卡片是否自动执行」，不需要后端代答；
+  // 流程模式才需要立刻把非关键项补齐。
+  if (assistantMode.value !== "flow" || !wizardActive.value) return;
+  const current = [...turns.value].reverse().find((t) => t.wizard && !t.wizard.disabled);
+  const currentStep = current?.wizard?.question.step ?? "";
+  try {
+    const res = await api.autoFillWizard(projectId, {
+      auto_pilot: next,
+      mode: "flow",
+    });
+    wizard.value = res.session;
+    const nextStep = res.question?.step ?? "";
+    if (next && current?.wizard && nextStep && nextStep !== currentStep) {
+      // 当前题已被代答：旧卡收起，追加后端推进后的新题。
+      current.wizard.busy = false;
+      current.wizard.disabled = true;
+      current.wizard.answeredLabel = "AI 接管";
+      if (res.question) pushWizardTurn(res.question, res.ack || "");
+      return;
+    }
+    if (next && res.ack) {
+      // 正停在关键问题上：题卡保持可点，只补一句接管回执。
+      const t = makeAssistantTurn();
+      t.loading = false;
+      t.note = true;
+      t.text = res.ack;
+      turns.value.push(t);
+    }
+    await scrollToBottom();
+  } catch (err) {
+    const t = makeAssistantTurn();
+    t.loading = false;
+    t.error = `${next ? "打开" : "关闭"} AI 接管失败：${textOf(err)}`;
+    turns.value.push(t);
+    await scrollToBottom();
   }
 }
 
@@ -1614,6 +1772,14 @@ async function loadWizard(): Promise<void> {
   try {
     const st = await api.getWizard(projectId);
     wizard.value = st.session;
+    // 会话里的偏好是「这次引导实际在用的」：刷新后以它为准，
+    // 避免本地开关与后端自动代答状态不一致。
+    if (st.session?.mode === "flow" || st.session?.mode === "free") {
+      assistantMode.value = st.session.mode;
+    }
+    if (typeof st.session?.auto_pilot === "boolean") {
+      autoPilot.value = st.session.auto_pilot;
+    }
     // 刷新后立即恢复蒸馏进度（不用等第一次轮询）。
     if (st.distill) distillJob.value = st.distill;
     if (!st.session) return;
@@ -1654,6 +1820,8 @@ async function answerStep(turn: Turn, value: unknown, label: string): Promise<vo
     const res = await api.answerWizard(projectId, {
       step_key: question.step,
       value,
+      mode: assistantMode.value,
+      auto_pilot: autoPilot.value,
     });
     ws.busy = false;
     ws.disabled = true;
@@ -1676,6 +1844,8 @@ async function skipStep(turn: Turn): Promise<void> {
     const res = await api.answerWizard(projectId, {
       step_key: ws.question.step,
       skip: true,
+      mode: assistantMode.value,
+      auto_pilot: autoPilot.value,
     });
     ws.busy = false;
     ws.disabled = true;
@@ -1737,7 +1907,10 @@ async function sayInWizard(text: string): Promise<void> {
   turns.value.push(makeUserTurn(text));
   await scrollToBottom();
   try {
-    const res = await api.sayWizard(projectId, text);
+    const res = await api.sayWizard(projectId, text, {
+      mode: assistantMode.value,
+      auto_pilot: autoPilot.value,
+    });
     wizard.value = res.session;
     if (res.mode === "answered") {
       if (ws) {
@@ -2100,7 +2273,7 @@ function exitRole(): void {
   roleMode.value = null;
   const t = makeAssistantTurn();
   t.loading = false;
-  t.answer = "已退出角色对话，回到普通问答。想再聊，点输入框上方的「重新开始创作引导」。";
+  t.answer = "已退出角色对话，回到普通问答。想再聊，点输入框上方的「角色对话」。";
   turns.value.push(t);
   void scrollToBottom();
 }
@@ -2164,15 +2337,28 @@ function applyAssistantResult(turn: Turn, res: AssistantQaResponse): void {
   }));
   // 说「记住…」/「忘掉…」时后端直接回了处理结果：抽屉与计数跟着刷新。
   if (res.memory_changed) memories.value = res.memories ?? [];
+  // 自由模式 + AI 接管：生成/章纲/蒸馏这类非破坏性卡片不再等用户点。
+  if (assistantMode.value === "free" && autoPilot.value) {
+    for (const card of turn.cards) {
+      if (card.state === "pending" && AUTO_RUN_KINDS.has(card.action.kind)) {
+        void confirmCard(card);
+      }
+    }
+  }
 }
 
 async function send(): Promise<void> {
   const q = query.value.trim();
   if (!q || sending.value) return;
 
-  // 「我想生成一本小说」= 引导入口：不丢给问答 agent，直接开状态机。
-  // 已经在引导里时不再抢话，用户可能是想顺便问别的问题。
-  if (!wizardActive.value && !roleMode.value && looksLikeWizardIntent(q)) {
+  // 「我想生成一本小说」= 流程模式下的引导入口：不丢给问答 agent，直接开状态机。
+  // 自由模式则相反：交给 agent 自主推进，遇到关键抉择才问。
+  if (
+    shouldStartWizard(assistantMode.value)
+    && !wizardActive.value
+    && !roleMode.value
+    && looksLikeWizardIntent(q)
+  ) {
     turns.value.push(makeUserTurn(q));
     query.value = "";
     await startWizardFlow("好，我一步一步问你。先定这次要做哪一种作品。");
@@ -2181,7 +2367,11 @@ async function send(): Promise<void> {
   }
 
   // 引导进行中：这句话先交给引导解析——可能是作答，也可能是追问（不推进）。
-  if (wizardActive.value && !roleMode.value) {
+  if (
+    shouldStartWizard(assistantMode.value)
+    && wizardActive.value
+    && !roleMode.value
+  ) {
     if (wizardBusy.value) return;
     query.value = "";
     await sayInWizard(q);
@@ -2227,6 +2417,8 @@ async function send(): Promise<void> {
       ...(body ?? { project_id: projectId, query: q }),
       // 后端按会话取「最近对话」：带上当前本机会话 id，新建会话就不续旧上下文。
       chat_session_id: ensureChatSessionId(),
+      mode: assistantMode.value,
+      auto_pilot: autoPilot.value,
     };
     let res: AssistantQaResponse | null = null;
     turn.streaming = true;
@@ -4131,15 +4323,6 @@ onMounted(async () => {
               >写作面板</button>
               <button
                 type="button"
-                class="chat-more-item"
-                :class="{ on: showPlanDebug }"
-                :title="showPlanDebug
-                  ? '隐藏自动编排说明'
-                  : '显示自动编排说明（默认关闭，排查用）'"
-                @click="togglePlanDebug"
-              >{{ showPlanDebug ? "隐藏编排说明" : "编排说明" }}</button>
-              <button
-                type="button"
                 class="chat-more-item ctx-toggle"
                 @click="ctxOpen = true"
               >上下文</button>
@@ -4176,12 +4359,17 @@ onMounted(async () => {
           </button>
         </div>
         <button
+          v-if="assistantMode === 'flow'"
           class="btn primary sm"
           :disabled="wizardBusy || badId"
           @click="startWizardFlow('好，我一步一步问你。先定这次要做哪一种作品。')"
         >
           {{ wizardBusy ? "准备中…" : "开始创作引导" }}
         </button>
+        <p v-else class="note">
+          自由模式：直接说「写一本都市悬疑」就行。设定、大纲和推进由 agent 自己定，
+          只有题材、字数、段数这些关键项才会停下来问你。
+        </p>
       </div>
 
       <div v-for="turn in turns" :key="turn.key" class="turn" :class="turn.role">
@@ -4402,7 +4590,7 @@ onMounted(async () => {
             @goto="(step) => gotoStep(turn, step)"
           />
 
-          <!-- agent 编排决策：只读调试面板，默认关闭；抬头「编排说明」开关才显示 -->
+          <!-- agent 编排决策：只读调试面板，仅 URL 带 ?debug=1 时渲染 -->
           <WizardPlanDebug
             v-if="showPlanDebug && turn.wizard && turn.key === lastWizardTurnKey"
             :plan="wizard?.plan || null"
@@ -4651,13 +4839,50 @@ onMounted(async () => {
     </div>
 
     <!-- ==================== 输入 ==================== -->
+    <div class="assistant-modes">
+      <div class="mode-switch" role="group" aria-label="协作模式">
+        <button
+          v-for="option in MODE_OPTIONS"
+          :key="option.key"
+          type="button"
+          class="mode-option"
+          :class="{ active: assistantMode === option.key }"
+          :aria-pressed="assistantMode === option.key"
+          :title="option.hint"
+          @click="setAssistantMode(option.key)"
+        >
+          {{ option.label }}
+        </button>
+      </div>
+      <span class="mode-hint">{{ ASSISTANT_MODE_META[assistantMode].hint }}</span>
+      <label
+        class="auto-pilot"
+        :title="assistantMode === 'flow'
+          ? '只问方向、题材、字数、段数，其余自动定'
+          : '自动执行生成 / 章纲 / 蒸馏等非破坏性卡片'"
+      >
+        <input
+          type="checkbox"
+          :checked="autoPilot"
+          @change="onAutoPilotChange"
+        />
+        <span>AI 接管</span>
+      </label>
+      <button
+        type="button"
+        class="role-chat-btn"
+        :disabled="badId || wizardBusy || sending"
+        :title="roleMode ? '退出角色对话，回到普通问答' : '和书里的角色聊几句'"
+        @click="roleMode ? exitRole() : startRoleChat()"
+      >{{ roleMode ? "退出角色对话" : "角色对话" }}</button>
+    </div>
     <AssistantComposer
       ref="composerRef"
       v-model:query="query"
       :sending="sending"
       :can-send="canSend"
       :bad-id="badId"
-      :wizard-active="wizardActive"
+      :wizard-active="assistantMode === 'flow' && wizardActive"
       :role-mode="roleMode"
       :draft-items="draft.items"
       :preview-of="previewOf"
@@ -6559,5 +6784,80 @@ button.chat-more-item.on { color: var(--accent-ink); }
   .asst-root .desk .ctx-panel {
     background: var(--bg-elev);
   }
+}
+/* 协作模式：自由 / 流程 + AI 接管。 */
+.assistant-modes {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 2px 6px;
+  border-top: 1px solid var(--border);
+}
+.mode-switch {
+  display: inline-flex;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-full);
+  background: var(--bg-sunken);
+}
+.mode-option {
+  border: 0;
+  background: transparent;
+  color: var(--fg-muted);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  padding: 4px 12px;
+  border-radius: var(--radius-full);
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+.mode-option:hover { color: var(--fg); }
+.mode-option.active {
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  box-shadow: inset 0 0 0 1px var(--accent-line);
+}
+.mode-hint {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--fg-muted);
+  font-size: var(--fs-xs);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.auto-pilot {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--fg-muted);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.auto-pilot input { accent-color: var(--accent-ink); }
+.role-chat-btn {
+  flex: none;
+  padding: 4px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-full);
+  background: var(--bg-sunken);
+  color: var(--fg-muted);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color 0.14s ease, border-color 0.14s ease, background 0.14s ease;
+}
+.role-chat-btn:hover {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+.role-chat-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+@media (max-width: 640px) {
+  .mode-hint { display: none; }
 }
 </style>

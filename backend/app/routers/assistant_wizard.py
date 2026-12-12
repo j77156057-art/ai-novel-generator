@@ -21,6 +21,7 @@ from typing import Any
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from sqlalchemy import desc, func, select
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.attributes import flag_modified
 
 from app import wizard_actions as actions
 from app import wizard_chat as chat
@@ -76,6 +77,10 @@ class WizardStartIn(StrictRequest):
     project_id: int
     #: True = 放弃当前会话重新开始（旧会话标记 aborted，不删行）。
     restart: bool = False
+    #: 协作模式：flow = 按现有流程逐题确认；free = 交给对话 agent 自主创作。
+    mode: str | None = None
+    #: AI 接管：只问题材/字数/段数等关键项，其余自动定。
+    auto_pilot: bool | None = None
 
 
 class WizardAnswerIn(StrictRequest):
@@ -83,6 +88,8 @@ class WizardAnswerIn(StrictRequest):
     value: Any = None
     #: True = 跳过本题，直接采用卡片默认值（只对有默认值的步骤有效）。
     skip: bool = False
+    mode: str | None = None
+    auto_pilot: bool | None = None
 
 
 class RoleChatIn(StrictRequest):
@@ -100,6 +107,15 @@ class WizardSayIn(StrictRequest):
     """用户直接打字说的话：可能是作答，也可能是追问，也可能是「帮我改 X」。"""
 
     text: str
+    mode: str | None = None
+    auto_pilot: bool | None = None
+
+
+class WizardAutoFillIn(StrictRequest):
+    """打开/关闭 AI 接管：立即把当前题之后的非关键项补齐。"""
+
+    auto_pilot: bool = True
+    mode: str | None = None
 
 
 class WizardUndoIn(StrictRequest):
@@ -197,15 +213,23 @@ def _fill_defaults(
     ctx: dict[str, Any],
     project: Project,
     start_step: str,
+    stop_steps: frozenset[str] = frozenset(),
 ) -> list[str]:
-    """「按默认来 / 别问了」：把当前及后续步骤全部按默认补齐，直达确认页。"""
+    """「按默认来 / 别问了」：把当前及后续步骤全部按默认补齐，直达确认页。
+
+    `stop_steps` 是「必须留给用户回答」的步骤（AI 接管时只有题材/字数/段数等
+    关键项）：这些步骤不代答，其余照常补齐，让流程停在下一次真正需要人决策处。
+    """
     order = flow.step_order(answers.get("branch"), answers, ctx)
     start = order.index(start_step) if start_step in order else 0
     auto = list(answers.get("_auto") or [])
     filled: list[str] = []
+    # 记录调用前的键：部分默认值来自 `build_question` 的联动预填（会直接写进
+    # answers），只靠下面显式 append 会漏计，导致「代答了却回执为空」。
+    before = set(answers)
     keys = tuple(flow.GENRE_HINTS)
     for key in order[start:]:
-        if key == "confirm" or key in answers:
+        if key == "confirm" or key in answers or key in stop_steps:
             continue
         value = flow.default_for(key, answers, ctx)
         if value is None or value == "":
@@ -219,6 +243,12 @@ def _fill_defaults(
         answers[key] = value
         auto.append(key)
         filled.append(key)
+    # 把联动预填写进来的步骤也算作代答项，回执与 `session.answers` 落库才不会漏。
+    added = [
+        key for key in order[start:]
+        if key in answers and key not in before and key not in filled
+    ]
+    filled.extend(added)
     if filled and not answers.get("genre_tags") and answers.get("genre"):
         answers["genre_tags"] = [answers["genre"]]
     if auto:
@@ -263,6 +293,37 @@ def _any_session(db: Session, project_id: int) -> AssistantWizardSession | None:
         .order_by(desc(AssistantWizardSession.id))
         .first()
     )
+
+
+#: 「AI 接管」仍必须问用户的步骤：题材、字数、段数，以及决定分支的入口项。
+#: 其余步骤（写法/冲突/主角/世界观/金手指/调性/风格/大纲/提炼档位）由系统代答。
+AI_KEY_STEPS: frozenset[str] = frozenset(
+    {"branch", "work_type", "corpus", "genre", "length", "chapters"}
+)
+#: 尾部闸门：角色卡与最终确认始终给用户过目，自动代答不跨过它们。
+AI_TAIL_STEPS: frozenset[str] = frozenset({"cards", "confirm"})
+
+
+def _assistant_prefs(session: AssistantWizardSession) -> tuple[str, bool]:
+    """读取会话的协作偏好：`mode`（flow/free）与 `auto_pilot`（AI 接管）。"""
+    overrides = session.overrides or {}
+    mode = "free" if str(overrides.get("mode") or "").strip().lower() == "free" else "flow"
+    return mode, bool(overrides.get("auto_pilot"))
+
+
+def _apply_prefs(
+    session: AssistantWizardSession,
+    *,
+    mode: str | None = None,
+    auto_pilot: bool | None = None,
+) -> None:
+    """把协作偏好写回 `session.overrides`（不新增表列，老会话零迁移）。"""
+    overrides = dict(session.overrides or {})
+    if mode in {"flow", "free"}:
+        overrides["mode"] = mode
+    if auto_pilot is not None:
+        overrides["auto_pilot"] = bool(auto_pilot)
+    session.overrides = overrides
 
 
 def _context(
@@ -451,6 +512,10 @@ def _session_view(session: AssistantWizardSession) -> dict[str, Any]:
         "answers": session.answers or {},
         "overrides": overrides,
         "result": session.result or None,
+        # 协作偏好：flow=按现有流程逐题确认；free=交给对话 agent 自主创作；
+        # auto_pilot=AI 接管，只问题材/字数/段数等关键项。
+        "mode": _assistant_prefs(session)[0],
+        "auto_pilot": _assistant_prefs(session)[1],
         "can_back": bool(flow.prev_step(session.history or [], session.step_key)),
         # 规划器最近一次重排的理由（供界面可选展示；没有规划过就是空串）。
         "plan_reason": str((plan.get("last") or {}).get("reason") or ""),
@@ -970,6 +1035,10 @@ def start(body: WizardStartIn, db: Session = Depends(get_db)) -> dict:
     else:
         existing = _active_session(db, project.id)
         if existing is not None:
+            if body.mode is not None or body.auto_pilot is not None:
+                _apply_prefs(existing, mode=body.mode, auto_pilot=body.auto_pilot)
+                db.commit()
+                db.refresh(existing)
             return _state(db, project, existing)
 
     session = AssistantWizardSession(
@@ -979,11 +1048,66 @@ def start(body: WizardStartIn, db: Session = Depends(get_db)) -> dict:
         answers={},
         history=[],
         status="active",
+        overrides={},
     )
+    _apply_prefs(session, mode=body.mode, auto_pilot=body.auto_pilot)
     db.add(session)
     db.commit()
     db.refresh(session)
     out = _state(db, project, session)
+    _record_question(db, project.id, session, out.get("question"))
+    return out
+
+
+@router.post("/{project_id}/auto-fill")
+def auto_fill(
+    project_id: int,
+    body: WizardAutoFillIn,
+    db: Session = Depends(get_db),
+) -> dict:
+    """打开/关闭 AI 接管；打开时立即代答当前题之后的非关键项。
+
+    只代答「不需要人拍板」的步骤：题材/字数/段数、角色卡与最终确认始终留给
+    用户。返回推进后的状态，前端据此把卡片直接换到下一个关键问题。
+    """
+    project = _require_project(db, project_id)
+    session = _active_session(db, project_id)
+    if session is None:
+        raise HTTPException(status_code=409, detail="没有进行中的引导，请先开始引导")
+
+    _apply_prefs(session, mode=body.mode, auto_pilot=body.auto_pilot)
+    db.commit()
+    db.refresh(session)
+
+    if not body.auto_pilot:
+        return _state(db, project, session, ack="好，AI 接管已关闭，接下来逐题问你。")
+
+    answers = dict(session.answers or {})
+    ctx = _context(db, project, session.history or [], session.overrides or {})
+    _heal_step(db, session, answers, ctx)
+    step = session.step_key
+    filled: list[str] = []
+    if step not in AI_KEY_STEPS and step not in AI_TAIL_STEPS:
+        filled = _fill_defaults(
+            answers, ctx, project, step, stop_steps=AI_KEY_STEPS | AI_TAIL_STEPS)
+        if filled:
+            session.answers = dict(answers)
+            flag_modified(session, "answers")
+            db.commit()
+            db.refresh(session)
+            ctx = _context(db, project, session.history or [], session.overrides or {})
+            nxt = flow.next_step(session.kind, step, answers, ctx) or step
+            session.step_key = nxt
+            db.commit()
+            db.refresh(session)
+
+    if filled:
+        labels = "、".join(
+            story.STORY_LABELS.get(k) or actions._label(k) for k in filled)
+        ack = f"好，AI 接管已打开：{labels}已自动定好，只保留关键项问你。"
+    else:
+        ack = "好，AI 接管已打开：后续非关键项我会自动定，只保留关键项问你。"
+    out = _state(db, project, session, ack=ack)
     _record_question(db, project.id, session, out.get("question"))
     return out
 
@@ -999,6 +1123,10 @@ def answer(
     session = _active_session(db, project_id)
     if session is None:
         raise HTTPException(status_code=409, detail="没有进行中的引导，请先开始引导")
+    if body.mode is not None or body.auto_pilot is not None:
+        _apply_prefs(session, mode=body.mode, auto_pilot=body.auto_pilot)
+        db.commit()
+        db.refresh(session)
 
     answers = dict(session.answers or {})
     ctx = _context(db, project, session.history or [], session.overrides or {})
@@ -1225,6 +1353,28 @@ def _advance(
     if nxt is None:
         # 理论上只有 confirm 会走到末尾，而 confirm 已在上面处理。
         raise HTTPException(status_code=500, detail="引导流程没有下一步")
+
+    # AI 接管：把后面的非关键步骤按默认补齐，停在下一个真正需要人回答的问题
+    # （题材/字数/段数）或尾部闸门（角色卡/确认）。代答项写进 `_auto`，
+    # 前端据此显示「AI 已代答」，后端回执里也说明补了哪些项。
+    ai_note = ""
+    if _assistant_prefs(session)[1]:
+        filled = _fill_defaults(
+            answers, ctx, project, nxt, stop_steps=AI_KEY_STEPS | AI_TAIL_STEPS)
+        if filled:
+            # 同一个 dict 先赋给 session.answers、随后被 `_fill_defaults` 原地修改，
+            # SQLAlchemy 会认为新旧值相等而不标脏（JSON 列不跟踪原地修改）。
+            # 显式标脏，否则 commit 后的 refresh 会把刚代答的内容回滚掉。
+            session.answers = dict(answers)
+            flag_modified(session, "answers")
+            db.commit()
+            db.refresh(session)
+            ctx = _context(db, project, history, session.overrides or {})
+            nxt = flow.next_step(session.kind, step, answers, ctx) or nxt
+            labels = "、".join(
+                story.STORY_LABELS.get(k) or actions._label(k) for k in filled)
+            ai_note = f"\n\n（AI 接管：{labels}已自动定好，只保留关键项问你。）"
+
     session.step_key = nxt
     db.commit()
     db.refresh(session)
@@ -1273,7 +1423,7 @@ def _advance(
         except Exception:  # noqa: BLE001 —— 自动调研是增强，不能拖垮引导
             logger.warning("流派方法包自动调研启动失败 project=%s", project.id)
 
-    out = _state(db, project, session, ack=ack + distill_note + research_note)
+    out = _state(db, project, session, ack=ack + distill_note + research_note + ai_note)
     _record_question(db, project.id, session, out.get("question"))
     return out
 
@@ -1294,6 +1444,10 @@ def say(
     session = _active_session(db, project_id)
     if session is None:
         raise HTTPException(status_code=409, detail="没有进行中的引导，请先开始引导")
+    if body.mode is not None or body.auto_pilot is not None:
+        _apply_prefs(session, mode=body.mode, auto_pilot=body.auto_pilot)
+        db.commit()
+        db.refresh(session)
 
     answers = dict(session.answers or {})
     ctx = _context(db, project, session.history or [], session.overrides or {})

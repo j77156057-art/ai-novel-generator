@@ -1370,6 +1370,10 @@ export interface AssistantQaRequest {
    * 不传 = 旧行为（按项目取最近几轮），仅为兼容旧调用方。
    */
   chat_session_id?: string | null;
+  /** 协作模式：flow = 按现有流程逐题确认；free = 由 agent 自主创作。 */
+  mode?: "flow" | "free";
+  /** AI 接管：只问题材/字数/段数等关键项，其余自动定。 */
+  auto_pilot?: boolean;
 }
 
 /** GET /api/assistant/attachments/{id}/preview —— 投放前的清洗预览（只读）。 */
@@ -2791,6 +2795,10 @@ export interface WizardSessionView {
   can_back: boolean;
   /** 规划器最近一次重排的理由；没有规划过就是空串。 */
   plan_reason?: string;
+  /** 协作模式：flow = 按现有流程逐题确认；free = 由 agent 自主创作。 */
+  mode?: "flow" | "free";
+  /** AI 接管：只问题材/字数/段数等关键项，其余自动定。 */
+  auto_pilot?: boolean;
   /** 调试面板：agent 的编排决策快照（只读，不参与流程）。 */
   plan?: WizardPlanDebug;
 }
@@ -2865,6 +2873,8 @@ export interface WizardCommitResult {
 export interface WizardStateResponse {
   session: WizardSessionView | null;
   question: WizardQuestion | null;
+  /** 答完上一题/打开 AI 接管时的回执（已拼进 question.message 开头）。 */
+  ack?: string;
   /** 角色卡步骤：刚生成（或改过）的卡，前端复用结果气泡里的卡编辑 UI。 */
   cards_preview?: WizardCommitResult | null;
   /** 最近一条蒸馏任务（进度 + 看护结论）；没有任务时为 null。 */
@@ -3018,6 +3028,8 @@ export interface WizardAnswerRequest {
   step_key: string;
   value?: unknown;
   skip?: boolean;
+  mode?: "flow" | "free";
+  auto_pilot?: boolean;
 }
 export interface WizardAnswerResponse {
   session: WizardSessionView;
