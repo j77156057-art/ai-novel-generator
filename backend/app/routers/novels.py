@@ -1,12 +1,24 @@
-"""小说/语料相关路由：上传、种子、列表、分片查看。"""
+"""小说/语料相关路由：上传、种子、列表、分片查看、自动蒸馏。"""
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from datetime import datetime, timezone
+
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    File,
+    Form,
+    HTTPException,
+    UploadFile,
+)
+from pydantic import BaseModel
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.db import get_db
 from app.ingestion.encoding import EncodingDetectionError, decode_text
+from app.ingestion.queue import queue_corpus_pipeline
 from app.ingestion.seed import run_seed
 from app.ingestion.store import ingest_text
 from app.models import NovelChunk, RawNovel
@@ -16,8 +28,88 @@ from app.schemas import ChunkOut, NovelOut, SearchHit, UploadResult
 router = APIRouter(prefix="/api/novels", tags=["novels"])
 
 
+class ProcessCorpusRequest(BaseModel):
+    """语料自动蒸馏参数；默认跑全套。"""
+
+    force: bool = False
+    run_dimensions: bool = True
+    run_rules: bool = True
+    fill_scene_types: bool = True
+    max_fill: int = 3
+    fill_dimensions: bool = True
+    max_dimension_fills: int = 2
+    fill_beats: bool = True
+    auto_adopt_dimensions: bool = True
+    auto_split: bool = True
+    max_splits: int = 2
+
+
+def _queue_if_enabled(
+    background: BackgroundTasks, result: dict, *, options: dict | None = None,
+) -> None:
+    """自动蒸馏开关打开、且不是复用已有语料时，排队后台处理。"""
+    if not settings.auto_process_corpus:
+        return
+    if result.get("deduplicated"):
+        return
+    queue_corpus_pipeline(background, int(result["novel_id"]), options or {})
+
+
+@router.post("/{novel_id}/process")
+def process_novel(
+    novel_id: int,
+    body: ProcessCorpusRequest,
+    background: BackgroundTasks,
+    db: Session = Depends(get_db),
+) -> dict:
+    """手动触发一本语料的自动蒸馏（后台执行，立即返回 queued）。"""
+    from app.style.corpus_pipeline import pipeline_status
+
+    novel = db.get(RawNovel, novel_id)
+    if novel is None:
+        raise HTTPException(status_code=404, detail="语料不存在")
+    status = pipeline_status(db, novel_id)
+    if not body.force and status.get("status") in ("queued", "running"):
+        return {"status": "already_running", **status}
+    novel.pipeline_json = {
+        **(novel.pipeline_json or {}),
+        "status": "queued",
+        "queued_at": datetime.now(timezone.utc).isoformat(),
+    }
+    db.commit()
+    queue_corpus_pipeline(background, novel_id, body.model_dump())
+    return {"status": "queued", "novel_id": novel_id}
+
+
+@router.get("/{novel_id}/pipeline")
+def get_pipeline(novel_id: int, db: Session = Depends(get_db)) -> dict:
+    """读语料自动蒸馏状态（前端轮询 / agent 查询）。"""
+    from app.style.corpus_pipeline import pipeline_status
+
+    try:
+        return pipeline_status(db, novel_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.get("/{novel_id}/dimension-gaps")
+def get_dimension_gaps(novel_id: int, db: Session = Depends(get_db)) -> dict:
+    """列出这本书的维度缺口（只读，不调模型）。
+
+    维度来自 `active_dimensions(db)`（内置 + 已采纳），按本书 active 卡数
+    找不足；`_SKIP_DIMS`（角色声音/文笔审计等）不参与。
+    """
+    from app.style.rule_induction import dimension_gaps
+
+    novel = db.get(RawNovel, novel_id)
+    if novel is None:
+        raise HTTPException(status_code=404, detail="语料不存在")
+    return {"novel_id": novel_id, "gaps": dimension_gaps(db, novel_id)}
+
+
 @router.post("/upload", response_model=UploadResult)
 def upload(
+    background: BackgroundTasks,
     file: UploadFile = File(...),
     # 混书剔除默认关闭：检测结论只报不删，剔除必须由调用方显式选择。
     drop_foreign_blocks: bool = Form(False),
@@ -52,16 +144,23 @@ def upload(
     )
     # 把检出编码一并回显，便于追溯「这本是按什么编码读的」。
     result["detected_encoding"] = detected
+    _queue_if_enabled(background, result)
     return result
 
 
 @router.post("/seed", response_model=list[UploadResult])
-def seed(db: Session = Depends(get_db)) -> list[dict]:
+def seed(
+    background: BackgroundTasks,
+    db: Session = Depends(get_db),
+) -> list[dict]:
     # SEED_DIR 缺失时给 400 + 具体路径，而不是 200 []（后者会被误读成"成功导入 0 本"）。
     try:
-        return run_seed(db)
+        results = run_seed(db)
     except FileNotFoundError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+    for result in results:
+        _queue_if_enabled(background, result)
+    return results
 
 
 @router.get("", response_model=list[NovelOut])

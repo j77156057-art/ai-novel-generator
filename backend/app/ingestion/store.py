@@ -7,7 +7,9 @@
 """
 
 import json
+from datetime import datetime, timezone
 
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.agents.ingest_clean import detect_foreign_blocks_report, fingerprint
@@ -96,10 +98,47 @@ def ingest_text(
             "text_fingerprint_after": fingerprint(text),
         }
 
+    # —— 内容指纹：同一份文本重复上传时直接复用，不重复清洗/切分/embedding ——
+    content_hash = fingerprint(text)
+    existing = db.scalars(
+        select(RawNovel).where(RawNovel.content_hash == content_hash)
+    ).first()
+    if existing is not None:
+        chapter_count = db.scalar(
+            select(func.count(func.distinct(NovelChunk.chapter_no))).where(
+                NovelChunk.novel_id == existing.id
+            )
+        ) or 0
+        chunk_count = db.scalar(
+            select(func.count(NovelChunk.id)).where(
+                NovelChunk.novel_id == existing.id
+            )
+        ) or 0
+        return {
+            "novel_id": existing.id,
+            "title": existing.title,
+            "status": existing.status,
+            "chapters": int(chapter_count),
+            "chunks": int(chunk_count),
+            "parse_failed": [],
+            "clean_report": existing.clean_report,
+            # 复用已有语料：调用方据此跳过重复清洗与重复建卡。
+            "deduplicated": True,
+            "needs_clean": not bool(existing.clean_report),
+            "pipeline": existing.pipeline_json,
+        }
+
     novel = RawNovel(
         title=title,
         platform=platform,
         source_url=source_url,
+        content_hash=content_hash,
+        pipeline_json={
+            "status": "cleaned",
+            "version": "corpus-pipeline-1",
+            "fingerprint": content_hash,
+            "cleaned_at": datetime.now(timezone.utc).isoformat(),
+        },
         # 检出混书但没有剔除 ⇒ 这份语料需要人复核，不能当成「已导入干净语料」。
         status=(
             "imported_review"
@@ -214,4 +253,7 @@ def ingest_text(
         "parse_failed": parse_report.get("parse_failed", []),
         # 清洗报告随导入结果一并回显（上传响应 / load_corpus 打印都用它）。
         "clean_report": novel.clean_report,
+        "deduplicated": False,
+        "needs_clean": False,
+        "pipeline": novel.pipeline_json,
     }

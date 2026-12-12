@@ -571,7 +571,9 @@ def search(db: Session, ctx: ToolContext, *, query: str, path: str = "",
         })
 
     fallback_count = 0
-    if len(hits) < FALLBACK_MIN_HITS:
+    # 只在「有命中但不够」时补 global 卡；一条都没命中说明当前场景/路径
+    # 与目录不匹配，再补 score=0 的全局卡等于灌无关规则，直接返回 empty。
+    if hits and len(hits) < FALLBACK_MIN_HITS:
         seen = {h["card_id"] for h in hits}
         global_cards = [
             c for c in catalog.active_cards

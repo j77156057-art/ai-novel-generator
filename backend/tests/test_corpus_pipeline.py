@@ -1,0 +1,138 @@
+# -*- coding: utf-8 -*-
+"""语料自动流水线：入库去重、指纹、状态、场景类型自动生成。"""
+from __future__ import annotations
+
+import json
+
+import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from app.db import Base
+from app.ingestion.store import ingest_text
+from app.models import NovelChunk, RawNovel
+from app.style.corpus_pipeline import (
+    corpus_fingerprint, pipeline_status, run_corpus_pipeline,
+)
+from app.style.scene_types import load_scene_types
+
+TYPES = [
+    {"名称": "小卖部日常", "定义": "在店里数零钱、卖东西",
+     "线索": ["小卖部", "零钱", "冰棍"], "例子": ["他在小卖部数零钱"]},
+    {"名称": "车站等候", "定义": "在车站等车、送别",
+     "线索": ["车站", "等车", "雨"], "例子": ["两人在车站等车"]},
+    {"名称": "医院走廊", "定义": "在医院走廊等待、谈话",
+     "线索": ["医院", "走廊", "安静"], "例子": ["医院走廊很安静"]},
+    {"名称": "屋顶夜谈", "定义": "在屋顶看星星、聊天",
+     "线索": ["屋顶", "星星", "夜里"], "例子": ["夜里他坐在屋顶看星星"]},
+    {"名称": "饭桌日常", "定义": "在饭桌上吃饭、摆碗筷",
+     "线索": ["饭桌", "碗筷", "吃饭"], "例子": ["饭桌上摆着碗筷"]},
+]
+
+CHAPTERS = [
+    "他在小卖部数零钱。",
+    "两人在车站等车。",
+    "医院走廊很安静。",
+    "夜里他坐在屋顶看星星。",
+    "饭桌上摆着碗筷。",
+    "教室里老师在训话。",
+    "他在小卖部买冰棍。",
+    "车站的雨下得很大。",
+]
+
+
+class _FakeProvider:
+    def __init__(self):
+        self.calls = 0
+
+    def chat(self, system: str, user: str) -> str:  # noqa: ARG002
+        self.calls += 1
+        return json.dumps({"场景类型": TYPES}, ensure_ascii=False)
+
+
+class _FakeEmbedding:
+    def embed(self, texts):
+        return [None] * len(texts)
+
+
+@pytest.fixture()
+def db():
+    engine = create_engine(
+        "sqlite://", connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(engine)
+    session = sessionmaker(bind=engine)()
+    try:
+        yield session
+    finally:
+        session.close()
+
+
+def _seed_novel(db, chapters: int = 8) -> RawNovel:
+    novel = RawNovel(title="测试语料", genre="言情")
+    db.add(novel)
+    db.flush()
+    for index, text in enumerate(CHAPTERS[:chapters], start=1):
+        body = "\n".join([
+            text,
+            f"{text}天色渐晚。",
+            f"{text}他站了一会儿。",
+            f"{text}然后离开。",
+        ])
+        db.add(NovelChunk(
+            novel_id=novel.id, chapter_no=index, idx=0, text=body,
+        ))
+    db.commit()
+    db.refresh(novel)
+    return novel
+
+
+def test_ingest_text_deduplicates_same_content(db, monkeypatch):
+    import app.ingestion.store as store
+
+    monkeypatch.setattr(store, "get_embedding_provider", lambda: _FakeEmbedding())
+    text = "第一章 开始\n" + "他走进小卖部，数了数零钱。\n" * 40
+    first = ingest_text(db, text, title="a.txt")
+    second = ingest_text(db, text, title="b.txt")
+    assert first["novel_id"] == second["novel_id"]
+    assert second["deduplicated"] is True
+    assert db.query(RawNovel).count() == 1
+    novel = db.get(RawNovel, first["novel_id"])
+    assert novel.content_hash
+    assert novel.pipeline_json["status"] == "cleaned"
+
+
+def test_corpus_pipeline_generates_scene_types_and_skips(db):
+    novel = _seed_novel(db)
+    provider = _FakeProvider()
+    result = run_corpus_pipeline(
+        db, novel.id, provider,
+        run_dimensions=False, run_rules=False,
+        fill_scene_types=False, fill_dimensions=False, fill_beats=False,
+    )
+    assert result["status"] == "done"
+    assert result["story_map"]["chapters"] == 8
+    assert result["scene_types"]["count"] == 5
+    types = load_scene_types(db, novel.id)
+    assert {item.name for item in types} == {item["名称"] for item in TYPES}
+    assert provider.calls == 1
+
+    # 同一 content_hash 再跑：跳过，不再调模型。
+    again = run_corpus_pipeline(
+        db, novel.id, provider,
+        run_dimensions=False, run_rules=False,
+        fill_scene_types=False, fill_dimensions=False, fill_beats=False,
+    )
+    assert again["status"] == "skipped"
+    assert again["reason"] == "already_done"
+    assert provider.calls == 1
+
+
+def test_pipeline_status_and_fingerprint(db):
+    novel = _seed_novel(db)
+    status = pipeline_status(db, novel.id)
+    assert status["status"] == "not_started"
+    fingerprint = corpus_fingerprint(db, novel)
+    assert len(fingerprint) == 32

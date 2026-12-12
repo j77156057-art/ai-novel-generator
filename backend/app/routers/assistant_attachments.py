@@ -1,10 +1,19 @@
 """Explicit attachment upload/confirmation writes; never registered as read-only."""
-from fastapi import APIRouter, Depends, File, Form, UploadFile, HTTPException
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    File,
+    Form,
+    UploadFile,
+    HTTPException,
+)
 from sqlalchemy.orm import Session
 from app.db import get_db
 from app.config import settings
 from app.schemas import StrictRequest, UploadResult
 from app.agents import attachments
+from app.ingestion.queue import queue_corpus_pipeline
 from app.ingestion.store import ingest_text
 
 router = APIRouter(prefix="/api/assistant/attachments", tags=["assistant"])
@@ -35,7 +44,11 @@ class IngestAttachmentRequest(StrictRequest):
     drop_foreign_blocks: bool = False
 
 @router.post("/ingest", response_model=UploadResult)
-def confirm_ingest(body: IngestAttachmentRequest, db: Session = Depends(get_db)):
+def confirm_ingest(
+    background: BackgroundTasks,
+    body: IngestAttachmentRequest,
+    db: Session = Depends(get_db),
+):
     import json
     from app.models import RawNovel, NovelChunk
     from sqlalchemy import select
@@ -92,4 +105,6 @@ def confirm_ingest(body: IngestAttachmentRequest, db: Session = Depends(get_db))
     meta.update({"status": "ingested", "novel_id": result["novel_id"], "chapters": result["chapters"], "chunks": result["chunks"], "check_status": checked["status"]})
     mp.write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
     attachments.get_metadata(db=db, project_id=body.project_id, attachment_id=body.attachment_id)
+    if settings.auto_process_corpus and not result.get("deduplicated"):
+        queue_corpus_pipeline(background, int(result["novel_id"]), {})
     return result
