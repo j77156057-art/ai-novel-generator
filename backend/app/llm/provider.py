@@ -383,7 +383,8 @@ class LLMProvider:
     #: 0 = 未声明 ⇒ 全书摘要不敢整本投喂（fail closed，退回切块抽取）。
     max_context_chars: int = 0
 
-    def chat(self, system: str, user: str, constraints: dict | None = None) -> str:
+    def chat(self, system: str, user: str, constraints: dict | None = None,
+             temperature: float | None = None) -> str:
         raise NotImplementedError  # pragma: no cover - 接口
 
     def complete_message(
@@ -393,6 +394,7 @@ class LLMProvider:
         tools: list[dict] | None = None,
         tool_choice: str | None = None,
         stop_sequences: list[str] | None = None,
+        temperature: float | None = None,
     ) -> dict:
         """结构化补全：返回 `{content, tool_calls, finish_reason, usage, model}`。
 
@@ -410,7 +412,7 @@ class LLMProvider:
             str(m.get("content") or "") for m in messages if m.get("role") != "system"
         )
         return {
-            "content": self.chat(system, user),
+            "content": self.chat(system, user, temperature=temperature),
             "tool_calls": [],
             "finish_reason": "stop",
             "usage": None,
@@ -711,7 +713,8 @@ class OpenAICompatibleChatProvider(LLMProvider):
         self._models = [chain[0]] + [m for m in chain[1:] if m != chain[0]]
 
     def _complete(self, messages: list[dict], stop_sequences: list[str] | None = None,
-                  budget_seconds: float | None = None) -> str:
+                  budget_seconds: float | None = None,
+                  temperature: float | None = None) -> str:
         """纯文本补全 = `complete_message` 的薄包装。
 
         Writer 只依赖这个字符串接口。**行为必须与改造前逐字节一致**：
@@ -727,6 +730,8 @@ class OpenAICompatibleChatProvider(LLMProvider):
         kwargs: dict = {"stop_sequences": stop_sequences}
         if budget_seconds is not None:
             kwargs["budget_seconds"] = budget_seconds
+        if temperature is not None:
+            kwargs["temperature"] = temperature
         message = self.complete_message(messages, **kwargs)
         return str(message.get("content") or "")
 
@@ -738,6 +743,7 @@ class OpenAICompatibleChatProvider(LLMProvider):
         tool_choice: str | None = None,
         stop_sequences: list[str] | None = None,
         budget_seconds: float | None = None,
+        temperature: float | None = None,
     ) -> dict:
         """结构化补全：透传 `tools` / `tool_choice`，返回完整 message。
 
@@ -745,11 +751,12 @@ class OpenAICompatibleChatProvider(LLMProvider):
         **`tool_calls` 是判定「模型是否真的调了工具」的唯一依据**：
         `glm-z1-flash` 实测会给出 `finish_reason=tool_calls` 但
         `tool_calls=[]`，任何用 finish_reason 判定的写法都会静默错判。
+        temperature：QA 类调用传 0 求可复现；None = 续写的 0.7。
         """
         payload_base = {
             "messages": messages,
             # 小说续写要克制的文风：温度压到 0.7，避免"漂亮但套路"的堆料输出
-            "temperature": 0.7,
+            "temperature": 0.7 if temperature is None else temperature,
             "top_p": 0.9,
             **self.extra_body,
         }
@@ -1056,12 +1063,14 @@ class OpenAICompatibleChatProvider(LLMProvider):
 
     def chat(self, system: str, user: str, constraints: dict | None = None,
              stop_sequences: list[str] | None = None,
-             budget_seconds: float | None = None) -> str:
+             budget_seconds: float | None = None,
+             temperature: float | None = None) -> str:
         """chat 调用。
 
         stop_sequences：v2.6 —— 本次调用独立的 stop token 列表（推荐用这个，
         避免和 provider 单例共享的 set_stop_sequences 互相覆盖）。
         budget_seconds：仅跨渠道兜底传「链剩余额度」，None = 本实例预算。
+        temperature：QA 类调用传 0 求可复现；None = 续写的 0.7。
         """
         user = _apply_constraints(user, constraints)
         messages = [
@@ -1074,6 +1083,8 @@ class OpenAICompatibleChatProvider(LLMProvider):
         kwargs: dict = {"stop_sequences": stop_sequences}
         if budget_seconds is not None:
             kwargs["budget_seconds"] = budget_seconds
+        if temperature is not None:
+            kwargs["temperature"] = temperature
         return self._complete(messages, **kwargs)
 
     def stream_chat_events(self, system: str, user: str, constraints: dict | None = None,
@@ -1646,7 +1657,8 @@ class LocalFallbackLLMProvider(LLMProvider):
     """
 
     def chat(self, system: str, user: str, constraints: dict | None = None,
-             stop_sequences: list[str] | None = None) -> str:
+             stop_sequences: list[str] | None = None,
+             temperature: float | None = None) -> str:
         """确定性模板续写。stop_sequences 接住但不处理（模板无 LLM stop 概念）——
         仅与 OpenAICompatibleChatProvider 签名对齐，避免 engine 在 fallback 路径
         500（v2.6.1 改 per-request 透传时漏同步此签名，已在 kg-e2e journey
@@ -1680,14 +1692,16 @@ class LocalFallbackLLMProvider(LLMProvider):
 
 
 def _invoke_chat(prov, system: str, user: str,
-                 constraints: dict | None, budget: float) -> str:
+                 constraints: dict | None, budget: float,
+                 temperature: float | None = None) -> str:
     """把「链剩余额度」传给渠道。
 
     只有 OpenAI 兼容层认识 `budget_seconds`；其余实现（本地模板等）走原签名，
     避免为了兜底改一圈无关 provider 的接口。
     """
     if isinstance(prov, OpenAICompatibleChatProvider):
-        return prov.chat(system, user, constraints, budget_seconds=budget)
+        return prov.chat(system, user, constraints, budget_seconds=budget,
+                         temperature=temperature)
     return prov.chat(system, user, constraints)
 
 
@@ -1742,9 +1756,11 @@ class FallbackChannelProvider(LLMProvider):
         chain = getattr(self._last_provider, "_model_chain", None)
         return list(chain()) if callable(chain) else []
 
-    def chat(self, system: str, user: str, constraints: dict | None = None) -> str:
+    def chat(self, system: str, user: str, constraints: dict | None = None,
+             temperature: float | None = None) -> str:
         return self._dispatch(
-            lambda prov, budget: _invoke_chat(prov, system, user, constraints, budget)
+            lambda prov, budget: _invoke_chat(
+                prov, system, user, constraints, budget, temperature)
         )
 
     def _dispatch(self, invoke):  # noqa: ANN001, ANN202
