@@ -70,9 +70,12 @@ import type {
   ChunkOut,
   CultivationPlanResponse,
   CultivationProfile,
+  DimensionCandidate,
   DistillJob,
   DistillJobListResponse,
+  DistillPlanResponse,
   DistillStartResponse,
+  LensArchiveResponse,
   ExpertQuestions,
   ForeshadowCreateRequest,
   ForeshadowEntry,
@@ -148,6 +151,7 @@ import type {
   OutlineQaReportBundle,
   ProjectOut,
   ProjectPatch,
+  StoryPlanResponse,
   ProjectSummary,
   RegenerateStreamDoneMeta,
   Reminders,
@@ -174,6 +178,7 @@ import type {
   WizardNoticeListResponse,
   WizardMessageListResponse,
   WizardSayResponse,
+  ToolInvocationList,
   WorkflowState,
   WorldBackgroundGenerateRequest,
   WorldBackgroundGenerateResponse,
@@ -183,6 +188,8 @@ import type {
   WebSearchConfig,
   WebSearchConfigIn,
   WebSearchTestResult,
+  VoiceCard,
+  SceneType,
 } from "./types";
 
 const BASE = "/api";
@@ -566,10 +573,15 @@ export const api = {
    * 不用 `buildNarrative` 之类的同步端点：完整档在 833 章语料上实测 42 分钟，
    * 同步请求必然超时；而且同步端点一断线就没进度了，谈不上「离开页面继续跑」。
    */
-  startDistill: (projectId: number, tier?: string | null, force = false) =>
+  startDistill: (
+    projectId: number,
+    tier?: string | null,
+    force = false,
+    kind: "narrative" | "narrative_lens" = "narrative",
+  ) =>
     request<DistillStartResponse>(
       `/projects/${projectId}/distill`,
-      jsonInit("POST", { tier: tier ?? null, force }),
+      jsonInit("POST", { tier: tier ?? null, force, kind }),
     ),
 
   /**
@@ -585,6 +597,14 @@ export const api = {
       jsonInit("POST", {}),
     ),
 
+  /** 预览「继续提炼」的增量口径（只读、零模型调用）。 */
+  previewDistillPlan: (projectId: number) =>
+    request<DistillPlanResponse>(`/projects/${projectId}/distill/plan`),
+
+  /** 读项目的镜头档案（并行产物，只读、零模型调用）。 */
+  lensArchive: (projectId: number) =>
+    request<LensArchiveResponse>(`/projects/${projectId}/lenses`),
+
   /**
    * 该项目最近的蒸馏任务（id 降序）。
    *
@@ -596,9 +616,93 @@ export const api = {
       `/projects/${projectId}/distill/jobs?limit=${encodeURIComponent(String(limit))}`,
     ),
 
+  /** 项目最近的工具调用记录（子 Agent 执行记录，只读）；刷新后仍可回看。 */
+  listToolInvocations: (projectId: number, limit = 30) =>
+    request<ToolInvocationList>(
+      `/projects/${projectId}/tool-invocations?limit=${encodeURIComponent(String(limit))}`,
+    ),
+
   /** 单条蒸馏任务状态（进度条轮询的就是它）。 */
   getDistillJob: (projectId: number, jobId: number) =>
     request<DistillJob>(`/projects/${projectId}/distill/jobs/${jobId}`),
+
+  // ---------- 维度自生成（发现 → 验证 → 采纳/拒绝） ----------
+
+  /** 列出平台自动发现的维度候选（可按状态过滤）。 */
+  listDimensionCandidates: (status?: string | null, limit = 100) =>
+    request<{ candidates: DimensionCandidate[] }>(
+      `/projects/dimension-candidates?status=${encodeURIComponent(status ?? "")}&limit=${encodeURIComponent(String(limit))}`,
+    ),
+
+  /** 从项目参考语料发现候选维度（同步，读少量章节）。 */
+  discoverDimensionCandidates: (projectId: number, maxChapters = 6) =>
+    request<Record<string, unknown>>(
+      "/projects/dimension-candidates/discover",
+      jsonInit("POST", { project_id: projectId, max_chapters: maxChapters }),
+    ),
+
+  /** 双对比验证一个候选维度。 */
+  verifyDimensionCandidate: (candidateId: number) =>
+    request<Record<string, unknown>>(
+      `/projects/dimension-candidates/${candidateId}/verify`,
+      jsonInit("POST", {}),
+    ),
+
+  /** 采纳或拒绝一个候选维度。 */
+  decideDimensionCandidate: (
+    candidateId: number,
+    decision: "adopt" | "reject",
+  ) =>
+    request<Record<string, unknown>>(
+      `/projects/dimension-candidates/${candidateId}/${decision}`,
+      jsonInit("POST", {}),
+    ),
+
+  /** 对项目参考书跑一次 P2 规则归纳（默认后台；对数按书长自动缩放）。 */
+  runRuleInduction: (
+    projectId: number,
+    novelId?: number | null,
+    maxPairs?: number | null,
+    background = true,
+  ) =>
+    request<Record<string, unknown>>(
+      `/projects/${projectId}/rule-induction`,
+      jsonInit("POST", {
+        novel_id: novelId ?? null,
+        max_pairs: maxPairs ?? null,
+        background,
+      }),
+    ),
+
+  /** 查规则归纳后台任务状态。 */
+  getRuleInductionStatus: (projectId: number, novelId?: number | null) =>
+    request<{ novels: { novel_id: number; status: Record<string, unknown> }[] }>(
+      `/projects/${projectId}/rule-induction/status${
+        novelId ? `?novel_id=${novelId}` : ""
+      }`,
+    ),
+
+  /** 从参考书抽人物声纹卡（同步；200 万字的书约几十秒）。 */
+  buildVoiceCards: (projectId: number, novelId?: number | null, force = false) =>
+    request<Record<string, unknown>>(
+      `/projects/${projectId}/voice-cards`,
+      jsonInit("POST", { novel_id: novelId ?? null, force }),
+    ),
+
+  /** 列出项目参考书已建好的人物声纹卡。 */
+  listVoiceCards: (projectId: number) =>
+    request<{ cards: VoiceCard[] }>(`/projects/${projectId}/voice-cards`),
+
+  /** 让模型从参考书的故事底图发现这本书自己的场景类型。 */
+  discoverSceneTypes: (projectId: number, novelId?: number | null, force = false) =>
+    request<{ novel_id: number; types: SceneType[] }>(
+      `/projects/${projectId}/scene-types/discover`,
+      jsonInit("POST", { novel_id: novelId ?? null, force }),
+    ),
+
+  /** 列出项目参考书已发现的场景类型。 */
+  listSceneTypes: (projectId: number) =>
+    request<{ types: SceneType[] }>(`/projects/${projectId}/scene-types`),
 
   // ---------- 全书摘要（书级产物，项目级提交） ----------
 
@@ -1887,8 +1991,15 @@ export const api = {
         timeline?: number;
         kept?: number;
         reason?: string;
+        story_status?: string | null;
+        story_plan?: { arcs?: number; units_complete?: boolean } | null;
+        arc_coverage?: { ok?: boolean; issues?: unknown[] } | null;
       } | null;
     }>(`/projects/${projectId}/outline/jobs/${jobId}`),
+
+  /** 全书剧情计划（只读）：预算 / 弧线 / 单元，供章纲页核对节奏。 */
+  getStoryPlan: (projectId: number) =>
+    request<StoryPlanResponse>(`/projects/${projectId}/story-plan`),
 
   /** 章纲体检：登记语义审计任务（后台跑，轮询）。 */
   startOutlineQaAudit: (

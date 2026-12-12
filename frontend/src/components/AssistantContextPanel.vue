@@ -35,6 +35,16 @@ const props = defineProps<{
   latestSegmentText?: string | null;
   latestSegmentNo?: number | null;
   outlineText?: string | null;
+  /** 子 Agent 事件：助手每轮调用过的工具名、参数、状态与输出。 */
+  subAgents: Array<{
+    key: string;
+    name: string;
+    status: string;
+    latency: number;
+    args: string;
+    result: string;
+    answer: string;
+  }>;
 }>();
 
 const emit = defineEmits<{
@@ -61,6 +71,33 @@ defineExpose({ reloadWorkflow });
       <span>本次上下文</span>
       <button class="link-btn ctx-close" @click="emit('close')">关闭</button>
     </div>
+
+    <!-- 子 Agent：把每轮模型调用过的工具摊开，能看到每个子 Agent 的输入/输出。 -->
+    <section class="ctx-agents">
+      <div class="ctx-agents-title">
+        <span>子 Agent</span>
+        <span class="mini">{{ props.subAgents.length }}</span>
+      </div>
+      <p v-if="!props.subAgents.length" class="ctx-agents-empty">
+        还没有启动子 Agent；助手调用工具后，这里会显示每个子 Agent 的对话与输出。
+      </p>
+      <div
+        v-for="agent in props.subAgents"
+        :key="agent.key"
+        class="agent-bubble"
+        :class="agent.status"
+      >
+        <div class="agent-bubble-head">
+          <b>{{ agent.name }}</b>
+          <span class="mini">
+            {{ agent.status }}<template v-if="agent.latency"> · {{ agent.latency }}ms</template>
+          </span>
+        </div>
+        <p v-if="agent.args" class="agent-bubble-args">{{ agent.args }}</p>
+        <pre v-if="agent.result" class="agent-bubble-result">{{ agent.result }}</pre>
+        <p v-if="agent.answer" class="agent-bubble-answer">{{ agent.answer }}</p>
+      </div>
+    </section>
 
     <!-- 工序链：全流程走到哪一步、卡在哪、哪条改动等你批（服务端每次重新评估）。
          WorkflowStrip 是多根组件（进度 + 提案 + 动作 + 历史），class 无法自动继承，
@@ -328,6 +365,67 @@ defineExpose({ reloadWorkflow });
   line-height: 1.5;
 }
 .ctx-workflow :deep(.wf-progress-bar) { height: 3px; }
+
+/* ---------- 子 Agent：右栏里的对话效果 ---------- */
+.ctx-agents { margin: 10px 0 14px; }
+.ctx-agents-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: var(--fs-xs);
+  color: var(--fg-muted);
+  letter-spacing: 0.08em;
+}
+.ctx-agents-empty {
+  margin: 6px 0 0;
+  font-size: var(--fs-xs);
+  color: var(--fg-faint);
+  line-height: 1.6;
+}
+.agent-bubble {
+  margin-top: 8px;
+  padding: 9px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-sunken);
+}
+.agent-bubble.error,
+.agent-bubble.denied {
+  border-color: color-mix(in srgb, var(--danger, #b34) 45%, var(--border));
+}
+.agent-bubble-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: var(--fs-xs);
+}
+.agent-bubble-args {
+  margin: 5px 0 0;
+  font-family: var(--font-mono);
+  font-size: var(--fs-3xs);
+  color: var(--fg-muted);
+  word-break: break-all;
+}
+.agent-bubble-result {
+  margin: 6px 0 0;
+  padding: 6px 7px;
+  max-height: 150px;
+  overflow: auto;
+  background: var(--bg-elev);
+  border-radius: 6px;
+  font-family: var(--font-mono);
+  font-size: var(--fs-3xs);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.agent-bubble-answer {
+  margin: 6px 0 0;
+  font-size: var(--fs-xs);
+  color: var(--fg-muted);
+  line-height: 1.6;
+}
 
 /* ---------- 窄屏：上下文变成右侧抽屉 ---------- */
 /* 以对话工作面（.desk，已设 position: relative）为定位参照：

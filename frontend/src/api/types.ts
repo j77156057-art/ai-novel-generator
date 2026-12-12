@@ -342,6 +342,8 @@ export interface ProjectOut {
   narrative_tier: string | null;
   /** 已落库文风档案（蒸馏库「应用」写入的单槽缓存）；null = 尚未蒸馏/应用。 */
   style_narrative?: Record<string, unknown> | null;
+  /** 并行镜头档案（模式卡 + 跨书镜头）；null = 尚未生成。 */
+  narrative_lenses?: Record<string, unknown> | null;
   /** 事实来源书（NULL = 未指定，读侧不按书过滤）。 */
   active_novel_id: number | null;
   /** 续写书（NULL = 原创）。 */
@@ -1467,6 +1469,12 @@ export type AssistantPendingActionKind =
   | "proposal_apply"
   | "proposal_apply_selected"
   | "distill_start"
+  | "distill_resume"
+  | "lens_distill_start"
+  | "rule_induction_start"
+  | "persona_save"
+  | "voice_cards_build"
+  | "style_narrative_repair"
   | "distill_apply"
   | "kg_rebuild"
   | "kg_worker_requeue"
@@ -1555,6 +1563,33 @@ export interface AssistantToolTraceItem {
   status: "ok" | "denied" | "error" | string;
   /** 工具执行耗时（毫秒）。 */
   latency_ms: number;
+}
+
+/** 一条落库的工具调用记录（子 Agent 执行记录，`GET /projects/{id}/tool-invocations`）。 */
+export interface ToolInvocationOut {
+  id: number;
+  run_id: number | null;
+  session_id: string | null;
+  step: number | null;
+  seq: number | null;
+  tool_name: string;
+  status: string;
+  latency_ms: number;
+  arguments: string;
+  arguments_truncated: boolean;
+  result: string;
+  result_truncated: boolean;
+  error: string | null;
+  created_at: string | null;
+}
+
+export interface ToolInvocationList {
+  status: string;
+  count: number;
+  run_id: number | null;
+  tool_name: string | null;
+  items: ToolInvocationOut[];
+  note: string;
 }
 
 /**
@@ -2158,7 +2193,8 @@ export interface DistillJob {
   project_id: number;
   /**
    * 任务产物种类（新后端字段）：
-   * narrative（叙事档案）/ character_template（人物模板）/ book_digest（全书摘要）。
+   * narrative（叙事档案）/ narrative_lens（并行镜头档案）/
+   * character_template（人物模板）/ book_digest（全书摘要）。
    * 旧后端不返回 → undefined，按旧行为处理。
    */
   kind?: string | null;
@@ -2213,6 +2249,8 @@ export interface DistillStartResponse {
   job_id: number;
   status: DistillStatus;
   tier: string | null;
+  /** 产物种类（narrative / narrative_lens）。旧后端不返回。 */
+  kind?: string | null;
   /**
    * true = 复用了该项目正在跑的同档位任务，没有新起一条。
    *
@@ -2231,6 +2269,68 @@ export interface DistillStartResponse {
    * `"library"` = 复用跨项目蒸馏库里的同语料+同档位条目。force 时为 undefined。
    */
   cache_source?: "project" | "library" | null;
+}
+
+/**
+ * GET /api/projects/{id}/distill/plan 的响应：继续提炼的增量预演。
+ *
+ * 只读、零模型调用——用户在点「继续提炼」之前就能看到会复用多少片、
+ * 重跑多少片、预计几次调用，而不是点下去才发现其实一片都不用跑。
+ */
+export interface DistillPlanResponse {
+  tier: string;
+  tier_name: string;
+  /** true = 断点与当前版本/档位一致，所有片直接复用。 */
+  scope_match: boolean;
+  reusable_chunks: number | null;
+  pending_chunks: number | null;
+  /** 待重跑的前 10 个章段（人话，如 "1-5"）。 */
+  pending_ranges: string[];
+  aux_cached: number | null;
+  refresh_aux: boolean;
+  /** 档案里还空着的 v9 深维数；跨版本复用时由补维调用补齐。 */
+  deep_dims_missing: number;
+  /** 预计补维调用次数（0 或 1）。 */
+  deep_fill_calls: number;
+  /** 片级调用估算（重跑片 + aux 重算 + 补维）。 */
+  estimated_calls: number | null;
+  /** 片级之外的后台增强调用（蒸馏前调查 / 维度发现 / 镜头档案）。 */
+  background_calls: number;
+  /** 片级 + 后台的总调用估算。 */
+  estimated_total_calls: number | null;
+  recommendation: string;
+}
+
+/** 镜头档案里单个镜头/模式卡的形状（后端原样返回）。 */
+export interface LensArchiveItem {
+  id?: string;
+  name?: string;
+  status?: string;
+  meta_level?: string;
+  question?: string;
+  signals?: string[];
+  examples?: string[];
+  counterexamples?: string[];
+  rationale?: string;
+  source_book?: string;
+  coverage?: number;
+  usage?: number;
+  win_rate?: number;
+  chapters?: number;
+  patterns?: number;
+  lenses?: number;
+  [key: string]: unknown;
+}
+
+/** GET /api/projects/{id}/lenses 的响应（只读、零调用）。 */
+export interface LensArchiveResponse {
+  version: string | null;
+  built_at: string | null;
+  tier: string | null;
+  books: LensArchiveItem[];
+  patterns: LensArchiveItem[];
+  lenses: LensArchiveItem[];
+  active: LensArchiveItem[];
 }
 
 /** GET /api/projects/{id}/distill/jobs 的响应（id 降序）。 */
@@ -3851,6 +3951,55 @@ export interface ChapterOutlineListResponse {
   warnings: ChapterOutlineIssue[];
 }
 
+/** GET /projects/{id}/story-plan 的响应：全书剧情预算与弧线计划。 */
+export interface StoryBudget {
+  target_chapters: number;
+  arcs: number;
+  peaks: number;
+  scenes: number;
+  motifs: number;
+  plot_units: number;
+  chapters_per_arc: number;
+  chapters_per_unit: number;
+  source?: string;
+}
+
+export interface StoryPlanUnit {
+  start: number;
+  end: number;
+  goal?: string;
+  conflict?: string;
+  turn?: string;
+  result?: string;
+}
+
+export interface StoryPlanArc {
+  start: number;
+  end: number;
+  title?: string;
+  goal?: string;
+  obstacle?: string;
+  turn?: string;
+  payoff?: string;
+  peaks?: number[];
+  units?: StoryPlanUnit[];
+}
+
+export interface StoryPlan {
+  logline?: string;
+  target_chapters?: number;
+  units_complete?: boolean;
+  warnings?: string[];
+  arcs: StoryPlanArc[];
+}
+
+export interface StoryPlanResponse {
+  budget: StoryBudget | null;
+  plan: StoryPlan | null;
+  outline_chapters: number;
+  plot_state?: Record<string, unknown> | null;
+}
+
 /** 章纲体检：单条问题。 */
 export interface OutlineQaIssue {
   chapter: number;
@@ -4572,4 +4721,48 @@ export interface GenrePackResearchResponse {
   pack?: GenreMethodPack;
   warnings?: string[];
   error?: string;
+}
+
+/** 平台自动发现的文风维度候选（维度自生成闭环）。 */
+export type DimensionCandidateStatus =
+  | "candidate"
+  | "verified"
+  | "adopted"
+  | "rejected";
+
+export interface DimensionCandidate {
+  id: number;
+  name: string;
+  definition: string;
+  status: DimensionCandidateStatus;
+  score: number | null;
+  max_similarity: number | null;
+  similar_to: string | null;
+  rationale: string | null;
+  evidence: string[] | null;
+  verification: Record<string, unknown> | null;
+  created_at: string | null;
+}
+
+/** 人物声纹卡：参考书里一个主要角色的台词样本 + 说话习惯。 */
+export interface VoiceCard {
+  novel_id: number;
+  name: string;
+  role: string | null;
+  gender: string | null;
+  age_band: string | null;
+  habits: string;
+  line_count: number;
+  lines: string[];
+  status: string;
+}
+
+/** 参考书自己的场景类型（模型从语料发现，不是固定模板）。 */
+export interface SceneType {
+  novel_id?: number;
+  name: string;
+  definition: string;
+  cues: string[];
+  examples: string[];
+  source: Record<string, unknown>;
 }

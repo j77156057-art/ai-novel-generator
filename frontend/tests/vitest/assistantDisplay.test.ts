@@ -182,3 +182,73 @@ describe("批次二：写操作卡片的人话标签与风险说明", () => {
     expect(meta.label).toContain("快照回滚");
   });
 });
+
+describe("蒸馏工具卡片的人话标签与风险说明", () => {
+  it("续跑与镜头蒸馏各有自己的名字", () => {
+    expect(pendingActionKindLabel("distill_resume")).toBe("从断点继续提炼");
+    expect(pendingActionKindLabel("lens_distill_start")).toBe("启动镜头蒸馏");
+  });
+
+  it("镜头蒸馏说「需确认」，并原样带出服务端风险说明", () => {
+    const meta = pendingActionRiskMeta({
+      kind: "lens_distill_start",
+      title: "启动镜头蒸馏（full）",
+      detail: { risk_hint: "会消耗模型额度；新结果会替换镜头档案。" },
+      endpoint: "/api/projects/1/distill",
+      method: "POST",
+      body: { kind: "narrative_lens" },
+    });
+    expect(meta.tag).toBe("warn");
+    expect(meta.label).toContain("启动镜头蒸馏");
+    expect(meta.hint).toBe("会消耗模型额度；新结果会替换镜头档案。");
+  });
+
+  it("续跑卡片不说成「新写一段正文」", () => {
+    const meta = pendingActionRiskMeta({
+      kind: "distill_resume",
+      title: "从断点继续提炼",
+      detail: {},
+      endpoint: "/api/projects/1/distill/resume",
+      method: "POST",
+      body: {},
+    });
+    expect(meta.tag).toBe("warn");
+    expect(meta.label).toContain("从断点继续提炼");
+    expect(meta.hint).not.toContain("新写一段正文");
+  });
+
+  it("规则归纳有自己的名字，并原样使用服务端风险说明", () => {
+    expect(pendingActionKindLabel("rule_induction_start")).toBe("归纳写作规则");
+    const meta = pendingActionRiskMeta({
+      kind: "rule_induction_start",
+      title: "从《参考书甲》归纳写作规则（5 对正负例）",
+      detail: { risk_hint: "会消耗模型额度；新规则卡会写入本项目。" },
+      endpoint: "/api/projects/1/rule-induction",
+      method: "POST",
+      body: { novel_id: 3, background: true },
+    });
+    expect(meta.tag).toBe("warn");
+    expect(meta.label).toContain("归纳写作规则");
+    expect(meta.hint).toBe("会消耗模型额度；新规则卡会写入本项目。");
+  });
+
+  it("人物个性 / 声纹 / 文风修复各有独立标签", () => {
+    expect(pendingActionKindLabel("persona_save")).toBe("保存角色个性");
+    expect(pendingActionKindLabel("voice_cards_build")).toBe("构建人物声纹卡");
+    expect(pendingActionKindLabel("style_narrative_repair")).toBe("修复文风档案");
+  });
+
+  it("文风档案修复说「需确认」，并带出删除型后果", () => {
+    const meta = pendingActionRiskMeta({
+      kind: "style_narrative_repair",
+      title: "修复文风档案冲突：「然而」",
+      detail: { risk_hint: "修复是删除型操作，只能靠 repair_history 回退。" },
+      endpoint: "/api/projects/1/style-narrative/repair",
+      method: "POST",
+      body: { word: "然而", mode: "remove_word", preview: false },
+    });
+    expect(meta.tag).toBe("warn");
+    expect(meta.label).toContain("修复文风档案");
+    expect(meta.hint).toContain("删除型");
+  });
+});

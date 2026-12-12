@@ -63,6 +63,8 @@ import {
 } from "@/utils/assistantDisplay";
 import { errorText as textOf } from "@/utils/errors";
 import { renderMarkdown } from "@/utils/markdown";
+import { useSidebarCollapse } from "@/utils/sidebarCollapse";
+import { buildHistorySubAgentEvents, buildSubAgentEvents, mergeSubAgentEvents, type SubAgentEvent } from "@/utils/subAgentEvents";
 // import removed: 阶段卡不再用线性进度条
 import { useModalResize } from "@/utils/useModalResize";
 import {
@@ -99,6 +101,7 @@ import type {
   AssistantWebSource,
   AttachmentCleaningPreview,
   ChapterOpeningOption,
+  DistillPlanResponse,
   GenerationOut,
   GenerationSentence,
   GenrePackDraft,
@@ -328,6 +331,36 @@ interface WizardStepState {
 
 const turns = ref<Turn[]>([]);
 const query = ref("");
+
+/** 右栏「子 Agent」事件：把每轮模型调用过的工具摊平成一条条对话记录。 */
+/** 落库的子 Agent 执行记录：刷新/重开页面后仍能看到历史输出。 */
+const historySubAgents = ref<SubAgentEvent[]>([]);
+
+async function loadSubAgentHistory(): Promise<void> {
+  try {
+    const res = await api.listToolInvocations(projectId, 30);
+    historySubAgents.value = buildHistorySubAgentEvents(res.items);
+  } catch {
+    // 历史读取失败不影响当前对话；本地实时的子 Agent 仍然可见。
+    historySubAgents.value = [];
+  }
+}
+
+const subAgentEvents = computed(() =>
+  mergeSubAgentEvents(
+    buildSubAgentEvents(turns.value),
+    historySubAgents.value,
+  ),
+);
+
+// 每轮问答结束后记录才落库：等 loading 全部结束再刷新一次历史，
+// 避免与实时事件重复（key 已按 run_id:seq 对齐）。
+watch(
+  () => turns.value.some((turn) => turn.loading),
+  (loading, wasLoading) => {
+    if (wasLoading && !loading) void loadSubAgentHistory();
+  },
+);
 /** 请求进行中禁止重复提交；卡片执行中的按钮单独由各自 state 控制。 */
 const sending = ref(false);
 const streamEl = ref<HTMLElement | null>(null);
@@ -535,6 +568,13 @@ const activeSessionId = ref("");
 const sessionsOpen = ref(false);
 /** 中窄屏时右侧上下文变成抽屉。 */
 const ctxOpen = ref(false);
+/** 宽屏左右栏收起（窄屏仍走 sessionsOpen / ctxOpen 抽屉）。 */
+const {
+  sessionsCollapsed,
+  ctxCollapsed,
+  toggleSessions,
+  toggleContext,
+} = useSidebarCollapse();
 /** 右栏面板：卡片确认后要让它重算工序链。 */
 const ctxPanelRef = ref<InstanceType<typeof AssistantContextPanel> | null>(null);
 
@@ -1179,6 +1219,8 @@ async function consumeNotice(n: WizardNotice): Promise<void> {
   t.notice = n;
   turns.value.push(t);
   void scrollToBottom();
+  // 中断回执带「继续提炼」按钮：顺手拉一份只读预演，点之前先看到账。
+  if (n.payload.resumable) void loadResumePlan();
   try {
     await api.ackWizardNotice(projectId, n.id);
   } catch {
@@ -1194,6 +1236,27 @@ async function consumeNotice(n: WizardNotice): Promise<void> {
  * 若是「某片必炸」的确定性中断，还会变成重启→续跑→再崩的死循环。
  */
 const resumeBusy = ref(false);
+
+/**
+ * 「继续提炼」的预演数字：复用/重跑/预计调用，来自只读计划端点。
+ *
+ * 中断回执出现时拉一次（零模型调用），用户点按钮前就能看到这次要花多少；
+ * 拉不到就不显示，绝不挡续跑本身。
+ */
+const resumePlan = ref<DistillPlanResponse | null>(null);
+let resumePlanBusy = false;
+async function loadResumePlan(): Promise<void> {
+  if (resumePlanBusy) return;
+  resumePlanBusy = true;
+  try {
+    resumePlan.value = await api.previewDistillPlan(projectId);
+  } catch {
+    resumePlan.value = null;
+  } finally {
+    resumePlanBusy = false;
+  }
+}
+
 async function resumeDistill(turn: Turn): Promise<void> {
   if (resumeBusy.value) return;
   resumeBusy.value = true;
@@ -1201,6 +1264,7 @@ async function resumeDistill(turn: Turn): Promise<void> {
     await api.resumeDistill(projectId);
     // 按钮是一次性入口：提交成功就收回，进度条接手。
     if (turn.notice) turn.notice.payload.resumable = false;
+    resumePlan.value = null;
     await pollDistill();
   } catch (err) {
     const t = makeAssistantTurn();
@@ -3071,6 +3135,12 @@ const OPERATION_DONE_LABELS: Partial<Record<AssistantPendingAction["kind"], stri
   proposal_apply: "已应用提案",
   proposal_apply_selected: "已批量应用提案",
   distill_start: "已启动文风提炼；这是后台任务，进度会在对话里更新",
+  distill_resume: "已从断点继续提炼；已完成的片会复用，进度会在对话里更新",
+  lens_distill_start: "已启动镜头蒸馏；这是后台任务，进度会在对话里更新",
+  rule_induction_start: "已提交规则归纳；这是后台任务，完成后可在项目页查看规则卡",
+  persona_save: "已保存该角色个性",
+  voice_cards_build: "已构建人物声纹卡",
+  style_narrative_repair: "已修复该文风档案冲突",
   distill_apply: "已把该文风档案应用到本项目",
   kg_rebuild: "已按正文重建图谱",
   kg_worker_requeue: "已重新排队批抽任务",
@@ -3766,6 +3836,8 @@ function consumeAskQuery(): void {
 
 onMounted(async () => {
   if (badId) return;
+  // 历史子 Agent 记录：与本地对话历史并行加载，刷新后仍能看到历史输出。
+  void loadSubAgentHistory();
   // 附件草稿按项目隔离：路由里的项目 id 就是暂存区的 scope。
   draft.reset(projectId);
   // 先恢复本地历史，再让引导卡/通知入列，保证消息顺序自然。
@@ -3818,7 +3890,10 @@ onMounted(async () => {
   <div class="asst-root">
   <!-- 与其他项目页保持一致的项目导航：从助手页也能直达章纲 / 图谱 / 素材包 -->
   <ProjectNav v-if="!badId" :project-id="projectId" />
-  <div class="desk">
+  <div
+    class="desk"
+    :class="{ 'sessions-collapsed': sessionsCollapsed, 'ctx-collapsed': ctxCollapsed }"
+  >
     <!-- 窄屏：会话列表是抽屉，点遮罩关闭 -->
     <Transition name="rail-fade">
       <div
@@ -3985,6 +4060,14 @@ onMounted(async () => {
 
     <div class="desk-body" :class="{ 'ctx-open': ctxOpen }">
       <header class="chat-top">
+        <!-- 宽屏：左栏收起 / 展开；窄屏仍用右侧的 ☰ 打开抽屉 -->
+        <button
+          class="icon-btn sessions-collapse"
+          type="button"
+          :aria-label="sessionsCollapsed ? '展开会话列表' : '收起会话列表'"
+          :title="sessionsCollapsed ? '展开会话列表' : '收起会话列表'"
+          @click="toggleSessions"
+        >{{ sessionsCollapsed ? "»" : "«" }}</button>
         <button
           class="icon-btn sessions-toggle"
           type="button"
@@ -4002,6 +4085,14 @@ onMounted(async () => {
           >{{ activeSession.title }}</span>
         </div>
         <div class="chat-top-meta">
+          <!-- 宽屏：右栏收起 / 展开；窄屏右栏是抽屉，入口在「⋯ 更多 → 上下文」 -->
+          <button
+            class="icon-btn ctx-collapse"
+            type="button"
+            :aria-label="ctxCollapsed ? '展开右侧栏' : '收起右侧栏'"
+            :title="ctxCollapsed ? '展开右侧栏（含子 Agent）' : '收起右侧栏'"
+            @click="toggleContext"
+          >{{ ctxCollapsed ? "«" : "»" }}</button>
           <span v-if="bookSegments" class="tag mono">
             {{ bookSegments }} 段 · {{ bookChars === null ? "字数未知" : `${bookChars.toLocaleString()} 字` }}
           </span>
@@ -4135,6 +4226,20 @@ onMounted(async () => {
           <div v-if="turn.notice" class="wz-notice" :class="turn.notice.kind">
             <p v-if="turn.notice.payload.next" class="wz-notice-next">
               {{ turn.notice.payload.next }}
+            </p>
+            <p
+              v-if="turn.notice.payload.resumable && resumePlan"
+              class="wz-notice-next faint"
+            >
+              这次将复用 {{ resumePlan.reusable_chunks ?? 0 }} 片、重跑
+              {{ resumePlan.pending_chunks ?? 0 }} 片，预计
+              {{ resumePlan.estimated_total_calls
+                ?? resumePlan.estimated_calls ?? 0 }} 次模型调用（片级
+              {{ resumePlan.estimated_calls ?? 0
+              }}<template v-if="resumePlan.deep_fill_calls"
+              >，含补维 {{ resumePlan.deep_dims_missing }} 项</template><template
+                v-if="resumePlan.background_calls"
+              >，后台增强 {{ resumePlan.background_calls }} 次</template>）。
             </p>
             <div class="row tight">
               <button
@@ -4582,6 +4687,7 @@ onMounted(async () => {
     <!-- 右：本轮上下文（全部来自项目真实数据） -->
     <AssistantContextPanel
       ref="ctxPanelRef"
+      class="ctx-slot"
       :open="ctxOpen"
       :project-id="projectId"
       :bad-id="badId"
@@ -4602,6 +4708,7 @@ onMounted(async () => {
       :latest-segment-text="latestSegment?.text ?? null"
       :latest-segment-no="latestSegment?.segment_no ?? null"
       :outline-text="outlineText"
+      :sub-agents="subAgentEvents"
       @close="ctxOpen = false"
       @deepen="onStageDeepen"
       @manage-memory="toggleMemory"
@@ -5586,7 +5693,10 @@ onMounted(async () => {
 
 .desk {
   display: grid;
-  grid-template-columns: 232px minmax(0, 1fr) 292px;
+  /* 侧栏宽度走变量：收起时只改变量，不用为每个断点重写整套列定义。 */
+  --rail-left: 232px;
+  --rail-right: 292px;
+  grid-template-columns: var(--rail-left) minmax(0, 1fr) var(--rail-right);
   flex: 1;
   min-height: 0;
   /* 高度交给外层 flex：上方还有导航，手算 100dvh - 146px 会溢出 */
@@ -6270,11 +6380,34 @@ button.chat-more-item.on { color: var(--accent-ink); }
 /* 记忆入口：宽屏在左栏底部，窄屏左栏变抽屉后挪到抬头，避免多一步开抽屉。 */
 .memory-toggle { display: none; }
 
+/* 宽屏侧栏收起：列宽归零并隐藏面板；窄屏仍走 sessionsOpen / ctxOpen 抽屉。 */
+.sessions-collapse,
+.ctx-collapse { display: none; }
+@media (min-width: 901px) {
+  /* 显式列位：左栏 display:none 后，Grid 自动流会把中间列/右栏顶到第 1 列，
+     导致对话区被右栏盖住、收起按钮被遮挡。三块各自钉死在列上。 */
+  .sessions-rail { grid-column: 1; }
+  .desk-body { grid-column: 2; }
+  .sessions-collapse { display: grid; }
+  .desk.sessions-collapsed { --rail-left: 0px; }
+  .desk.sessions-collapsed .sessions-rail { display: none; }
+}
+@media (min-width: 1361px) {
+  .ctx-slot { grid-column: 3; }
+  .ctx-collapse { display: grid; }
+  .desk.ctx-collapsed { --rail-right: 0px; }
+  .desk.ctx-collapsed .ctx-panel { display: none; }
+}
+
 /* ---------- 响应式 ---------- */
 /* 1360 以下右栏收成抽屉（保留对话宽度），但抽屉从顶栏下沿开始，
    顶栏（面包屑 / 主题开关）始终可见可点。 */
 @media (max-width: 1360px) {
-  .desk { grid-template-columns: 220px minmax(0, 1fr); }
+  .desk {
+    --rail-left: 220px;
+    --rail-right: 0px;
+    grid-template-columns: var(--rail-left) minmax(0, 1fr);
+  }
   .ctx-toggle { display: inline-flex; }
   .ctx-backdrop { z-index: 55; }
   /* 抽屉盖住页面抬头右侧时把那排信息收起，避免露出半截文字。 */
@@ -6282,12 +6415,12 @@ button.chat-more-item.on { color: var(--accent-ink); }
 }
 /* 超宽屏：会话栏与上下文栏一起加宽，避免中间正文被拉成长条、两侧挤成细缝 */
 @media (min-width: 1800px) {
-  .desk { grid-template-columns: 264px minmax(0, 1fr) 360px; }
+  .desk { --rail-left: 264px; --rail-right: 360px; }
   .chat-card .stream > .turn,
   .stream-empty { max-width: 1200px; }
 }
 @media (min-width: 2400px) {
-  .desk { grid-template-columns: 300px minmax(0, 1fr) 420px; }
+  .desk { --rail-left: 300px; --rail-right: 420px; }
 }
 @media (min-width: 1361px) {
   .ctx-backdrop { display: none; }

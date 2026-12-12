@@ -189,3 +189,42 @@ describe("AssistantActionCard · 破坏性操作二次确认", () => {
     expect((primaryButton(wrapper).element as HTMLButtonElement).disabled).toBe(false);
   });
 });
+
+describe("AssistantActionCard · 蒸馏工具", () => {
+  it("镜头蒸馏卡显示自己的标签、风险说明与服务端 hint", () => {
+    const wrapper = mount(AssistantActionCard, {
+      props: {
+        ...baseProps,
+        card: card({
+          kind: "lens_distill_start",
+          title: "启动镜头蒸馏（full）",
+          detail: { risk_hint: "会消耗模型额度；新结果会替换镜头档案。" },
+          endpoint: "/api/projects/1/distill",
+          method: "POST",
+          body: { kind: "narrative_lens", tier: "full", force: false },
+        }),
+      },
+    });
+    expect(wrapper.text()).toContain("启动镜头蒸馏");
+    expect(wrapper.text()).toContain("会消耗模型额度");
+    expect(wrapper.find("input[placeholder]").exists()).toBe(false);
+  });
+
+  it("续跑卡显示自己的标签，不被说成追加正文", () => {
+    const wrapper = mount(AssistantActionCard, {
+      props: {
+        ...baseProps,
+        card: card({
+          kind: "distill_resume",
+          title: "从断点继续提炼（复用 12 片 / 待跑 3 片）",
+          detail: {},
+          endpoint: "/api/projects/1/distill/resume",
+          method: "POST",
+          body: {},
+        }),
+      },
+    });
+    expect(wrapper.text()).toContain("从断点继续提炼");
+    expect(wrapper.text()).not.toContain("追加新段落");
+  });
+});
