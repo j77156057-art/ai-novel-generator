@@ -554,6 +554,41 @@ def draft_chapter_outline(
             "—— 蒸馏文风档案（学叙事节奏与对白手法，不要照搬情节、人名、专名） ——\n"
             + digest
         )
+    try:
+        from app.style.rule_cards import (
+            build_cards_for_project,
+            render_cards_block,
+            retrieve_cards,
+        )
+
+        query = " ".join(
+            part for part in (
+                str(body.direction or ""),
+                str(project.genre or ""),
+                str(project.premise or "")[:200],
+            ) if part
+        ).strip()
+        cards = retrieve_cards(db, project.id, query, k=6)
+        if not cards:
+            build_cards_for_project(db, project)
+            cards = retrieve_cards(db, project.id, query, k=6)
+        cards_block = render_cards_block(cards, max_chars=900)
+        if cards_block:
+            parts.append(cards_block)
+    except Exception:  # noqa: BLE001 - 写法卡是增强，不阻断起草
+        pass
+    # 人物声纹卡：让章纲里的人物台词/反应按参考书的说话方式走。
+    # 没有卡或映射不到人物时返回空串，提示词与加这一块之前一致。
+    try:
+        from app.style.voice_cards import render_voice_block_for_project
+
+        voice_block = render_voice_block_for_project(
+            db, project, query=str(body.direction or ""), max_chars=700
+        )
+        if voice_block:
+            parts.append(voice_block)
+    except Exception:  # noqa: BLE001 - 声纹卡是增强，不阻断起草
+        pass
     parts.extend([
         "前文章纲：",
         "\n".join(prior_lines) or "（无）",
