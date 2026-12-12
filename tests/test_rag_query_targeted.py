@@ -341,12 +341,13 @@ def test_t5_hybrid_search_call_count_and_query_identity(db_session, monkeypatch)
         return []
 
     monkeypatch.setattr(engine_mod, "hybrid_search", fake_search)
+    monkeypatch.setattr(engine_mod, "weighted_search", fake_search)
 
     ctx = build_context(db_session, proj)
 
     assert "rag_query" in ctx, "build_context 返回 dict 缺 rag_query 键"
     assert len(queries) == 2, (
-        f"hybrid_search 调用次数变了：{len(queries)} 次（应为 2 = 每本语料 1 次），queries={queries!r}"
+        f"检索调用次数变了：{len(queries)} 次（应为 2 = 每本语料 1 次），queries={queries!r}"
     )
     assert queries[0] == queries[1], f"不同语料收到的查询词不一致：{queries!r}"
     assert queries[0] == ctx["rag_query"], (
@@ -419,6 +420,7 @@ def test_t7_generate_plan_exposes_rag_query(db_session, monkeypatch):
     monkeypatch.setattr(engine_mod, "_style_narrative", lambda db, p: None)
     monkeypatch.setattr(engine_mod, "_style_profile", lambda db, p: None)
     monkeypatch.setattr(engine_mod, "hybrid_search", lambda db, nid, q, k=10: [])
+    monkeypatch.setattr(engine_mod, "weighted_search", lambda db, nid, q, k=10: [])
     monkeypatch.setattr(gen_router_mod, "_style_narrative", lambda db, p: None)
     monkeypatch.setattr(gen_router_mod, "_style_profile", lambda db, p: None)
 
