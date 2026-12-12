@@ -11,7 +11,11 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import tempfile
 from pathlib import Path
+
+#: 报告默认落在系统临时目录（不写死盘符，换机器/CI 都能用）。
+_DEFAULT_OUT = Path(tempfile.gettempdir())
 
 BACKEND = Path(__file__).resolve().parents[2]
 if str(BACKEND) not in sys.path:
@@ -51,7 +55,7 @@ def cmd_analyze(args) -> int:
         max_patterns=args.max_patterns,
         max_lenses=args.max_lenses,
     )
-    out = Path(args.out) if args.out else Path("D:/Temp") / f"{profile.title}-eval.md"
+    out = Path(args.out) if args.out else _DEFAULT_OUT / f"{profile.title}-eval.md"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(render_profile_markdown(profile), encoding="utf-8")
     json_path = out.with_suffix(".json")
@@ -124,7 +128,7 @@ def cmd_consolidate(args) -> int:
     provider = _provider()
     registry = LensRegistry(args.registry)
     out = Path(args.out) if args.out else (
-        Path("D:/Temp") / "crossbook-lenses.md")
+        _DEFAULT_OUT / "crossbook-lenses.md")
     if registry.path.resolve() == out.with_suffix(".json").resolve():
         print("--registry 不能与 --out 的 .json 同路径（报告会覆盖 Registry）",
               file=sys.stderr)
@@ -158,7 +162,7 @@ def cmd_consolidate(args) -> int:
         ],
     )
     out = Path(args.out) if args.out else (
-        Path("D:/Temp") / "crossbook-lenses.md")
+        _DEFAULT_OUT / "crossbook-lenses.md")
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(render_profile_markdown(merged), encoding="utf-8")
     json_path = out.with_suffix(".json")
@@ -202,7 +206,7 @@ def cmd_report(args) -> int:
         ],
     )
     out = Path(args.out) if args.out else (
-        Path("D:/Temp") / "lens-registry.md")
+        _DEFAULT_OUT / "lens-registry.md")
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(render_profile_markdown(profile), encoding="utf-8")
     print(f"报告：{out}")
