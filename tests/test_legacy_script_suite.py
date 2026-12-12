@@ -159,8 +159,15 @@ def test_legacy_script_passes(script: Path, real_db_untouched):
     label = script.relative_to(_REPO).as_posix()
     _TMP_DIR.mkdir(parents=True, exist_ok=True)
     db_file = _TMP_DIR / (script.stem + ".db")
-    if db_file.exists():
-        db_file.unlink()
+    # 连同 -wal / -shm 一起删：上一次超时留下的 WAL 可能仍被锁住，
+    # 只删主库文件会让下一次子进程在打开库时死等。
+    for suffix in ("", "-wal", "-shm"):
+        stale = db_file.with_name(db_file.name + suffix)
+        if stale.exists():
+            try:
+                stale.unlink()
+            except OSError:
+                pass
     env = dict(os.environ)
     env["DATABASE_URL"] = f"sqlite:///{db_file.as_posix()}"
     env["PYTHONIOENCODING"] = "utf-8"

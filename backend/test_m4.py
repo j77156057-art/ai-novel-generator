@@ -79,7 +79,9 @@ def main() -> int:
 
     novel_id = _seed(db)
     project = Project(title="种子项目", mode="quick", target_length=5000,
-                      outline=["林夜在旧宅发现一束来历不明的光", "苏晚携秘密登场", "真相在第三章揭开"])
+                      outline=["第1章：林夜在旧宅发现一束来历不明的光",
+                               "第2章：苏晚携秘密登场",
+                               "第3章：真相在第三章揭开"])
     db.add(project)
     db.flush()
     project_id = project.id

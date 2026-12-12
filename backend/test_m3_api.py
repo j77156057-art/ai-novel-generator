@@ -16,6 +16,18 @@ if os.path.exists(_DB):
         pass
 os.environ["DATABASE_URL"] = f"sqlite:///{_DB}"
 os.environ["EMBEDDING_PROVIDER"] = "local"
+# 离线兜底必须覆盖**三条角色轨**：门禁在 cwd=backend 下起子进程，pydantic-settings
+# 会加载 backend/.env（里面配了真实模型 key）。只设 LLM_PROVIDER 管不到 distiller，
+# 上传语料排的后台自动蒸馏仍会走 zhipu（15–22s/次），180s 门禁必然超时。
+os.environ["LLM_PROVIDER"] = "local"
+os.environ["ASSISTANT_PROVIDER"] = "local"
+os.environ["DISTILLER_PROVIDER"] = "local"
+# .env 里 KG_EXTRACT_PROVIDER 指向了真实渠道，这里一并压回本地。
+os.environ["KG_EXTRACT_PROVIDER"] = "local"
+# 关掉上传后的后台自动蒸馏/语料流水线：本脚本只验证
+# 上传→建项目→建图谱→查询，不依赖任何模型调用。
+os.environ["AUTO_PROCESS_CORPUS"] = "0"
+os.environ["AUTO_DISTILL_ON_REFERENCE"] = "0"
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)

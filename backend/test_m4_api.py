@@ -23,7 +23,17 @@ if os.path.exists(_DB):
         pass
 os.environ["DATABASE_URL"] = f"sqlite:///{_DB}"
 os.environ["EMBEDDING_PROVIDER"] = "local"
+# 离线兜底必须覆盖**三条角色轨**：门禁在 cwd=backend 下起子进程，pydantic-settings
+# 会加载 backend/.env（里面配了真实模型 key）。只设 LLM_PROVIDER 管不到 distiller，
+# 上传语料排的后台自动蒸馏仍会走 zhipu（15–22s/次），180s 门禁必然超时。
 os.environ["LLM_PROVIDER"] = "local"
+os.environ["ASSISTANT_PROVIDER"] = "local"
+os.environ["DISTILLER_PROVIDER"] = "local"
+# .env 里 KG_EXTRACT_PROVIDER 指向了真实渠道，这里一并压回本地。
+os.environ["KG_EXTRACT_PROVIDER"] = "local"
+# 关掉上传后的后台自动蒸馏/语料流水线：本脚本的断言只覆盖生成链本身。
+os.environ["AUTO_PROCESS_CORPUS"] = "0"
+os.environ["AUTO_DISTILL_ON_REFERENCE"] = "0"
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -96,8 +106,9 @@ def main() -> int:
                 "title": "种子项目",
                 "mode": "quick",
                 "target_length": 5000,
-                "outline": ["林夜在旧宅发现一束来历不明的光", "苏晚携秘密登场",
-                            "旧宅线索指向三十年前的旧案"],
+                "outline": ["第1章：林夜在旧宅发现一束来历不明的光",
+                            "第2章：苏晚携秘密登场",
+                            "第3章：旧宅线索指向三十年前的旧案"],
             },
         )
         if r.status_code != 200:
