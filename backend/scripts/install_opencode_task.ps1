@@ -1,6 +1,7 @@
 # 以管理员权限安装 opencode 代理的常驻计划任务（开机启动 + 崩溃自动重启）。
 $ErrorActionPreference = "Stop"
-$backend = "c:\Users\h'h'h\WorkBuddy\2026-10-12-11-59-30\ai-novel-generator\backend"
+# 由脚本位置推导 backend 目录（scripts/ 的上一级），不写死本机路径。
+$backend = Split-Path -Parent $PSScriptRoot
 $python = Join-Path $backend "venv\Scripts\pythonw.exe"
 $script = Join-Path $backend "scripts\opencode_proxy.py"
 

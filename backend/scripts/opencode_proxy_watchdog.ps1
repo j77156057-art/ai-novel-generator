@@ -1,7 +1,8 @@
 # opencode 代理看门狗：登录后常驻，端口没在监听就拉起代理（每 15 秒检查一次）。
 # 由启动文件夹的 opencode-proxy.bat 以隐藏窗口运行。
 $ErrorActionPreference = "SilentlyContinue"
-$backend = "c:\Users\h'h'h\WorkBuddy\2026-10-12-11-59-30\ai-novel-generator\backend"
+# 由脚本位置推导 backend 目录（scripts/ 的上一级），不写死本机路径。
+$backend = Split-Path -Parent $PSScriptRoot
 $pythonw = Join-Path $backend "venv\Scripts\pythonw.exe"
 $script = Join-Path $backend "scripts\opencode_proxy.py"
 $log = Join-Path $backend "scripts\opencode_proxy.watchdog.log"
