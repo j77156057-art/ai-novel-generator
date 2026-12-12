@@ -50,17 +50,31 @@ def _dumps(value: Any) -> str:
 
 
 def row_to_pack(row: GenreMethodPack) -> dict[str, Any]:
-    """DB 行 → loader 认的 manifest 形状（含内联 sections）。"""
-    return {
+    """DB 行 → loader 认的 manifest 形状（含内联 sections）。
+
+    `qa_profile` 存在 sections 的保留键里，返回前剥离，避免污染提示词。
+    """
+    sections = _loads(row.sections_json, {})
+    profile = None
+    if isinstance(sections, dict):
+        raw_profile = sections.pop("__qa_profile__", None)
+        profile = (
+            _loads(raw_profile, {}) if isinstance(raw_profile, str)
+            else raw_profile
+        )
+    pack = {
         "id": row.pack_id,
         "title": row.title or row.pack_id,
         "match": _loads(row.match_json, []),
         "families": _loads(row.families_json, []),
         "moments": _loads(row.moments_json, {}),
-        "sections": _loads(row.sections_json, {}),
+        "sections": sections,
         "source_urls": _loads(row.source_urls_json, []),
         "custom": True,
     }
+    if isinstance(profile, dict) and profile:
+        pack["qa_profile"] = profile
+    return pack
 
 
 def row_to_dict(row: GenreMethodPack) -> dict[str, Any]:
@@ -164,7 +178,12 @@ def save(db: Session, payload: dict[str, Any], *, status: str = "active") -> Gen
     row.match_json = _dumps(list(payload.get("match") or []))
     row.families_json = _dumps(list(payload.get("families") or []))
     row.moments_json = _dumps(dict(payload.get("moments") or {}))
-    row.sections_json = _dumps(dict(payload.get("sections") or {}))
+    sections = dict(payload.get("sections") or {})
+    profile = payload.get("qa_profile")
+    if isinstance(profile, dict) and profile:
+        # 保留键：不进 moments，不会被 loader 渲染；row_to_pack 会剥离。
+        sections["__qa_profile__"] = _dumps(profile)
+    row.sections_json = _dumps(sections)
     row.source_urls_json = _dumps(list(payload.get("source_urls") or []))
     row.status = status
     db.commit()

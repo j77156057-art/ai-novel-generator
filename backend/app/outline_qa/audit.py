@@ -20,8 +20,8 @@ from typing import Any
 
 from app.outline_qa.schemas import QAIssue
 
-PROMPT_VERSION = "audit-v3"
-DEFAULT_CHUNK_SIZE = 100
+PROMPT_VERSION = "audit-v4"
+DEFAULT_CHUNK_SIZE = 40
 DEFAULT_OVERLAP = 5
 DEFAULT_SEVERITIES = ("high", "medium")
 
@@ -236,8 +236,14 @@ def audit_outline(
     severities: tuple[str, ...] = DEFAULT_SEVERITIES,
     cache: AuditCache | None = None,
     retries: int = 1,
+    temperature: float | None = 0.0,
+    passes: int = 1,
 ) -> dict[str, Any]:
-    """分块审计章纲；只读，返回问题清单与分块统计。"""
+    """分块审计章纲；只读，返回问题清单与分块统计。
+
+    temperature 默认 0：审计是判定任务，不需要创作温度；passes>1 时同一块
+    多跑几遍取并集（按章号+类型去重），用成本换召回。
+    """
     total = len(outline)
     end = total if end is None else min(end, total)
     if start < 1 or start > end:
@@ -268,24 +274,39 @@ def audit_outline(
             continue
 
         parsed: list[QAIssue] = []
-        succeeded = False
-        for attempt in range(retries + 1):
-            try:
-                calls += 1
-                raw = provider.chat(SYSTEM, prompt)
-                usage = _provider_usage(provider)
-                if usage:
-                    prompt_tokens += int(usage.get("prompt_tokens") or 0)
-                    completion_tokens += int(usage.get("completion_tokens") or 0)
-                    total_tokens += int(usage.get("total_tokens") or 0)
-                parsed = parse_audit_issues(
-                    raw, cursor, chunk_end, severities=severities)
-                succeeded = True
-                break
-            except Exception:  # noqa: BLE001 —— 单块失败不拖垮整轮
-                if attempt >= retries:
-                    failed_chunks.append([cursor, chunk_end])
-        if succeeded and cache:
+        seen: set[tuple[int, str]] = set()
+        chunk_ok = False
+        for _pass in range(max(1, int(passes))):
+            pass_issues: list[QAIssue] | None = None
+            for attempt in range(retries + 1):
+                try:
+                    calls += 1
+                    raw = provider.chat(
+                        SYSTEM, prompt, temperature=temperature)
+                    usage = _provider_usage(provider)
+                    if usage:
+                        prompt_tokens += int(usage.get("prompt_tokens") or 0)
+                        completion_tokens += int(
+                            usage.get("completion_tokens") or 0)
+                        total_tokens += int(usage.get("total_tokens") or 0)
+                    pass_issues = parse_audit_issues(
+                        raw, cursor, chunk_end, severities=severities)
+                    break
+                except Exception:  # noqa: BLE001 —— 单块失败不拖垮整轮
+                    pass_issues = None
+            if pass_issues is None:
+                continue
+            chunk_ok = True
+            for issue in pass_issues:
+                # 多跑取并集：同一章同一类型只留一条，避免措辞不同算两条。
+                issue_key = (issue.chapter, issue.type)
+                if issue_key in seen:
+                    continue
+                seen.add(issue_key)
+                parsed.append(issue)
+        if not chunk_ok:
+            failed_chunks.append([cursor, chunk_end])
+        if chunk_ok and cache:
             cache.set(key, parsed)
         issues.extend(parsed)
         chunks += 1

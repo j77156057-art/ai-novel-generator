@@ -20,6 +20,7 @@ from app.agents.qa_jobs import (
     outline_run_to_dict,
     run_qa_audit_job,
     run_qa_dedup_plan_job,
+    run_qa_repair_job,
 )
 from app.db import get_db
 from app.models import OutlineRun, Project
@@ -34,9 +35,17 @@ BACKEND = Path(__file__).resolve().parents[2]
 class QAAuditIn(StrictRequest):
     from_chapter: int = 1
     to_chapter: int | None = None
-    chunk_size: int = 100
+    chunk_size: int = 40
     overlap: int = 5
+    passes: int = 2
     severity: list[str] = Field(default_factory=lambda: ["high", "medium"])
+
+
+class QARepairIn(StrictRequest):
+    from_chapter: int = 1
+    to_chapter: int | None = None
+    severity: list[str] = Field(default_factory=lambda: ["high", "medium"])
+    max_chapters: int = 10
 
 
 class QADedupIn(StrictRequest):
@@ -125,6 +134,34 @@ def start_qa_audit(
     payload["to_chapter"] = end
     payload["cache_path"] = str(default_audit_cache_path(project_id))
     background_tasks.add_task(run_qa_audit_job, run.id, project_id, payload)
+    return {"status": "pending", "job_id": run.id}
+
+
+@router.post("/{project_id}/outline/qa/repair")
+def start_qa_repair(
+    project_id: int,
+    body: QARepairIn,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+) -> dict:
+    """只修不重生成：对已有章纲跑 v2 语义修复 + 连续性修复。"""
+    project = _project_or_404(db, project_id)
+    outline = project.outline if isinstance(project.outline, list) else []
+    if not outline:
+        raise HTTPException(status_code=400, detail="项目还没有章纲")
+    start = max(1, int(body.from_chapter))
+    end = min(len(outline), int(body.to_chapter or len(outline)))
+    if start > end:
+        raise HTTPException(status_code=400, detail=f"章节范围无效：{start}-{end}")
+    severities = tuple(item for item in body.severity if item)
+    if not severities or not set(severities) <= {"high", "medium", "low"}:
+        raise HTTPException(status_code=400, detail="severity 只接受 high/medium/low")
+
+    run = create_qa_run(db, project_id, "repair", chapters=end)
+    payload = body.model_dump()
+    payload["from_chapter"] = start
+    payload["to_chapter"] = end
+    background_tasks.add_task(run_qa_repair_job, run.id, project_id, payload)
     return {"status": "pending", "job_id": run.id}
 
 

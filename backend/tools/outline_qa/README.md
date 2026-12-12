@@ -30,8 +30,8 @@ python -m backend.tools.outline_qa gate --project 50
 
 ```powershell
 python -m backend.tools.outline_qa audit --project 50 --from 35 --to 1000 `
-  --severity high,medium --cache D:\Temp\project50_audit_cache.json `
-  --json D:\Temp\project50_audit.json
+  --severity high,medium --cache <临时目录>\project50_audit_cache.json `
+  --json <临时目录>\project50_audit.json
 ```
 
 - 只保留 `high/medium`；分块失败不拖垮整轮；
@@ -66,16 +66,16 @@ python -m backend.tools.outline_qa audit --project 50 --from 35 --to 1000 `
 
 ```powershell
 python -m backend.tools.outline_qa dedup --project 50 `
-  --audit D:\Temp\project50_audit.json `
-  --prefix-backup D:\Temp\project50_outline_backup_20261209.json --dry-run
+  --audit <临时目录>\project50_audit.json `
+  --prefix-backup <临时目录>\project50_outline_backup_20261209.json --dry-run
 ```
 
 确认提案后加 `--apply` 写库：
 
 ```powershell
 python -m backend.tools.outline_qa dedup --project 50 `
-  --audit D:\Temp\project50_audit.json `
-  --prefix-backup D:\Temp\project50_outline_backup_20261209.json `
+  --audit <临时目录>\project50_audit.json `
+  --prefix-backup <临时目录>\project50_outline_backup_20261209.json `
   --apply --keep-backups 20
 ```
 
@@ -139,13 +139,13 @@ python -m backend.tools.outline_qa gate --project 50
 - **审计全部失败**：先看 provider 连通性与 `assistant_timeout`，再重试单块；
 - **前缀不一致**：`--prefix-backup` 选错快照。先 `restore` 到该快照，或换与当前章纲匹配的备份；
 - **测试库守卫拒绝启动**：显式设置临时库，例如
-  `$env:DATABASE_URL='sqlite:///D:/Temp/qa_run.db'`；
+  `$env:DATABASE_URL='sqlite:///<临时目录>/qa_run.db'`；
 - **JSON 字段不落库**：更新 `plot_bible` 必须 `deepcopy` 后整体赋值，不能原地改。
 
 ## 9. 测试
 
 ```powershell
-$env:DATABASE_URL='sqlite:///D:/Temp/qa_run.db'
+$env:DATABASE_URL='sqlite:///<临时目录>/qa_run.db'
 cd backend
 python -m pytest tests/test_outline_qa_core.py tests/test_outline_qa_properties.py `
   tests/test_outline_qa_gate.py tests/test_outline_qa_audit.py `

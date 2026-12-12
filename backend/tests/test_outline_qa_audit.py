@@ -28,10 +28,22 @@ class _Provider:
     def __init__(self, reply: str):
         self.reply = reply
         self.calls: list[str] = []
+        self.kwargs: list[dict] = []
 
     def chat(self, system: str, user: str, **kwargs) -> str:
         self.calls.append(user)
+        self.kwargs.append(kwargs)
         return self.reply
+
+
+class _SequenceProvider:
+    def __init__(self, replies: list[str]):
+        self.replies = list(replies)
+        self.calls = 0
+
+    def chat(self, system: str, user: str, **kwargs) -> str:
+        self.calls += 1
+        return self.replies.pop(0)
 
 
 class _FailingProvider:
@@ -142,6 +154,34 @@ def test_audit_outline_records_failed_chunk():
     assert result["chunks"] == 2
     assert len(result["failed_chunks"]) == 2
     assert result["issues"] == []
+
+
+def test_audit_outline_uses_zero_temperature():
+    provider = _Provider(json.dumps({"issues": []}))
+    audit_outline(provider, "测试书", _outline(10), chunk_size=10)
+    assert provider.kwargs[0]["temperature"] == 0.0
+
+
+def test_audit_outline_passes_union_dedups_by_chapter_type():
+    payload_a = json.dumps({"issues": [
+        {"chapter": 3, "type": "filler", "severity": "high",
+         "reason": "A", "evidence": "第3章：原地打转"},
+        {"chapter": 4, "type": "filler", "severity": "high",
+         "reason": "A4", "evidence": "第4章：原地打转"},
+    ]}, ensure_ascii=False)
+    payload_b = json.dumps({"issues": [
+        {"chapter": 3, "type": "filler", "severity": "high",
+         "reason": "B", "evidence": "第3章：还是原地打转"},
+        {"chapter": 5, "type": "repetitive", "severity": "high",
+         "reason": "B5", "evidence": "第4章：…；第5章：…"},
+    ]}, ensure_ascii=False)
+    provider = _SequenceProvider([payload_a, payload_b])
+    result = audit_outline(
+        provider, "测试书", _outline(10), chunk_size=10, passes=2)
+    assert provider.calls == 2
+    assert sorted(
+        (issue.chapter, issue.type) for issue in result["issues"]
+    ) == [(3, "filler"), (4, "filler"), (5, "repetitive")]
 
 
 def test_audit_cache_roundtrip(tmp_path):

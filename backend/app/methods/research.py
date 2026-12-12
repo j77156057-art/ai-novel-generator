@@ -298,6 +298,13 @@ def validate_pack(payload: Any, *, genre: str = "") -> dict[str, Any]:
     if not moments:
         raise ValueError("moments 没有引用任何有效小节")
 
+    raw_profile = payload.get("qa_profile")
+    qa_profile = None
+    if isinstance(raw_profile, dict) and raw_profile:
+        from app.outline_qa.genre_profile import normalize_profile
+
+        qa_profile = normalize_profile(raw_profile)
+
     return {
         "id": pack_id,
         "title": title,
@@ -306,6 +313,7 @@ def validate_pack(payload: Any, *, genre: str = "") -> dict[str, Any]:
         "moments": moments,
         "sections": sections,
         "source_urls": [],
+        "qa_profile": qa_profile,
     }
 
 

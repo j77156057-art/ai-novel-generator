@@ -129,10 +129,11 @@ def run_qa_audit_job(job_id: int, project_id: int, payload: dict[str, Any]) -> N
             start=start,
             end=end,
             characters=characters,
-            chunk_size=int(payload.get("chunk_size") or 100),
+            chunk_size=int(payload.get("chunk_size") or 40),
             overlap=int(payload.get("overlap") or 5),
             severities=tuple(payload.get("severity") or ("high", "medium")),
             cache=cache,
+            passes=int(payload.get("passes") or 1),
         )
         if cache is not None:
             try:
@@ -261,9 +262,65 @@ def run_qa_dedup_plan_job(job_id: int, project_id: int, payload: dict[str, Any])
         db.close()
 
 
+def run_qa_repair_job(job_id: int, project_id: int, payload: dict[str, Any]) -> None:
+    """只修不重生成：对已有章纲跑 v2 语义修复 + 连续性修复。"""
+    db = SessionLocal()
+    run = None
+    try:
+        run = db.get(OutlineRun, job_id)
+        if run is None:
+            return
+        run.status = STATUS_RUNNING
+        run.stage = "qa:repair:running"
+        run.started_at = _now()
+        db.commit()
+
+        project = db.get(Project, project_id)
+        if project is None:
+            raise RuntimeError("项目不存在（可能已被删除）")
+        outline = [str(item) for item in (project.outline or [])]
+        if not outline:
+            raise RuntimeError("项目还没有章纲")
+        start = max(1, int(payload.get("from_chapter") or 1))
+        end = min(len(outline), int(payload.get("to_chapter") or len(outline)))
+        if start > end:
+            raise ValueError(f"章节范围无效：{start}-{end}")
+        severities = tuple(payload.get("severity") or ("high", "medium"))
+
+        provider = _load_provider(db)
+        from app.agents.outline_jobs import run_semantic_pipeline
+
+        result = run_semantic_pipeline(
+            db, project, provider, start, end,
+            run=run,
+            severities=severities,
+            max_chapters=int(payload.get("max_chapters") or 10),
+            deep=bool(payload.get("deep", True)),
+        )
+        result["range"] = [start, end]
+        run.result_json = json.dumps(result, ensure_ascii=False)
+        run.status = STATUS_SUCCESS
+        run.stage = "qa:repair:done"
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("章纲修复任务失败 job=%s", job_id)
+        if run is not None:
+            run.status = STATUS_FAILED
+            run.stage = "qa:repair:failed"
+            run.error = f"{type(exc).__name__}: {exc}"
+    finally:
+        if run is not None:
+            run.finished_at = _now()
+            try:
+                db.commit()
+            except Exception:  # noqa: BLE001
+                db.rollback()
+        db.close()
+
+
 __all__ = [
     "create_qa_run",
     "outline_run_to_dict",
     "run_qa_audit_job",
     "run_qa_dedup_plan_job",
+    "run_qa_repair_job",
 ]
