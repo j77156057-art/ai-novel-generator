@@ -21,6 +21,7 @@ import re
 from sqlalchemy import select
 
 from app.models import Project
+from app.plot_state import STATE_CONTRACT, audit_outline
 
 
 def _chapter_ordinal(label: str | None) -> int | None:
@@ -69,6 +70,88 @@ def _default_chapter_count(project: Project) -> int:
     return len(project.outline or []) or 30
 
 
+def _outline_titles(outline: list[str]) -> set[str]:
+    """从章纲字符串里取标题，用于状态先行生成时避免撞名。"""
+    titles: set[str] = set()
+    for line in outline:
+        matched = re.match(r"^第\d+章《([^》]*)》", str(line))
+        if matched:
+            titles.add(matched.group(1))
+    return titles
+
+
+def _bible_characters(project: Project) -> list[dict]:
+    """读取已有的人物卡；兼容 outline_agent.characters 与人物卡两种位置。"""
+    bible = project.plot_bible if isinstance(project.plot_bible, dict) else {}
+    agent = (
+        bible.get("outline_agent")
+        if isinstance(bible.get("outline_agent"), dict) else {}
+    )
+    raw = agent.get("characters")
+    if not isinstance(raw, list):
+        raw = bible.get("characters")
+    if not isinstance(raw, list):
+        return []
+    return [item for item in raw if isinstance(item, dict)]
+
+
+def _recent_events(
+    project: Project,
+    outline: list[str],
+    limit: int = 16,
+) -> list[dict]:
+    """取最近事件做衔接；没有结构化事件时退回最近几章章纲。"""
+    bible = project.plot_bible if isinstance(project.plot_bible, dict) else {}
+    agent = (
+        bible.get("outline_agent")
+        if isinstance(bible.get("outline_agent"), dict) else {}
+    )
+    events = [
+        item for item in (agent.get("events") or []) if isinstance(item, dict)
+    ]
+    if events:
+        # 区间重生成时 `outline` 只是前缀：必须只取前缀范围内的事件，
+        # 否则会把全书最后 6 章当成“上一批”，衔接直接错位。
+        prefix_len = len(outline)
+        eligible: list[dict] = []
+        for item in events:
+            try:
+                chapter = int(item.get("chapter"))
+            except (TypeError, ValueError):
+                continue
+            if 1 <= chapter <= prefix_len:
+                eligible.append(item)
+        if eligible:
+            return eligible[-limit:]
+    recent = outline[-limit:]
+    start = len(outline) - len(recent) + 1
+    return [
+        {"chapter": start + index, "title": "", "summary": str(line)}
+        for index, line in enumerate(recent)
+    ]
+
+
+def _write_outline_backup(
+    project: Project,
+    outline: list[str],
+    bible: dict,
+    *,
+    prefix: str,
+) -> str | None:
+    """状态先行写库前的快照；没有项目 id（测试）时跳过。"""
+    project_id = getattr(project, "id", None)
+    if not project_id:
+        return None
+    import pathlib
+
+    from app.outline_qa.dedup import write_backup
+
+    return write_backup(
+        pathlib.Path(__file__).resolve().parents[2] / "backups" / "outline-qa",
+        int(project_id), outline, bible, prefix=prefix,
+    )
+
+
 def _build_full_outline_prompt(
     project: Project,
     chapters: int,
@@ -77,6 +160,7 @@ def _build_full_outline_prompt(
     end: int | None = None,
     prior: list[dict] | None = None,
     characters: list[dict] | None = None,
+    structure_block: str | None = None,
 ) -> tuple[str, str]:
     """拼全书大纲提示词。`start/end` 是**本批**要产出的章节区间。
 
@@ -103,8 +187,13 @@ def _build_full_outline_prompt(
         f"全书计划章节数：{chapters}",
         f"本次产出：第 {start} 章到第 {end} 章",
         f"核心设定：{project.premise or '未提供'}",
-        f"现有章纲（最近 {len(existing_lines)} 章，务必保持一致）：{existing or '无'}",
     ]
+    if structure_block:
+        # 故事底图：当前批次在参考书里的结构位置与跨章意象，只借编排不搬剧情。
+        parts += ["", structure_block]
+    parts.append(
+        f"现有章纲（最近 {len(existing_lines)} 章，务必保持一致）：{existing or '无'}"
+    )
     if prior:
         parts += ["", "上一批已规划的结尾（衔接用，不要重复输出）："]
         for item in prior[-3:]:
@@ -124,6 +213,8 @@ def _build_full_outline_prompt(
     if first:
         parts += [
             "",
+            STATE_CONTRACT,
+            "",
             "输出 JSON：",
             "{",
             '  "logline": "一句话主线",',
@@ -134,13 +225,16 @@ def _build_full_outline_prompt(
             "",
             "要求：",
             f"1. events 必须覆盖第 {start} 章到第 {end} 章，每章一条，"
-            "summary 40~80 字，写清冲突与推进。",
+            "summary 80~150 字，写清目标、阻碍、转折、代价/钩子，"
+            "并至少改变 2 类状态（至少 1 类来自关系/目标/知识/力量）。",
             "2. characters 5~12 个，role 写身份/立场，arc 写变化，voice 写说话特征。",
             "3. timeline 与 events 对齐，标出故事内时间。",
             "4. 不要输出 JSON 以外的任何字符。",
         ]
     else:
         parts += [
+            "",
+            STATE_CONTRACT,
             "",
             "输出 JSON（只输出本批章节，不要重复人物表）：",
             "{",
@@ -150,7 +244,9 @@ def _build_full_outline_prompt(
             "",
             "要求：",
             f"1. events 必须覆盖第 {start} 章到第 {end} 章，每章一条，"
-            "summary 40~80 字，写清冲突与推进；与上一批结尾自然衔接。",
+            "summary 80~150 字，写清目标、阻碍、转折、代价/钩子，"
+            "并至少改变 2 类状态（至少 1 类来自关系/目标/知识/力量）；"
+            "与上一批结尾自然衔接。",
             (
                 "2. 人物沿用上面的人物表，不要新增或改名。"
                 if characters
@@ -189,6 +285,14 @@ def generate_full_outline(
     force: bool = False,
     chapters: int | None = None,
     keep_existing: bool = False,
+    state_first: bool | None = None,
+    block_size: int = 10,
+    max_retries: int = 1,
+    guidance: str | None = None,
+    forbidden_terms: list[str] | None = None,
+    replace_start: int | None = None,
+    replace_end: int | None = None,
+    quality_targets: dict[str, int] | None = None,
 ) -> dict:
     """一次性生成全书大纲/人物/事件/时间线（不设 max_tokens）。
 
@@ -197,19 +301,231 @@ def generate_full_outline(
     - ``keep_existing=True`` → **保留现有章纲**，只补后面的章（扩写模式）；
     - ``force=True`` → 整本重写。
 
-    章数超过 200 时自动分批，每批带上一批结尾与人物表做衔接。
+    ``state_first=None`` 时按篇幅自动选路：**≥200 章走状态先行**，短书走
+    旧的 200 章分批路径。长书状态先行会先生成全书剧情预算与弧线计划，
+    每块带上「当前弧/单元必须交付的结果」，防止 1000 章写成 100 章的剧情。
+
+    ``replace_start/replace_end`` 是**区间重生成**：只替换这一段的章纲，
+    前后章逐字保留；区间模式要求 ``state_first=True``。
     """
     existing_outline = [str(x) for x in (project.outline or [])]
-    if project.outline and not force and not keep_existing:
+    range_mode = replace_start is not None and replace_end is not None
+    if range_mode and state_first is not True:
+        return {
+            "role": "outline", "status": "blocked",
+            "reason": "区间重生成需要 state_first=true",
+        }
+    if project.outline and not force and not keep_existing and not range_mode:
         return {
             "role": "outline", "status": "skipped",
             "reason": "已有大纲，未覆盖（force=True 才重规划）",
             "chapters": len(project.outline),
         }
+    if range_mode:
+        total = len(existing_outline)
+        if total == 0:
+            return {
+                "role": "outline", "status": "blocked",
+                "reason": "项目还没有大纲，不能做区间重生成",
+            }
+        start = max(1, int(replace_start))
+        end = min(total, int(replace_end))
+        if start > end:
+            return {
+                "role": "outline", "status": "blocked",
+                "reason": f"区间无效：{replace_start}–{replace_end}",
+            }
+        from app.agents.outline_state_generator import (
+            generate_state_first_outline,
+        )
+
+        prefix = existing_outline[:start - 1]
+        suffix = existing_outline[end:]
+        existing_characters = _bible_characters(project)
+        story_bible = (
+            project.plot_bible if isinstance(project.plot_bible, dict) else {})
+        story_plan = (
+            story_bible.get("story_plan")
+            if isinstance(story_bible.get("story_plan"), dict) else None
+        )
+        story_budget = (
+            story_bible.get("story_budget")
+            if isinstance(story_bible.get("story_budget"), dict) else None
+        )
+        continuity = (
+            story_bible.get("continuity")
+            if isinstance(story_bible.get("continuity"), dict) else None
+        )
+        engine_units = None
+        if story_plan:
+            from pathlib import Path
+
+            from app.agents.engine_units import ensure_engine_units
+
+            engine_units = ensure_engine_units(
+                db, project, story_plan, start, end, provider,
+                max_units=3,
+                backup_dir=(
+                    Path(__file__).resolve().parents[2]
+                    / "backups" / "outline-qa"
+                ),
+                characters=existing_characters,
+                forbidden_terms=forbidden_terms,
+            )
+        result = generate_state_first_outline(
+            project, provider,
+            chapters=end,
+            start=start,
+            end=end,
+            prior=_recent_events(project, prefix) if prefix else [],
+            characters=existing_characters,
+            block_size=block_size,
+            max_retries=max_retries,
+            existing_titles=_outline_titles(prefix + suffix),
+            guidance=guidance,
+            forbidden_terms=forbidden_terms,
+            quality_targets=quality_targets,
+            story_plan=story_plan,
+            story_budget=story_budget,
+            continuity=continuity,
+        )
+        if result.get("status") != "generated":
+            return {
+                "role": "outline",
+                "status": "blocked",
+                "reason": result.get("reason") or "区间重生成未通过",
+                "failed_block": result.get("failed_block"),
+                "replace_range": [start, end],
+                "state_first": True,
+                "chunks": result.get("blocks", 0),
+                "calls": result.get("calls", 0),
+                "quality_targets": result.get("quality_targets", {}),
+                "engine_units": engine_units,
+                "engine_rewrites": result.get("engine_rewrites"),
+                "tokens": {
+                    "prompt": result.get("prompt_tokens", 0),
+                    "completion": result.get("completion_tokens", 0),
+                    "total": result.get("total_tokens", 0),
+                },
+            }
+
+        generated = [
+            f"第{event['chapter']}章《{event['title']}》：{event['summary']}"
+            for event in result["events"]
+        ]
+        new_outline = prefix + generated + suffix
+        if len(new_outline) != total:
+            return {
+                "role": "outline", "status": "blocked",
+                "reason": "区间重生成改变了章节数量，拒绝写库",
+            }
+        plot_state = audit_outline(new_outline).summary()
+        bible = project.plot_bible if isinstance(project.plot_bible, dict) else {}
+        backup = _write_outline_backup(
+            project, existing_outline, bible,
+            prefix="before_state_first_range")
+        project.outline = new_outline
+        existing_agent = (
+            bible.get("outline_agent")
+            if isinstance(bible.get("outline_agent"), dict) else {}
+        )
+        existing_events = [
+            item for item in (existing_agent.get("events") or [])
+            if isinstance(item, dict)
+        ]
+        existing_timeline = [
+            item for item in (existing_agent.get("timeline") or [])
+            if isinstance(item, dict)
+        ]
+        merged_events = [
+            item for item in existing_events
+            if not (
+                isinstance(item.get("chapter"), int)
+                and start <= item["chapter"] <= end
+            )
+        ] + result["events"]
+        merged_events.sort(
+            key=lambda item: int(item.get("chapter") or 0)
+        )
+        merged_timeline = [
+            item for item in existing_timeline
+            if not (
+                isinstance(item.get("chapter"), int)
+                and start <= item["chapter"] <= end
+            )
+        ] + result["timeline"]
+        merged_timeline.sort(
+            key=lambda item: int(item.get("chapter") or 0)
+        )
+        continuity_fields = {}
+        if result.get("continuity"):
+            continuity_fields["continuity"] = result["continuity"]
+        project.plot_bible = {
+            **bible,
+            **continuity_fields,
+            "outline_agent": {
+                "logline": existing_agent.get("logline") or result.get("logline") or "",
+                "characters": (
+                    result.get("characters")
+                    or existing_agent.get("characters")
+                    or existing_characters
+                ),
+                "events": merged_events,
+                "timeline": merged_timeline,
+                "plot_state": plot_state,
+                "generator": "state_first_range",
+                "replaced_range": [start, end],
+                "block_reports": result.get("block_reports", []),
+                "token_usage": {
+                    "prompt_tokens": result.get("prompt_tokens", 0),
+                    "completion_tokens": result.get("completion_tokens", 0),
+                    "total_tokens": result.get("total_tokens", 0),
+                },
+            },
+        }
+        db.commit()
+        return {
+            "role": "outline",
+            "status": "generated",
+            "chapters": len(new_outline),
+            "expected": total,
+            "missing": [],
+            "replace_range": [start, end],
+            "backup": backup,
+            "quality_targets": result.get("quality_targets", {}),
+            "kept_prefix": start - 1,
+            "kept_suffix": total - end,
+            "characters": len(
+                result.get("characters")
+                or existing_agent.get("characters")
+                or existing_characters
+            ),
+            "events": len(merged_events),
+            "timeline": len(merged_timeline),
+            "chunks": result.get("blocks", 0),
+            "kept": start - 1,
+            "plot_state": plot_state,
+            "state_first": True,
+            "block_size": block_size,
+            "block_reports": result.get("block_reports", []),
+            "calls": result.get("calls", 0),
+            "engine_units": engine_units,
+            "engine_rewrites": result.get("engine_rewrites"),
+            "tokens": {
+                "prompt": result.get("prompt_tokens", 0),
+                "completion": result.get("completion_tokens", 0),
+                "total": result.get("total_tokens", 0),
+            },
+        }
     count = min(
         max(1, int(chapters or _default_chapter_count(project))),
         MAX_FULL_OUTLINE_CHAPTERS,
     )
+    if state_first is None:
+        # 长书默认走弧线化/状态先行：1000 章只靠「最近 6 章」规划必拖。
+        from app.agents.story_plan import MIN_PLAN_CHAPTERS
+
+        state_first = count >= MIN_PLAN_CHAPTERS
     prefix_count = len(existing_outline) if keep_existing else 0
     if keep_existing and count <= prefix_count:
         return {
@@ -224,6 +540,252 @@ def generate_full_outline(
             "chunks": 0,
             "kept": prefix_count,
         }
+
+    if state_first:
+        from app.agents.outline_state_generator import (
+            generate_state_first_outline,
+        )
+        from app.agents.story_plan import MIN_PLAN_CHAPTERS, ensure_story_plan
+
+        existing_characters = _bible_characters(project)
+        prior = (
+            _recent_events(project, existing_outline)
+            if keep_existing else []
+        )
+        existing_titles = (
+            _outline_titles(existing_outline[:prefix_count])
+            if keep_existing else set()
+        )
+        story_budget = None
+        story_plan = None
+        story_status = None
+        engine_units = None
+        continuity = (
+            project.plot_bible.get("continuity")
+            if isinstance(project.plot_bible, dict)
+            and isinstance(project.plot_bible.get("continuity"), dict)
+            else None
+        )
+        if count >= MIN_PLAN_CHAPTERS:
+            # 先有全书弧线/单元，再按块写章纲；计划失败只降级，不阻断。
+            story = ensure_story_plan(
+                db, project, provider, count,
+                guidance=guidance,
+                force=force and not keep_existing,
+            )
+            story_budget = story.get("budget")
+            story_plan = story.get("plan")
+            story_status = story.get("status")
+            if story_status == "capacity_blocked":
+                return {
+                    "role": "outline",
+                    "status": "blocked",
+                    "reason": story.get("reason") or "故事容量不足",
+                    "capacity": story.get("capacity"),
+                    "expected": count,
+                    "chapters": len(existing_outline),
+                    "state_first": True,
+                    "story_status": story_status,
+                    "story_budget": story_budget,
+                    "story_plan": {
+                        "arcs": len((story_plan or {}).get("arcs") or []),
+                        "capacity": (story_plan or {}).get("capacity"),
+                    } if story_plan else None,
+                    "tokens": {
+                        "prompt": story.get("tokens", {}).get("prompt", 0),
+                        "completion": story.get("tokens", {}).get("completion", 0),
+                        "total": story.get("tokens", {}).get("total", 0),
+                    },
+                }
+        if story_plan:
+            from pathlib import Path
+
+            from app.agents.engine_units import ensure_engine_units
+
+            engine_units = ensure_engine_units(
+                db, project, story_plan, prefix_count + 1, count, provider,
+                max_units=3,
+                backup_dir=(
+                    Path(__file__).resolve().parents[2]
+                    / "backups" / "outline-qa"
+                ),
+                characters=existing_characters,
+                forbidden_terms=forbidden_terms,
+            )
+        try:
+            from app.outline_qa.genre_profile import resolve_profile
+            from app.outline_qa.promise import promise_block
+
+            qa_profile = resolve_profile(project, db)
+            promise_lines = promise_block(
+                db, project.id, prefix_count + 1,
+                promise_types=qa_profile.get("promise_types"),
+            )
+        except Exception:  # noqa: BLE001 —— 台账缺失不影响生成
+            logging.getLogger(__name__).warning(
+                "伏笔台账读取失败，跳过承诺注入", exc_info=True)
+            promise_lines = ""
+        generated_result = generate_state_first_outline(
+            project, provider,
+            chapters=count,
+            start=prefix_count + 1,
+            end=count,
+            prior=prior,
+            characters=existing_characters,
+            block_size=block_size,
+            max_retries=max_retries,
+            existing_titles=existing_titles,
+            guidance=guidance,
+            forbidden_terms=forbidden_terms,
+            quality_targets=quality_targets,
+            story_plan=story_plan,
+            story_budget=story_budget,
+            continuity=continuity,
+            promise_lines=promise_lines,
+        )
+        if generated_result.get("status") != "generated":
+            return {
+                "role": "outline",
+                "status": "blocked",
+                "reason": generated_result.get("reason") or "状态先行大纲未通过",
+                "failed_block": generated_result.get("failed_block"),
+                "expected": count,
+                "chapters": len(existing_outline),
+                "state_first": True,
+                "chunks": generated_result.get("blocks", 0),
+                "calls": generated_result.get("calls", 0),
+                "quality_targets": generated_result.get("quality_targets", {}),
+                "story_status": story_status,
+                "story_budget": story_budget,
+                "story_plan": {
+                    "arcs": len((story_plan or {}).get("arcs") or []),
+                    "units_complete": (story_plan or {}).get(
+                        "units_complete", False),
+                    "capacity": (story_plan or {}).get("capacity"),
+                } if story_plan else None,
+                "engine_units": engine_units,
+                "engine_rewrites": generated_result.get("engine_rewrites"),
+                "tokens": {
+                    "prompt": generated_result.get("prompt_tokens", 0),
+                    "completion": generated_result.get("completion_tokens", 0),
+                    "total": generated_result.get("total_tokens", 0),
+                },
+            }
+
+        generated = [
+            f"第{event['chapter']}章《{event['title']}》：{event['summary']}"
+            for event in generated_result["events"]
+        ]
+        try:
+            from app.outline_qa.promise import apply_resolved
+
+            for event in generated_result["events"]:
+                apply_resolved(
+                    db, project.id, int(event["chapter"]),
+                    str(event["summary"]),
+                )
+        except Exception:  # noqa: BLE001 —— 回收失败不推翻已生成章纲
+            logging.getLogger(__name__).warning(
+                "伏笔回收回写失败", exc_info=True)
+        outline = existing_outline + generated if keep_existing else generated
+        plot_state = audit_outline(outline).summary()
+        bible = project.plot_bible if isinstance(project.plot_bible, dict) else {}
+        backup = _write_outline_backup(
+            project, existing_outline, bible, prefix="before_state_first")
+        project.outline = outline
+        existing_agent = (
+            bible.get("outline_agent")
+            if isinstance(bible.get("outline_agent"), dict) else {}
+        )
+        if keep_existing:
+            kept_events = [
+                item for item in (existing_agent.get("events") or [])
+                if isinstance(item, dict)
+            ]
+            kept_timeline = [
+                item for item in (existing_agent.get("timeline") or [])
+                if isinstance(item, dict)
+            ]
+        else:
+            kept_events = []
+            kept_timeline = []
+        story_fields = {}
+        if story_budget:
+            story_fields["story_budget"] = story_budget
+        if story_plan:
+            story_fields["story_plan"] = story_plan
+        if generated_result.get("continuity"):
+            story_fields["continuity"] = generated_result["continuity"]
+        project.plot_bible = {
+            **bible,
+            **story_fields,
+            "outline_agent": {
+                "logline": (
+                    generated_result.get("logline")
+                    or existing_agent.get("logline") or ""
+                ),
+                "characters": (
+                    generated_result.get("characters")
+                    or existing_characters
+                ),
+                "events": kept_events + generated_result["events"],
+                "timeline": kept_timeline + generated_result["timeline"],
+                "plot_state": plot_state,
+                "generator": "state_first",
+                "block_reports": generated_result.get("block_reports", []),
+                "token_usage": {
+                    "prompt_tokens": generated_result.get("prompt_tokens", 0),
+                    "completion_tokens": generated_result.get("completion_tokens", 0),
+                    "total_tokens": generated_result.get("total_tokens", 0),
+                },
+            },
+        }
+        db.commit()
+
+        present = {event["chapter"] for event in generated_result["events"]}
+        if keep_existing:
+            present |= set(range(1, prefix_count + 1))
+        missing = [
+            chapter for chapter in range(1, count + 1)
+            if chapter not in present
+        ]
+        return {
+            "role": "outline",
+            "status": "generated" if not missing else "incomplete",
+            "chapters": len(outline),
+            "expected": count,
+            "missing": missing,
+            "characters": len(
+                generated_result.get("characters") or existing_characters),
+            "events": len(kept_events) + len(generated_result["events"]),
+            "timeline": len(kept_timeline) + len(generated_result["timeline"]),
+            "chunks": generated_result.get("blocks", 0),
+            "kept": prefix_count,
+            "backup": backup,
+            "quality_targets": generated_result.get("quality_targets", {}),
+            "plot_state": plot_state,
+            "state_first": True,
+            "block_size": block_size,
+            "block_reports": generated_result.get("block_reports", []),
+            "calls": generated_result.get("calls", 0),
+            "story_status": story_status,
+            "story_budget": story_budget,
+            "story_plan": {
+                "arcs": len((story_plan or {}).get("arcs") or []),
+                "units_complete": (story_plan or {}).get(
+                    "units_complete", False),
+                "capacity": (story_plan or {}).get("capacity"),
+            } if story_plan else None,
+            "arc_coverage": generated_result.get("arc_coverage"),
+            "engine_units": engine_units,
+            "engine_rewrites": generated_result.get("engine_rewrites"),
+            "tokens": {
+                "prompt": generated_result.get("prompt_tokens", 0),
+                "completion": generated_result.get("completion_tokens", 0),
+                "total": generated_result.get("total_tokens", 0),
+            },
+        }
+
     merged_events: list[dict] = []
     merged_timeline: list[dict] = []
     bible = project.plot_bible if isinstance(project.plot_bible, dict) else {}
@@ -253,9 +815,23 @@ def generate_full_outline(
     start = prefix_count + 1
     while start <= count:
         end = min(count, start + _FULL_OUTLINE_CHUNK - 1)
+        structure_block = ""
+        try:
+            from app.style.story_map import load_story_map, render_story_map_block
+
+            blocks = []
+            for nid in list(project.reference_novel_ids or [])[:3]:
+                payload = load_story_map(db, int(nid))
+                block = render_story_map_block(payload, chapter_no=start)
+                if block:
+                    blocks.append(block)
+            structure_block = "\n".join(blocks)
+        except Exception:  # noqa: BLE001 - 底图是增强，不阻断大纲
+            structure_block = ""
         system, user = _build_full_outline_prompt(
             project, count, start=start, end=end,
             prior=merged_events[-3:], characters=characters,
+            structure_block=structure_block or None,
         )
         raw = provider.chat(system, user)
         try:
@@ -315,6 +891,9 @@ def generate_full_outline(
     outline = existing_outline + generated if keep_existing else generated
 
     project.outline = outline
+    # 生成后立刻做一次剧情状态审计：不阻断生成，但把“每章改变了什么”
+    # 落进 outline_agent.plot_state，供助理/前端与后续重规划判断。
+    plot_state = audit_outline(outline).summary()
     bible = project.plot_bible if isinstance(project.plot_bible, dict) else {}
     # 旁路键，不覆盖既有人设/关系；助理 Agent 审核时读这里。
     project.plot_bible = {
@@ -324,6 +903,7 @@ def generate_full_outline(
             "characters": characters,
             "events": kept_events + merged_events,
             "timeline": kept_timeline + merged_timeline,
+            "plot_state": plot_state,
         },
     }
     db.commit()
@@ -343,6 +923,7 @@ def generate_full_outline(
         "timeline": len(kept_timeline) + len(merged_timeline),
         "chunks": chunks,
         "kept": prefix_count,
+        "plot_state": plot_state,
     }
 
 
@@ -353,12 +934,26 @@ def run_outline_agent(
     force: bool = False,
     chapters: int | None = None,
     keep_existing: bool = False,
+    state_first: bool | None = None,
+    block_size: int = 10,
+    max_retries: int = 1,
+    guidance: str | None = None,
+    forbidden_terms: list[str] | None = None,
+    replace_start: int | None = None,
+    replace_end: int | None = None,
+    quality_targets: dict[str, int] | None = None,
 ) -> dict:
     """大纲 Agent：`mode="ensure"` 补当前章；`mode="full"` 一次性出全书大纲。"""
     if mode == "full":
         return generate_full_outline(
             db, project, provider,
-            force=force, chapters=chapters, keep_existing=keep_existing)
+            force=force, chapters=chapters, keep_existing=keep_existing,
+            state_first=state_first, block_size=block_size,
+            max_retries=max_retries, guidance=guidance,
+            forbidden_terms=forbidden_terms,
+            replace_start=replace_start, replace_end=replace_end,
+            quality_targets=quality_targets,
+        )
     outline = project.outline if isinstance(project.outline, list) else []
     if not outline:
         return {

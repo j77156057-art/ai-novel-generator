@@ -179,7 +179,8 @@ def test_full_outline_chunks_large_books():
     project.target_length = 300_000
     project.generation_length = 1000
     provider = _ChunkProvider()
-    result = generate_full_outline(_DB(), project, provider)
+    result = generate_full_outline(
+        _DB(), project, provider, state_first=False)
 
     # 300 章 → 200 + 100 两批；人物只在第一批产出。
     assert provider.ranges == [(1, 200), (201, 300)]
@@ -417,3 +418,21 @@ def test_author_can_disable_auto_rework(monkeypatch):
         None, project, None, chapter_range="第1章", auto_rework=False)
     assert result["status"] == "blocked"
     assert result["rework_rounds"] == 0
+
+
+def test_recent_events_filters_prefix_for_range_regeneration():
+    """区间重生成时 prior 只能取前缀范围内的事件，不能拿全书最后几章。"""
+    from app.agents.author import _recent_events
+
+    project = SimpleNamespace(plot_bible={
+        "outline_agent": {
+            "events": [
+                {"chapter": index, "summary": f"事件{index}"}
+                for index in range(1, 101)
+            ]
+        }
+    })
+    outline = [f"第{index}章《旧{index}》：旧稿{index}" for index in range(1, 35)]
+    events = _recent_events(project, outline)
+
+    assert [item["chapter"] for item in events] == list(range(19, 35))

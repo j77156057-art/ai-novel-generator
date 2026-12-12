@@ -4,6 +4,7 @@ import { computed, onActivated, onDeactivated, onMounted, onUnmounted, reactive,
 import { useRoute, useRouter } from "vue-router";
 import { api, ApiError, planGateStatus } from "@/api/client";
 import type { PlanGateStatus } from "@/api/client";
+import type { DimensionCandidate, VoiceCard, SceneType } from "@/api/types";
 import { errorText } from "@/utils/errors";
 import { rewriteFeedbackLines } from "@/utils/assistantDisplay";
 import { actionRiskLabel, proposalTypeLabel, versionKindLabel } from "@/utils/workflowDisplay";
@@ -40,6 +41,8 @@ import type {
   KgRebuildResult,
   KgCharacterRenameResult,
   KgStatus,
+  LensArchiveItem,
+  LensArchiveResponse,
   LlmConfig,
   NarrativeTier,
   NovelOut,
@@ -205,6 +208,10 @@ const totalChars = computed(() =>
 function openSettings(target: number): void {
   step.value = target;
   settingsOpen.value = true;
+  if (target === 1) {
+    void loadVoiceCards();
+    void loadSceneTypes();
+  }
 }
 
 /** 主按钮：先开面板，由作者确认参数后再生成（不直接烧 token）。 */
@@ -2383,6 +2390,26 @@ const distillDismissed = ref(false);
  * 真正重新调用模型。默认不勾 —— 命中缓存秒级返回才是预期行为，不该被当成 bug。
  */
 const forceRedistill = ref(false);
+/** 镜头档案（并行产物）的提交态；与旧蒸馏分开，避免按钮互相禁用。 */
+const lensSubmitting = ref(false);
+const lensNotice = ref<string | null>(null);
+const lensErr = ref<string | null>(null);
+/** 已生成的镜头档案（active 镜头 + 模式卡）；只读，失败静默。 */
+const lensArchive = ref<LensArchiveResponse | null>(null);
+
+async function loadLensArchive(): Promise<void> {
+  try {
+    lensArchive.value = await api.lensArchive(projectId);
+  } catch {
+    lensArchive.value = null;
+  }
+}
+
+/** 镜头胜率的人话展示（0–1 → 百分比；没有数字就显示 —）。 */
+function lensPercent(lens: LensArchiveItem): string {
+  const value = Number(lens.win_rate);
+  return Number.isFinite(value) ? `${Math.round(value * 100)}%` : "—";
+}
 /** 轮询定时器句柄；组件卸载时必须清掉，否则会在已销毁的组件上写 ref。 */
 let distillTimer: ReturnType<typeof setInterval> | null = null;
 
@@ -2393,6 +2420,189 @@ const styleDistillsLoading = ref(false);
 const styleDistillApplying = ref<number | null>(null);
 const styleDistillMsg = ref<string | null>(null);
 const styleDistillErr = ref<string | null>(null);
+
+// ── 维度自生成（发现 → 验证 → 采纳/拒绝） ──
+const dimensionCandidates = ref<DimensionCandidate[]>([]);
+const dimensionLoading = ref(false);
+const dimensionBusy = ref<number | null>(null);
+const dimensionMsg = ref<string | null>(null);
+const dimensionErr = ref<string | null>(null);
+
+const ruleInductionLoading = ref(false);
+const ruleInductionMsg = ref<string | null>(null);
+const ruleInductionErr = ref<string | null>(null);
+
+function showRuleInductionResult(res: Record<string, unknown>) {
+  const rules = Number(res.rules || 0);
+  const passed = Number(res.passed || 0);
+  const precision = res.precision as number | undefined;
+  ruleInductionMsg.value =
+    `归纳完成：${rules} 条，通过 ${passed} 条` +
+    (precision != null ? `，precision ${precision}` : "");
+}
+
+async function waitRuleInduction(): Promise<Record<string, unknown>> {
+  // 长书 9–20 对、单次最多 120 条；后台跑，前端每 2 秒轮询一次。
+  for (let i = 0; i < 300; i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+    const res = await api.getRuleInductionStatus(project.value!.id);
+    const status = (res.novels?.[0]?.status || {}) as Record<string, unknown>;
+    const state = String(status.status || "");
+    if (state === "done") return status;
+    if (state === "failed") {
+      throw new Error(String(status.error || "规则归纳失败"));
+    }
+    ruleInductionMsg.value =
+      state === "running" ? "后台归纳中…（长书约 5–15 分钟）" : "已排队，等待后台任务…";
+  }
+  throw new Error("归纳超时，请稍后到规则卡列表查看");
+}
+
+async function runRuleInduction() {
+  if (!project.value) return;
+  ruleInductionLoading.value = true;
+  ruleInductionErr.value = null;
+  ruleInductionMsg.value = "已提交后台归纳，正在处理…";
+  try {
+    const res = await api.runRuleInduction(project.value.id);
+    if ((res as { status?: string }).status !== "queued") {
+      showRuleInductionResult(res);
+    } else {
+      const status = await waitRuleInduction();
+      showRuleInductionResult((status.result || {}) as Record<string, unknown>);
+    }
+    await loadDimensionCandidates();
+  } catch (exc) {
+    ruleInductionErr.value = exc instanceof Error ? exc.message : "规则归纳失败";
+    ruleInductionMsg.value = null;
+  } finally {
+    ruleInductionLoading.value = false;
+  }
+}
+
+async function loadDimensionCandidates() {
+  dimensionLoading.value = true;
+  dimensionErr.value = null;
+  try {
+    const res = await api.listDimensionCandidates();
+    dimensionCandidates.value = res.candidates;
+    dimensionMsg.value = `共 ${res.candidates.length} 个候选`;
+  } catch (exc) {
+    dimensionErr.value = exc instanceof Error ? exc.message : "加载维度候选失败";
+  } finally {
+    dimensionLoading.value = false;
+  }
+}
+
+// ── 人物声纹卡（参考角色台词样本 + 说话习惯） ──
+const voiceCards = ref<VoiceCard[]>([]);
+const voiceCardsLoading = ref(false);
+const voiceCardsMsg = ref<string | null>(null);
+const voiceCardsErr = ref<string | null>(null);
+
+async function loadVoiceCards() {
+  if (!project.value) return;
+  try {
+    const res = await api.listVoiceCards(project.value.id);
+    voiceCards.value = res.cards || [];
+  } catch {
+    voiceCards.value = [];
+  }
+}
+
+async function runVoiceCards() {
+  if (!project.value) return;
+  voiceCardsLoading.value = true;
+  voiceCardsErr.value = null;
+  voiceCardsMsg.value = null;
+  try {
+    const res = await api.buildVoiceCards(project.value.id, null, true);
+    const cards = Number((res as { cards?: number }).cards || 0);
+    voiceCardsMsg.value = `已建 ${cards} 张声纹卡`;
+    await loadVoiceCards();
+  } catch (exc) {
+    voiceCardsErr.value = exc instanceof Error ? exc.message : "建人物声纹卡失败";
+  } finally {
+    voiceCardsLoading.value = false;
+  }
+}
+
+// ── 场景类型（模型从参考书语料发现，不用固定模板） ──
+const sceneTypes = ref<SceneType[]>([]);
+const sceneTypesLoading = ref(false);
+const sceneTypesMsg = ref<string | null>(null);
+const sceneTypesErr = ref<string | null>(null);
+
+async function loadSceneTypes() {
+  if (!project.value) return;
+  try {
+    const res = await api.listSceneTypes(project.value.id);
+    sceneTypes.value = res.types || [];
+  } catch {
+    sceneTypes.value = [];
+  }
+}
+
+async function runSceneTypes() {
+  if (!project.value) return;
+  sceneTypesLoading.value = true;
+  sceneTypesErr.value = null;
+  sceneTypesMsg.value = null;
+  try {
+    const res = await api.discoverSceneTypes(project.value.id, null, true);
+    sceneTypesMsg.value = `已发现 ${(res.types || []).length} 个场景类型`;
+    await loadSceneTypes();
+  } catch (exc) {
+    sceneTypesErr.value = exc instanceof Error ? exc.message : "发现场景类型失败";
+  } finally {
+    sceneTypesLoading.value = false;
+  }
+}
+
+async function discoverDimensions() {
+  if (!project.value) return;
+  dimensionLoading.value = true;
+  dimensionErr.value = null;
+  try {
+    await api.discoverDimensionCandidates(project.value.id);
+    await loadDimensionCandidates();
+  } catch (exc) {
+    dimensionErr.value = exc instanceof Error ? exc.message : "发现维度失败";
+  } finally {
+    dimensionLoading.value = false;
+  }
+}
+
+async function verifyDimension(id: number) {
+  dimensionBusy.value = id;
+  dimensionErr.value = null;
+  try {
+    await api.verifyDimensionCandidate(id);
+    await loadDimensionCandidates();
+  } catch (exc) {
+    dimensionErr.value = exc instanceof Error ? exc.message : "验证失败";
+  } finally {
+    dimensionBusy.value = null;
+  }
+}
+
+async function decideDimension(id: number, decision: "adopt" | "reject") {
+  dimensionBusy.value = id;
+  dimensionErr.value = null;
+  try {
+    const res = await api.decideDimensionCandidate(id, decision);
+    const rerun = (res as { rerun_project_ids?: number[] }).rerun_project_ids;
+    dimensionMsg.value =
+      decision === "adopt"
+        ? `已采纳${rerun?.length ? `；建议对项目 ${rerun.join("、")} 重蒸` : ""}`
+        : "已拒绝（留痕）";
+    await loadDimensionCandidates();
+  } catch (exc) {
+    dimensionErr.value = exc instanceof Error ? exc.message : "操作失败";
+  } finally {
+    dimensionBusy.value = null;
+  }
+}
 
 /** 提炼档位 key → 中文名兜底（后端没给 tier_name 时也不回显 full / balanced）。 */
 const DISTILL_TIER_LABELS: Record<string, string> = {
@@ -2462,6 +2672,10 @@ async function pollDistill(jobId: number) {
     distillJob.value = job;
     if (job.status !== "pending" && job.status !== "running") {
       stopDistillPolling(); // 终态：停表，不再空转
+      // 镜头任务刚跑完：刷新档案列表，用户不用手动刷新页面。
+      if (job.kind === "narrative_lens" && job.status === "success") {
+        void loadLensArchive();
+      }
     }
   } catch (err) {
     // 轮询失败**不**打断主流程、也不弹窗：下一 tick 会再试。
@@ -2692,14 +2906,18 @@ async function skipRefs() {
  *
  * @returns true = 真的发起了任务；false = 条件不满足（未选语料），已给出说明。
  */
-async function submitDistill(force = false): Promise<boolean> {
+async function submitDistill(
+  force = false,
+  kind: "narrative" | "narrative_lens" = "narrative",
+): Promise<boolean> {
   if (!selectedRefs.value.length) {
     distillNotice.value = "未选参考语料 → 本次为自由生成，不发起提炼。";
     stopDistillPolling();
     distillJob.value = null;
     return false;
   }
-  const r = await api.startDistill(projectId, effectiveTier.value || null, force);
+  const r = await api.startDistill(
+    projectId, effectiveTier.value || null, force, kind);
   // 一旦真正发起了任务，立刻清掉强制开关：后台运行已在跑，复选框的使命结束。
   // 否则运行期间再点一次「保存并开始蒸馏」会带着 force=true 又起一条强制任务，
   // 等于把同一份语料烧两遍 LLM。下一轮若还想强制重算，用户重新勾即可。
@@ -2732,13 +2950,36 @@ async function submitDistill(force = false): Promise<boolean> {
   };
   distillDismissed.value = false;
   distillNotice.value = r.reused
-    ? "该档位的提炼已在运行中，已切到那条任务的进度。"
+    ? "该产物的提炼已在运行中，已切到那条任务的进度。"
     : r.from_cache
       ? `${cacheNote} 如需重新提炼，请勾选「强制重新提炼」后再点一次。`
-      : "已提交，提炼后台运行中 —— 可继续下一步，进度不会丢。";
+      : kind === "narrative_lens"
+        ? "镜头档案已提交，后台运行中 —— 进度显示在下方蒸馏任务区。"
+        : "已提交，提炼后台运行中 —— 可继续下一步，进度不会丢。";
   startDistillPolling(r.job_id);
   void pollDistill(r.job_id); // 立刻拉一次，不等第一个 tick
   return true;
+}
+
+/** 提交并行的镜头档案蒸馏（不替换旧文风档案）。 */
+async function startLensDistillAndStay() {
+  if (lensSubmitting.value) return;
+  lensSubmitting.value = true;
+  lensNotice.value = null;
+  lensErr.value = null;
+  try {
+    await saveRefs();
+    const started = await submitDistill(
+      forceRedistill.value, "narrative_lens");
+    if (started) {
+      lensNotice.value =
+        "镜头档案已提交；下方进度条跟踪的是这次任务，旧文风档案不受影响。";
+    }
+  } catch (err) {
+    lensErr.value = err instanceof Error ? err.message : String(err);
+  } finally {
+    lensSubmitting.value = false;
+  }
 }
 
 async function nextFromGenre() {
@@ -4478,6 +4719,7 @@ async function initialize() {
     void loadReviewHistory();
     void resumeDistillJob();
     void loadStyleDistills();
+    void loadLensArchive();
     void api.getLlmConfig()
       .then((config) => { llmConfig.value = config; })
       .catch(() => { /* 模型徽标缺失不阻塞工作台。 */ });
@@ -5024,6 +5266,76 @@ onUnmounted(() => {
       </p>
     </div>
 
+    <!-- ============ 镜头档案（并行产物，不替换文风档案） ============ -->
+    <div class="tier-block">
+      <div class="card-title" style="font-size: var(--fs-md)">
+        镜头档案<span class="hint">并行产物 · 不替换文风档案</span>
+      </div>
+      <p class="muted" style="font-size: var(--fs-sm); margin-bottom: var(--gap)">
+        从参考书挖出<strong>模式卡</strong>和<strong>跨书镜头</strong>，生成时作为独立的
+        【镜头档案】块注入；旧文风档案继续提供统计、角色声音和禁忌词。
+        首次运行会调用模型，耗时随所选档位变化。
+      </p>
+      <div class="row" style="align-items: center; gap: 12px; flex-wrap: wrap">
+        <button
+          class="btn"
+          :disabled="lensSubmitting || !selectedRefs.length"
+          @click="startLensDistillAndStay"
+        >{{ lensSubmitting ? "提交中…" : "生成镜头档案" }}</button>
+        <span v-if="!selectedRefs.length" class="faint" style="font-size: var(--fs-xs)">
+          先选择参考语料
+        </span>
+      </div>
+      <p v-if="lensNotice" class="notice info distill-inline">{{ lensNotice }}</p>
+      <p v-if="lensErr" class="notice err distill-inline">{{ lensErr }}</p>
+
+      <!-- 已生成的镜头档案：active 镜头 + 模式卡数量（只读，零调用） -->
+      <div v-if="lensArchive && lensArchive.active.length" style="margin-top: var(--gap)">
+        <p class="faint" style="font-size: var(--fs-xs)">
+          已生效 {{ lensArchive.active.length }} 个镜头 ·
+          {{ lensArchive.patterns.length }} 张模式卡
+          <template v-if="lensArchive.built_at">
+            · 生成于 {{ fmtDateTimeShared(lensArchive.built_at) }}
+          </template>
+        </p>
+        <ul class="lib-list">
+          <li
+            v-for="lens in lensArchive.active"
+            :key="lens.id || lens.name"
+            class="lib-item"
+          >
+            <div class="lib-meta">
+              <strong>{{ lens.name }}</strong>
+              <span class="faint">
+                胜率 {{ lensPercent(lens) }} · 使用 {{ lens.usage ?? 0 }} 次
+              </span>
+            </div>
+            <p
+              v-if="lens.question"
+              class="muted"
+              style="font-size: var(--fs-sm); margin: 4px 0 0"
+            >
+              {{ lens.question }}
+            </p>
+            <p
+              v-if="lens.signals?.length"
+              class="faint"
+              style="font-size: var(--fs-xs); margin: 4px 0 0"
+            >
+              信号：{{ lens.signals.slice(0, 3).join("；") }}
+            </p>
+          </li>
+        </ul>
+      </div>
+      <div
+        v-else-if="lensArchive"
+        class="empty"
+        style="margin-top: var(--gap)"
+      >
+        还没有 active 镜头；点上面的「生成镜头档案」跑一次。
+      </div>
+    </div>
+
     <!-- ============ 文风蒸馏库（跨项目复用） ============ -->
     <div class="library-block">
       <div class="card-title" style="font-size: var(--fs-md)">
@@ -5068,6 +5380,149 @@ onUnmounted(() => {
 
       <div v-if="styleDistillMsg" class="notice info distill-inline">{{ styleDistillMsg }}</div>
       <div v-if="styleDistillErr" class="notice err distill-inline">{{ styleDistillErr }}</div>
+    </div>
+
+    <div class="library-block">
+      <div class="card-title" style="font-size: var(--fs-md)">
+        维度自生成<span class="hint">发现 → 验证 → 采纳 / 拒绝</span>
+      </div>
+      <p class="muted" style="font-size: var(--fs-sm); margin-bottom: var(--gap)">
+        平台会从参考语料里发现新的文风维度；验证通过后采纳，下次蒸馏会自动带上这一维。
+        采纳不会改动已有正文，只影响之后的生成。
+      </p>
+      <div class="row" style="margin-bottom: var(--gap)">
+        <button class="btn sm" :disabled="dimensionLoading" @click="loadDimensionCandidates">
+          刷新候选
+        </button>
+        <button class="btn sm primary" :disabled="dimensionLoading" @click="discoverDimensions">
+          从语料发现
+        </button>
+      </div>
+      <div v-if="dimensionErr" class="notice err distill-inline">{{ dimensionErr }}</div>
+      <div v-if="dimensionMsg" class="notice info distill-inline">{{ dimensionMsg }}</div>
+      <div v-if="dimensionLoading" class="faint">正在处理维度候选…</div>
+      <ul v-else-if="dimensionCandidates.length" class="lib-list">
+        <li v-for="c in dimensionCandidates" :key="c.id" class="lib-item">
+          <div class="lib-meta">
+            <span class="tag">{{ c.status }}</span>
+            <strong>{{ c.name }}</strong>
+            <span class="faint">{{ c.definition }}</span>
+            <span v-if="c.score != null" class="faint">得分 {{ c.score }}</span>
+            <span v-if="c.similar_to" class="faint">近似 {{ c.similar_to }}</span>
+          </div>
+          <div class="lib-actions">
+            <button
+              v-if="c.status === 'candidate'"
+              class="btn sm"
+              :disabled="dimensionBusy === c.id"
+              @click="verifyDimension(c.id)"
+            >验证</button>
+            <button
+              v-if="c.status === 'verified'"
+              class="btn sm primary"
+              :disabled="dimensionBusy === c.id"
+              @click="decideDimension(c.id, 'adopt')"
+            >采纳</button>
+            <button
+              v-if="c.status !== 'rejected'"
+              class="btn sm ghost"
+              :disabled="dimensionBusy === c.id"
+              @click="decideDimension(c.id, 'reject')"
+            >拒绝</button>
+          </div>
+        </li>
+      </ul>
+      <div v-else class="empty">还没有候选。点「从语料发现」让平台读几章参考语料。</div>
+    </div>
+
+    <div class="library-block">
+      <div class="card-title" style="font-size: var(--fs-md)">
+        规则归纳<span class="hint">读者打分 → 正负例 → 留出验证</span>
+      </div>
+      <p class="muted" style="font-size: var(--fs-sm); margin-bottom: var(--gap)">
+        从参考书里选高共鸣章与平淡章，对比归纳可执行写法，再用留出章验证。
+        通过的规则会写入规则卡，生成时按本章场景动态检索；约 1–2 分钟。
+      </p>
+      <div class="row">
+        <button
+          class="btn sm primary"
+          :disabled="ruleInductionLoading"
+          @click="runRuleInduction"
+        >{{ ruleInductionLoading ? "归纳中…" : "重新归纳规则" }}</button>
+      </div>
+      <div v-if="ruleInductionErr" class="notice err distill-inline">{{ ruleInductionErr }}</div>
+      <div v-if="ruleInductionMsg" class="notice info distill-inline">{{ ruleInductionMsg }}</div>
+    </div>
+
+    <div class="library-block">
+      <div class="card-title" style="font-size: var(--fs-md)">
+        人物声纹卡<span class="hint">每角色 5–8 条原台词 + 说话习惯</span>
+      </div>
+      <p class="muted" style="font-size: var(--fs-sm); margin-bottom: var(--gap)">
+        从参考书抽主要角色的台词，按项目人物的性别/年龄/身份映射；
+        生成时只借「怎么说话」，不搬参考书的人名与情节。
+      </p>
+      <div class="row">
+        <button
+          class="btn sm primary"
+          :disabled="voiceCardsLoading"
+          @click="runVoiceCards"
+        >{{ voiceCardsLoading ? "建卡中…" : "建人物声纹卡" }}</button>
+      </div>
+      <div v-if="voiceCardsErr" class="notice err distill-inline">{{ voiceCardsErr }}</div>
+      <div v-if="voiceCardsMsg" class="notice info distill-inline">{{ voiceCardsMsg }}</div>
+      <ul v-if="voiceCards.length" class="lib-list">
+        <li
+          v-for="card in voiceCards"
+          :key="`${card.novel_id}-${card.name}`"
+          class="lib-item"
+        >
+          <div class="lib-meta">
+            <strong>{{ card.name }}</strong>
+            <span v-if="card.role" class="faint">{{ card.role }}</span>
+            <span v-if="card.gender" class="faint">{{ card.gender }}</span>
+            <span v-if="card.age_band" class="faint">{{ card.age_band }}</span>
+            <span class="faint">台词样本 {{ card.line_count }} 条</span>
+          </div>
+          <div class="muted" style="font-size: var(--fs-sm)">{{ card.habits }}</div>
+        </li>
+      </ul>
+      <div v-else class="empty">还没有声纹卡。点「建人物声纹卡」从参考书抽取。</div>
+    </div>
+
+    <div class="library-block">
+      <div class="card-title" style="font-size: var(--fs-md)">
+        场景类型<span class="hint">模型从参考书发现，不用固定模板</span>
+      </div>
+      <p class="muted" style="font-size: var(--fs-sm); margin-bottom: var(--gap)">
+        让模型读故事底图的场景样本，归纳这本书自己的场景类型；
+        规则卡按这些类型检索，换科幻/玄幻/诡异题材也不用改代码。
+      </p>
+      <div class="row">
+        <button
+          class="btn sm primary"
+          :disabled="sceneTypesLoading"
+          @click="runSceneTypes"
+        >{{ sceneTypesLoading ? "发现中…" : "发现场景类型" }}</button>
+      </div>
+      <div v-if="sceneTypesErr" class="notice err distill-inline">{{ sceneTypesErr }}</div>
+      <div v-if="sceneTypesMsg" class="notice info distill-inline">{{ sceneTypesMsg }}</div>
+      <ul v-if="sceneTypes.length" class="lib-list">
+        <li
+          v-for="item in sceneTypes"
+          :key="`${item.novel_id}-${item.name}`"
+          class="lib-item"
+        >
+          <div class="lib-meta">
+            <strong>{{ item.name }}</strong>
+            <span class="faint">{{ item.definition }}</span>
+          </div>
+          <div class="muted" style="font-size: var(--fs-sm)">
+            {{ (item.cues || []).join("、") }}
+          </div>
+        </li>
+      </ul>
+      <div v-else class="empty">还没有场景类型。点「发现场景类型」让模型读参考书。</div>
     </div>
   </section>
 

@@ -26,6 +26,7 @@ import type {
   OutlineQaGateResult,
   OutlineQaIssue,
   ProjectOut,
+  StoryPlanResponse,
 } from "@/api/types";
 
 const route = useRoute();
@@ -103,7 +104,22 @@ const fullResult = ref<{
   missing?: number[];
   kept?: number;
   reason?: string;
+  story_status?: string | null;
+  story_plan?: { arcs?: number; units_complete?: boolean } | null;
 } | null>(null);
+
+// —— 全书剧情计划（只读）：预算 / 弧线 / 单元 ——
+const storyPlan = ref<StoryPlanResponse | null>(null);
+const storyPlanError = ref<string | null>(null);
+
+async function loadStoryPlan(): Promise<void> {
+  storyPlanError.value = null;
+  try {
+    storyPlan.value = await api.getStoryPlan(projectId.value);
+  } catch (err) {
+    storyPlanError.value = describeError(err);
+  }
+}
 
 // ---- 全书大纲任务：离开暂停轮询，回来续看 ----
 // 任务本身在服务端跑，与页面无关；这里只停「前端每 2 秒查一次」的请求。
@@ -158,14 +174,20 @@ async function watchFullOutlineJob(jobId: number): Promise<void> {
         text: `生成了 ${res.chapters ?? 0} 章，缺第 ${(res.missing || []).join("、")} 章`,
       };
     } else {
+      const planNote = res.story_plan?.arcs
+        ? ` · 弧线计划 ${res.story_plan.arcs} 条`
+        : res.story_status === "failed"
+          ? " · 弧线计划未通过（已按预算降级）"
+          : "";
       flash.value = {
-        kind: "ok",
+        kind: res.story_status === "failed" ? "warn" : "ok",
         text: `全书大纲已生成：${res.chapters ?? 0} 章 / ${res.characters ?? 0} 个人物${
           res.kept ? `（保留原有前 ${res.kept} 章）` : ""
-        }`,
+        }${planNote}`,
       };
     }
     await load();
+    void loadStoryPlan();
   } finally {
     if (!stopByUnmount) rememberOutlineJob(null);
     generatingFull.value = false;
@@ -862,6 +884,7 @@ async function applyQaPlan(): Promise<void> {
 
 onMounted(async () => {
   await load();
+  void loadStoryPlan();
   // 上次离开时还在跑的全书大纲任务：直接接上，不用用户重新点。
   void resumeStoredOutlineJob();
   void refreshQaReport();
@@ -1116,6 +1139,57 @@ onUnmounted(() => {
         <span v-if="(fullResult.missing || []).length">
           · 缺第 {{ (fullResult.missing || []).join("、") }} 章
         </span>
+      </p>
+    </section>
+
+    <section v-if="!isShort" class="card">
+      <div class="card-title">全书剧情计划（弧线 / 单元）</div>
+      <div class="actions">
+        <button type="button" class="btn ghost sm" @click="loadStoryPlan">刷新</button>
+      </div>
+      <p v-if="storyPlanError" class="note err">{{ storyPlanError }}</p>
+      <template v-else-if="storyPlan?.plan?.arcs?.length">
+        <p class="note">
+          主线：{{ storyPlan.plan.logline || "未填写" }} · 共
+          {{ storyPlan.plan.arcs.length }} 条弧线 · 已写
+          {{ storyPlan.outline_chapters }} 章
+          <span v-if="storyPlan.plan.units_complete === false" class="hint">
+            （部分弧线缺剧情单元）
+          </span>
+        </p>
+        <p v-if="storyPlan.budget" class="hint">
+          预算：{{ storyPlan.budget.target_chapters }} 章 /
+          {{ storyPlan.budget.arcs }} 弧 /
+          {{ storyPlan.budget.peaks }} 个情绪峰 /
+          {{ storyPlan.budget.scenes }} 个场景 /
+          {{ storyPlan.budget.motifs }} 个母题（{{
+            storyPlan.budget.source === "reference"
+              ? "参考书密度"
+              : storyPlan.budget.source === "library"
+                ? "平台参考库密度"
+                : "保守默认"
+          }}）
+        </p>
+        <ul class="issue-list">
+          <li v-for="arc in storyPlan.plan.arcs" :key="arc.start">
+            <span class="tag info">第 {{ arc.start }}–{{ arc.end }} 章</span>
+            <span>
+              《{{ arc.title || "未命名" }}》
+              <template v-if="arc.goal"> · {{ arc.goal }}</template>
+              <template v-if="arc.units?.length"> · {{ arc.units.length }} 个单元</template>
+              <template v-if="arc.peaks?.length">
+                · 峰 {{ arc.peaks.slice(0, 4).join("、") }}
+              </template>
+            </span>
+          </li>
+        </ul>
+        <p v-if="storyPlan.plan.warnings?.length" class="hint">
+          计划提示：{{ storyPlan.plan.warnings.slice(0, 3).join("；") }}
+        </p>
+      </template>
+      <p v-else class="note">
+        还没有弧线计划。生成 200 章以上的全书大纲时，会先按参考书密度生成
+        「弧线 / 剧情单元 / 素材账本」，再逐块写章纲，避免 1000 章写成 100 章的剧情。
       </p>
     </section>
 
