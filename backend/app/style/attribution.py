@@ -187,15 +187,20 @@ def attribution_profile(text: str) -> dict:
 
     ⚠️ 三种形态**必须分开**：混在一起会把「叙述里的说」也算成归属
     （假阳性），也会把「插话式」当成「引语说完再补说话人」（不是一回事）。
+    ⚠️ 动作归属必须保留**换行边界**：`“别动。”\n他站在廊下…` 是两段，
+    不是「动作带出对白」。只在同一行内的动作才算归属。
     """
-    t = _norm(text)
+    raw = text or ""
+    t = _norm(raw)
+    # 动作归属用「保留换行」的文本：去掉空格/制表符，但不把段落粘成一行。
+    t_lines = re.sub(r"[ \t\r\f\v]+", "", raw)
     n = len(t) or _MIN_CHARS
     fronts = _FRONT_RE.findall(t)
     backs = _BACK_RE.findall(t)
     mids = _MID_RE.findall(t)
-    action_fronts = _action_hits(t, _ACTION_FRONT_RE)
-    action_backs = _action_hits(t, _ACTION_BACK_RE)
-    action_mids = _action_hits(t, _ACTION_MID_RE)
+    action_fronts = _action_hits(t_lines, _ACTION_FRONT_RE)
+    action_backs = _action_hits(t_lines, _ACTION_BACK_RE)
+    action_mids = _action_hits(t_lines, _ACTION_MID_RE)
     dao = sum(1 for v in fronts if v.endswith("道"))
     shuo = sum(1 for v in fronts if v.endswith("说"))
     return {

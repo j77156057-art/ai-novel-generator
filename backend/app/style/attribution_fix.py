@@ -191,7 +191,9 @@ def attribution_rate(text: str) -> dict:
     两种口径都指向同一件事，但**只有每句口径能说清该教什么**。
     """
     t = _norm(text)
-    p = attribution_profile(t)
+    # 传原文而不是归一化文本：动作归属需要换行边界来区分「同一行的动作」
+    # 与「下一段的叙述」。言语归属仍按归一化文本统计，排版不影响。
+    p = attribution_profile(text)
     quotes = len(QUOTE_RE.findall(t))
     # 动作带出的对白也算「有归属」：他放下碗：“不吃了。” / “不吃了。”他放下碗。
     hits = (
