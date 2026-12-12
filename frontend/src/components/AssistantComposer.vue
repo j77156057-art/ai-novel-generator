@@ -355,6 +355,21 @@ defineExpose({ focus });
   background: transparent;
   box-shadow: none;
 }
+/* 焦点反馈落在一条底部细线上：不新增外框，又能看出「正在这里输入」 */
+.composer::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 1px;
+  background: var(--border);
+  transition: background 0.18s ease, box-shadow 0.18s ease;
+}
+.composer:focus-within::after {
+  background: var(--accent-line);
+  box-shadow: 0 1px 0 var(--accent-line);
+}
 .composer:focus-within {
   box-shadow: none;
 }
@@ -408,8 +423,14 @@ defineExpose({ focus });
   font-weight: 700;
   cursor: pointer;
   box-shadow: var(--shadow-sm);
+  transition: background 0.16s ease, transform 0.16s ease, box-shadow 0.16s ease;
 }
-.send-btn:hover:not(:disabled) { background: var(--accent-hover); }
+.send-btn:hover:not(:disabled) {
+  background: var(--accent-hover);
+  transform: translateY(-1px);
+  box-shadow: var(--shadow-md, 0 6px 16px rgba(28, 22, 16, .16));
+}
+.send-btn:active:not(:disabled) { transform: translateY(0) scale(0.96); }
 .send-btn:disabled { opacity: 0.4; cursor: default; }
 .composer-meta {
   max-width: 1000px;

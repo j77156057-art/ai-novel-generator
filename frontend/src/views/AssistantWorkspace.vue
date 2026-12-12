@@ -4267,7 +4267,7 @@ onMounted(async () => {
           @click="sessionsOpen = true"
         >☰</button>
         <div class="chat-top-main">
-          <span class="chat-live" aria-hidden="true" />
+          <span class="chat-live" :class="{ busy: sending }" aria-hidden="true" />
           <span class="chat-book">{{ project?.title || "未命名作品" }}</span>
           <span class="chat-slash" aria-hidden="true">/</span>
           <span class="chat-mode">助手</span>
@@ -4278,13 +4278,6 @@ onMounted(async () => {
         </div>
         <div class="chat-top-meta">
           <!-- 宽屏：右栏收起 / 展开；窄屏右栏是抽屉，入口在「⋯ 更多 → 上下文」 -->
-          <button
-            class="icon-btn ctx-collapse"
-            type="button"
-            :aria-label="ctxCollapsed ? '展开右侧栏' : '收起右侧栏'"
-            :title="ctxCollapsed ? '展开右侧栏（含子 Agent）' : '收起右侧栏'"
-            @click="toggleContext"
-          >{{ ctxCollapsed ? "«" : "»" }}</button>
           <span v-if="bookSegments" class="tag mono">
             {{ bookSegments }} 段 · {{ bookChars === null ? "字数未知" : `${bookChars.toLocaleString()} 字` }}
           </span>
@@ -4333,6 +4326,14 @@ onMounted(async () => {
               >记忆 {{ memories.length }}</button>
             </div>
           </details>
+          <!-- 右栏折叠按钮放在信息组末尾：贴近右栏边缘，方向与左栏按钮对称 -->
+          <button
+            class="icon-btn ctx-collapse"
+            type="button"
+            :aria-label="ctxCollapsed ? '展开右侧栏' : '收起右侧栏'"
+            :title="ctxCollapsed ? '展开右侧栏（含子 Agent）' : '收起右侧栏'"
+            @click="toggleContext"
+          >{{ ctxCollapsed ? "«" : "»" }}</button>
         </div>
       </header>
 
@@ -5347,6 +5348,18 @@ onMounted(async () => {
   display: flex;
   flex-direction: column;
   gap: 6px;
+  /* 新消息入场：轻微上浮 + 淡入，避免长对话里「突然多一块」 */
+  animation: turn-in .3s cubic-bezier(.16, 1, .3, 1) both;
+}
+@keyframes turn-in {
+  from {
+    opacity: 0;
+    transform: translateY(7px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
 }
 .bubble {
   display: flex;
@@ -5368,7 +5381,7 @@ onMounted(async () => {
   background: var(--accent);
   color: var(--accent-fg);
   white-space: pre-wrap;
-  box-shadow: none;
+  box-shadow: var(--shadow-sm, 0 1px 2px rgba(28, 22, 16, .12));
 }
 .bubble.assistant {
   align-self: stretch;
@@ -5922,6 +5935,8 @@ onMounted(async () => {
   --rail-left: 232px;
   --rail-right: 292px;
   grid-template-columns: var(--rail-left) minmax(0, 1fr) var(--rail-right);
+  /* 收起 / 展开时让列宽连续变化，而不是瞬间跳位 */
+  transition: grid-template-columns .3s cubic-bezier(.16, 1, .3, 1);
   flex: 1;
   min-height: 0;
   /* 高度交给外层 flex：上方还有导航，手算 100dvh - 146px 会溢出 */
@@ -5947,6 +5962,12 @@ onMounted(async () => {
   display: flex;
   flex-direction: column;
   min-height: 0;
+  overflow: hidden;
+  visibility: visible;
+  transition:
+    opacity .22s ease,
+    transform .3s cubic-bezier(.16, 1, .3, 1),
+    visibility 0s;
   /* 无框：会话列表只靠留白与选中态区分，不铺底、不画分隔线 */
 }
 .sr-head { padding: 15px 13px 8px; }
@@ -6046,7 +6067,22 @@ onMounted(async () => {
   display: flex;
   border: 1px solid transparent;
   border-radius: var(--radius-sm);
-  transition: background 0.12s ease;
+  transition: background 0.14s ease, transform 0.16s ease;
+}
+/* 选中条：从细短到完整的高度过渡，切换会话时有个「落位」感 */
+.session-item::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 8px;
+  bottom: 8px;
+  width: 2px;
+  border-radius: 2px;
+  background: var(--accent);
+  opacity: 0;
+  transform: scaleY(.35);
+  transform-origin: center;
+  transition: opacity .16s ease, transform .2s cubic-bezier(.16, 1, .3, 1);
 }
 .session-item:hover {
   background: color-mix(in srgb, var(--bg-elev) 55%, transparent);
@@ -6057,14 +6093,8 @@ onMounted(async () => {
   box-shadow: none;
 }
 .session-item.on::before {
-  content: "";
-  position: absolute;
-  left: 0;
-  top: 8px;
-  bottom: 8px;
-  width: 2px;
-  border-radius: 2px;
-  background: var(--accent);
+  opacity: 1;
+  transform: scaleY(1);
 }
 .session-pick {
   flex: 1;
@@ -6153,6 +6183,8 @@ onMounted(async () => {
   align-items: center;
   gap: 9px;
   padding: 0 16px;
+  /* 抬头与对话之间用一条极淡的分隔线收住，避免消息流「浮」在标题下 */
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 55%, transparent);
   /* 无框：抬头只是页面上的一行信息，不再做成带底色的条 */
   background: transparent;
 }
@@ -6164,6 +6196,19 @@ onMounted(async () => {
   border-radius: 50%;
   background: var(--ok);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 16%, transparent);
+  transition: background .18s ease, box-shadow .18s ease;
+}
+/* 请求进行中：呼吸灯告诉作者「agent 还在工作」，而不是静态绿点 */
+.chat-live.busy {
+  animation: live-pulse 1.4s ease-in-out infinite;
+}
+@keyframes live-pulse {
+  0%, 100% {
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--ok) 18%, transparent);
+  }
+  50% {
+    box-shadow: 0 0 0 6px color-mix(in srgb, var(--ok) 6%, transparent);
+  }
 }
 .chat-book {
   font-family: var(--font-display);
@@ -6327,17 +6372,19 @@ button.chat-more-item.on { color: var(--accent-ink); }
   max-height: none;
   display: block;
   overflow-y: auto;
-  padding: 18px 16px 14px;
+  /* 滚动条常驻槽位：消息长短变化时正文宽度不左右跳 */
+  scrollbar-gutter: stable;
+  padding: 18px 16px 16px;
   gap: 0;
 }
 .chat-card .stream > .turn,
 .stream-empty {
   width: 100%;
-  max-width: 1000px;
+  max-width: 1040px;
   margin-left: auto;
   margin-right: auto;
 }
-.chat-card .stream > .turn + .turn { margin-top: 26px; }
+.chat-card .stream > .turn + .turn { margin-top: 28px; }
 
 .stream-empty {
   margin-top: 7vh;
@@ -6615,13 +6662,41 @@ button.chat-more-item.on { color: var(--accent-ink); }
   .desk-body { grid-column: 2; }
   .sessions-collapse { display: grid; }
   .desk.sessions-collapsed { --rail-left: 0px; }
-  .desk.sessions-collapsed .sessions-rail { display: none; }
+  /* 不再 display:none：让列宽动画走完，面板再淡出并向左让位 */
+  .desk.sessions-collapsed .sessions-rail {
+    opacity: 0;
+    transform: translateX(-10px);
+    visibility: hidden;
+    pointer-events: none;
+    transition:
+      opacity .2s ease,
+      transform .3s cubic-bezier(.16, 1, .3, 1),
+      visibility 0s .2s;
+  }
 }
 @media (min-width: 1361px) {
-  .ctx-slot { grid-column: 3; }
+  .ctx-slot {
+    grid-column: 3;
+    min-width: 0;
+    overflow: hidden;
+    visibility: visible;
+    transition:
+      opacity .22s ease,
+      transform .3s cubic-bezier(.16, 1, .3, 1),
+      visibility 0s;
+  }
   .ctx-collapse { display: grid; }
   .desk.ctx-collapsed { --rail-right: 0px; }
-  .desk.ctx-collapsed .ctx-panel { display: none; }
+  .desk.ctx-collapsed .ctx-slot {
+    opacity: 0;
+    transform: translateX(10px);
+    visibility: hidden;
+    pointer-events: none;
+    transition:
+      opacity .2s ease,
+      transform .3s cubic-bezier(.16, 1, .3, 1),
+      visibility 0s .2s;
+  }
 }
 
 /* ---------- 响应式 ---------- */
@@ -6859,5 +6934,18 @@ button.chat-more-item.on { color: var(--accent-ink); }
 .role-chat-btn:disabled { opacity: 0.5; cursor: not-allowed; }
 @media (max-width: 640px) {
   .mode-hint { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .turn,
+  .chat-live.busy {
+    animation: none;
+  }
+  .desk,
+  .sessions-rail,
+  .ctx-slot,
+  .session-item,
+  .session-item::before {
+    transition: none;
+  }
 }
 </style>

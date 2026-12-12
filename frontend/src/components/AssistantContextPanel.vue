@@ -207,15 +207,24 @@ defineExpose({ reloadWorkflow });
 .ctx-panel {
   min-height: 0;
   overflow-y: auto;
+  /* 滚动条常驻槽位：子 Agent 结果长短变化时不挤动整栏文字 */
+  scrollbar-gutter: stable;
   padding: 16px 13px 20px;
   /* 无框：上下文是一列信息，不是一张侧边卡片 */
   background: transparent;
 }
 .ctx-title {
+  position: sticky;
+  top: 0;
+  z-index: 2;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin: 0 0 9px;
+  /* 负 margin 把标题拉进面板上内边距；滚动时以毛玻璃底压住下方内容 */
+  margin: -16px 0 9px;
+  padding: 16px 0 9px;
+  background: color-mix(in srgb, var(--bg) 90%, transparent);
+  backdrop-filter: blur(10px);
   color: var(--fg-faint);
   font-size: var(--fs-3xs);
   letter-spacing: 0.14em;
