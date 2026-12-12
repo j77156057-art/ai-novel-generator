@@ -227,6 +227,11 @@ NARRATIVE_DIMENSIONS = [
 #: 用 `_build_dynamic_dimension_prompt` 通用模板 + 这里的定义即可。
 #: 定义写得越具体，模型提炼出的规则越可执行。
 BUILTIN_DIM_DEFINITIONS: dict[str, str] = {
+    "节拍序列": (
+        "一场冲突/高潮的 5–7 步结构：铺垫（什么细节暗示冲突）、升温（怎么加压）、"
+        "爆发（顶点怎么处理）、余波（怎么收束）、新钩子（怎么引出下一场）。"
+        "重点是每步用什么写法推进，不是总结剧情。"
+    ),
     "比喻与修辞": (
         "作者怎么打比方、用修辞：明喻（像/如同）、暗喻（是/成了）、"
         "通感（声音有颜色）、借代、夸张、排比。重点看比喻的**取材来源**"
@@ -247,6 +252,55 @@ BUILTIN_DIM_DEFINITIONS: dict[str, str] = {
         "是否用礼貌/委婉说法，语气确定还是留有余地（大概/也许/似乎）。"
     ),
 }
+
+#: 有**专用提炼 prompt** 的维度：不再走通用动态模板，否则同一维每片发两次调用。
+#: 这里必须与 `extract_narrative_profile` 里专用 prompt 的分支保持同步。
+_DEDICATED_PROMPT_DIMS = frozenset({"节拍序列"})
+
+
+def chunk_call_count(cfg, db, *, first_chunk: bool = False) -> int:
+    """一个片会发多少条 LLM 调用（与片内 prompt 构造同源，供增量预估）。
+
+    `first_chunk=True` 时多一条反向禁忌调用（只有全书第一片跑）。
+    估算逻辑刻意与 `extract_narrative_profile` 的分支一一对应，
+    两边改一处必须同时改另一处。
+    """
+    from app.style.dimension_registry import active_dimensions
+
+    all_dims = active_dimensions(db)
+    tier_dims = [
+        dim for dim in all_dims
+        if dim in getattr(cfg, "dimensions", tuple(NARRATIVE_DIMENSIONS))
+    ]
+    if getattr(cfg, "key", "") != TIER_FAST:
+        for dim in all_dims:
+            if dim not in NARRATIVE_DIMENSIONS and dim not in tier_dims:
+                tier_dims.append(dim)
+    has_dim = set(tier_dims)
+
+    count = 0
+    if has_dim & {"人物描写手法", "对白风格", CHARACTER_VOICE_DIMENSION}:
+        count += 1
+    if has_dim & {
+        "段落编排", "场景构建", "情绪表达", "节奏控制",
+        "世界观呈现", "剧情编排模式", "伏笔与悬念设计",
+    }:
+        count += 1
+    if first_chunk:
+        count += 1
+    for name in ("节拍序列", "高频场景模板", "潜台词模式", "幽默手法"):
+        if name in has_dim:
+            count += 1
+    count += sum(
+        1 for name in BUILTIN_DIM_DEFINITIONS
+        if name in has_dim and name not in _DEDICATED_PROMPT_DIMS
+    )
+    count += sum(
+        1 for name in all_dims
+        if name not in NARRATIVE_DIMENSIONS and name in has_dim
+    )
+    return max(1, count)
+
 
 #: 本版不再蒸馏、但历史/跨版本档案里存在的维度（来自 main 的标签体系）。
 #: 渲染时**保留**它们：规则已经花过蒸馏额度，静默丢弃会让体检与生成
@@ -4139,7 +4193,7 @@ def extract_narrative_profile(
     _dynamic_dims: list[dict] = []
     # 先放内置但无专用 prompt 的维度（定义来自 BUILTIN_DIM_DEFINITIONS）。
     for _name, _defn in BUILTIN_DIM_DEFINITIONS.items():
-        if _name in has_dim:
+        if _name in has_dim and _name not in _DEDICATED_PROMPT_DIMS:
             _dynamic_dims.append({"name": _name, "definition": _defn})
     try:
         from app.models import StyleDimensionCandidate
@@ -4840,6 +4894,44 @@ def extract_narrative_profile(
                 blocks_done,
                 est_total,
             )
+        # 角色名索引（canonical/alias）同时被角色声音与 L2 角色档案使用。
+        # 先声明空值：声音维度被跳过时，L2 仍能自己按需构建，不因未绑定而崩。
+        canonical: list[tuple[str, int]] = []
+
+        def _resolve_names() -> tuple[list[tuple[str, int]], dict[str, str]]:
+            """本语料的规范角色名（断点缓存；输入未变就不重跑清洗/审计）。
+
+            完整档的语料词频自证是 O(n²) 重活，续跑时没必要每轮重算；
+            缓存按 `cleaning` 档位校验，档位变了不复用。
+            """
+            names_key = f"{_AUX_KEY_PREFIX}names_{nid}"
+            stored = done_chunks.get(names_key)
+            if (stored is not None and stored.get("canonical")
+                    and stored.get("cleaning")
+                    == cfg.fake_character_cleaning):
+                return (
+                    [(str(name), int(count))
+                     for name, count in stored["canonical"]],
+                    dict(stored.get("alias") or {}),
+                )
+            if cfg.fake_character_cleaning == "full":
+                # 只有完整档需要语料全文做频率自证。
+                corpus_text = "\n".join(t for _, t in chapters if t)
+                built = _build_character_name_index(
+                    db, project, nid, corpus_text, cleaning="full")
+            else:
+                built = _build_character_name_index(
+                    db, project, nid, corpus_text="",
+                    cleaning=cfg.fake_character_cleaning)
+            _save_done_chunk(
+                db, project.id, scope, nid, names_key, "",
+                {"canonical": built[0], "alias": built[1],
+                 "cleaning": cfg.fake_character_cleaning},
+                provider=getattr(provider, "label", None),
+                endpoint=getattr(provider, "base_url", None),
+            )
+            return built
+
         try:
             # 维度级重蒸（with_aux=False）或档位不含该维度时跳过，
             # 否则 `all_rules` 里没有这个键，写入时会 KeyError。
@@ -4848,20 +4940,7 @@ def extract_narrative_profile(
             # v6.6：从图谱取规范角色名 + 语料自证的简称映射。
             # 图谱的 character 节点含大量高频虚词（时间/任何/相信）与分词截断
             # （小落/安小/宫爵/南宫），清洗后才能当作规范名。
-            #
-            # 清洗强度与是否归一化**由档位决定**：
-            # - 完整档：全量清洗（黑名单 + 语料词频自证）+ 归一化简称
-            # - 平衡档：仅黑名单，不归一化（简称保留原样）
-            # - 快速档：不清洗，也不归一化
-            canonical, alias = _build_character_name_index(
-                db, project, nid, corpus_text="", cleaning=cfg.fake_character_cleaning
-            )
-            if cfg.fake_character_cleaning == "full":
-                # 只有完整档需要语料全文做频率自证（重活：拼全文 + O(n²) 包含判定）。
-                corpus_text = "\n".join(t for _, t in chapters if t)
-                canonical, alias = _build_character_name_index(
-                    db, project, nid, corpus_text, cleaning="full"
-                )
+            canonical, alias = _resolve_names()
             # 未开启归一化的档位：canonical/alias 一律传空，让
             # _dedup_character_voices 退化为「只做同名合并，不做简称归并」。
             norm_canonical = canonical if cfg.normalize_character_names else []
@@ -4908,10 +4987,30 @@ def extract_narrative_profile(
             )
             # v2.265：LLM 粗筛角色名，**只标记不删除**。
             # 结果写进最终 profile 的 voice_name_audit 字段供人工复核。
+            # 审计结果按「参与审计的角色名集合」缓存：续跑且声音没变时不再调模型。
             if voice_audit is None:
-                voice_audit = _audit_character_names(
-                    provider, all_rules[CHARACTER_VOICE_DIMENSION]
-                )
+                voice_names = sorted({
+                    _voice_item_name(item)
+                    for item in all_rules[CHARACTER_VOICE_DIMENSION]
+                    if _voice_item_name(item)
+                })
+                audit_key = f"{_AUX_KEY_PREFIX}vaudit_{nid}"
+                stored_audit = done_chunks.get(audit_key)
+                fingerprint = hashlib.sha1(
+                    "|".join(voice_names).encode("utf-8")).hexdigest()[:12]
+                if (stored_audit is not None
+                        and stored_audit.get("fingerprint") == fingerprint):
+                    voice_audit = stored_audit.get("audit")
+                else:
+                    voice_audit = _audit_character_names(
+                        provider, all_rules[CHARACTER_VOICE_DIMENSION]
+                    )
+                    _save_done_chunk(
+                        db, project.id, scope, nid, audit_key, "",
+                        {"audit": voice_audit, "fingerprint": fingerprint},
+                        provider=getattr(provider, "label", None),
+                        endpoint=getattr(provider, "base_url", None),
+                    )
         except _AuxSkipped:
             pass
         except Exception as exc:  # noqa: BLE001
@@ -4934,22 +5033,36 @@ def extract_narrative_profile(
                 raise _AuxSkipped
             # canonical 可能因角色声音阶段异常而未赋值，L2 必须自带兜底，
             # 否则一个维度失败会连带跳过角色档案。
-            l2_canonical = canonical if isinstance(canonical, list) else []
-            if not l2_canonical:
-                l2_canonical, _ = _build_character_name_index(
-                    db, project, nid, corpus_text="",
-                    cleaning=cfg.fake_character_cleaning,
-                )
+            l2_canonical = canonical or _resolve_names()[0]
             l2_names = [n for n, _ in l2_canonical if not _is_fake_character(n)]
-            character_profiles.extend(_extract_character_profiles(
-                provider,
-                chapters,
-                l2_names,
-                novel_id=nid,
-                novel_title=getattr(project, "title", "") or "",
-                max_characters=VOICE_MAIN_CHARACTERS,
-                audit=l2_audit,
-            ))
+            # L2 是逐角色调用（完整档约十几次），续跑必须能复用，否则每次
+            # 都在这里白烧几万 tokens。空结果不落断点：可能是渠道全挂。
+            profiles_key = f"{_AUX_KEY_PREFIX}profiles_{nid}"
+            stored_profiles = done_chunks.get(profiles_key)
+            if (stored_profiles is not None
+                    and stored_profiles.get("profiles")
+                    and stored_profiles.get("cleaning")
+                    == cfg.fake_character_cleaning):
+                character_profiles.extend(stored_profiles["profiles"])
+            else:
+                extracted = _extract_character_profiles(
+                    provider,
+                    chapters,
+                    l2_names,
+                    novel_id=nid,
+                    novel_title=getattr(project, "title", "") or "",
+                    max_characters=VOICE_MAIN_CHARACTERS,
+                    audit=l2_audit,
+                )
+                character_profiles.extend(extracted)
+                if extracted:
+                    _save_done_chunk(
+                        db, project.id, scope, nid, profiles_key, "",
+                        {"profiles": extracted,
+                         "cleaning": cfg.fake_character_cleaning},
+                        provider=getattr(provider, "label", None),
+                        endpoint=getattr(provider, "base_url", None),
+                    )
         except _AuxSkipped:
             pass
         except Exception as exc:  # noqa: BLE001
@@ -5419,6 +5532,7 @@ def project_narrative(
     sample_chapters: int | None = None,
     heartbeat: HeartbeatCallback | None = None,
     resume: bool = False,
+    fill_missing_dims: bool = False,
 ) -> dict | None:
     """取项目当前该用的叙事档案；没有参考语料则返回 None。
 
@@ -5444,6 +5558,8 @@ def project_narrative(
             `force=True` 会顺带清掉本 scope 的片级断点——用户明确要求重算时
             不能拿上一次的半成品拼出新档案。`resume=True` 时不清：续跑必须
             先读到断点，清了就等于整轮重跑。
+        fill_missing_dims: 是否用一次调用补齐档案里空着的 v9 深维（默认 False）。
+            **只对跨版本续跑传 True**：旧片不含新采纳维度，补齐比整本重蒸便宜。
 
     Raises:
         ValueError: tier / project.narrative_tier 是未知档位 key。
@@ -5541,6 +5657,43 @@ def project_narrative(
             )
             profile["fingerprint"] = want
             project.style_narrative = profile
+
+    # 跨版本 / 新采纳维度续跑：旧片是上一版 prompt 或上一批维度产的，不含
+    # 当前维度清单里的新增项。复用旧片后抽一次原文补齐（只补空维度），
+    # 避免为了几个新维度整本重蒸。
+    # 快速档有意不蒸馏这些维度（见 _FAST_TIER_DROP_DIMENSIONS），补了反而
+    # 破坏档位语义，直接跳过。
+    if (fill_missing_dims and isinstance(profile, dict)
+            and cfg.key != TIER_FAST):
+        try:
+            from app.style.deep_dims import (
+                fill_deep_dimensions,
+                missing_dimensions,
+            )
+            from app.style.dimension_registry import adopted_dimension_definitions
+
+            extra_dims = [
+                item for item in adopted_dimension_definitions(db)
+                if item.get("name")
+            ]
+            missing = missing_dimensions(
+                profile, [item["name"] for item in extra_dims])
+            if missing:
+                merged, report = fill_deep_dimensions(
+                    db, project.id, profile, resolve_distill_provider(),
+                    extra_dims=extra_dims)
+                if report.get("status") == "filled":
+                    profile = merged
+                    project.style_narrative = profile
+                logging.getLogger(__name__).info(
+                    "跨版本补维 project=%s missing=%s filled=%s tokens=%s",
+                    getattr(project, "id", None), missing,
+                    report.get("filled"), report.get("total_tokens"),
+                )
+        except Exception:  # noqa: BLE001 —— 补维是增强，失败不能拖垮续跑
+            logging.getLogger(__name__).warning(
+                "跨版本补维失败 project=%s", getattr(project, "id", None),
+                exc_info=True)
 
     # 四层选条缓存：蒸馏收尾算一次，渲染时只查表（书 7 全量约 10s，
     # 之后单次渲染 ~40ms）。失败不影响档案本身。
@@ -7644,7 +7797,6 @@ RENDER_PRESETS: dict[str, RenderPreset] = {
             "世界观呈现": 1,
             "伏笔与悬念设计": 1,
             "节拍序列": 1,
-            "高频场景模板": 1,
             "潜台词模式": 1,
             # 幽默手法：原创项目也要给足——搞怪基调靠它落地，给 1 条等于没给。
             "幽默手法": 4,
@@ -7682,7 +7834,6 @@ RENDER_PRESETS: dict[str, RenderPreset] = {
             "伏笔与悬念设计": 4,
             # 其余辅助
             "世界观呈现": 2,
-            "高频场景模板": 1,
             "潜台词模式": 2,
             # 幽默手法：续写同样给足，与原创一致。
             "幽默手法": 4,
@@ -8379,7 +8530,8 @@ def describe_narrative(profile: dict | None, max_rules_per_dim: int | None = Non
                        opening: bool = False,
                        mode: str = RENDER_MODE_ORIGINAL,
                        timeline: dict | None = None,
-                       entity_names: set[str] | None = None) -> str:
+                       entity_names: set[str] | None = None,
+                       used_rules: list[dict] | None = None) -> str:
     """把叙事档案翻成一段确定性文字，用于 system prompt 的静态【叙事档案】块。
 
     `mode` 决定配额（原创/续写/角色对话，见 `RENDER_PRESETS`），调用方必须显式传；
@@ -8484,6 +8636,17 @@ def describe_narrative(profile: dict | None, max_rules_per_dim: int | None = Non
             )
         if not selected:
             continue
+        if used_rules is not None:
+            # 自进化反馈：把本次真正渲染进 prompt 的规则留痕（维度 + 文本 hash）。
+            # 调用方在落库后按闸门结果调权；不改变渲染内容。
+            for item in selected:
+                try:
+                    used_rules.append({
+                        "dim": dim,
+                        "hash": _rule_text_hash(item),
+                    })
+                except Exception:  # noqa: BLE001 - 留痕失败不影响渲染
+                    continue
         if dim == CHARACTER_VOICE_DIMENSION:
             available = {_voice_item_name(it) for it in selected}
             lines.extend(_render_voice_mapping(profile, available))

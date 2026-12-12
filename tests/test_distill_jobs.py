@@ -271,8 +271,9 @@ def test_run_distill_job_success_fills_summary(db_session, stub_llm):
     db_session.expire_all()
     done = db_session.get(DistillRun, run.id)
     assert done.status == STATUS_SUCCESS
-    # 措辞在 cf9574a「界面文案全面降噪」里由「蒸馏完成」改为「提炼完成」。
-    assert done.stage == "提炼完成"
+    # 措辞在 cf9574a「界面文案全面降噪」里由「蒸馏完成」改为「提炼完成」；
+    # 增量续跑会在后面追加「｜增量：复用 N 片，重跑 M 片」，所以只锁前缀。
+    assert done.stage.startswith("提炼完成")
     assert done.error is None
     assert done.started_at is not None and done.finished_at is not None
     # 摘要字段必须是回填过的整数，不能留 null 让前端显示「未知」
@@ -377,7 +378,7 @@ def test_start_distill_returns_job_id_and_runs_to_success(db_session, stub_llm):
 
     job = client.get(f"/api/projects/{proj.id}/distill/jobs/{body['job_id']}").json()
     assert job["status"] == STATUS_SUCCESS
-    assert job["stage"] == "提炼完成"
+    assert job["stage"].startswith("提炼完成")
     assert job["progress_total"] > 0
     assert job["progress_current"] == job["progress_total"]
     assert job["finished_at"] is not None

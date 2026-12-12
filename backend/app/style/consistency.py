@@ -39,6 +39,7 @@ from __future__ import annotations
 import contextvars
 import hashlib
 import logging
+import re
 import math
 import statistics
 from datetime import datetime, timezone
@@ -475,6 +476,51 @@ def _para_sentence_count(para: str) -> int:
     且并段只改段数、不改全文句数，可以直接用来预测并完之后的段均。
     """
     return len(stylometry.sentence_lens(stylometry.strip_edge_quotes(para)))
+
+
+#: 对白换段的三条确定性边界（`split_dialogue_turns` 用）。
+#: 1. 收引号后紧跟开引号：两个说话人的引语挤在同一段；
+#: 2. 收引号后紧跟「某某说/道/问/答/喊/叫：」：下一句换了归属；
+#: 3. 句末后紧跟新引语：叙述句和对白挤在同一段。
+_DIALOGUE_TURN_PATTERNS = (
+    re.compile(r'([”」])\s*(?=[“「])'),
+    re.compile(
+        r'([”」][。！？]?)\s*(?=[^\s，。！？：；、“”]{1,10}(?:说|道|问|答|喊|叫)[：:])'),
+    re.compile(r'([。！？])\s*(?=[“「])'),
+)
+
+
+def split_dialogue_turns(text: str) -> tuple[str, dict]:
+    """把「一段里挤了多个说话人」的段落按对白边界拆开。
+
+    为什么需要：模型会写
+
+        程野说：“嗯。”“考不上也没事。”她把豆角掐成两段，“反正这店也没人看。”
+
+    一段里三个引语、两个说话人，读者要反复判断谁在说——用户把这叫“逻辑乱”。
+    提示词写了“每句对白单独成段”，模型并不稳定遵守；这里用确定性规则兜底。
+
+    只拆段、不改字：三条边界都是“收引号/句末 + 下一句开头”，不触碰引语内部。
+    """
+    if not text or not text.strip():
+        return text, {"rule": "split_dialogue_turns", "applied": False}
+    out: list[str] = []
+    split = 0
+    for para in [p.strip() for p in text.split("\n") if p.strip()]:
+        body = para
+        for pattern in _DIALOGUE_TURN_PATTERNS:
+            body = pattern.sub(r"\1\n", body)
+        parts = [p.strip() for p in body.split("\n") if p.strip()]
+        if len(parts) > 1:
+            split += len(parts) - 1
+        out.extend(parts)
+    return "\n".join(out), {
+        "rule": "split_dialogue_turns",
+        "applied": split > 0,
+        "split": split,
+        "before_paras": len([p for p in text.split("\n") if p.strip()]),
+        "after_paras": len(out),
+    }
 
 
 def merge_ultra_short_dialogue(

@@ -92,6 +92,11 @@ class Project(Base):
     # 失效逻辑、验收方法都不同。独立缓存键：source_ids + narrative_version。
     # 空表示「自由生成」（未选参考语料）或尚未提炼。
     style_narrative = Column(JSON, nullable=True)
+    # 镜头档案（自适应叙事管线）：从参考语料挖出的模式卡 + 跨书验证通过的镜头。
+    # 与 style_narrative 并行、互不覆盖：旧档案继续提供统计/角色声音/禁忌词，
+    # 本字段只提供「该用哪些观察角度审场景」，生成时作为独立的【镜头档案】块注入。
+    # 空表示「尚未跑过镜头蒸馏」，此时生成行为与加这一列之前逐字一致。
+    narrative_lenses = Column(JSON, nullable=True)
     # 叙事蒸馏档位（full / balanced / fast，见 app.style.narrative.TIER_REGISTRY）。
     # 项目级偏好：用户选「快速档试跑」后落在这里，后续 build-narrative 与生成链路
     # 都按它来，不必每次重新选。空 = 未选 = 完整档（默认档）。
@@ -169,6 +174,11 @@ class RawNovel(Base):
     source_text = Column(Text, nullable=True)
     # 原始章节结构（[{chapter_no, title, text}] 等），供重新切分与回溯。
     source_chapters = Column(JSON, nullable=True)
+    # 入库文本指纹（sha256 前 32 位）：同一份文本重复上传时直接复用，
+    # 不重复清洗/切分/embedding。
+    content_hash = Column(String(32), nullable=True, index=True)
+    # 语料自动蒸馏流水线状态：cleaned/queued/running/done/failed + 产物计数。
+    pipeline_json = Column(JSON, nullable=True)
 
 
 class NovelChunk(Base):
@@ -184,6 +194,126 @@ class NovelChunk(Base):
     # 清洗前的原文（保留以便复核清洗有损程度；空 = 未留存）。
     raw_text = Column(Text, nullable=True)
     embedding = Column(*_EmbeddingCol, nullable=True)  # M2 填充
+
+
+class NovelStoryMap(Base):
+    """参考书的故事底图：章节统计 / 场景 / 意象复现 / beat 标注。
+
+    书级产物（按 novel_id），与项目无关；生成时按项目引用的语料现查。
+    存 JSON 而不是拆表：底图是只读快照，查询靠 Python 过滤，不参与 SQL 关联。
+    """
+
+    __tablename__ = "novel_story_maps"
+
+    id = Column(Integer, primary_key=True)
+    novel_id = Column(Integer, ForeignKey("raw_novels.id"), nullable=False, index=True)
+    version = Column(Integer, nullable=False, default=1)
+    payload = Column(JSON, nullable=False)
+    built_at = Column(DateTime, default=_utcnow)
+
+    __table_args__ = (
+        UniqueConstraint("novel_id", "version", name="uq_story_map_novel_version"),
+    )
+
+
+class StyleRuleCard(Base):
+    """规则卡：从项目 shortlist 规则抽出的可检索卡（动态抽取的索引层）。
+
+    与 `style_narrative.rules` 的区别：卡带 scope（场景/beat/人物关键词），
+    可按当前章大纲检索；原 rules 仍保留，卡只是索引，不改写规则。
+    """
+
+    __tablename__ = "style_rule_cards"
+
+    id = Column(Integer, primary_key=True)
+    project_id = Column(Integer, nullable=False, index=True)
+    card_id = Column(String(64), nullable=False, index=True)
+    dim = Column(String(64), nullable=False, index=True)
+    text = Column(Text, nullable=False)
+    scope = Column(JSON, nullable=True)
+    source = Column(JSON, nullable=True)
+    status = Column(String(16), nullable=False, default="active")
+    created_at = Column(DateTime, default=_utcnow)
+
+    __table_args__ = (
+        UniqueConstraint("project_id", "card_id", name="uq_rule_card_project_card"),
+    )
+
+
+class StyleRuleUsage(Base):
+    """规则卡的生成后使用反馈（书级，按 card_id 聚合）。
+
+    每次生成后由小模型判定「注入的卡有没有被正文执行」：
+    - 执行了 → hits+1、weight 上调；
+    - 没执行 → misses+1、weight 下调。
+    `retrieve_cards` 把 weight 乘进检索分，持续没被执行的卡自然沉底。
+    """
+
+    __tablename__ = "style_rule_usage"
+
+    id = Column(Integer, primary_key=True)
+    card_id = Column(String(64), nullable=False, unique=True, index=True)
+    novel_id = Column(Integer, nullable=True, index=True)
+    hits = Column(Integer, nullable=False, default=0)
+    misses = Column(Integer, nullable=False, default=0)
+    weight = Column(Float, nullable=False, default=1.0)
+    last_reason = Column(Text, nullable=True)
+    updated_at = Column(DateTime, nullable=False, default=_utcnow)
+
+
+class StyleVoiceCard(Base):
+    """人物声纹卡：参考书里每个主要角色的台词样本 + 说话习惯。
+
+    书级产物（按 novel_id），与项目无关：同一本参考书可以被多个项目复用。
+    生成时按项目人物与参考角色的性别/年龄/身份做映射，只借「怎么说话」，
+    不把参考书的人名、地名、情节带进正文。
+    """
+
+    __tablename__ = "style_voice_cards"
+
+    id = Column(Integer, primary_key=True)
+    novel_id = Column(Integer, ForeignKey("raw_novels.id"), nullable=False, index=True)
+    card_id = Column(String(64), nullable=False, index=True)
+    name = Column(String(64), nullable=False)
+    role = Column(String(32), nullable=True)  # 主角/女主/长辈/孩子/配角
+    gender = Column(String(8), nullable=True)  # 男/女/空
+    age_band = Column(String(16), nullable=True)  # 少年/青年/中年/老年/孩子
+    habits = Column(Text, nullable=False, default="")
+    voice = Column(JSON, nullable=True)  # 自称/称呼/口头禅/句长/急时
+    lines = Column(JSON, nullable=False, default=list)  # [{text, nouns}]
+    scope = Column(JSON, nullable=True)  # {characters, scenes, keywords}
+    status = Column(String(16), nullable=False, default="active")
+    built_at = Column(DateTime, default=_utcnow)
+
+    __table_args__ = (
+        UniqueConstraint("novel_id", "card_id", name="uq_voice_card_novel_card"),
+    )
+
+
+class StyleSceneType(Base):
+    """参考书自己的场景类型（模型从语料发现，不是固定模板）。
+
+    书级产物：同一本书可以被多个项目复用。规则卡的 `scope.scenes` 归一到
+    这些类型上，生成时按当前章场景分类后检索，避免「王莺莺与程霜绑人」
+    这种章节专属场景名导致场景加分失效。
+    """
+
+    __tablename__ = "style_scene_types"
+
+    id = Column(Integer, primary_key=True)
+    novel_id = Column(Integer, ForeignKey("raw_novels.id"), nullable=False, index=True)
+    type_id = Column(String(64), nullable=False, index=True)
+    name = Column(String(64), nullable=False)
+    definition = Column(Text, nullable=False, default="")
+    cues = Column(JSON, nullable=True)  # list[str] 可识别线索
+    examples = Column(JSON, nullable=True)  # list[str] 场景预览
+    source = Column(JSON, nullable=True)  # {kind, provider, coverage...}
+    status = Column(String(16), nullable=False, default="active")
+    created_at = Column(DateTime, default=_utcnow)
+
+    __table_args__ = (
+        UniqueConstraint("novel_id", "type_id", name="uq_scene_type_novel_type"),
+    )
 
 
 class KgNode(Base):
@@ -1060,6 +1190,52 @@ class Evidence(Base):
     ref_id = Column(String(64), nullable=False)  # 引用目标 id（chunk_id / generation_id / fact.key）
     snippet = Column(Text, nullable=True)
     score = Column(String(16), nullable=True)  # SQLite 上 FLOAT 没有；用 str 存、解析端做 float()
+
+
+class ToolInvocation(Base):
+    """助手一轮问答里的**一次工具调用**（子 Agent 执行记录）。
+
+    ## 为什么单独建表
+
+    `AgentRun` 只记「这一轮问答」，`Evidence` 只保留证据片段；两者都不含
+    「调了哪个工具、参数是什么、原始输出是什么」。前端右侧栏的子 Agent 气泡
+    靠内存，刷新即丢。要回答「刚才启动了哪些子 Agent、输出如何」，必须把
+    调用本身落成可查的行。
+
+    ## 写入纪律
+
+    - 只由问答工具循环在每次调用结束后写一行；不写正文、不改项目数据。
+    - 参数 / 结果都截断（见 `app.agents.subagent_history`），避免把整段正文
+      或几 MB 工具输出塞进审计表。
+    - 写入失败只 warn，绝不让审计面拖垮问答。
+    """
+
+    __tablename__ = "tool_invocations"
+
+    id = Column(Integer, primary_key=True)
+    project_id = Column(Integer, ForeignKey("projects.id"), nullable=False)
+    #: 所属问答轮次（AgentRun.id）；确定性回落路径没有工具调用，故 nullable。
+    run_id = Column(Integer, ForeignKey("agent_runs.id"), nullable=True)
+    #: 前端本机会话 id（用于按会话过滤）。
+    session_id = Column(String(64), nullable=True)
+    step = Column(Integer, nullable=True)
+    seq = Column(Integer, nullable=True)
+    tool_name = Column(String(64), nullable=False)
+    #: 模型给的参数（JSON 文本，截断）。
+    arguments_json = Column(Text, nullable=True)
+    #: ok / empty / error / denied / budget_exhausted ...
+    status = Column(String(16), nullable=False, default="ok")
+    latency_ms = Column(Integer, nullable=False, default=0)
+    #: 工具输出（JSON 文本，截断）。
+    result_json = Column(Text, nullable=True)
+    #: 失败时的一句原因（成功为 NULL）。
+    error = Column(Text, nullable=True)
+    created_at = Column(DateTime, nullable=False, default=_utcnow)
+
+    __table_args__ = (
+        Index("ix_tool_invocations_project_id_id", "project_id", "id"),
+        Index("ix_tool_invocations_run_id", "run_id"),
+    )
 
 
 class EditProposal(Base):

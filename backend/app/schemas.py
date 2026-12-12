@@ -57,6 +57,11 @@ class UploadResult(BaseModel):
     clean_report: Optional[dict] = None
     # 实际检出的文件编码（utf-8-sig / utf-8 / gb18030）；seed 等内部路径可为空。
     detected_encoding: Optional[str] = None
+    # 复用已有语料（content_hash 相同）：调用方据此跳过重复清洗与重复建卡。
+    deduplicated: bool = False
+    needs_clean: bool = False
+    # 自动蒸馏流水线状态（cleaned/queued/running/done/failed）。
+    pipeline: Optional[dict] = None
     # 助理附件投放的体检结论：sample_reviewed / review_required / blocked（后者不入库）。
     check_status: Optional[str] = None
 
@@ -149,6 +154,9 @@ class ProjectOut(BaseModel):
     # 已落库文风档案（蒸馏库「应用」写入的单槽缓存，生成链路直接读它）。
     # 列表也带它：项目数不多、单条档案体量可控，且前端要据此反映「已应用」状态。
     style_narrative: Optional[dict] = None
+    # 并行镜头档案（模式卡 + 跨书镜头）。空 = 未跑过/已失效；
+    # 与 style_narrative 互不覆盖，生成时作为独立【镜头档案】块注入。
+    narrative_lenses: Optional[dict] = None
     # 事实来源书 / 续写书（NULL = 未指定）。前端两个选择器据此回填。
     active_novel_id: Optional[int] = None
     continuation_novel_id: Optional[int] = None

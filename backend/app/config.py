@@ -392,6 +392,10 @@ class Settings(BaseSettings):
     #: 发现「有角色只报信息 / 没有声纹 / 戏份过少」就再调一次模型，只改对白与
     #: 引出方式，不改情节。关掉只留检查报告、不花这次调用。
     voice_rewrite_enabled: bool = True
+    #: 人物声纹卡一致性检查（2026-12-11）：把角色实际台词的句长/短句率/问句率
+    #: 与参考书声纹卡对比，偏得离谱就写进 `_dialogue_voice_check` 的弱项，
+    #: 由同一个定向重写修。关掉只保留原有的「没台词/台词平」检查。
+    voice_card_consistency_enabled: bool = True
     #: 「主语＋把」定向改写（2026-12-01）：同一主语以「X把…」开头的叙述句
     #: 超过 `stylometry.SUBJECT_BA_ALERT_MIN` 次时，只改这些句子（换开头方式），
     #: 其余正文逐字不动。关掉只留告警、不花这次调用。
@@ -570,6 +574,23 @@ class Settings(BaseSettings):
     #: （只落候选，不自动采纳；采纳仍要人/agent 显式决定）。
     #: 失败只记日志，绝不影响已成功的蒸馏。env: AUTO_DISCOVER_DIMENSIONS。
     auto_discover_dimensions: bool = True
+    #: 叙事蒸馏**成功后自动排一个镜头档案任务**（2026-12-12，kind=narrative_lens）。
+    #:
+    #: 镜头档案是自进化闭环的数据来源：注入后按闸门结果更新 usage/win_rate，
+    #: 持续低胜率的镜头自动 retired。默认开；快速档只验证管线不跑镜头；
+    #: 镜头指纹命中（参考书集合 + 版本未变）不重复烧。失败只记日志。
+    #: env: AUTO_LENS_DISTILL。
+    auto_lens_distill: bool = True
+    #: 叙事蒸馏**成功后自动为新档案建检索卡片索引**（2026-12-12）。
+    #:
+    #: 生成侧的【目录骨架】块依赖 `catalog_store` 里的卡表；新蒸馏档案不建卡
+    #: 会降级成「无骨架」，日志报 `CatalogNotBuilt`。建卡是纯本地计算（不调模型），
+    #: 失败只记日志，不影响已成功的蒸馏。env: AUTO_BUILD_CATALOG。
+    auto_build_catalog: bool = True
+    #: 语料入库后自动跑「故事底图 → 场景类型 → 维度发现/验证/采纳 → 规则卡 →
+    #: 空场景补卡」。后台任务执行，不阻塞上传；同一 content_hash 不重复跑。
+    #: env: AUTO_PROCESS_CORPUS。
+    auto_process_corpus: bool = True
     #: 蒸馏**开始前自动跑一次调查**（2026-12-07）：统计语料特征 + 一次模型归纳，
     #: 结论写进 `distill_runs.investigation_json` 留痕，不阻断蒸馏。
     #: env: DISTILL_INVESTIGATION。

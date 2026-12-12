@@ -128,8 +128,13 @@ def _archive_feature(style_profile: dict | None, key: str) -> dict | None:
     return None
 
 
-def _profile_block(style_profile: dict | None) -> str:
+def _profile_block(style_profile: dict | None, *, compact: bool = False) -> str:
     """把参考语料的实测档案渲染成静态提示块。
+
+    `compact=True`（有语感合同时）：只保留「上限」与标点/用词粒度，去掉
+    句长/对白/段均句数。原因：档案是**分块统计口径**（含标点碎片，句长
+    18.1），合同是**整句口径**（25.0）；两套数字同时出现会打架，模型会
+    按更短的 18 字写。上限（比喻/情绪/段尾）继续生效，正是合同缺的那部分。
 
     **必须是静态的**：`describe()` 是纯确定性函数（同一档案两次调用逐字节相同，
     `verify_stylometry` D 段有闸门），档案本身又按指纹缓存，所以这段文本整轮生成
@@ -144,6 +149,18 @@ def _profile_block(style_profile: dict | None) -> str:
     from app.style.stylometry import describe
 
     body = describe(style_profile)
+    if compact:
+        # 只保留 AI 腔上限与可执行粒度；句长/对白/段均交给语感合同。
+        keep = [
+            line for line in body.splitlines()
+            if line.startswith("【文体基线】")
+            or "上限（超出即偏 AI 腔）" in line
+            or "每千字标点" in line
+            or "用词粒度" in line
+        ]
+        body = "\n".join(keep)
+        if not body:
+            return ""
     health = style_profile.get("corpus_health") or {}
     cleaned = style_profile.get("clean")
     flagged = [
@@ -295,7 +312,8 @@ def _narrative_block(style_narrative: dict | None,
                      *, opening: bool = False,
                      mode: str = "original",
                      timeline: dict | None = None,
-                     entity_names: set[str] | None = None) -> str:
+                     entity_names: set[str] | None = None,
+                     used_rules: list[dict] | None = None) -> str:
     """把叙事档案渲染成静态提示块，进 system prompt。
 
     与【文风档案】的分工：【文风档案】是统计数字（L1 表层），【叙事档案】是
@@ -319,6 +337,7 @@ def _narrative_block(style_narrative: dict | None,
     body = describe_narrative(
         style_narrative, allowed_novel_ids=allowed_novel_ids, opening=opening,
         mode=mode, timeline=timeline, entity_names=entity_names,
+        used_rules=used_rules,
     )
     if not body:
         return ""
@@ -1370,9 +1389,12 @@ def build_system_prompt(
     narrative_entity_names: set[str] | None = None,
     author_habit_block: str = "",
     method_pack_block: str = "",
+    lens_block: str = "",
+    prose_contract_block: str = "",
     work_type: str = WORK_TYPE_SERIAL,
     short_part: tuple[int, int] | None = None,
     is_final: bool = False,
+    narrative_used_rules: list[dict] | None = None,
 ) -> str:
     """静态系统提示——整轮生成保持不变，置于最前，保证提示词缓存命中率。
 
@@ -1546,7 +1568,24 @@ def build_system_prompt(
     _exc = _archive_feature(style_profile, "感叹号密度")
     _ell_v = float(_ell.get("mean") or _ell.get("p50") or 0) if _ell else 0.0
     _exc_v = float(_exc.get("mean") or _exc.get("p50") or 0) if _exc else 0.0
-    if _ell_v >= 2:
+    # 语感合同优先：通用分支在参考书省略号密度 <2 时会要求「用破折号承担停顿」，
+    # 与合同里的省略号目标直接打架（云边 1.87/千被卡在门外，生成反而用了更多
+    # 破折号）。有合同时按合同数字走，没有再退回旧的档案阈值。
+    _contract_ell = None
+    if prose_contract_block:
+        try:
+            from app.style.prose_contract import extract_targets
+
+            _contract_ell = extract_targets(style_narrative).get("ellipsis_per_k")
+        except Exception:  # noqa: BLE001 —— 合同解析失败退回旧行为
+            _contract_ell = None
+    if _contract_ell:
+        ellipsis_rule = (
+            f"- 省略号按参考书节奏：人物迟疑、话没说完、语气拖长时用「……」，"
+            f"全篇目标约 {_contract_ell:.1f} 个/千字（参考书实测）；"
+            "不要为了「干净」一句不用，也不要连续堆叠。\n"
+        )
+    elif _ell_v >= 2:
         ellipsis_rule = (
             "- 省略号按参考书节奏：人物迟疑、话没说完、语气拖长时**可以**用「……」，"
             f"全篇目标约 {_ell_v:.1f} 个/千字（参考书均值）。"
@@ -1576,8 +1615,10 @@ def build_system_prompt(
         f"{_inline_block(tone_block)}"
         f"【风格】{_style_block(style_dims)}\n"
         "（以上维度是倾向参考，不要直接翻译成类型套路或标签化文风。）\n"
-        f"{_profile_block(style_profile)}\n"
-        f"{_narrative_block(style_narrative, style_source_ids, opening=is_opening, mode=narrative_mode, timeline=narrative_timeline, entity_names=narrative_entity_names)}"
+        f"{_profile_block(style_profile, compact=bool(prose_contract_block))}\n"
+        f"{_narrative_block(style_narrative, style_source_ids, opening=is_opening, mode=narrative_mode, timeline=narrative_timeline, entity_names=narrative_entity_names, used_rules=narrative_used_rules)}"
+        f"{_inline_block(prose_contract_block)}"
+        f"{_inline_block(lens_block)}"
         f"{_author_habit_section(author_habit_block)}"
         f"{_dungeon_block(plot_bible, chapter)}"
         f"{_method_pack_block(method_pack_block)}"
@@ -1675,6 +1716,7 @@ def build_user_prompt(
     instruction_suffix: str | None = None,
     node_prompt: str | None = None,
     kg_slice: str | None = None,
+    dynamic_rule_block: str | None = None,
     item_holding_block: str | None = None,
     continuity_block: str | None = None,
     rewrite_before_chars: int | None = None,
@@ -2047,6 +2089,8 @@ def build_user_prompt(
         for i, ex in enumerate(style_exemplars, 1):
             title = str(ex.get("novel_title") or "").strip()
             label = f"（来自《{title}》）" if title else ""
+            if ex.get("source") == "curated_voice":
+                label = "（已脱敏，只学句法/节奏）"
             # 段落类型：让模型知道这条样例该学「对话怎么接」还是「叙述怎么铺」。
             # 不标的话，模型会把对白样例当叙述模仿，学成「整段都是引号」。
             kind = str(ex.get("para_kind") or "").strip()
@@ -2058,7 +2102,7 @@ def build_user_prompt(
             exemplar_lines.append(f"—— 样例 {i}{label}{kind_label}——\n{ex.get('text', '')}")
         blocks += [
             "",
-            "【风格样例（参考语料原文，学习其语气/节奏/段落编排/人物口吻，不要复用其内容）】",
+            "【风格样例（参考语料原文或脱敏样例，学习其语气/节奏/段落编排/人物口吻，不要复用其内容）】",
             "\n\n".join(exemplar_lines),
         ]
         # 批 6：说话人归属的口径（样例 + 一句显式口径要一起给）。
@@ -2114,6 +2158,10 @@ def build_user_prompt(
         # 只标红不强制——是给模型的「世界观锚点」，让它别写飞。与 plot_bible 区别：
         # plot_bible 是用户构思（含走向，时间线模式剔除），kg_slice 是已生成事实。
         blocks += ["", "【世界观事实（已发生，续写须保持一致，不得矛盾）】", kg_slice]
+    if dynamic_rule_block:
+        # 动态写法卡：按本章大纲/场景从规则卡索引检索 top-k，进 user 不进 system。
+        # 卡是写法约束，不是剧情素材；空块时提示词逐字节不变。
+        blocks += ["", dynamic_rule_block]
     if item_holding_block:
         # 物品持有事实：从 kg_item_holding 读出的「现在在谁手上」。
         # 与 kg_slice 同为已发生事实，但**优先级更低**：只补物品归属，

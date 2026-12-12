@@ -193,17 +193,32 @@ def attribution_rate(text: str) -> dict:
     t = _norm(text)
     p = attribution_profile(t)
     quotes = len(QUOTE_RE.findall(t))
-    hits = p["front"] + p["back"] + p["mid"]
+    # 动作带出的对白也算「有归属」：他放下碗：“不吃了。” / “不吃了。”他放下碗。
+    hits = (
+        p["front"] + p["back"] + p["mid"]
+        + p["action_front"] + p["action_back"] + p["action_mid"]
+    )
     rate = (hits / quotes) if quotes else 0.0
     return {
         "quotes": quotes,
         "hits": hits,
         "rate": min(1.0, rate),
         "front": p["front"], "back": p["back"], "mid": p["mid"],
+        "action_front": p["action_front"],
+        "action_back": p["action_back"],
+        "action_mid": p["action_mid"],
         "front_dao": p["front_dao"], "front_shuo": p["front_shuo"],
         "convention": attribution_convention(t)["convention"],
         "chars": len(t),
     }
+
+
+def _attributed_hits(measured: dict) -> int:
+    """总归属数：言语动词 + 动作带出。"""
+    return (
+        measured["front"] + measured["back"] + measured["mid"]
+        + measured["action_front"] + measured["action_back"] + measured["action_mid"]
+    )
 
 
 def attribution_target(paragraphs: Sequence[str]) -> dict | None:
@@ -651,7 +666,7 @@ def correct_attribution(
         def _adjust_prompt(ch: str):
             m = attribution_rate(ch)
             n = m["quotes"]
-            now = m["front"] + m["back"] + m["mid"]
+            now = _attributed_hits(m)
             keep = max(1, round(target_rate * n)) if n else 0
             return _ADJUST_USER.format(
                 pct=target_rate, n=n, now=now, m=keep,
@@ -671,7 +686,7 @@ def correct_attribution(
     # 这一遍只在「道：」占比过高时触发，只改归属写法，台词逐字不动。
     variety_info: dict = {}
     rc = attribution_rate(current)
-    hits = rc["front"] + rc["back"] + rc["mid"]
+    hits = _attributed_hits(rc)
     dao = rc["front_dao"]
     if (not fatal and convention == "mixed" and hits and dao >= VARIETY_MIN_DAO
             and dao / hits >= VARIETY_MAX_DAO_SHARE):
@@ -679,7 +694,7 @@ def correct_attribution(
 
         def _variety_prompt(ch: str):
             m = attribution_rate(ch)
-            h = m["front"] + m["back"] + m["mid"]
+            h = _attributed_hits(m)
             if not h or m["front_dao"] < VARIETY_MIN_DAO:
                 return None
             keep = max(1, round(h * 0.33))
@@ -689,7 +704,7 @@ def correct_attribution(
         out_v, failed_v, _empty_v, _ = _run(_split_chunks(current), _variety_prompt)
         if failed_v < len(chunks):
             rv = attribution_rate(out_v)
-            rv_hits = rv["front"] + rv["back"] + rv["mid"]
+            rv_hits = _attributed_hits(rv)
             variety_info["after_dao"] = rv["front_dao"]
             variety_info["after_hits"] = rv_hits
             # 模型常把「道：」直接删掉来降低占比（实测 25 处 → 13 处）。

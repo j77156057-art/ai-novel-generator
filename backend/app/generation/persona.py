@@ -372,6 +372,41 @@ def merge_persona(user_persona: Any, ai_extra: Any) -> dict:
     return out
 
 
+def list_project_personas(project: Any, *, name: str | None = None) -> dict:
+    """列出项目角色的个性档案（可按角色名过滤）；不读写 db。
+
+    与 `GET /style-narrative/personas` 共用：路由只做项目校验，
+    真正的字段展开在这里，避免助手工具复制一份判据。
+    """
+    bible = getattr(project, "plot_bible", None)
+    if isinstance(bible, str):
+        try:
+            bible = json.loads(bible)
+        except Exception:  # noqa: BLE001
+            bible = {}
+    if not isinstance(bible, dict):
+        bible = {}
+    wanted = (name or "").strip()
+    out: list[dict] = []
+    for character in (bible.get("characters") or []):
+        if not isinstance(character, dict) or not character.get("name"):
+            continue
+        if wanted and str(character.get("name")) != wanted:
+            continue
+        persona = (
+            character.get("persona")
+            if isinstance(character.get("persona"), dict) else {}
+        )
+        out.append({
+            "name": character.get("name"),
+            "role": character.get("role"),
+            "motivation": character.get("motivation"),
+            "persona": persona,
+            "source": persona.get("来源") or "",
+        })
+    return {"items": out, "has_bible": bool(bible), "name": wanted or None}
+
+
 def save_persona(db: Any, project: Any, name: str, persona: Any) -> dict:
     """把用户写的角色个性写进剧情圣经（**只动 persona，不碰 name/role/motivation**）。
 

@@ -587,6 +587,7 @@ def _end_read_txn(db: Session) -> None:
 def run_discovery(
     db: Session, project_id: int, *,
     max_chapters: int = 20, max_novels: int = 3, retries: int = 3,
+    provider=None,
 ) -> dict:
     """从项目参考语料自由发现候选维度（同步，读少量章节后调一次蒸馏模型）。
 
@@ -594,6 +595,26 @@ def run_discovery(
     工具调用把问答的 120s 预算吃掉；HTTP 端点仍按 3 本跑。
     """
     from app.models import Project
+
+    proj = db.get(Project, int(project_id))
+    if proj is None:
+        raise DimensionDiscoveryError("项目不存在", status_code=404)
+    novel_ids = [int(i) for i in (proj.reference_novel_ids or [])]
+    if not novel_ids:
+        raise DimensionDiscoveryError("项目未选参考语料，无法发现维度", status_code=422)
+    return run_discovery_for_novels(
+        db, novel_ids,
+        max_chapters=max_chapters, max_novels=max_novels,
+        retries=retries, provider=provider,
+    )
+
+
+def run_discovery_for_novels(
+    db: Session, novel_ids: list[int], *,
+    max_chapters: int = 20, max_novels: int = 3, retries: int = 3,
+    provider=None,
+) -> dict:
+    """从给定语料自由发现候选维度（不依赖项目；语料自动流水线用）。"""
     from app.style.dimension_registry import active_dimensions
     from app.style.narrative import (
         _load_novel_chapters,
@@ -602,18 +623,14 @@ def run_discovery(
         resolve_distill_provider,
     )
 
-    proj = db.get(Project, int(project_id))
-    if proj is None:
-        raise DimensionDiscoveryError("项目不存在", status_code=404)
-    novel_ids = [int(i) for i in (proj.reference_novel_ids or [])]
-    if not novel_ids:
-        raise DimensionDiscoveryError("项目未选参考语料，无法发现维度", status_code=422)
-
-    provider = resolve_distill_provider()
+    ids = [int(i) for i in (novel_ids or []) if int(i) > 0]
+    if not ids:
+        raise DimensionDiscoveryError("没有可用的参考语料", status_code=422)
+    provider = provider or resolve_distill_provider()
     # 用「内置 + 已采纳」而不是只内置：已采纳的维度不该再被当成缺口提出来。
     existing = active_dimensions(db)
     all_candidates: list[DiscoveredCandidate] = []
-    for nid in novel_ids[:max(1, int(max_novels))]:
+    for nid in ids[:max(1, int(max_novels))]:
         chapters = _load_novel_chapters(db, nid)
         if not chapters:
             continue
@@ -649,8 +666,8 @@ def run_discovery(
 
     saved = save_candidates(
         db,
-        source_ids=novel_ids,
-        source_ids_hash=_source_ids_hash(novel_ids),
+        source_ids=ids,
+        source_ids_hash=_source_ids_hash(ids),
         candidates=all_candidates,
         existing_dims=existing,
     )
@@ -661,7 +678,7 @@ def run_discovery(
 
 
 def run_verification(
-    db: Session, candidate_id: int, *, retries: int = 3,
+    db: Session, candidate_id: int, *, retries: int = 3, provider=None,
 ) -> dict:
     """对一个候选跑双对比验证，更新候选行状态并返回最新数据。"""
     from app.style.narrative import (
@@ -695,7 +712,7 @@ def run_verification(
         evidence=list(row.evidence or []), rationale=row.rationale or "",
     )
     system, user = build_verification_prompt(cand, sample_text)
-    provider = resolve_distill_provider()
+    provider = provider or resolve_distill_provider()
     raw = None
     for attempt in (1, 2, 3)[:max(1, int(retries))]:
         try:
@@ -740,10 +757,24 @@ def decide_candidate(
             raise DimensionDiscoveryError(str(exc), status_code=422) from exc
         if row is None:
             raise DimensionDiscoveryError("候选维度不存在", status_code=404)
+        # 采纳后告诉调用方「哪些项目需要重蒸」：缓存指纹已包含采纳维度，
+        # 下次蒸馏会自动带上，但不会自动触发。前端据此提示，避免「采纳即半死」。
+        from app.models import Project
+
+        source_ids = set(row.source_ids or [])
+        project_ids = [
+            p.id for p in db.scalars(
+                select(Project).where(Project.reference_novel_ids.isnot(None))
+            ).all()
+            if source_ids & set(p.reference_novel_ids or [])
+        ]
         return {
             "status": row.status,
             "candidate": candidate_to_dict(row),
-            "note": "已采纳；下一次蒸馏才会用到这一维，不改任何已有正文。",
+            "rerun_required": True,
+            "rerun_project_ids": project_ids,
+            "note": "已采纳；下一次蒸馏会自动带上这一维（缓存指纹已变化），"
+                    "不改任何已有正文。",
         }
     if normalized in ("reject", "拒绝", "放弃"):
         row = reject_candidate(db, int(candidate_id), note)
@@ -1113,6 +1144,18 @@ def capability_inventory(db: Session, project_id: int) -> dict:
     rules = narrative.get("rules") if isinstance(narrative.get("rules"), dict) else {}
     dims_with_rules = [k for k, v in rules.items() if isinstance(v, list) and v]
 
+    lenses_payload = (
+        proj.narrative_lenses
+        if isinstance(proj.narrative_lenses, dict) else {}
+    )
+    lens_rows = [
+        item for item in (lenses_payload.get("lenses") or [])
+        if isinstance(item, dict)
+    ]
+    active_lenses = [
+        item for item in lens_rows if item.get("status") == "active"
+    ]
+
     return {
         "project": {"id": proj.id, "title": proj.title, "genre": proj.genre},
         "corpus": {
@@ -1142,6 +1185,16 @@ def capability_inventory(db: Session, project_id: int) -> dict:
         "body": {"segments": segments},
         "kg": {"entities": entities},
         "library": {"active_distills": distills},
+        "lenses": {
+            "has_archive": bool(lens_rows),
+            "active": len(active_lenses),
+            "rejected": sum(
+                1 for item in lens_rows if item.get("status") == "rejected"),
+            "patterns": len(lenses_payload.get("patterns") or []),
+            "usage_total": sum(
+                int(item.get("usage") or 0) for item in active_lenses),
+            "built_at": lenses_payload.get("built_at"),
+        },
         "note": "只汇总可查证的事实；完善度由 agent 结合这些数字自行说明。",
     }
 

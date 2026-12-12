@@ -186,6 +186,10 @@ def _migrate_sqlite_columns(target_engine=None) -> None:  # noqa: ANN001
         # 任何 SELECT projects.* 都会 `no such column: projects.style_narrative`。
         # 详见 tests/test_schema_migration_completeness.py。
         ("projects", "style_narrative", "JSON"),
+        # —— 镜头档案（自适应叙事管线）：与 style_narrative 并行的独立产物 ——
+        # nullable：老项目补 NULL = 未跑过镜头蒸馏，生成行为与加列前逐字一致。
+        # 漏这一项的后果与 style_narrative 相同：老库 SELECT projects.* 直接炸。
+        ("projects", "narrative_lenses", "JSON"),
         # —— 文风蒸馏三档：项目级「用哪一档算」的偏好（full/balanced/fast）——
         # nullable：既有项目的 style_narrative 是按默认完整档算的，补 NULL 不破坏它们。
         # 漏这一项的后果与 style_narrative 相同：老库 SELECT projects.* 直接炸。
@@ -196,6 +200,10 @@ def _migrate_sqlite_columns(target_engine=None) -> None:  # noqa: ANN001
         # —— 引导会话的流程改写（跳过/排序/自定义问题，白名单约束）——
         # 老库补默认空对象，answers/history 语义不受影响。
         ("assistant_wizard_sessions", "overrides", "JSON NOT NULL DEFAULT '{}'"),
+        # —— 语料自动蒸馏：内容指纹（防重复清洗）+ 流水线状态 ——
+        # 老库补 NULL：未跑过自动流水线的语料按「未处理」对待，不改变现有行为。
+        ("raw_novels", "content_hash", "VARCHAR(32)"),
+        ("raw_novels", "pipeline_json", "JSON"),
         # —— 引导会话的规划器状态（agent 驱动流程 / 熔断计数）——
         # 老库补空对象 = 未规划过，行为与加列前一致。
         ("assistant_wizard_sessions", "plan", "JSON NOT NULL DEFAULT '{}'"),

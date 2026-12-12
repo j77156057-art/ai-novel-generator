@@ -237,8 +237,8 @@ def distill_run_to_dict(run: DistillRun) -> dict[str, Any]:
     return {
         "id": run.id,
         "project_id": run.project_id,
-        # 产物种类（narrative / character_template / book_digest）：同表不同产物，
-        # 前端据此区分「这次任务是什么」，不必靠 tier 猜。
+        # 产物种类（narrative / narrative_lens / character_template / book_digest）：
+        # 同表不同产物，前端据此区分「这次任务是什么」，不必靠 tier 猜。
         "kind": run.kind,
         # 按书产物（全书摘要）对应的书；叙事提炼为 null。
         "novel_id": run.novel_id,
@@ -277,9 +277,9 @@ def create_distill_run(db: Session, project_id: int, tier: str,
     只登记、不开工：开工由调用方把 `run_distill_job` 丢进 BackgroundTasks，
     这样 `POST /distill` 才能在毫秒级返回 job_id。
 
-    `kind` 区分产物种类（narrative / book_digest）：两者共用同一张任务表，
-    进度与轮询逻辑完全一样。`novel_id` 是「按书」的产物针对的那本书；
-    叙事提炼一次蒸多本参考语料，没有单本书 ⇒ 留空。
+    `kind` 区分产物种类（narrative / narrative_lens / book_digest）：
+    三者共用同一张任务表，进度与轮询逻辑完全一样。`novel_id` 是「按书」的产物
+    针对的那本书；叙事/镜头提炼一次蒸多本参考语料，没有单本书 ⇒ 留空。
     """
     run = DistillRun(
         project_id=project_id,
@@ -516,6 +516,7 @@ def _terminal_payload(
     n_dimensions: int | None = None,
     failed_chunks: int = 0,
     interrupted: bool = False,
+    incremental: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """终态回执：把用户要求的数字（章/规则/维度/失败片/实际耗时）逐项写全。"""
     started = _aware(run.started_at)
@@ -550,6 +551,9 @@ def _terminal_payload(
             "new": investigation.get("new") or [],
             "dropped": investigation.get("dropped") or [],
         }
+    # 增量续跑口径（复用/重跑/补维）：让回执能解释「为什么这次这么快」。
+    if incremental:
+        payload["incremental"] = incremental
 
     if kind == "distill_done":
         bits = [f"处理 {run.n_chapters or 0} 章"]
@@ -558,6 +562,13 @@ def _terminal_payload(
         bits.append(f"提炼 {run.rule_count or 0} 条规则")
         if run.rejected:
             bits.append(f"拒伪 {int(run.rejected)} 条")
+        if incremental:
+            bits.append(
+                f"复用 {incremental.get('reusable_chunks', 0)} 片、"
+                f"重跑 {incremental.get('pending_chunks', 0)} 片")
+            filled = incremental.get("deep_dims_filled") or []
+            if filled:
+                bits.append(f"补维 {len(filled)} 项")
         bits.append(f"失败 {int(failed_chunks)} 片")
         bits.append(f"实际用时 {elapsed_text}")
         head = "提炼完成" if not failed_chunks else "提炼完成（部分片失败）"
@@ -566,23 +577,35 @@ def _terminal_payload(
         # 中断要**留痕**（用户必须知道这次没跑完），但留痕不等于作废：已完成的
         # 片都在 `distill_chunks` 里。回执把「还能接着跑」说清楚，并带上可点
         # 「继续提炼」的标记；不做自动续跑（无人值守烧 LLM 费用且可能崩溃循环）。
-        done, total = _resume_progress(db, run)
-        payload["completed_chunks"] = done
-        payload["total_chunks"] = total
-        payload["resumable"] = done > 0
-        if done and total:
-            keep = (
-                f"已保留 {done}/{total} 片，可从这里继续——点「继续提炼」接着跑，"
-                "已完成的片不会重跑。"
+        if (run.kind or "narrative") != "narrative":
+            # 镜头等其它产物没有专属续跑入口：给「继续提炼」按钮会被点成
+            # 叙事续跑（`resume_distill` 只建 narrative 任务），所以只提示重提。
+            payload["completed_chunks"] = 0
+            payload["total_chunks"] = 0
+            payload["resumable"] = False
+            label = "镜头档案" if run.kind == "narrative_lens" else "产物"
+            payload["message"] = (
+                f"{label}任务被应用重启中断：后台任务随应用一起停了，任务没有跑完。"
+                f"中断前已跑 {elapsed_text}。重新提交一次即可。"
             )
-        elif done:
-            keep = f"已保留 {done} 片，可从这里继续——点「继续提炼」接着跑。"
         else:
-            keep = "这次还没跑完任何一片，重新提交一次即可。"
-        payload["message"] = (
-            "提炼被应用重启中断：后台任务随应用一起停了，任务没有跑完。"
-            f"中断前已跑 {elapsed_text}。{keep}"
-        )
+            done, total = _resume_progress(db, run)
+            payload["completed_chunks"] = done
+            payload["total_chunks"] = total
+            payload["resumable"] = done > 0
+            if done and total:
+                keep = (
+                    f"已保留 {done}/{total} 片，可从这里继续——点「继续提炼」接着跑，"
+                    "已完成的片不会重跑。"
+                )
+            elif done:
+                keep = f"已保留 {done} 片，可从这里继续——点「继续提炼」接着跑。"
+            else:
+                keep = "这次还没跑完任何一片，重新提交一次即可。"
+            payload["message"] = (
+                "提炼被应用重启中断：后台任务随应用一起停了，任务没有跑完。"
+                f"中断前已跑 {elapsed_text}。{keep}"
+            )
     else:
         err = (run.error or "未知错误").strip()
         payload["message"] = f"提炼失败：{err}。已用时 {elapsed_text}。"
@@ -785,6 +808,110 @@ def _auto_discover_dimensions(db: Session, project: Project) -> None:
             pass
 
 
+def _auto_build_catalog(db: Session, project: Project) -> None:
+    """蒸馏后给「生成侧会用到的那份 active 档案」建检索卡片索引。
+
+    选档口径与 `retrieval/skeleton.skeleton_for_project` 一致：最新一条
+    source_ids 与项目参考语料有交集的 active 档案。建卡是纯本地计算
+    （零模型调用），失败只记日志，不影响已成功的蒸馏。
+    """
+    try:
+        from app.config import settings
+
+        if not bool(getattr(settings, "auto_build_catalog", True)):
+            return
+        from app.db import engine as db_engine
+
+        if db_engine.url.get_backend_name() != "sqlite":
+            return
+        db_path = db_engine.url.database
+        if not db_path:
+            return
+
+        from app.models import StyleDistill
+        from app.retrieval.build_cards import build_cards
+
+        refs = {int(x) for x in (project.reference_novel_ids or [])}
+        if not refs:
+            return
+        rows = db.execute(
+            select(StyleDistill.id, StyleDistill.source_ids)
+            .where(StyleDistill.status == "active")
+            .order_by(StyleDistill.id.desc())
+        ).all()
+        target = None
+        for distill_id, source_ids in rows:
+            ids = source_ids or []
+            if isinstance(ids, str):
+                import json
+
+                ids = json.loads(ids)
+            if refs & {int(x) for x in ids}:
+                target = int(distill_id)
+                break
+        if target is None:
+            return
+        stats = build_cards(distill_id=target, db_path=db_path)
+        logger.info(
+            "蒸馏后自动建卡完成 project=%s distill=%s cards=%s",
+            project.id, target, (stats or {}).get("cards"),
+        )
+    except Exception:  # noqa: BLE001 —— 建卡是增强，失败不阻断蒸馏
+        logger.warning(
+            "蒸馏后自动建卡失败 project=%s",
+            getattr(project, "id", None), exc_info=True,
+        )
+
+
+def _auto_start_lens_distill(db: Session, project: Project, tier: str) -> None:
+    """叙事蒸馏成功后自动排一个镜头档案任务（自进化闭环的数据来源）。
+
+    镜头是并行产物（`kind=narrative_lens`），与叙事档案互不覆盖：
+
+    - 快速档只验证管线，不跑镜头（成本不值）；
+    - 镜头指纹命中（参考书集合 + 版本未变）就不重复烧；
+    - 项目已有未终态的镜头任务则跳过；
+    - 用独立线程跑，避免把叙事任务的完成回执拖到镜头蒸馏之后。
+
+    任何失败只记日志——自动镜头是增强，不影响已成功的叙事蒸馏。
+    """
+    try:
+        from app.config import settings
+
+        if not bool(getattr(settings, "auto_lens_distill", True)):
+            return
+        if tier == "fast":
+            return
+        from app.style.lens_jobs import lens_profile_matches, run_lens_distill_job
+
+        if lens_profile_matches(project):
+            return
+        if find_active_run(db, project.id, kind="narrative_lens") is not None:
+            return
+        run = create_distill_run(db, project.id, tier, kind="narrative_lens")
+        import threading
+
+        threading.Thread(
+            target=run_lens_distill_job,
+            args=(run.id, project.id, tier, False),
+            daemon=True,
+            name=f"auto-lens-{project.id}",
+        ).start()
+        logger.info(
+            "叙事蒸馏完成后已自动排队镜头档案 project=%s job=%s",
+            project.id, run.id,
+        )
+    except Exception:  # noqa: BLE001 —— 自动镜头是增强，失败不阻断
+        logger.warning(
+            "自动排队镜头档案失败 project=%s",
+            getattr(project, "id", None), exc_info=True,
+        )
+        try:
+            db.rollback()
+        except Exception:  # noqa: BLE001
+            pass
+
+
 def run_distill_job(
     job_id: int, project_id: int, tier: str, force: bool = False,
     content_hash: str | None = None, resume: bool = True,
@@ -837,12 +964,9 @@ def run_distill_job(
         run.expected_minutes = _estimate_expected_minutes(db, project, tier)
         db.commit()
 
-        # 蒸馏前调查（2026-12-07）：助理 agent 派给蒸馏 agent 的「先查再蒸」。
-        # 只对叙事蒸馏做；结论落 investigation_json 留痕，不阻断蒸馏。
-        if (run.kind or "narrative") == "narrative":
-            _run_investigation(db, run, project)
-
         progress = _make_progress_writer(job_id, db)
+        incremental = None
+        empty_run = False
         if (run.kind or "narrative") == "character_template":
             # 批 5 前置：人物塑造模板是独立产物（每片一次调用，约 1/8 的量），
             # 抽它不必重蒸整本档案，旧档案照旧有效。
@@ -860,11 +984,46 @@ def run_distill_job(
             run.rejected = getattr(row, "rejected", None)
             run.rule_count = len(getattr(row, "rules", None) or [])
         else:
+            if resume and not force:
+                # 增量准备：把内容未变的旧片改挂到当前 scope，只重跑变化片；
+                # 跨版本时旧片缺的新维度由第二层补维负责。
+                try:
+                    from app.style.incremental import (
+                        incremental_summary,
+                        prepare_incremental_run,
+                    )
+
+                    prepared = prepare_incremental_run(db, project)
+                    incremental = incremental_summary(prepared["plan"])
+                    run.stage = (
+                        f"增量准备：复用 {incremental['reusable_chunks']} 片，"
+                        f"待跑 {incremental['pending_chunks']} 片"
+                    )
+                    db.commit()
+                except Exception:  # noqa: BLE001 —— 增量失败退回普通续跑
+                    logger.warning(
+                        "增量准备失败，退回普通续跑 job=%s", job_id,
+                        exc_info=True)
+            # 空跑：没有待跑片、也没有要补的维度。此时调查/维度发现拿不到
+            # 任何新输入，跳过它们，避免「无需重蒸」还烧后台调用。
+            empty_run = bool(
+                incremental
+                and incremental.get("pending_chunks") == 0
+                and incremental.get("deep_fill_calls") == 0
+            )
+            # 蒸馏前调查（2026-12-07）：助理 agent 派给蒸馏 agent 的「先查再蒸」。
+            # 只对叙事蒸馏做；结论落 investigation_json 留痕，不阻断蒸馏。
+            if not empty_run:
+                _run_investigation(db, run, project)
             profile = project_narrative(
                 db, project, force=force, tier=tier, progress=progress,
                 content_hash=content_hash,
                 heartbeat=_make_heartbeat_writer(job_id, db),
                 resume=resume and not force,
+                # 跨版本复用旧片时才补维：旧片不含新采纳维度，补维 1 次调用
+                # 远便宜于整本重蒸；同 scope 续跑的片本身就是当前版本产的。
+                fill_missing_dims=bool(
+                    incremental and not incremental.get("scope_match")),
             )
             if not isinstance(profile, dict):
                 raise ValueError("提炼未产出档案（可能是档位不合法或语料为空）")
@@ -883,6 +1042,17 @@ def run_distill_job(
                 "提炼完成" if not failed_chunks
                 else f"提炼完成（{failed_chunks} 片语料调用失败，已跳过）"
             )
+            if incremental:
+                run.stage = (
+                    f"{run.stage}｜增量：复用 {incremental['reusable_chunks']} 片，"
+                    f"重跑 {incremental['pending_chunks']} 片"
+                )
+                filled = (profile.get("deep_dims") or {}).get("filled") or []
+                if filled:
+                    incremental["deep_dims_filled"] = filled
+                    run.stage = f"{run.stage}｜跨版本补维 {len(filled)} 项"
+            if empty_run:
+                run.stage = f"{run.stage}｜空跑：跳过调查/维度发现"
             run.n_chapters = profile.get("n_chapters")
             run.rejected = profile.get("rejected")
             run.rule_count = sum(
@@ -915,13 +1085,20 @@ def run_distill_job(
                 "distill_done",
                 n_dimensions=n_dimensions,
                 failed_chunks=failed_chunks,
+                incremental=incremental,
             ),
         )
 
         # 蒸馏后自动发现维度（2026-12-07）：只落候选账本，不自动采纳。
         # 放在回执之后：发现失败不影响「蒸馏完成」这条回执。
         if (run.kind or "narrative") == "narrative":
-            _auto_discover_dimensions(db, project)
+            # 新档案没建卡时，生成侧【目录骨架】会降级；这里补齐（纯本地计算）。
+            _auto_build_catalog(db, project)
+            if not empty_run:
+                _auto_discover_dimensions(db, project)
+            # 镜头档案是自进化闭环的数据来源：叙事蒸馏成功后自动排一次。
+            # 空跑也按缓存判断——镜头没跑过时仍会补跑。
+            _auto_start_lens_distill(db, project, tier)
     except Exception as exc:  # noqa: BLE001 —— 后台任务不得往外抛
         logger.exception(
             "提炼任务失败 job_id=%s project_id=%s tier=%s", job_id, project_id, tier

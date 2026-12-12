@@ -90,6 +90,47 @@ _MID_RE = re.compile(
     r"(?P<verb>" + _VERBS + r")[，,][“「『]"
 )
 
+#: 动作带出对白：不说话，用动作/神态指明说话人。
+#:
+#: 三种位置与前置/后置/插话同构：
+#:   前置：他放下碗：“不吃了。”
+#:   后置：“不吃了。”他放下碗。
+#:   插话：“不吃了，”他放下碗，“留着吧。”
+#:
+#: 旧版只认「道/说」等归属动词，动作带出的对白被算成「无归属」，
+#: 声纹 A/B 里曾把整章归属率量成 0。这里补上动作归属，单独计数，
+#: 不改变「道系/说系/后置」的惯例判定。
+_ACTION_VERBS = (
+    r"走|站|坐|躺|蹲|靠|倚|转身|回头|低头|抬头|点头|摇头|皱眉|叹气|咬牙|"
+    r"放|推|拉|拽|抱|扶|拎|提|扔|砸|敲|打开|关上|拿起|放下|递|收|摸|擦|拍|"
+    r"喝|吃|看|盯|望|闭眼|睁眼|沉默|愣|怔|停|起身|坐下|退后|上前|伸手|握|捏|踢|"
+    r"耸|摊手|摆手|挥手|笑|哭"
+)
+_ACTION_VERB_RE = re.compile(_ACTION_VERBS)
+_VERBS_RE = re.compile(_VERBS)
+
+_ACTION_FRONT_RE = re.compile(
+    r"(?P<clause>[^。！？\n]{2,40})[：:][“「『]"
+)
+_ACTION_BACK_RE = re.compile(
+    r"[”』][。！？]?(?P<clause>[^。！？\n]{2,40})[。！？]"
+)
+_ACTION_MID_RE = re.compile(
+    r"[”』](?P<clause>[^，。！？：；、“”]{2,30})[，,][“「『]"
+)
+
+
+def _action_hits(text: str, pattern: re.Pattern) -> int:
+    """动作归属计数：子句里要有动作词，且不能已经含归属动词（避免重复计）。"""
+    count = 0
+    for match in pattern.finditer(text):
+        clause = match.group("clause")
+        if _VERBS_RE.search(clause):
+            continue
+        if _ACTION_VERB_RE.search(clause):
+            count += 1
+    return count
+
 #: 量「每百字」时用的分母下限（短文本别炸）。
 _MIN_CHARS = 1
 
@@ -152,17 +193,24 @@ def attribution_profile(text: str) -> dict:
     fronts = _FRONT_RE.findall(t)
     backs = _BACK_RE.findall(t)
     mids = _MID_RE.findall(t)
+    action_fronts = _action_hits(t, _ACTION_FRONT_RE)
+    action_backs = _action_hits(t, _ACTION_BACK_RE)
+    action_mids = _action_hits(t, _ACTION_MID_RE)
     dao = sum(1 for v in fronts if v.endswith("道"))
     shuo = sum(1 for v in fronts if v.endswith("说"))
     return {
         "front": len(fronts),
         "back": len(backs),
         "mid": len(mids),
+        "action_front": action_fronts,
+        "action_back": action_backs,
+        "action_mid": action_mids,
         "front_dao": dao,
         "front_shuo": shuo,
         "front_per100": 100.0 * len(fronts) / n,
         "back_per100": 100.0 * len(backs) / n,
         "mid_per100": 100.0 * len(mids) / n,
+        "action_per100": 100.0 * (action_fronts + action_backs + action_mids) / n,
         "dao_per100": 100.0 * dao / n,
         "shuo_per100": 100.0 * shuo / n,
         "chars": n,
