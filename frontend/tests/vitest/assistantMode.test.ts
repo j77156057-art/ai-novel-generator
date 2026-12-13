@@ -4,6 +4,7 @@ import {
   ASSISTANT_MODE_META,
   DEFAULT_ASSISTANT_PREFS,
   assistantPrefsKey,
+  hasAssistantPrefs,
   isKeyStep,
   loadAssistantPrefs,
   saveAssistantPrefs,
@@ -39,6 +40,15 @@ describe("assistantMode 偏好", () => {
     expect(loadAssistantPrefs(8)).toEqual(DEFAULT_ASSISTANT_PREFS);
     localStorage.setItem(assistantPrefsKey(8), JSON.stringify({ mode: "wat" }));
     expect(loadAssistantPrefs(8)).toEqual({ mode: "flow", autoPilot: false });
+  });
+
+  it("能区分「默认值」与「用户显式选过」", () => {
+    expect(hasAssistantPrefs(8)).toBe(false);
+    saveAssistantPrefs(8, { mode: "free", autoPilot: false });
+    expect(hasAssistantPrefs(8)).toBe(true);
+    // 其他项目、非法 id 不受影响。
+    expect(hasAssistantPrefs(9)).toBe(false);
+    expect(hasAssistantPrefs(0)).toBe(false);
   });
 
   it("只有流程模式才启动向导", () => {

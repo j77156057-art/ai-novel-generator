@@ -87,6 +87,7 @@ import {
 } from "./assistantChatHistory";
 import {
   ASSISTANT_MODE_META,
+  hasAssistantPrefs,
   loadAssistantPrefs,
   saveAssistantPrefs,
   shouldStartWizard,
@@ -134,6 +135,8 @@ const badId = !Number.isInteger(projectId) || projectId <= 0;
 
 // 协作模式与 AI 接管：按项目存本机，刷新/重开页面后保持上次选择。
 const savedPrefs = loadAssistantPrefs(projectId);
+//: 用户显式选过模式/接管时，本机偏好优先；后端会话里的旧值不能覆盖它。
+const hasSavedPrefs = hasAssistantPrefs(projectId);
 const assistantMode = ref<AssistantMode>(savedPrefs.mode);
 const autoPilot = ref(savedPrefs.autoPilot);
 //: 自由模式 + AI 接管时自动执行的卡片：只收「推进创作」的非破坏性动作。
@@ -155,6 +158,8 @@ watch([assistantMode, autoPilot], () => {
 
 // 页头：项目名 + 三个模型的生效徽标（一眼看出生成 / 助手 / 蒸馏是三件事）
 const project = ref<ProjectOut | null>(null);
+//: 项目 404：主区域也要明确报错并禁用输入，不能只剩右栏一条提示。
+const projectMissing = ref(false);
 // 写作台的「当前作品」切换器：只做导航，不在这里改项目数据。
 const bookOptions = ref<ProjectSummary[]>([]);
 const bookSwitcherVisible = computed(
@@ -295,6 +300,8 @@ interface Turn {
   loading: boolean;
   /** 正在接收流式回答：正文逐字追加，光标闪烁，不显示「展开全文」。 */
   streaming?: boolean;
+  /** 上次刷新/关页时仍在流式：恢复后标注「内容不完整」，不伪装成完整回答。 */
+  interrupted?: boolean;
   /** 后端在正文前下发的读取步骤（检索过程）；比 evidence 反推更及时。 */
   liveSteps?: AgentStep[];
   /** 正文开始前拿到的证据条数：用于提前显示证据徽标。 */
@@ -411,7 +418,7 @@ function onStageDeepen(hint: string): void {
 }
 const draft = reactive(createAttachmentDraft(api.uploadAssistantAttachment, textOf));
 const canSend = computed(
-  () => !sending.value && !badId && draft.request(query.value) !== null,
+  () => !sending.value && !badId && !projectMissing.value && draft.request(query.value) !== null,
 );
 
 interface PreviewState {
@@ -618,13 +625,21 @@ function activeSessionKey(): string {
   return activeSessionKeyFor(projectId);
 }
 
-function serializeTurn(turn: Turn): StoredTurn | null {
-  if (turn.loading) return null;
+function serializeTurn(turn: Turn, force = false): StoredTurn | null {
+  // 普通保存跳过还在等首字的占位轮；强制落盘（刷新/关页）要保留，
+  // 否则「刚发出就刷新」会连「被中断」的痕迹都不剩。
+  if (turn.loading && !force) return null;
   const isUser = turn.role === "user";
   // 引导 / 通知 / 回执类消息没有 answer，正文在 text 里；统一落成文字记录。
   const answer = (turn.answer || turn.text || "").trim();
+  // 强制落盘时仍在流式（刷新/关页）：标记中断，恢复后不再把半句当完整回答。
+  // 已恢复的中断标记继续保留，避免下一次自动保存把它抹掉。
+  const interrupted = !isUser && Boolean(
+    turn.streaming || turn.interrupted || (force && turn.loading),
+  );
   // 只有卡片、没有文字的回答也要落盘，否则刷新后卡片会跟着整轮消失。
-  if (!isUser && !answer && !turn.error && !turn.cards.length) return null;
+  // 中断轮即使一个字都没收到也要留一条：否则用户刷新后连「被中断」都看不到。
+  if (!isUser && !answer && !turn.error && !turn.cards.length && !interrupted) return null;
   const item: StoredTurn = {
     role: turn.role,
     text: isUser ? turn.text : "",
@@ -635,6 +650,9 @@ function serializeTurn(turn: Turn): StoredTurn | null {
   };
   if (!isUser && turn.synthetic) {
     item.synthetic = true;
+  }
+  if (interrupted) {
+    item.interrupted = true;
   }
   if (isUser && turn.attachments?.length) {
     item.attachments = turn.attachments.map((a) => ({ filename: a.filename }));
@@ -722,7 +740,7 @@ function saveHistory(force = false): void {
   while (slice.length && slice[0].role === "assistant") slice = slice.slice(1);
   const payload: StoredTurn[] = [];
   for (const turn of slice) {
-    const item = serializeTurn(turn);
+    const item = serializeTurn(turn, force);
     if (item) payload.push(item);
   }
 
@@ -833,6 +851,7 @@ function ensureChatSessionId(): string {
     } else {
       turn.answer = typeof raw.answer === "string" ? raw.answer : "";
       turn.error = typeof raw.error === "string" ? raw.error : null;
+      turn.interrupted = raw.interrupted === true;
       turn.confidence = Number(raw.confidence) || 0;
       turn.agentRunId = Number(raw.agentRunId) || 0;
       turn.evidence = Array.isArray(raw.evidence)
@@ -1772,12 +1791,12 @@ async function loadWizard(): Promise<void> {
   try {
     const st = await api.getWizard(projectId);
     wizard.value = st.session;
-    // 会话里的偏好是「这次引导实际在用的」：刷新后以它为准，
-    // 避免本地开关与后端自动代答状态不一致。
-    if (st.session?.mode === "flow" || st.session?.mode === "free") {
+    // 会话里的偏好是「这次引导实际在用的」：仅在用户从未显式选择时采用，
+    // 否则刷新会把本机刚切好的「自由 / 接管」又拉回旧值。
+    if (!hasSavedPrefs && (st.session?.mode === "flow" || st.session?.mode === "free")) {
       assistantMode.value = st.session.mode;
     }
-    if (typeof st.session?.auto_pilot === "boolean") {
+    if (!hasSavedPrefs && typeof st.session?.auto_pilot === "boolean") {
       autoPilot.value = st.session.auto_pilot;
     }
     // 刷新后立即恢复蒸馏进度（不用等第一次轮询）。
@@ -2486,6 +2505,22 @@ async function send(): Promise<void> {
 }
 
 /** Enter 发送、Shift+Enter 换行由输入区组件处理（含输入法组合态保护）。 */
+
+/**
+ * 刷新中断的半截回答：把上一条用户提问填回输入框并聚焦，
+ * 让作者按一次 Enter 就能重发，不用自己翻历史复制。
+ */
+function refillInterrupted(turn: Turn): void {
+  const idx = turns.value.indexOf(turn);
+  for (let i = idx - 1; i >= 0; i -= 1) {
+    const prev = turns.value[i];
+    if (prev.role === "user" && prev.text.trim()) {
+      query.value = prev.text;
+      void nextTick(() => composerRef.value?.focus());
+      return;
+    }
+  }
+}
 
 // ==================================================================
 // 待确认卡片：确认 / 取消
@@ -4052,9 +4087,11 @@ onMounted(async () => {
       .getProject(projectId)
       .then((p) => {
         project.value = p;
+        projectMissing.value = false;
       })
-      .catch(() => {
-        /* 项目名取不到不阻塞助手功能 */
+      .catch((err) => {
+        // 只把「项目确实不存在」当缺失；网络抖动仍允许重试。
+        if (err instanceof ApiError && err.status === 404) projectMissing.value = true;
       }),
   ]);
   try {
@@ -4338,6 +4375,9 @@ onMounted(async () => {
       </header>
 
       <div v-if="badId" class="notice err">页面地址里没有有效的项目编号，请从项目列表重新进入。</div>
+      <div v-else-if="projectMissing" class="notice err">
+        这个项目不存在（可能已被删除），请从书架重新进入。
+      </div>
 
   <div class="chat-row">
   <section class="card assistant chat-card">
@@ -4362,7 +4402,7 @@ onMounted(async () => {
         <button
           v-if="assistantMode === 'flow'"
           class="btn primary sm"
-          :disabled="wizardBusy || badId"
+          :disabled="wizardBusy || badId || projectMissing"
           @click="startWizardFlow('好，我一步一步问你。先定这次要做哪一种作品。')"
         >
           {{ wizardBusy ? "准备中…" : "开始创作引导" }}
@@ -4635,6 +4675,13 @@ onMounted(async () => {
           >助手正在读资料…</div>
 
           <div v-if="turn.error" class="notice err">{{ turn.error }}</div>
+          <!-- 刷新时还在流式：明确标注不完整，并提供「重新填入上一条」 -->
+          <div v-if="turn.interrupted && !turn.streaming" class="notice warn interrupted">
+            <span>这条回复在刷新时中断，内容可能不完整。</span>
+            <button type="button" class="link-btn" @click="refillInterrupted(turn)">
+              重新填入上一条
+            </button>
+          </div>
 
           <!-- Markdown 正文：流式时逐字出现，所以不放在 !loading 分支里 -->
           <div
@@ -4882,7 +4929,7 @@ onMounted(async () => {
       v-model:query="query"
       :sending="sending"
       :can-send="canSend"
-      :bad-id="badId"
+      :bad-id="badId || projectMissing"
       :wizard-active="assistantMode === 'flow' && wizardActive"
       :role-mode="roleMode"
       :draft-items="draft.items"
@@ -6934,6 +6981,18 @@ button.chat-more-item.on { color: var(--accent-ink); }
 .role-chat-btn:disabled { opacity: 0.5; cursor: not-allowed; }
 @media (max-width: 640px) {
   .mode-hint { display: none; }
+}
+.notice.interrupted {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.notice.interrupted .link-btn {
+  margin-left: auto;
+  flex: none;
+  color: var(--warn);
+  font-size: var(--fs-xs);
 }
 @media (prefers-reduced-motion: reduce) {
   .turn,

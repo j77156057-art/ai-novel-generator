@@ -36,6 +36,16 @@ export function assistantPrefsKey(projectId: number): string {
   return `assistant:prefs:v1:${projectId}`;
 }
 
+/** 该项目是否已显式保存过偏好（用于区分「默认值」与「用户选过」）。 */
+export function hasAssistantPrefs(projectId: number): boolean {
+  if (!Number.isFinite(projectId) || projectId <= 0) return false;
+  try {
+    return localStorage.getItem(assistantPrefsKey(projectId)) !== null;
+  } catch {
+    return false;
+  }
+}
+
 /** 读取项目偏好；旧值/损坏值一律回落到默认，不让脏数据卡住界面。 */
 export function loadAssistantPrefs(projectId: number): AssistantPrefs {
   if (!Number.isFinite(projectId) || projectId <= 0) {

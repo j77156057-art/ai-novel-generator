@@ -33,6 +33,8 @@ export interface StoredTurn {
   /** 助手回答（引导/通知类消息的正文也落到这里）。 */
   answer: string;
   error: string | null;
+  /** 刷新/关页时这条回答仍在流式：恢复后提示内容不完整，可重发上一条。 */
+  interrupted?: boolean;
   confidence: number;
   agentRunId: number;
   attachments?: { filename: string }[];
