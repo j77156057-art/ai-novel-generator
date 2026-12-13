@@ -75,6 +75,8 @@ backend/data/brief_library/
 # 蒸馏档案（参考书派生）与镜头档案（含原文引用/胜率运行态），属内部运行数据
 backend/data/distill_archive/
 backend/data/narrative_lenses.json
+# 助手附件暂存（用户上传的正文片段，可能含第三方作品原文）：只在本机落盘
+data/attachments/
 # sqlite 旁支（主库 *.db 已被上面的规则忽略）
 *.db-shm
 *.db-wal
