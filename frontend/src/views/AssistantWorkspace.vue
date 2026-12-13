@@ -1468,14 +1468,14 @@ async function startWizardFlow(intro = "", restart = false): Promise<void> {
 }
 
 /**
- * 退出引导：放弃服务端会话，解开「引导中」对新建/切换/删除会话的锁定。
+ * 放弃当前引导（带二次确认）。
  *
- * 只释放锁，不写任何项目字段：用户可能只是想回到自由问答，不该被迫提交
- * 或刷新页面。已答过的卡片保持原样，当前这张收成「已退出」只读记录。
+ * 只释放服务端会话，不写任何项目字段；成功返回 true。题卡上的「退出引导」
+ * 和「切到自由模式」共用这一条路径，避免两套实现出现状态不一致。
  */
-async function exitWizard(): Promise<void> {
-  if (wizardBusy.value) return;
-  if (!window.confirm("退出引导？本次已填的选择不会写入项目，之后可以重新开始。")) return;
+async function abortWizardSession(confirmText: string): Promise<boolean> {
+  if (wizardBusy.value) return false;
+  if (!window.confirm(confirmText)) return false;
   wizardBusy.value = true;
   try {
     await api.abortWizard(projectId);
@@ -1492,19 +1492,40 @@ async function exitWizard(): Promise<void> {
     note.text = "已退出引导，本次选择没有写入项目。可以继续自由问答，之后也能重新开始引导。";
     turns.value.push(note);
     void scrollToBottom();
+    return true;
   } catch (err) {
     const t = makeAssistantTurn();
     t.loading = false;
     t.error = `退出引导失败：${textOf(err)}`;
     turns.value.push(t);
+    return false;
   } finally {
     wizardBusy.value = false;
   }
 }
 
-/** 切换协作模式：自由模式不启动向导，流程模式保留现有题卡。 */
-function setAssistantMode(mode: AssistantMode): void {
+/** 点题卡上的「退出引导」：放弃当前会话，解锁新建/切换/删除。 */
+async function exitWizard(): Promise<void> {
+  await abortWizardSession(
+    "退出引导？本次已填的选择不会写入项目，之后可以重新开始。",
+  );
+}
+
+/**
+ * 切换协作模式。
+ *
+ * 引导进行中切到「自由」等于放弃逐题确认：先退出引导，否则会留下
+ * 「自由模式提示 + 流程题卡仍在 + 会话仍被锁」的混合态。用户取消或
+ * 退出失败时保持流程模式，不静默丢已填答案。
+ */
+async function setAssistantMode(mode: AssistantMode): Promise<void> {
   if (assistantMode.value === mode) return;
+  if (mode === "free" && wizardActive.value) {
+    const ok = await abortWizardSession(
+      "切换到自由模式会退出当前引导，已填的选择不会写入项目。继续？",
+    );
+    if (!ok) return;
+  }
   assistantMode.value = mode;
 }
 
@@ -4762,7 +4783,9 @@ onMounted(async () => {
           <div v-if="turn.error" class="notice err">{{ turn.error }}</div>
           <!-- 刷新时还在流式：明确标注不完整，并提供「重新填入上一条」 -->
           <div v-if="turn.interrupted && !turn.streaming" class="notice warn interrupted">
-            <span>这条回复在刷新时中断，内容可能不完整。</span>
+            <span>{{ turn.answer
+              ? "这条回复在刷新时中断，内容可能不完整。"
+              : "刷新时还没收到正文，这条回复没有保存下来。" }}</span>
             <button type="button" class="link-btn" @click="refillInterrupted(turn)">
               重新填入上一条
             </button>
@@ -4770,7 +4793,7 @@ onMounted(async () => {
 
           <!-- Markdown 正文：流式时逐字出现，所以不放在 !loading 分支里 -->
           <div
-            v-if="turn.answer || !turn.loading"
+            v-if="turn.answer || (!turn.loading && !turn.interrupted)"
             class="md-body"
             v-html="answerHtml(turn)"
           ></div>
