@@ -34,6 +34,9 @@ Trae 里新增自定义模型：
 
 - 只监听 127.0.0.1；不记录请求体与 key（日志只留方法、路径、状态码）。
 - 只转发 `/v1/models` 与 `/v1/chat/completions`；其它路径 404，避免被当成通用代理。
+- `/v1/models` 在没有 key 时本地回一份模型表（客户端的连通性探测不该被判失败）；
+  对话请求缺 key 仍然 401。
+- 客户端中途断开不打印 traceback（那只是探测收尾，不代表代理异常）。
 - 流式响应原样透传；非流式按 Content-Length 返回。
 """
 
@@ -57,6 +60,13 @@ ALLOWED_PATHS = {"/v1/models", "/v1/chat/completions"}
 SESSION_ID = os.environ.get("OC_SESSION_ID") or f"novel-trae-{uuid.uuid4().hex}"
 FORCE_THINKING_OFF = os.environ.get("OC_FORCE_THINKING_OFF", "") == "1"
 ENV_KEY = os.environ.get("OC_API_KEY", "").strip()
+
+#: 客户端只做「连通性测试」时不该被 key 卡住：这些模型 id 直接本地回。
+#: 真正发对话请求仍必须带 key（缺 key 一律 401），避免变成匿名转发。
+LOCAL_MODELS = [
+    "deepseek-v4.1-flash",
+    "deepseek/deepseek-v4.1-flash-1017",
+]
 
 
 def _log(line: str) -> None:
@@ -161,6 +171,17 @@ class Handler(BaseHTTPRequestHandler):
         if path not in ALLOWED_PATHS:
             self._send_json(404, {"error": f"不转发 {path}；只支持 {sorted(ALLOWED_PATHS)}"})
             return
+        if path == "/v1/models" and not (ENV_KEY or self.headers.get("Authorization")):
+            # 客户端「测试连接」时常常不带 key：本地回一份模型表就够了，
+            # 不必为了一次探测把整条链路判失败。
+            self._send_json(200, {
+                "object": "list",
+                "data": [
+                    {"id": name, "object": "model", "owned_by": "opencode"}
+                    for name in LOCAL_MODELS
+                ],
+            })
+            return
         self._forward("GET", path, b"")
 
     def do_POST(self) -> None:  # noqa: N802
@@ -171,9 +192,31 @@ class Handler(BaseHTTPRequestHandler):
         self._forward("POST", path, self._read_body())
 
 
+class QuietServer(ThreadingHTTPServer):
+    """单个请求线程出事不能把整段 traceback 打到日志/窗口里。
+
+    客户端（Trae / 浏览器）断开时 socketserver 会把 `ConnectionResetError`
+    当成未处理异常打印 30 行堆栈——那只是一个探测请求收尾，不是代理坏了。
+    真正需要人看的异常仍然记一行，方便定位。
+    """
+
+    daemon_threads = True
+
+    def handle_error(self, request, client_address) -> None:  # noqa: ANN001
+        exc = sys.exc_info()[1]
+        if isinstance(
+            exc,
+            (ConnectionResetError, ConnectionAbortedError, BrokenPipeError, TimeoutError),
+        ):
+            return
+        _log(
+            f"[opencode-proxy] 请求处理异常：{type(exc).__name__}: {exc}"
+        )
+
+
 def main() -> None:
     port = int(os.environ.get("OC_PROXY_PORT") or 8849)
-    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    server = QuietServer(("127.0.0.1", port), Handler)
     if sys.stdout is not None:
         print(
             f"opencode proxy: http://127.0.0.1:{port}/v1  "
