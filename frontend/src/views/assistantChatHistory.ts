@@ -165,6 +165,50 @@ export function trimEvidence(list: AssistantEvidence[]): AssistantEvidence[] {
   return list.map((ev) => ({ ...ev }));
 }
 
+/** 对账用的文本指纹：同一角色 + 归一化后的正文。 */
+function storedKey(turn: StoredTurn): string {
+  const body = turn.role === "user" ? turn.text : turn.answer || turn.text;
+  return `${turn.role}\u0000${body.replace(/\s+/g, " ").trim()}`;
+}
+
+/**
+ * 合并紧邻的重复问答块。
+ *
+ * 旧恢复逻辑把「本机历史」和「服务端对话记录」各回放一次，重复内容又被
+ * `saveHistory` 写回 localStorage，刷新一次就多一份。这里只处理**紧邻且
+ * 整块相同**的重复：
+ * - 两条以上的重复块必须含助手消息，用户连发同一条短消息不会被误删；
+ * - 单条重复只在两条都是助手消息时合并（同一句助手正文连排只可能是回放
+ *   重复，正常对话里中间一定隔着用户消息）。
+ */
+export function collapseRepeatedBlocks(list: StoredTurn[]): StoredTurn[] {
+  if (list.length < 2) return list;
+  const out: StoredTurn[] = [];
+  for (const turn of list) {
+    out.push(turn);
+    for (let size = Math.floor(out.length / 2); size >= 1; size -= 1) {
+      const head = out.length - 2 * size;
+      const tailStart = out.length - size;
+      let same = true;
+      for (let i = 0; i < size; i += 1) {
+        if (storedKey(out[head + i]) !== storedKey(out[tailStart + i])) {
+          same = false;
+          break;
+        }
+      }
+      if (!same) continue;
+      const singleAssistant = size === 1 && out[tailStart].role === "assistant";
+      const blockWithAssistant =
+        size >= 2 && out.slice(tailStart).some((t) => t.role === "assistant");
+      if (singleAssistant || blockWithAssistant) {
+        out.splice(tailStart, size);
+        break;
+      }
+    }
+  }
+  return out;
+}
+
 export function readStoredSessions(projectId: number | string): ChatSession[] {
   try {
     const raw = localStorage.getItem(sessionsKeyFor(projectId));

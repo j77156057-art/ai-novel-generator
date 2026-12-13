@@ -10,6 +10,8 @@ const props = defineProps<{
   busy?: boolean;
   /** 已作答时显示的选项文案，卡片随之收起。 */
   answeredLabel?: string | null;
+  /** 用户已退出引导：卡片收成只读说明，不再提供任何提交入口。 */
+  cancelled?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -17,6 +19,7 @@ const emit = defineEmits<{
   (e: "skip"): void;
   (e: "back"): void;
   (e: "goto", step: string): void;
+  (e: "cancel"): void;
 }>();
 
 const card = computed(() => props.question.card);
@@ -145,8 +148,11 @@ const answeredText = computed(() => {
       <h4 class="wz-title">{{ question.title }}</h4>
     </div>
 
+    <!-- 已退出：收起所有可点项，避免对着已经放弃的会话继续作答 -->
+    <div v-if="cancelled" class="wz-answered">已退出引导，本次选择不会写入项目。</div>
+
     <!-- 已答：把卡片收成一行，避免历史里堆满按钮 -->
-    <div v-if="answeredLabel" class="wz-answered">
+    <div v-else-if="answeredLabel" class="wz-answered">
       已选：<strong>{{ answeredText }}</strong>
     </div>
 
@@ -309,7 +315,7 @@ const answeredText = computed(() => {
       </div>
     </template>
 
-    <div class="wz-foot">
+    <div v-if="!cancelled" class="wz-foot">
       <button
         v-if="question.can_back"
         type="button"
@@ -318,6 +324,15 @@ const answeredText = computed(() => {
         @click="emit('back')"
       >
         上一步
+      </button>
+      <button
+        type="button"
+        class="btn ghost sm wz-exit"
+        title="放弃本次引导，不会写入任何项目设置"
+        :disabled="locked"
+        @click="emit('cancel')"
+      >
+        退出引导
       </button>
       <span class="wz-spacer" />
       <button
@@ -644,6 +659,20 @@ const answeredText = computed(() => {
 
 .wz-spacer {
   flex: 1;
+}
+
+/* 退出是「离开」而不是「推进」：常态弱化，hover 才提示放弃的语义。 */
+.wz-exit {
+  border-color: transparent;
+  background: transparent;
+  color: var(--fg-faint);
+  font-weight: 500;
+}
+.wz-exit:hover:not(:disabled) {
+  border-color: var(--border);
+  background: var(--danger-soft);
+  color: var(--danger);
+  box-shadow: none;
 }
 
 .wz-busy {

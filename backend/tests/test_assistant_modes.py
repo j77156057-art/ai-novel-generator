@@ -170,6 +170,45 @@ def test_advance_auto_fills_after_corpus_and_stops_at_genre(db):
     assert "length" not in out["session"]["answers"]
 
 
+# ── 退出引导：释放会话锁 ─────────────────────────────────────────────
+
+
+def test_abort_marks_session_and_unlocks_state(db):
+    """退出只把会话标记 aborted：不写项目、可重复点、之后能重新开始。"""
+    project = Project(title="退出测试", target_length=5000, mode="quick")
+    db.add(project)
+    db.commit()
+    db.refresh(project)
+
+    started = wizard.start(
+        wizard.WizardStartIn(project_id=project.id, mode="flow"), db,
+    )
+    assert started["session"]["status"] == "active"
+
+    out = wizard.abort(project.id, db)
+    assert out["session"] is None
+    assert out["question"] is None
+
+    db.expire_all()
+    row = (
+        db.query(AssistantWizardSession)
+        .filter(AssistantWizardSession.project_id == project.id)
+        .one()
+    )
+    assert row.status == "aborted"
+
+    # 幂等：两个标签页先后点「退出引导」时，后点的那个不该看到 409。
+    again = wizard.abort(project.id, db)
+    assert again["session"] is None
+
+    # 退出不等于重启：重新开始时拿到的是一条新会话。
+    restarted = wizard.start(
+        wizard.WizardStartIn(project_id=project.id, mode="flow"), db,
+    )
+    assert restarted["session"]["status"] == "active"
+    assert restarted["session"]["id"] != started["session"]["id"]
+
+
 # ── 自由模式提示词 ───────────────────────────────────────────────────
 
 

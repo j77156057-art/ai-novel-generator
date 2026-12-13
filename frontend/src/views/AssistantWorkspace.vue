@@ -71,6 +71,7 @@ import {
   HISTORY_MAX_TURNS,
   MAX_SESSIONS,
   activeSessionKeyFor,
+  collapseRepeatedBlocks,
   historyKeyFor,
   migrateLegacyHistory,
   newSessionId,
@@ -358,6 +359,8 @@ interface WizardStepState {
   busy: boolean;
   /** 已翻页/已回退的历史卡片：只读，防止重复提交。 */
   disabled: boolean;
+  /** 用户主动退出引导：题卡保留只做记录，不再提供任何操作。 */
+  cancelled?: boolean;
 }
 
 // ==================================================================
@@ -827,10 +830,13 @@ function ensureChatSessionId(): string {
   return id;
 }
 
-/** 把落盘的轮次还原成气泡：只还原文字，所有可交互字段保持空值。 */function restoreTurnsFromStored(parsed: StoredTurn[]): Turn[] {
+/** 把落盘的轮次还原成气泡：只还原文字，所有可交互字段保持空值。 */
+function restoreTurnsFromStored(parsed: StoredTurn[]): Turn[] {
   const restored: Turn[] = [];
   let index = 0;
-  for (const raw of parsed) {
+  // 旧版本把本地历史与服务端记录各回放一次，重复块已经被写进存档；
+  // 读出来时先合并，避免这次打开又把它原样写回去。
+  for (const raw of collapseRepeatedBlocks(parsed)) {
     if (!raw || typeof raw !== "object") continue;
     if (raw.role !== "user" && raw.role !== "assistant") continue;
     index += 1;
@@ -1461,6 +1467,41 @@ async function startWizardFlow(intro = "", restart = false): Promise<void> {
   }
 }
 
+/**
+ * 退出引导：放弃服务端会话，解开「引导中」对新建/切换/删除会话的锁定。
+ *
+ * 只释放锁，不写任何项目字段：用户可能只是想回到自由问答，不该被迫提交
+ * 或刷新页面。已答过的卡片保持原样，当前这张收成「已退出」只读记录。
+ */
+async function exitWizard(): Promise<void> {
+  if (wizardBusy.value) return;
+  if (!window.confirm("退出引导？本次已填的选择不会写入项目，之后可以重新开始。")) return;
+  wizardBusy.value = true;
+  try {
+    await api.abortWizard(projectId);
+    wizard.value = null;
+    for (const t of turns.value) {
+      if (t.wizard && !t.wizard.answeredLabel) {
+        t.wizard.disabled = true;
+        t.wizard.cancelled = true;
+      }
+    }
+    const note = makeAssistantTurn();
+    note.loading = false;
+    note.note = true;
+    note.text = "已退出引导，本次选择没有写入项目。可以继续自由问答，之后也能重新开始引导。";
+    turns.value.push(note);
+    void scrollToBottom();
+  } catch (err) {
+    const t = makeAssistantTurn();
+    t.loading = false;
+    t.error = `退出引导失败：${textOf(err)}`;
+    turns.value.push(t);
+  } finally {
+    wizardBusy.value = false;
+  }
+}
+
 /** 切换协作模式：自由模式不启动向导，流程模式保留现有题卡。 */
 function setAssistantMode(mode: AssistantMode): void {
   if (assistantMode.value === mode) return;
@@ -1627,53 +1668,63 @@ function legacyAnswerLabel(card: WizardCard | undefined, raw: string): string {
   return LEGACY_ANSWER_LABELS[text] ?? text;
 }
 
-/** 旧存档里「按默认补齐」那句回执曾把步骤键直接拼进去（outline、cards）。 */
-const LEGACY_STEP_LABELS: Record<string, string> = {
-  outline: "章纲",
-  cards: "角色卡",
-  distill: "提炼",
-  book_scope: "事实来源书",
-  system: "力量体系",
-  corpus: "参考语料",
-  refs: "参考语料",
-  branch: "创作方向",
-  work_type: "篇幅类型",
-  confirm: "确认",
-};
-
 /**
- * 只修那一句已知的旧回执，不动其它正文。
+ * 把服务端对话记录里的**结构化内容**合并回本机气泡。
  *
- * 判据是「以固定开头起、含固定结尾」——普通回答里出现 cards / outline
- * 这类词不会被误改。
- */
-function legacyAckText(text: string): string {
-  const head = "好，不逐题问了：";
-  const tail = "按默认补齐";
-  if (!text.startsWith(head)) return text;
-  const end = text.indexOf(tail);
-  if (end <= head.length) return text;
-  const fixed = text
-    .slice(head.length, end)
-    .split("、")
-    .map((part) => LEGACY_STEP_LABELS[part.trim()] ?? part)
-    .join("、");
-  return head + fixed + text.slice(end);
-}
-
-/**
- * 用后端返回的对话记录重建气泡（跨退出存活）。
+ * 本地历史已经存了这条会话的完整文字；服务端记录只补本地不存的东西：
+ * 引导题卡、执行结果、蒸馏回执、方法包草稿、章节卡。旧实现把服务端消息
+ * 再追加一遍，刷新一次就多一份，而且重复内容被 `saveHistory` 写回
+ * localStorage，越刷越多。这里只做「匹配 + 合并」，不再新造文字气泡；
+ * 服务端记录是全项目、跨本机会话的，找不到对应气泡也不该搬进当前会话。
  *
- * 历史里的引导卡片一律 `disabled`：它们代表「当时问过、已经答过」，不能再点
- * 一次提交。当前要答的那一题由 `loadWizard` 随后追加/启用在最末尾。
+ * 匹配按角色 + 归一化正文：引导题的本地正文是「引导语 + 题目正文」，
+ * 服务端只存题目正文，所以题卡/结果允许包含关系。
  *
- * 返回历史里是否已经有过「执行结果」气泡——`loadWizard` 据此避免重复画一次。
+ * 返回是否合并过「执行结果」——`loadWizard` 据此避免重复画一次。
  */
 function restoreTurns(items: WizardMessage[]): boolean {
+  const used = new Set<number>();
+  let cursor = 0;
   let pendingQuestion: Turn | null = null;
+  //: 待答题卡属于哪一次引导会话：只有同一会话里的用户消息才算它的作答。
+  let pendingSessionId: number | null = null;
   let restoredResult = false;
+
+  const norm = (text: string) => text.replace(/\s+/g, " ").trim();
+  const findTurn = (
+    role: "user" | "assistant",
+    raw: string,
+    fuzzy: boolean,
+  ): number => {
+    const target = norm(raw);
+    if (!target) return -1;
+    for (let i = cursor; i < turns.value.length; i += 1) {
+      if (used.has(i)) continue;
+      const t = turns.value[i];
+      if (t.role !== role) continue;
+      const local = norm(t.role === "user" ? t.text : t.answer || t.text);
+      if (!local) continue;
+      if (local === target || (fuzzy && (local.includes(target) || target.includes(local)))) {
+        return i;
+      }
+    }
+    return -1;
+  };
+  /** 本地存档把助手正文放在 answer；引导气泡读的是 text。 */
+  const ensureWizardText = (t: Turn) => {
+    if (!t.text && t.answer) {
+      t.text = t.answer;
+      t.answer = "";
+    }
+  };
+
   for (const m of items) {
     if (m.role === "user") {
+      const idx = findTurn("user", m.text, false);
+      if (idx >= 0) {
+        used.add(idx);
+        cursor = idx + 1;
+      }
       // 旧记录里角色卡 / 确认这类题存的是占位符「（已选择）」：回放时换成
       // 那张卡片的按钮文案，别让作者在历史里读到占位符。
       const card = pendingQuestion?.wizard?.question.card;
@@ -1681,27 +1732,36 @@ function restoreTurns(items: WizardMessage[]): boolean {
         m.text === "（已选择）"
           ? String(card?.action_label || "").trim() || "已确认"
           : legacyAnswerLabel(card, m.text);
-      turns.value.push(makeUserTurn(text));
-      // 用户这句话就是对上一张卡片的作答：把它收成一行已答状态，
-      // 而不是让卡片停在「待选择」——历史卡片不该看起来还能点。
-      if (pendingQuestion?.wizard) {
+      // 只有同一引导会话里的用户消息才是这张题的作答：退出引导后继续的
+      // 普通问答（session_id 为空）不能被错认成选了某个选项。
+      if (
+        pendingQuestion?.wizard
+        && m.session_id !== null
+        && m.session_id === pendingSessionId
+      ) {
+        // 用户这句话就是对上一张卡片的作答：把它收成一行已答状态，
+        // 而不是让卡片停在「待选择」——历史卡片不该看起来还能点。
         pendingQuestion.wizard.answeredLabel = text;
         pendingQuestion.wizard.disabled = true;
       }
       pendingQuestion = null;
+      pendingSessionId = null;
       continue;
     }
-    const t = makeAssistantTurn();
-    t.loading = false;
-    if (m.kind === "plain") {
-      // 普通问答的正文渲染的是 `answer`（引导类气泡才用 `text`）。
-      // 历史回放必须落到同一个字段，否则刷新后每条回答都会显示成
-      // 「（助手未返回文字回答，请直接看下方证据）」。
-      t.answer = legacyAckText(m.text);
-    } else {
-      t.text = legacyAckText(m.text);
-    }
+
+    const idx = findTurn(
+      "assistant",
+      m.text,
+      m.kind === "wizard_question" || m.kind === "wizard_result",
+    );
+    // 找不到对应气泡：不新造（见函数头注释）。
+    if (idx < 0) continue;
+    used.add(idx);
+    cursor = idx + 1;
+    const t = turns.value[idx];
+
     if (m.kind === "wizard_question" && m.payload?.question) {
+      ensureWizardText(t);
       t.wizard = {
         question: m.payload.question,
         answeredLabel: null,
@@ -1709,12 +1769,15 @@ function restoreTurns(items: WizardMessage[]): boolean {
         disabled: true,
       };
       pendingQuestion = t;
+      pendingSessionId = m.session_id;
     } else if (m.kind === "wizard_result" && m.payload?.result) {
+      ensureWizardText(t);
       t.wizardResult = m.payload.result;
       restoredResult = true;
     } else if (m.kind === "notice") {
       const p = (m.payload || {}) as Record<string, unknown>;
       const noticeId = Number(p.notice_id ?? 0);
+      ensureWizardText(t);
       // 记进 seenNotices：这条回执已经以历史气泡出现，轮询不要再补一遍。
       if (noticeId) seenNotices.add(noticeId);
       t.notice = {
@@ -1736,6 +1799,7 @@ function restoreTurns(items: WizardMessage[]): boolean {
         continue;
       }
       if (packId) {
+        ensureWizardText(t);
         seenPackDrafts.add(packId);
         t.packDraft = {
           pack_id: packId,
@@ -1751,6 +1815,7 @@ function restoreTurns(items: WizardMessage[]): boolean {
     } else if (m.kind === "chapter") {
       const p = (m.payload || {}) as Record<string, unknown>;
       const gid = Number(p.generation_id ?? 0);
+      ensureWizardText(t);
       t.chapter = {
         generationId: gid,
         segmentNo: Number(p.segment_no ?? 0),
@@ -1759,7 +1824,6 @@ function restoreTurns(items: WizardMessage[]): boolean {
       };
       if (gid) void loadSentencesFor(gid);
     }
-    turns.value.push(t);
   }
   const last = turns.value[turns.value.length - 1];
   void scrollToBottom(Boolean(last?.chapter));
@@ -1801,7 +1865,17 @@ async function loadWizard(): Promise<void> {
     }
     // 刷新后立即恢复蒸馏进度（不用等第一次轮询）。
     if (st.distill) distillJob.value = st.distill;
-    if (!st.session) return;
+    if (!st.session) {
+      // 上次引导已退出（aborted）或从未开始：历史里的题卡不再是「待答」，
+      // 统一收成已退出状态，避免刷新后出现一排全 disabled 的死按钮。
+      for (const t of turns.value) {
+        if (t.wizard && !t.wizard.answeredLabel) {
+          t.wizard.disabled = true;
+          t.wizard.cancelled = true;
+        }
+      }
+      return;
+    }
     if (st.session.status === "active" && st.question) {
       const last = turns.value[turns.value.length - 1];
       const isCurrent =
@@ -1821,7 +1895,9 @@ async function loadWizard(): Promise<void> {
       st.session.result &&
       !restoredResult
     ) {
-      applyCommitResult(st.session.result);
+      // 只补回「本来就在这条对话里」的结果：用户刚点「新建对话」时
+      // turns 是空的，不能把上一轮引导的结果搬进新会话。
+      if (turns.value.length) applyCommitResult(st.session.result);
     }
   } catch {
     /* 忽略：引导不可用不影响问答 */
@@ -4237,7 +4313,9 @@ onMounted(async () => {
         :disabled="wizardActive || !!roleMode || sending"
         :title="sending
           ? '正在回答，结束后再新建会话'
-          : (wizardActive || roleMode ? '引导 / 角色对话进行中，结束后可新建会话' : '新建一条本机对话')"
+          : (wizardActive
+            ? '引导进行中，先在题卡里点「退出引导」再新建'
+            : (roleMode ? '角色对话进行中，先结束角色对话再新建' : '新建一条本机对话'))"
         @click="newChatSession"
       >
         <span aria-hidden="true">＋</span> 新建对话
@@ -4255,6 +4333,9 @@ onMounted(async () => {
             type="button"
             class="session-pick"
             :disabled="wizardActive || !!roleMode || sending"
+            :title="wizardActive
+              ? '引导进行中，先在题卡里点「退出引导」再切换会话'
+              : (roleMode ? '角色对话进行中，先结束角色对话再切换会话' : '')"
             @click="switchSession(s.id)"
           >
             <span class="session-row">
@@ -4266,7 +4347,9 @@ onMounted(async () => {
           <button
             type="button"
             class="session-del"
-            title="删除这条本机会话"
+            :title="wizardActive || roleMode
+              ? '引导 / 角色对话进行中，暂时不能删除会话'
+              : '删除这条本机会话'"
             aria-label="删除会话"
             :disabled="wizardActive || !!roleMode || sending"
             @click.stop="deleteSession(s.id)"
@@ -4625,10 +4708,12 @@ onMounted(async () => {
             :busy="turn.wizard.busy"
             :disabled="turn.wizard.disabled"
             :answered-label="turn.wizard.answeredLabel"
+            :cancelled="turn.wizard.cancelled"
             @answer="(v, l) => answerStep(turn, v, l)"
             @skip="skipStep(turn)"
             @back="backStep(turn)"
             @goto="(step) => gotoStep(turn, step)"
+            @cancel="exitWizard"
           />
 
           <!-- agent 编排决策：只读调试面板，仅 URL 带 ?debug=1 时渲染 -->
@@ -4939,8 +5024,8 @@ onMounted(async () => {
       :command-items="commandItems"
       @send="send"
       @files-selected="addFiles"
-      @retry-file="draft.retry"
-      @remove-file="draft.remove"
+      @retry-file="(key) => draft.retry(key)"
+      @remove-file="(key) => draft.remove(key)"
       @toggle-preview="togglePreview"
       @quick-prompt="(text) => { query = text; }"
       @insert-token="(token) => { query = (query ? query + ' ' : '') + token + ' '; }"

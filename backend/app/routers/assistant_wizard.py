@@ -1696,6 +1696,33 @@ def back(project_id: int, db: Session = Depends(get_db)) -> dict:
     return out
 
 
+@router.post("/{project_id}/abort")
+def abort(project_id: int, db: Session = Depends(get_db)) -> dict:
+    """退出引导：把进行中的会话标记为 aborted，**不写入任何项目字段**。
+
+    这是「放弃」而不是「重新开始」：`/start(restart=true)` 会立刻开一轮新
+    引导，用户可能只是想回到自由问答、新建或切换本机会话。之前没有这个
+    入口，前端只能一直锁着「新建 / 切换 / 删除会话」，用户被卡在题卡上。
+
+    幂等：没有进行中的会话时直接返回干净状态，不报 409 —— 两个标签页
+    先后点退出不该让后点的那个看到错误。
+    """
+    project = _require_project(db, project_id)
+    active = (
+        db.query(AssistantWizardSession)
+        .filter(
+            AssistantWizardSession.project_id == project.id,
+            AssistantWizardSession.status == "active",
+        )
+        .all()
+    )
+    if active:
+        for session in active:
+            session.status = "aborted"
+        db.commit()
+    return get_state(project.id, db)
+
+
 @router.post("/{project_id}/goto")
 def goto(project_id: int, body: WizardGotoIn, db: Session = Depends(get_db)) -> dict:
     """从汇总卡片跳回某一步（只允许跳回已经走过的步骤）。"""

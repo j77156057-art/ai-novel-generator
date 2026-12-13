@@ -1654,6 +1654,10 @@ export const api = {
   backWizard: (projectId: number) =>
     request<WizardStateResponse>(`/assistant/wizard/${projectId}/back`, jsonInit("POST", {})),
 
+  /** 退出引导：放弃当前会话（不写项目字段），释放「引导中」的会话锁。 */
+  abortWizard: (projectId: number) =>
+    request<WizardStateResponse>(`/assistant/wizard/${projectId}/abort`, jsonInit("POST", {})),
+
   /** 重新生成角色卡（names 为空 = 全部），写回剧情圣经。 */
   regenerateWizardCards: (projectId: number, names: string[] = []) =>
     request<{
