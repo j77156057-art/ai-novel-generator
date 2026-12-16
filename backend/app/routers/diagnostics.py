@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import hashlib
 import sqlite3
+import shutil
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -16,7 +17,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse
-from sqlalchemy import func, select, text
+from sqlalchemy import case, func, select, text
 from sqlalchemy.orm import Session
 
 from app import health as health_mod
@@ -94,6 +95,29 @@ def _run_status(db: Session) -> dict[str, Any]:
             "available": False,
             "error": "AgentRun 表尚未就绪",
         }
+    telemetry_rows = db.execute(
+        select(
+            AgentRun.role,
+            func.count(AgentRun.id).label("calls"),
+            func.sum(func.coalesce(AgentRun.input_tokens, 0)).label("input_tokens"),
+            func.sum(func.coalesce(AgentRun.output_tokens, 0)).label("output_tokens"),
+            func.sum(func.coalesce(AgentRun.cost_usd, 0)).label("cost_usd"),
+            func.avg(AgentRun.duration_ms).label("avg_duration_ms"),
+            func.sum(case((AgentRun.status == "failed", 1), else_=0)).label("failures"),
+        )
+        .group_by(AgentRun.role)
+    ).all()
+    telemetry = {
+        str(row.role or "unknown"): {
+            "calls": int(row.calls or 0),
+            "input_tokens": int(row.input_tokens or 0),
+            "output_tokens": int(row.output_tokens or 0),
+            "cost_usd": float(row.cost_usd or 0),
+            "avg_duration_ms": int(row.avg_duration_ms or 0),
+            "failures": int(row.failures or 0),
+        }
+        for row in telemetry_rows
+    }
     cutoff = datetime.now(timezone.utc).replace(tzinfo=None).timestamp() - _STALE_SECONDS
     running = db.scalars(select(AgentRun).where(AgentRun.status == "running")).all()
     stale = [run for run in running if run.started_at and run.started_at.timestamp() < cutoff]
@@ -128,6 +152,7 @@ def _run_status(db: Session) -> dict[str, Any]:
         "stale_running": len(stale),
         "stale_runs": [brief(run) for run in stale[:8]],
         "recent_failures": [brief(run) for run in recent_failures],
+        "telemetry": telemetry,
         "available": True,
     }
 
@@ -245,6 +270,40 @@ def _inspect_backup(path: Path) -> dict[str, Any]:
     }
 
 
+def _backup_path(filename: str) -> Path:
+    """解析备份文件名，只允许 diagnostics/backups 目录内的现有文件。"""
+    name = Path(str(filename or "")).name
+    if name != filename or not name.endswith(".db"):
+        raise HTTPException(status_code=400, detail="备份文件名无效")
+    path = (_BACKUP_DIR / name).resolve()
+    if path.parent != _BACKUP_DIR.resolve() or not path.is_file():
+        raise HTTPException(status_code=404, detail="备份不存在")
+    return path
+
+
+def _backup_preview(path: Path) -> dict[str, Any]:
+    """以只读方式读取备份摘要，不返回正文或绝对路径。"""
+    try:
+        connection = sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True, timeout=8)
+        try:
+            tables = [
+                str(row[0]) for row in connection.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table' "
+                    "AND name NOT LIKE 'sqlite_%' ORDER BY name"
+                ).fetchall()
+            ]
+            counts: dict[str, int] = {}
+            for table in tables:
+                quoted = '"' + table.replace('"', '""') + '"'
+                counts[table] = int(connection.execute(f"SELECT count(*) FROM {quoted}").fetchone()[0])
+            quick = connection.execute("PRAGMA quick_check").fetchone()
+        finally:
+            connection.close()
+    except sqlite3.Error as exc:
+        raise HTTPException(status_code=422, detail="备份无法读取或完整性检查失败") from exc
+    return {"filename": path.name, "integrity": "ok" if quick and str(quick[0]).lower() == "ok" else "failed", "tables": counts}
+
+
 @router.post("/backup")
 def create_backup() -> dict[str, Any]:
     target = _make_backup()
@@ -274,6 +333,26 @@ def list_backups() -> dict[str, Any]:
         except OSError:
             continue
     return {"backups": items}
+
+
+@router.get("/backups/{filename}/preview")
+def preview_backup(filename: str) -> dict[str, Any]:
+    return _backup_preview(_backup_path(filename))
+
+
+@router.post("/backups/{filename}/restore-to-copy")
+def restore_backup_to_copy(filename: str) -> dict[str, Any]:
+    """恢复到新副本，不覆盖当前库。"""
+    source = _backup_path(filename)
+    if _backup_preview(source)["integrity"] != "ok":
+        raise HTTPException(status_code=422, detail="备份完整性检查未通过，不能恢复")
+    restore_dir = (_BACKUP_DIR / "restored").resolve()
+    restore_dir.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-%f")
+    target = restore_dir / f"{source.stem}-restore-{stamp}-{os.getpid()}.db"
+    shutil.copy2(source, target)
+    detail = _inspect_backup(target)
+    return {"ok": True, "source": source.name, "restored": {**detail, "path": _safe_relative(target)}, "note": "已恢复到新副本，当前数据库未被覆盖。"}
 
 
 @router.get("/runs/{run_id}")

@@ -944,6 +944,14 @@ export interface DiagnosticsReport {
       started_at: string | null;
       finished_at: string | null;
     }>;
+    telemetry?: Record<string, {
+      calls: number;
+      input_tokens: number;
+      output_tokens: number;
+      cost_usd: number;
+      avg_duration_ms: number;
+      failures: number;
+    }>;
     recent_failures: Array<{
       id: number;
       project_id: number;
@@ -977,6 +985,8 @@ export interface DiagnosticsBackup {
 }
 
 export interface DiagnosticsBackupList { backups: Array<Pick<DiagnosticsBackup, "filename" | "size_bytes" | "created_at" | "sha256" | "integrity">>; }
+export interface DiagnosticsBackupPreview { filename: string; integrity: "ok" | "failed" | "unknown"; tables: Record<string, number>; }
+export interface DiagnosticsBackupRestoreResult { ok: boolean; source: string; restored: DiagnosticsBackup & { note?: string }; note: string; }
 export interface DiagnosticsRunDetail {
   id: number; project_id: number; role: string; status: string; model: string | null;
   note: string; request_hash: string; started_at: string | null; finished_at: string | null;
