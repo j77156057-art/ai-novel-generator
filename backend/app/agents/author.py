@@ -22,6 +22,8 @@ from sqlalchemy import select
 
 from app.models import Project
 from app.plot_state import STATE_CONTRACT, audit_outline
+from app.agents.contracts import build_author_handoffs
+from app.agents.mission import plan_mission
 
 
 def _chapter_ordinal(label: str | None) -> int | None:
@@ -992,10 +994,16 @@ def _quality_brief(quality: dict) -> dict:
     continuity = quality.get("continuity_check") or {}
     deslop = quality.get("deslop") or {}
     gate = quality.get("style_gate") or {}
+    runtime = quality.get("narrative_runtime") or {}
+    runtime_summary = runtime.get("summary") if isinstance(runtime, dict) else {}
     return {
         "passed": bool(gate.get("passed")),
         "continuity_high": int(continuity.get("high") or 0),
         "deslop_rewrite": ((deslop.get("rewrite") or {}).get("applied")),
+        "narrative_runtime_status": runtime.get("status") if isinstance(runtime, dict) else None,
+        "narrative_runtime_repairs": int((runtime_summary or {}).get("repair_count") or 0),
+        "narrative_runtime_reasons": list(runtime.get("repair_reasons") or [])[:6]
+        if isinstance(runtime, dict) else [],
     }
 
 
@@ -1030,6 +1038,172 @@ def _committed_quality(db, project: Project, segment_no) -> dict:
     return parsed if isinstance(parsed, dict) else {}
 
 
+def _author_experience_context(
+    db,
+    project: Project,
+    chapter_range: str | None,
+) -> dict | None:
+    """让作者在写前读取文游/角色剧场的公开状态。
+
+    这是作者任务图第一次真正执行 Experience Agent 的位置。只调用只读工具，
+    并且只拿公开投影。工具不可用时返回空值，正文继续沿用已有卡片和连续性
+    上下文，避免把增强能力变成新阻断点。
+    """
+    project_id = getattr(project, "id", None)
+    if db is None or project_id is None:
+        return None
+    try:
+        from app.agents.registry import invoke_tool
+
+        chapter = _chapter_ordinal(chapter_range)
+        payload = invoke_tool(
+            "get_experience_context",
+            db=db,
+            project_id=int(project_id),
+            chapter=chapter,
+            limit=1,
+        )
+        items = payload.get("items") if isinstance(payload, dict) else None
+        snapshot = items[0] if isinstance(items, list) and items else None
+        return snapshot if isinstance(snapshot, dict) else None
+    except Exception:  # noqa: BLE001 — Experience Agent 是增强，不阻断正文
+        logging.getLogger(__name__).warning(
+            "作者写前读取体验状态失败 project=%s", project_id, exc_info=True
+        )
+        return None
+
+
+def _author_post_audit(
+    db, project: Project, *, segment_no: int | None = None,
+    generation_id: int | None = None,
+) -> dict | None:
+    """写后执行审校 Agent 的只读生成审核，并裁成作者回执摘要。"""
+    project_id = getattr(project, "id", None)
+    if db is None or project_id is None:
+        return None
+    try:
+        from app.agents.registry import invoke_tool
+
+        if generation_id is None and segment_no is None:
+            report = invoke_tool(
+                "audit_generation", db=db, project_id=int(project_id)
+            )
+        else:
+            from app.agents.audit import run_generation_audit
+
+            project_row = db.get(Project, int(project_id))
+            if project_row is None:
+                return None
+            diagnostic, stats = run_generation_audit(
+                db,
+                project_row,
+                generation_id=(int(generation_id) if generation_id is not None else None),
+                segment_no=(int(segment_no) if generation_id is None and segment_no is not None else None),
+            )
+            from app.agents.registry import _report_to_tool_result
+
+            report = _report_to_tool_result(diagnostic, stats)
+        if not isinstance(report, dict):
+            return None
+        issues = report.get("issues") or []
+        compact = []
+        for issue in issues[:12]:
+            if not isinstance(issue, dict):
+                continue
+            compact.append({
+                key: issue[key]
+                for key in ("id", "severity", "title", "rule", "suggestion")
+                if key in issue
+            })
+        return {
+            "count": int(report.get("count") or len(issues)),
+            "errors": sum(1 for item in issues if item.get("severity") == "error"),
+            "warnings": sum(1 for item in issues if item.get("severity") == "warn"),
+            "issues": compact,
+            "scope": (report.get("stats") or {}).get("scope") or "segment",
+            "segment_no": segment_no,
+            "generation_id": generation_id,
+        }
+    except Exception:  # noqa: BLE001 — 审校增强失败必须可见但不能撤回正文
+        logging.getLogger(__name__).warning(
+            "作者写后审校 Agent 失败 project=%s", project_id, exc_info=True
+        )
+        return None
+
+
+def _record_author_feedback(
+    db,
+    project: Project,
+    writer: dict | None,
+    review: dict | None,
+    post_audit: dict | None,
+    experience_used: bool = False,
+) -> None:
+    """把作者验收结果交给蒸馏侧的长期反馈账本。"""
+    if db is None or not getattr(project, "id", None):
+        return
+    try:
+        from app.agents.feedback import record_author_feedback
+
+        writer = writer if isinstance(writer, dict) else {}
+        record_author_feedback(
+            db,
+            int(project.id),
+            segment_no=writer.get("segment_no"),
+            review=review,
+            quality=writer.get("quality"),
+            post_audit=post_audit,
+            experience_used=experience_used,
+        )
+    except Exception:  # noqa: BLE001 — 反馈是增强，不影响正文主链路
+        logging.getLogger(__name__).warning(
+            "作者验收反馈写入失败 project=%s", getattr(project, "id", None),
+            exc_info=True,
+        )
+
+
+def _rework_task(
+    *,
+    writer: dict | None,
+    review: dict | None,
+    repair: dict | None,
+    attempts: int,
+) -> dict | None:
+    """构造可恢复返修任务摘要，不携带正文。"""
+    review = review if isinstance(review, dict) else {}
+    writer = writer if isinstance(writer, dict) else {}
+    if review.get("status") == "pass":
+        return None
+    issues = [
+        {
+            key: item[key]
+            for key in ("code", "severity", "target", "message")
+            if key in item
+        }
+        for item in (review.get("issues") or [])
+        if isinstance(item, dict)
+    ][:12]
+    return {
+        "status": "ready" if writer.get("segment_no") is not None else "blocked",
+        "kind": "targeted_segment_repair",
+        "segment_no": writer.get("segment_no"),
+        "chapter_range": writer.get("chapter_range"),
+        "attempts": int(attempts),
+        "scope": (review.get("rework") or {}).get("scope") or "targeted",
+        "targets": list((review.get("rework") or {}).get("targets") or []),
+        "issues": issues,
+        "last_repair": {
+            key: repair[key]
+            for key in ("ok", "changed", "rolled_back", "acceptance")
+            if isinstance(repair, dict) and key in repair
+        },
+        "next_action": (
+            "retry_same_segment" if writer.get("segment_no") is not None
+            else "wait_for_writer_output"
+        ),
+    }
+
+
 def run_writer_agent(
     db,
     project: Project,
@@ -1040,6 +1214,7 @@ def run_writer_agent(
     max_chars: int | None = None,
     fast_mode: bool = False,
     foreshadow_mode: str = "manual",
+    theatre_context: dict | None = None,
 ) -> dict:
     """写手 Agent：只写正文，复用既有生成引擎。"""
     from app.generation.engine import generate_next_segment
@@ -1052,6 +1227,7 @@ def run_writer_agent(
         chapter_range=chapter_range,
         fast_mode=fast_mode,
         foreshadow_mode=foreshadow_mode,
+        theatre_context=theatre_context,
     )
     quality = result.get("quality") or result.get("quality_json")
     if not isinstance(quality, dict) or not quality:
@@ -1061,6 +1237,7 @@ def run_writer_agent(
         "chapter_range": chapter_range,
         # 段号用于终审回执关联正文行（`assistant_reviews.generation_id`）。
         "segment_no": result.get("segment_no"),
+        "generation_id": result.get("generation_id"),
         "chars": len(result.get("text") or ""),
         "text": result.get("text") or "",
         "quality": _quality_brief(quality) if isinstance(quality, dict) else {},
@@ -1106,6 +1283,16 @@ def run_assistant_agent(
         _add("STYLE_GATE", "error", "body", "文风硬指标未达标")
     if int(quality.get("continuity_high") or 0) > 0:
         _add("CONTINUITY", "error", "body", "连续性存在 high 冲突")
+    runtime_status = str(quality.get("narrative_runtime_status") or "")
+    runtime_repairs = int(quality.get("narrative_runtime_repairs") or 0)
+    if runtime_status in {"repair", "block"} or runtime_repairs > 0:
+        reasons = "；".join(quality.get("narrative_runtime_reasons") or [])
+        _add(
+            "NARRATIVE_RUNTIME",
+            "error",
+            "body",
+            f"叙事运行时验收未通过{('：' + reasons) if reasons else ''}",
+        )
 
     errors = [i for i in issues if i["severity"] == "error"]
     warns = [i for i in issues if i["severity"] != "error"]
@@ -1196,6 +1383,23 @@ def _committed_text(db, project: Project, segment_no) -> str:
     return (row.text or "") if row is not None else ""
 
 
+def _committed_generation_id(db, project: Project, segment_no) -> int | None:
+    """读取返修后当前段最新 Generation，锁定审校的具体版本。"""
+    if db is None or segment_no is None:
+        return None
+    from app.models import Generation
+
+    row = db.execute(
+        select(Generation)
+        .where(
+            Generation.project_id == project.id,
+            Generation.segment_no == segment_no,
+        )
+        .order_by(Generation.id.desc())
+    ).scalars().first()
+    return int(row.id) if row is not None else None
+
+
 def _auto_repair_body(
     db, project: Project, segment_no: int, max_chars: int | None
 ) -> dict:
@@ -1242,13 +1446,21 @@ def run_author_agent(
 ) -> dict:
     """作者 Agent：大纲 → 写手 → 助理终审；大纲类失败可自动返修。
 
-    正文类问题（文风/连续性/空正文）**不在本层自动重写**：那会新增一章而不是
-    重写当前章，必须走专用重生成流。本层只做大纲类返修（缺大纲/缺章）。
+    正文类问题（文风/连续性/叙事运行时）会进入当前段专用返修流，返修只替换
+    同一段的当前稿本。大纲类问题仍走规划重试，不会把返修误变成下一章。
 
     `outline_provider`：大纲 Agent 用的 provider（缺省沿用 `provider`）。
     规划类任务与写正文的预算/渠道可以不同，路由层会分别取 assistant / writer。
     """
     planner = outline_provider or provider
+    # 作者 Agent 复用总任务图的「写正文」裁剪结果。这里不重新路由模型，
+    # 只把组织关系写入回执，让后台任务、助理问答和前端看到同一套协作语义。
+    mission = plan_mission(
+        "继续生成正文",
+        mode="flow",
+        auto_pilot=False,
+    )
+    experience = _author_experience_context(db, project, chapter_range)
     outline = run_outline_agent(
         db, project, planner, chapter_range=chapter_range)
     rounds = 0
@@ -1262,6 +1474,12 @@ def run_author_agent(
                 "outline": outline, "writer": None, "assistant": None,
                 "rework_rounds": 0, "review_history": [],
                 "manual_required": True,
+                "mission": mission.to_dict(),
+                "contract_keys": ["author", "experience", "audit"],
+                "handoffs": [],
+                "rework_task": None,
+                "experience_used": bool(experience),
+                "post_audit": None,
             }
         # 没有大纲：自动重规划一次全书大纲，再继续写手。
         rounds += 1
@@ -1273,6 +1491,12 @@ def run_author_agent(
                 "outline": outline, "writer": None, "assistant": None,
                 "rework_rounds": rounds, "review_history": [],
                 "manual_required": True,
+                "mission": mission.to_dict(),
+                "contract_keys": ["author", "experience", "audit"],
+                "handoffs": [],
+                "rework_task": None,
+                "experience_used": bool(experience),
+                "post_audit": None,
             }
 
     writer = run_writer_agent(
@@ -1280,9 +1504,20 @@ def run_author_agent(
         chapter_range=chapter_range, novel_ids=novel_ids,
         max_chars=max_chars, fast_mode=fast_mode,
         foreshadow_mode=foreshadow_mode,
+        theatre_context=experience,
     )
     review = run_assistant_agent(
         db, project, outline=outline, writer=writer)
+    try:
+        post_audit = _author_post_audit(
+            db,
+            project,
+            segment_no=writer.get("segment_no"),
+            generation_id=writer.get("generation_id"),
+        )
+    except TypeError:
+        # 兼容旧的测试/插件桩：它们可能仍只接受 (db, project)。
+        post_audit = _author_post_audit(db, project)
     history.append(review)
     save_assistant_review(
         db, project, review, writer=writer,
@@ -1306,9 +1541,19 @@ def run_author_agent(
             chapter_range=chapter_range, novel_ids=novel_ids,
             max_chars=max_chars, fast_mode=fast_mode,
             foreshadow_mode=foreshadow_mode,
+            theatre_context=experience,
         )
         review = run_assistant_agent(
             db, project, outline=outline, writer=writer)
+        try:
+            post_audit = _author_post_audit(
+                db,
+                project,
+                segment_no=writer.get("segment_no"),
+                generation_id=writer.get("generation_id"),
+            )
+        except TypeError:
+            post_audit = _author_post_audit(db, project)
         history.append(review)
         save_assistant_review(
             db, project, review, writer=writer,
@@ -1335,23 +1580,60 @@ def run_author_agent(
                 "quality": _quality_brief(
                     _committed_quality(db, project, writer["segment_no"])),
             }
+            writer["generation_id"] = _committed_generation_id(
+                db, project, writer.get("segment_no")
+            )
             review = run_assistant_agent(
                 db, project, outline=outline, writer=writer)
+            try:
+                post_audit = _author_post_audit(
+                    db,
+                    project,
+                    segment_no=writer.get("segment_no"),
+                    generation_id=writer.get("generation_id"),
+                )
+            except TypeError:
+                post_audit = _author_post_audit(db, project)
             history.append(review)
             save_assistant_review(
                 db, project, review, writer=writer,
                 chapter_range=chapter_range, round_no=rounds + 1,
             )
 
+    _record_author_feedback(
+        db,
+        project,
+        writer,
+        review,
+        post_audit,
+        experience_used=bool(experience),
+    )
     # 正文全文只给助理审核用，不回传调用方，避免把整章塞进接口响应。
     public_writer = {k: v for k, v in writer.items() if k != "text"}
+    handoffs = build_author_handoffs(
+        outline=outline,
+        writer=public_writer,
+        review=review,
+    )
     return {
         "role": "author", "status": review["status"],
         "chapter_range": chapter_range,
         "outline": outline, "writer": public_writer,
         "assistant": review,
         "body_repair": body_repair,
+        "rework_task": _rework_task(
+            writer=writer,
+            review=review,
+            repair=body_repair,
+            attempts=rounds,
+        ),
         "rework_rounds": rounds,
         "review_history": history,
         "manual_required": review["status"] != "pass",
+        "experience_used": bool(experience),
+        "post_audit": post_audit,
+        # 只返回摘要产物，不把正文重新塞进作者任务回执。
+        "mission": mission.to_dict(),
+        "contract_keys": ["author", "experience", "audit"],
+        "handoffs": [item.to_dict() for item in handoffs],
     }

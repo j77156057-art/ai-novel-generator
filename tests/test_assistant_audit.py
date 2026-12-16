@@ -884,6 +884,36 @@ def test_audit_generation_detects_empty_text(db_session, project_id):
     assert issue["severity"] == "error"
 
 
+def test_generation_audit_can_scope_to_one_segment(db_session, project_id):
+    """作者编排传段号时，历史段不应进入当前段验收。"""
+    from app.agents.audit import run_generation_audit
+
+    _seed_segment(db_session, project_id, 1, "A" * 3000)
+    _seed_segment(db_session, project_id, 2, "B" * 3000)
+    project = db_session.get(Project, project_id)
+    _report, stats = run_generation_audit(db_session, project, segment_no=2)
+    assert stats["scope"] == "segment"
+    assert stats["segments_audited"] == 1
+    assert stats["segment_no"] == 2
+
+
+def test_generation_audit_can_scope_to_one_generation_version(db_session, project_id):
+    """同段存在多个版本时，当前稿本审校不应混入旧版本。"""
+    from app.agents.audit import run_generation_audit
+
+    old_id = _seed_segment(db_session, project_id, 3, "   ")
+    current_id = _seed_segment(db_session, project_id, 3, "C" * 3000)
+    project = db_session.get(Project, project_id)
+    report, stats = run_generation_audit(
+        db_session, project, generation_id=current_id
+    )
+    assert stats["scope"] == "generation"
+    assert stats["generation_id"] == current_id
+    assert stats["segments_audited"] == 1
+    assert not any(issue.rule == "empty_segment_text" for issue in report.issues)
+    assert old_id != current_id
+
+
 def test_audit_generation_detects_length_outliers(db_session, project_id):
     """段长远超/远低于 generation_length → segment_length_outliers。"""
     _seed_segment(db_session, project_id, 1, "只有十几个字的极短段落。")

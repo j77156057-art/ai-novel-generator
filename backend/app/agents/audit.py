@@ -1492,15 +1492,27 @@ def rule_generation_bible_character_mismatch(
     return issues
 
 
-def run_generation_audit(db: Any, project: Any) -> tuple[DiagnosticReport, dict[str, Any]]:
-    """跑全量生成物审核规则（按项目）。"""
-    gens = list(
-        db.scalars(
-            select(Generation)
-            .where(Generation.project_id == project.id)
-            .order_by(Generation.segment_no)
-        ).all()
-    )
+def run_generation_audit(
+    db: Any,
+    project: Any,
+    *,
+    segment_no: int | None = None,
+    generation_id: int | None = None,
+) -> tuple[DiagnosticReport, dict[str, Any]]:
+    """跑生成物审核规则。
+
+    默认仍审整个项目，供诊断面板使用。作者编排传入 ``segment_no`` 或
+    ``generation_id`` 时只审当前产物，避免历史章节的问题污染本次验收。
+    """
+    query = select(Generation).where(Generation.project_id == project.id)
+    scope = "project"
+    if generation_id is not None:
+        query = query.where(Generation.id == int(generation_id))
+        scope = "generation"
+    elif segment_no is not None:
+        query = query.where(Generation.segment_no == int(segment_no))
+        scope = "segment"
+    gens = list(db.scalars(query.order_by(Generation.segment_no)).all())
     taken: set[str] = set()
     issues: list[DiagnosticIssue] = []
     rule_errors: dict[str, Any] = {}
@@ -1522,6 +1534,9 @@ def run_generation_audit(db: Any, project: Any) -> tuple[DiagnosticReport, dict[
 
     stats = {
         "project_id": int(project.id),
+        "scope": scope,
+        "segment_no": int(segment_no) if segment_no is not None else None,
+        "generation_id": int(generation_id) if generation_id is not None else None,
         "segments_audited": len(gens),
         "generation_length": int(project.generation_length or 3000),
         "rule_errors": rule_errors,

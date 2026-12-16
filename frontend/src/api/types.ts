@@ -434,6 +434,8 @@ export interface GenerationOut {
   text: string | null;
   /** 真实字符数（preview 模式下 text 被截断，仍可用它显示字数）。 */
   chars?: number;
+  /** 正文版本指纹，用于反馈定位到具体稿本。 */
+  text_version?: string;
   summary: unknown;
   /**
    * 质量回执（后端 `parse_quality(quality_json)`）。
@@ -464,6 +466,15 @@ export interface GenerationMaterialFootnote {
   category: string;
   /** 摘要（落库时截断到 160 字）；空串 = 这条素材没有摘要。 */
   summary: string;
+  source_evidence?: {
+    source_url: string;
+    fetched_at: string;
+    sha256: string;
+    chars: number;
+    truncated: boolean;
+    excerpt: string;
+    passage_index: number | null;
+  } | null;
 }
 
 /** `GET /generations/{id}` 的 `quality` 字段（与后端 `parse_quality` 同形）。 */
@@ -477,6 +488,26 @@ export interface GenerationQuality {
   coherence?: Record<string, unknown> | null;
   dialogue_colloquial?: Record<string, unknown> | null;
   narrative_repetition?: Record<string, unknown> | null;
+  /** 正文叙事运行时验收：角色行为、场景、对白、声纹、知识边界与剧情卡。 */
+  narrative_runtime?: NarrativeRuntimeReport | null;
+}
+
+export interface NarrativeRuntimeReport {
+  version?: string;
+  mode?: "report" | "rewrite" | "block" | string;
+  status?: "pass" | "warn" | "repair" | "block" | string;
+  blocked?: boolean;
+  warning?: string;
+  error_type?: string;
+  repair_reasons?: string[];
+  checks?: Record<string, {
+    status?: string;
+    score?: number;
+    reasons?: string[];
+    evidence?: unknown[];
+    [key: string]: unknown;
+  }>;
+  summary?: Record<string, unknown>;
 }
 
 /** 章节正文的句子区间（与后端 patch.split_sentences 同口径）。 */
@@ -1182,6 +1213,7 @@ export interface GenerateStreamDoneMeta {
   chars: number;
   summary: string;
   id: number;
+  text_version?: string;
   /** KG 合并统计（merge 形状）；旧后端不返回 → undefined → 不提示（保守，不误报）。 */
   kg?: KgMergeResult;
   /**
@@ -1221,6 +1253,7 @@ export interface GenerateStreamDoneMeta {
    * 与 `quality_json.coherence` 同一份计算；旧后端不返回 → undefined。
    */
   coherence?: Record<string, unknown> | null;
+  narrative_runtime?: NarrativeRuntimeReport | null;
   /** 本章素材脚注（真正拼进提示词的具体素材）；旧后端不返回 → undefined。 */
   materials?: GenerationMaterialFootnote[];
   /** 本段生成告警（文风硬指标 / 篇幅 / 语言残留等）；旧后端不返回 → undefined。 */
@@ -1236,6 +1269,7 @@ export interface RegenerateStreamDoneMeta {
   chars: number;
   summary: string;
   id: number;
+  text_version?: string;
   /** KG 全量重建统计（rebuild 形状）；旧后端不返回 → undefined → 不提示。 */
   kg?: KgRebuildResult;
   /**
@@ -1264,6 +1298,8 @@ export interface RegenerateStreamDoneMeta {
   narrative_repetition?: Record<string, unknown> | null;
   /** 一致性层（说话人 / 时间线 / 指代 / 伏笔 / 视角）；旧后端不返回 → undefined。 */
   coherence?: Record<string, unknown> | null;
+  /** 正文叙事运行时验收，涵盖角色、场景、对白与剧情卡。 */
+  narrative_runtime?: NarrativeRuntimeReport | null;
   /**
    * 本章素材脚注。重生成不注入素材包，后端恒回空数组；旧后端不返回 → undefined。
    */
@@ -1546,6 +1582,85 @@ export interface AssistantPendingAction {
   options?: AssistantChoiceOption[];
 }
 
+export type CreativeFeedbackKind = "accepted" | "revise" | "rejected";
+
+export interface OutlineBeat {
+  chapter: number;
+  entry: string;
+  hook: string;
+  payoff_from: number | null;
+  payoff: string;
+}
+export type OutlineMode = "discuss" | "refine" | "hooks" | "manual";
+export interface OutlineRound {
+  id: number;
+  parent_id: number | null;
+  mode: OutlineMode;
+  message: string;
+  start: number;
+  count: number;
+  applied_at: string | null;
+}
+export interface OutlineTurn extends OutlineRound {
+  restart: boolean;
+  base: string;
+  arc: string;
+  entries: OutlineBeat[];
+  answer: string;
+  created_at: string;
+  preview: { changed: number[]; errors: string[]; warnings: string[]; skipped: string[] };
+}
+export interface OutlineDiscussion {
+  turn: OutlineTurn;
+  conversation: Pick<OutlineTurn, "id" | "mode" | "message" | "answer">[];
+}
+export interface OutlineRoom {
+  title: string;
+  base: string;
+  length: number;
+  written: number;
+  entries: OutlineBeat[];
+  history: OutlineRound[];
+  before: number | null;
+}
+
+export interface RevisionCandidate {
+  id: number;
+  generation_id: number;
+  base_version: string;
+  instruction: string;
+  text: string;
+  status: "pending" | "generating" | "applied" | "discarded" | "failed";
+  source: "author" | "model";
+  snapshot_id: number | null;
+  version: string | null;
+  warnings: string[] | null;
+  created_at: string;
+  context_changed?: boolean;
+  context_change_reason?: string | null;
+  neighbors: Record<string, {id: number; segment_no: number; version: string}>;
+}
+
+export interface CreativeFeedbackOut {
+  id: number;
+  project_id: number;
+  target_key: string;
+  target_kind: "generation" | "plan" | "action_card";
+  feedback: CreativeFeedbackKind;
+  instruction: string;
+  target_excerpt: string;
+  segment_no: number | null;
+  agent_run_id: number | null;
+  chat_session_id: string | null;
+  created_at: string | null;
+  revision: number;
+  preference: string;
+  decisions?: { applied: number; discarded: number; undone: number };
+  updated_at: string | null;
+  generation_id?: number | null;
+  text_version?: string;
+}
+
 // ---------- 工具调用轨迹（function calling 接入） ----------
 
 /**
@@ -1729,6 +1844,18 @@ export interface AssistantQaResponse {
   tool_mode?: "model" | "deterministic" | "chat";
   /** 模型自主调用轨迹；确定性路径为空数组，旧后端不返回 → undefined。 */
   tool_trace?: AssistantToolTraceItem[];
+  /** AI 接管协调器的执行与延后决策。 */
+  autonomy?: {
+    enabled: boolean;
+    executed: string[];
+    deferred: { kind: string; reason: string }[];
+    decisions: {
+      kind: string;
+      status: string;
+      reason: string;
+      result?: Record<string, unknown>;
+    }[];
+  };
   /** 工具循环实际走了多少步（0/undefined = 没走模型工具路径）。 */
   tool_steps?: number;
   /** 收尾是否靠最后一步「不带 tools」强制完成（true = 步数已用满）。 */
@@ -4205,6 +4332,8 @@ export interface AssistantReviewRecord {
   writer?: {
     role?: string;
     status?: string;
+    segment_no?: number | null;
+    generation_id?: number | null;
     chars?: number;
     quality?: {
       passed?: boolean;
@@ -4224,6 +4353,40 @@ export interface AssistantReviewRecord {
   rework_rounds?: number;
   review_history?: AuthorReview[];
   manual_required?: boolean;
+  /** 当前段的可恢复返修任务摘要，不包含正文。 */
+  rework_task?: {
+    status: "ready" | "blocked";
+    kind: "targeted_segment_repair";
+    segment_no?: number | null;
+    chapter_range?: string | null;
+    attempts: number;
+    scope: "full" | "targeted";
+    targets: string[];
+    issues: Array<{
+      code?: string;
+      severity?: string;
+      target?: string;
+      message?: string;
+    }>;
+    last_repair?: {
+      ok?: boolean;
+      changed?: boolean;
+      rolled_back?: boolean;
+      acceptance?: unknown;
+    };
+    next_action: "retry_same_segment" | "wait_for_writer_output";
+  } | null;
+  /** 写后审校只针对本次段落的摘要。 */
+  post_audit?: {
+    count: number;
+    errors: number;
+    warnings: number;
+    scope?: "segment" | "generation" | "project";
+    segment_no?: number | null;
+    generation_id?: number | null;
+    issues: Array<Record<string, unknown>>;
+  } | null;
+  experience_used?: boolean;
 }
 
 
@@ -4263,6 +4426,8 @@ export interface StoryCardOut {
   sort_order: number;
   created_at: string | null;
   updated_at: string | null;
+  /** 内容与更新时间的乐观锁令牌。旧后端可能暂时不返回。 */
+  version?: string;
 }
 
 export interface StoryCardListResponse {
@@ -4301,6 +4466,7 @@ export interface StoryCardPatchRequest {
   fields?: Record<string, string>;
   enabled?: boolean;
   sort_order?: number;
+  expected_version?: string;
 }
 
 
@@ -4616,11 +4782,37 @@ export interface ProjectMaterial {
   provider: string;
   query: string;
   tags: string[];
+  source_evidence?: {
+    version: string;
+    source_url: string;
+    fetched_at: string;
+    title: string;
+    description: string;
+    query?: string;
+    evidence_status?:
+      | "matched_passages"
+      | "no_relevant_passage"
+      | "no_page_text"
+      | "query_unavailable"
+      | string;
+    excerpt: string;
+    passages: MaterialEvidencePassage[];
+    sha256: string;
+    chars: number;
+    truncated: boolean;
+  } | null;
   status: "raw" | "usable" | "hidden" | string;
   consolidated_by: string;
   use_count: number;
   last_used_at: string | null;
   created_at: string | null;
+}
+
+export interface MaterialEvidencePassage {
+  index: number;
+  /** Query overlap used to rank source paragraphs, not a factual confidence score. */
+  score: number;
+  text: string;
 }
 
 export interface ProjectMaterialListResponse {
