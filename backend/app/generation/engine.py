@@ -9021,31 +9021,64 @@ def _attach_ai_flavor_report(
     排比式回忆、同段多说话人对白）不强制改，但必须有地方让人看见——否则
     「降为只提示」等于静默消失。
     """
+    reference_texts: list[str] = []
+    report = None
     try:
         from app.generation import ai_flavor_catalog as catalog
 
-        report = catalog.scan(
-            text, reference_texts=_catalog_reference_texts(db, project))
+        reference_texts = _catalog_reference_texts(db, project)
+        report = catalog.scan(text, reference_texts=reference_texts)
     except Exception:  # noqa: BLE001 —— 报告失败不能拖垮生成
         logging.getLogger(__name__).warning(
             "AI 腔规则库报告生成失败", exc_info=True)
-        return
-    quality["ai_flavor_catalog"] = {
-        "hits": [
-            {k: r.get(k) for k in (
-                "id", "label", "category", "severity", "count", "verdict")}
-            for r in report["rules"]
-            if r["verdict"] in ("hit", "conflict")
-        ],
-        "enforced": [r["id"] for r in report["enforced"]],
-    }
-    mid_hits = sorted(
-        (r for r in report["rules"]
-         if r["verdict"] == "hit" and r["severity"] == "mid"),
-        key=lambda r: (-int(r.get("count") or 0), r["id"]),
-    )
-    for r in mid_hits[:2]:
-        warnings.append(f"文风提示：{r['label']}（{r['count']} 处）")
+    if report is not None:
+        quality["ai_flavor_catalog"] = {
+            "hits": [
+                {k: r.get(k) for k in (
+                    "id", "label", "category", "severity", "count", "verdict")}
+                for r in report["rules"]
+                if r["verdict"] in ("hit", "conflict")
+            ],
+            "enforced": [r["id"] for r in report["enforced"]],
+        }
+        mid_hits = sorted(
+            (r for r in report["rules"]
+             if r["verdict"] == "hit" and r["severity"] == "mid"),
+            key=lambda r: (-int(r.get("count") or 0), r["id"]),
+        )
+        for r in mid_hits[:2]:
+            warnings.append(f"文风提示：{r['label']}（{r['count']} 处）")
+
+    # 隐性 AI 味引擎先以 shadow report 接入生成质量，不改变现有重写闸门。
+    # 它观察节奏、抽象词、机械比喻、对白声纹和剧情停滞，和上面的字面规则
+    # 分开落库，避免把“偏离参考作者”误报成来源鉴定。
+    try:
+        from app.ai_detection import detect as detect_implicit_ai
+
+        outline_units = _implicit_ai_outline_units(project)
+        quality["implicit_ai_detection"] = detect_implicit_ai(
+            text, reference_texts=reference_texts, outline=outline_units,
+            mode="shadow")
+    except Exception:  # noqa: BLE001 — 新检测器故障不能拖垮正文生成
+        logging.getLogger(__name__).warning(
+            "隐性 AI 味检测报告生成失败", exc_info=True)
+
+
+def _implicit_ai_outline_units(project) -> list[dict]:
+    """从项目已有的结构化大纲事件取检测所需的最小字段。
+
+    旧项目只有字符串章纲时返回空列表，不猜测目标/冲突，避免伪造“规划通过”。
+    新的 outline_agent.events 通常包含 location、goal、conflict、decision、
+    consequence、hook、payoff 等字段，直接交给隐性检测器做影子诊断。
+    """
+    bible = getattr(project, "plot_bible", None)
+    if not isinstance(bible, dict):
+        return []
+    agent = bible.get("outline_agent")
+    if not isinstance(agent, dict):
+        return []
+    events = agent.get("events")
+    return [item for item in events if isinstance(item, dict)] if isinstance(events, list) else []
 
 
 def _narrative_runtime_prior_texts(db, project_id: int,

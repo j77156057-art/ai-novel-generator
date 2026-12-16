@@ -145,6 +145,9 @@ def test_ai_flavor_report_attaches_mid_hits_and_warning():
     hits = quality.get("ai_flavor_catalog", {}).get("hits") or []
     assert any(h["id"] == "p_dialogue_jam" for h in hits), hits
     assert any("同段多说话人对白" in w for w in warnings), warnings
+    implicit = quality.get("implicit_ai_detection") or {}
+    assert implicit.get("engine") == "implicit-ai-flavor-v1"
+    assert implicit.get("mode") == "shadow"
 
 
 def test_should_rewrite_threshold_four_no_five_yes():
