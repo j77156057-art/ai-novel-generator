@@ -19,7 +19,7 @@ const base = computed(() => `/projects/${props.projectId}`);
 const items = computed(() => [
   { key: "assistant", label: "助手", to: `${base.value}/assistant`, hint: "对话式创作与续写" },
   { key: "workspace", label: "写作", to: base.value, hint: "正文、设定与生成" },
-  { key: "play", label: "文游", to: `${base.value}/play`, hint: "角色、场景与模拟状态" },
+  { key: "play", label: "文游引擎", to: `${base.value}/play`, hint: "角色、场景与模拟状态", featured: true },
 ]);
 
 const activeKey = computed(() => {
@@ -39,10 +39,10 @@ const activeKey = computed(() => {
       :key="item.key"
       :to="item.to"
       class="project-nav-item"
-      :class="{ active: activeKey === item.key }"
+      :class="{ active: activeKey === item.key, featured: item.featured }"
       :title="item.hint"
     >
-      {{ item.label }}
+      <span v-if="item.featured" class="nav-sigil" aria-hidden="true">✦</span>{{ item.label }}
     </router-link>
   </nav>
 </template>
@@ -80,4 +80,17 @@ const activeKey = computed(() => {
   border-color: var(--accent-line);
   color: var(--accent-ink);
 }
+.project-nav-item.featured {
+  color: var(--accent-ink);
+  background: color-mix(in srgb, var(--accent-soft) 55%, var(--bg-elev));
+  border-color: var(--accent-line);
+}
+.project-nav-item.featured:hover,
+.project-nav-item.featured.active {
+  color: #fffaf0;
+  background: linear-gradient(135deg, #245f5b, #173f43);
+  border-color: #245f5b;
+  box-shadow: 0 4px 14px rgba(23, 63, 67, .2);
+}
+.nav-sigil { margin-right: 4px; font-size: 12px; }
 </style>

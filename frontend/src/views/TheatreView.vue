@@ -76,6 +76,11 @@ onUnmounted(()=>{disposed=true; running.value=false;});
 const groups = computed(()=>groupCards(room.value?.cards || []));
 const visible = computed(()=>groups.value.filter(g=>g[0].name.toLowerCase().includes(search.value.trim().toLowerCase())));
 const last = computed(()=>current.value?.rounds.at(-1));
+const roundNumber = computed(()=>current.value?.rounds.length || 0);
+const engineStatus = computed(()=>!current.value ? "待启动" : last.value?.end ? "本局已封存" : busy.value ? "世界引擎运行中" : "等待行动");
+const engineTone = computed(()=>busy.value ? "running" : last.value?.end ? "sealed" : current.value ? "ready" : "idle");
+const cardCount = computed(()=>room.value?.cards.length || 0);
+const stateHint = computed(()=>last.value?.state || (current.value ? "角色、场景和规则已锁定，下一次行动将由世界引擎裁决。" : "先准备一组卡片，世界引擎会在开场时建立可恢复的运行状态。"));
 const members = computed(()=>current.value?.scene.cast || cast.value);
 const absent = computed(()=>new Set(current.value?.rounds.flatMap(r=>r.moves.filter(m=>m.leave).map(m=>m.name))));
 const present = computed(()=>members.value.filter(c=>!absent.value.has(c.name)));
@@ -348,6 +353,24 @@ const ideas=[
       <router-link v-else class="btn" :to="'/projects/'+pid+'/cards'">管理角色卡</router-link>
     </nav>
   </header>
+  <section class="engine-hero" aria-labelledby="play-title">
+    <div class="engine-hero-copy">
+      <div class="eyebrow"><span class="live-dot" :class="engineTone"></span>世界引擎 · 文游工作区</div>
+      <h1 id="play-title">让故事自己运行</h1>
+      <p>卡片定义世界，行动改变状态，Agent 在幕后负责推理、检定与连续性。你只需要选择要做什么。</p>
+    </div>
+    <div class="engine-hero-actions">
+      <div class="engine-status" :class="engineTone"><span>{{engineStatus}}</span><small>{{current ? '第 '+roundNumber+' 回合' : '尚未开局'}}</small></div>
+      <router-link class="btn hero-card-link" :to="'/projects/'+pid+'/cards'">管理卡片 <ArrowRight :size="14"/></router-link>
+    </div>
+  </section>
+  <section class="runtime-strip" aria-label="文游引擎状态">
+    <div class="runtime-item"><span class="runtime-icon">◈</span><div><small>当前模式</small><b>{{current ? modeLabels[current.scene.mode || 'scene'] : modeLabels[mode]}}</b></div></div>
+    <div class="runtime-item"><span class="runtime-icon">⌁</span><div><small>场景</small><b>{{current?.scene.place || place || '等待开场'}}</b></div></div>
+    <div class="runtime-item"><span class="runtime-icon">◎</span><div><small>在场角色</small><b>{{current ? present.length+' 人' : cast.length+' / 4 已选'}}</b></div></div>
+    <div class="runtime-item"><span class="runtime-icon">▣</span><div><small>可用卡片</small><b>{{cardCount}} 张</b></div></div>
+    <div class="runtime-state"><small>引擎状态</small><span>{{stateHint}}</span></div>
+  </section>
   <div v-if="!room">
     <p v-if="error" role="alert">{{error}} <button class="btn" @click="load">重新加载</button></p>
     <p v-else role="status">正在读取作品中的角色…</p>
@@ -362,6 +385,7 @@ const ideas=[
           </div>
         </div>
         <div v-if="!current" class="list">
+          <div class="section-kicker">第一步 · 组装世界</div>
           <div class="between"><h3>挑选人物</h3><small>已选 {{cast.length}} / 4</small></div>
           <label v-if="groups.length>4" class="find"><Search :size="15"/><input type="search" v-model="search" aria-label="查找人物" placeholder="查找人物"/></label>
           <div class="roster">
@@ -379,6 +403,7 @@ const ideas=[
           <small v-else>可选角色卡、启用的人物设定卡和已启用总纲中的人物。</small>
         </div>
         <div v-else class="list">
+          <div class="section-kicker">运行中 · 角色状态</div>
           <div class="between"><h3>本场人物</h3><button class="link-btn" @click="show('cast')">查看底牌</button></div>
           <p class="compact">{{present.map(c=>c.name).join('、') || '全员离场'}}</p>
           <div v-for="(c,i) in members" :key="c.key" class="pick" :class="{gone:absent.has(c.name)}">
@@ -386,7 +411,7 @@ const ideas=[
             <span class="bio"><b>{{c.name}}</b><small>{{c.source}}</small></span>
             <small>{{absent.has(c.name)?'已离场':c.name===player?'你扮演':'在场'}}</small>
           </div>
-          <p class="premise">{{current.scene.conflict}}</p>
+          <div class="side-state"><small>公开冲突</small><p class="premise">{{current.scene.conflict}}</p></div>
           <small>沿用开场时的角色卡。每人只读自己的档案、记忆和台前经过。</small>
           <button class="btn" :disabled="!!busy" @click="restage">调整开场再演</button>
         </div>
@@ -404,9 +429,9 @@ const ideas=[
         </section>
         <fieldset v-if="!current" :disabled="!!busy" class="setting">
           <div class="intro">
-            <small>开场设定</small>
-            <h2>{{continuing?'再相遇时，局面有何不同？':'让人物自己做决定'}}</h2>
-            <p>给他们同一个难题，看看谁先让步。你可以旁观，也可以亲自入戏。</p>
+            <div class="section-kicker">第二步 · 设定初始状态</div>
+            <h2>{{continuing?'再相遇时，局面有何不同？':'把规则交给世界引擎'}}</h2>
+            <p>只需提供公开条件和少量约束。人物目标、反应顺序、关系变化和后果会在每回合自动推理并留下可追溯记录。</p>
           </div>
           <div class="place">
             <label>故事章节<input type="number" v-model.number="chapter" min="1" max="9999" class="input"/></label>
@@ -463,7 +488,7 @@ const ideas=[
             </details>
           </section>
         </fieldset>
-        <template v-else>
+          <template v-else>
           <div class="between bridge" v-if="current.scene.previous">
             <button class="link-btn" :disabled="!!busy" @click="open(current.scene.previous.id)">
               <ChevronLeft :size="15"/>第 {{current.scene.previous.chapter}} 章 · {{current.scene.previous.place}}
@@ -471,7 +496,7 @@ const ideas=[
             <button class="link-btn" @click="show('cast')">承接 {{retained.length}} 条记忆 · {{chosenPlans.length}} 项计划</button>
           </div>
           <div class="between review">
-            <h2>台前经过</h2>
+            <div><div class="section-kicker">事件轨迹 · 可恢复</div><h2>台前经过</h2></div>
             <span class="tag accent">{{modeLabels[current.scene.mode || "scene"]}}</span>
             <button v-if="current.recollections?.length" class="btn remember" :disabled="!!busy" @click="showMemory()">带记忆转场</button>
             <button class="btn backstage" :disabled="!!busy" @click="showMemory(true)"><LockKeyhole :size="14"/>幕后计划{{current.plans?.length?' · '+current.plans.length:''}}</button>
@@ -507,7 +532,7 @@ const ideas=[
                 <div v-if="last.check" class="check-result" :class="{success:last.check.success}">
                   检定 {{last.check.roll}} / {{last.check.difficulty}} · {{last.check.success?'通过':'未通过'}}
                 </div>
-                <div v-if="last.state" class="sim-state"><small>公开状态</small>{{last.state}}</div>
+                <div class="sim-state"><small>世界引擎状态</small>{{last.state || stateHint}}</div>
                 <div v-if="last.choices?.length" class="choices">
                   <small>你可以尝试</small>
                   <button v-for="choice in last.choices" :key="choice" class="link-btn" :disabled="!!busy || !player"
@@ -653,6 +678,10 @@ const ideas=[
 
 <style scoped>
 .theatre{max-width:1140px;margin:auto;overflow-wrap:anywhere}
+.engine-hero{display:flex;justify-content:space-between;gap:24px;align-items:flex-end;margin:0 0 14px;padding:26px 30px;border:1px solid #285d5b;border-radius:16px;color:#fffaf0;background:radial-gradient(circle at 82% 18%,#337b7040,transparent 28%),linear-gradient(125deg,#123c41,#1c5557 55%,#234b4a);box-shadow:0 16px 34px #153f4324;overflow:hidden;position:relative}
+.engine-hero:after{content:"";position:absolute;inset:auto -8% -75% 35%;height:180px;border:1px solid #c8ead326;border-radius:50%;transform:rotate(-8deg);pointer-events:none}
+.engine-hero-copy{max-width:620px;position:relative;z-index:1}.engine-hero h1{font-family:var(--font-serif);font-size:clamp(29px,4vw,44px);letter-spacing:.02em;margin:8px 0 6px}.engine-hero p{color:#d9ece6;max-width:60ch;line-height:1.75;margin:0;font-size:14px}.eyebrow{display:flex;align-items:center;gap:8px;color:#b7ddd3;font-size:11px;letter-spacing:.14em;text-transform:uppercase}.live-dot{width:7px;height:7px;border-radius:50%;background:#9cc6b8;box-shadow:0 0 0 4px #9cc6b82b}.live-dot.ready{background:#a9e3b1;box-shadow:0 0 0 4px #a9e3b126}.live-dot.running{background:#ffd38b;box-shadow:0 0 0 4px #ffd38b2b;animation:pulse 1.1s ease-in-out infinite}.live-dot.sealed{background:#d2b78d}.engine-hero-actions{display:flex;align-items:flex-end;gap:12px;position:relative;z-index:1}.engine-status{display:grid;gap:2px;text-align:right;color:#e8f4ee}.engine-status span{font-size:13px;font-weight:700}.engine-status small{color:#b7ddd3;font-size:11px}.hero-card-link{border-color:#b7ddd366;color:#fffaf0;background:#ffffff12}.hero-card-link:hover{background:#ffffff20}
+.runtime-strip{display:grid;grid-template-columns:repeat(4,minmax(120px,1fr)) minmax(220px,2fr);gap:1px;margin-bottom:18px;border:1px solid var(--border);border-radius:12px;overflow:hidden;background:var(--border);box-shadow:var(--shadow-sm)}.runtime-item,.runtime-state{display:flex;align-items:center;gap:10px;padding:13px 14px;background:var(--bg-elev);min-width:0}.runtime-item small,.runtime-state small{display:block;font-size:10px;letter-spacing:.08em;color:var(--fg-faint);text-transform:uppercase}.runtime-item b{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:13px}.runtime-icon{display:grid;place-items:center;width:27px;height:27px;flex:none;border-radius:8px;color:var(--accent-ink);background:var(--accent-soft);font-size:15px}.runtime-state{display:block;background:linear-gradient(120deg,var(--bg-elev),var(--accent-soft))}.runtime-state span{display:block;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--fg-muted);font-size:12px}.section-kicker{color:var(--accent-ink);font-size:10px;font-weight:700;letter-spacing:.14em;text-transform:uppercase}.side-state{margin-top:2px}.side-state>small{font-size:10px;letter-spacing:.12em;text-transform:uppercase;color:var(--fg-faint)}
 .topline,.between,.buttons,nav,.back,.roles,.ideas,.find,.line,.pick,.private h3,.controls small,.link-btn{
   display:flex;align-items:center;gap:10px
 }
@@ -781,6 +810,7 @@ dialog::backdrop{background:#091b1b76;backdrop-filter:blur(3px)}
 .dossier{padding:14px 0;border-bottom:1px solid var(--border)}
 @keyframes enter{from{opacity:0;transform:translateY(5px)}to{opacity:1;transform:translateY(0)}}
 @keyframes spin{to{transform:rotate(360deg)}}
+@keyframes pulse{50%{opacity:.48;transform:scale(.82)}}
 @media(prefers-reduced-motion:reduce){.line,.spin{animation:none}}
 @media(max-width:950px){
   .layout{grid-template-columns:236px minmax(0,1fr);gap:16px}
@@ -789,6 +819,7 @@ dialog::backdrop{background:#091b1b76;backdrop-filter:blur(3px)}
   .stage{padding:23px}
 }
 @media(max-width:760px){
+  .engine-hero{display:grid;gap:18px;padding:21px 19px}.engine-hero-actions{justify-content:space-between;align-items:center}.engine-status{text-align:left}.runtime-strip{grid-template-columns:repeat(2,minmax(0,1fr))}.runtime-state{grid-column:span 2}
   .topline{flex-wrap:wrap;margin-bottom:14px}
   .back{max-width:50%}
   nav{width:100%;justify-content:space-between}
