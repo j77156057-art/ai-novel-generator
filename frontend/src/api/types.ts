@@ -903,6 +903,9 @@ export interface DiagnosticsReport {
       max_attempts?: number;
       duration_ms?: number | null;
       error_code?: string | null;
+      input_tokens?: number | null;
+      output_tokens?: number | null;
+      cost_usd?: number | null;
       started_at: string | null;
       finished_at: string | null;
     }>;
@@ -2254,6 +2257,9 @@ export interface AssistantAuditRequest {
   project_id: number;
   query?: string | null;
   version_id?: number | null;
+  /** 只审当前生成段，避免历史章节问题污染写后验收。 */
+  segment_no?: number | null;
+  generation_id?: number | null;
 }
 
 /**

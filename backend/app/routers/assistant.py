@@ -89,6 +89,7 @@ from app.agents.chat_cards import (
 )
 from app.db import get_db
 from app.models import AgentRun, Evidence, Generation, Project
+from app.agent_run_meta import record_provider_usage
 from app.agent_run_meta import attach_task
 from app.web_search import service as web_search_service
 from app.routers.assistant_shared import (
@@ -1887,6 +1888,10 @@ def assistant_qa(body: AssistantQARequest, db: Session = Depends(get_db)) -> dic
     )
     run.finished_at = _now_utc()
     run.model = model_label or "(local_fallback)"
+    try:
+        record_provider_usage(run, _ensure_assistant_provider())
+    except Exception:  # noqa: BLE001 - telemetry 失败不能改变问答结果
+        pass
     # note 的优先级：打转 > 无据断言 > 空正文。
     # 打转收尾时 answer 也是空的（循环被中止），但「为什么空」是打转，
     # 说成「模型返回空正文」会掩盖真实原因。
@@ -2906,6 +2911,10 @@ def assistant_chat_stream(
             run.status = "failed" if empty_answer else "success"
             run.finished_at = _now_utc()
             run.model = model_label or "(local_fallback)"
+            try:
+                record_provider_usage(run, provider)
+            except Exception:  # noqa: BLE001
+                pass
             if empty_answer:
                 run.note = "剧情讨论：模型返回空正文"
             sdb.commit()

@@ -203,9 +203,17 @@ def _active_constraint_override(db, project_id: int):
 
 def _old_prompts_module(tmp_path):
     """从 git 取 4227c73^（改动前）的 prompts.py 并以独立模块加载。"""
+    # Codex/IDE 可能通过 GIT_CONFIG_* 注入临时 git 配置。这里读取的是
+    # 历史提交，必须使用干净环境，否则 git 会在缺少 GIT_CONFIG_KEY_0
+    # 时直接拒绝解析，测试结果会取决于启动器环境。
+    git_env = os.environ.copy()
+    for key in tuple(git_env):
+        if key.startswith("GIT_CONFIG_"):
+            git_env.pop(key, None)
     out = subprocess.run(
         ["git", "show", "4227c73^:backend/app/generation/prompts.py"],
-        cwd=_REPO_ROOT, capture_output=True, text=True, check=True,
+        cwd=_REPO_ROOT, capture_output=True, text=True, encoding="utf-8",
+        check=True, env=git_env,
     )
     p = tmp_path / "prompts_pre_4227c73.py"
     p.write_text(out.stdout, encoding="utf-8")

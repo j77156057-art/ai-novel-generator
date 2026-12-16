@@ -113,6 +113,9 @@ def _run_status(db: Session) -> dict[str, Any]:
             "max_attempts": run.max_attempts,
             "duration_ms": run.duration_ms,
             "error_code": run.error_code,
+            "input_tokens": run.input_tokens,
+            "output_tokens": run.output_tokens,
+            "cost_usd": run.cost_usd,
             "started_at": run.started_at.isoformat() if run.started_at else None,
             "finished_at": run.finished_at.isoformat() if run.finished_at else None,
         }

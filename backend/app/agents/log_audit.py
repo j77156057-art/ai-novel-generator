@@ -171,6 +171,13 @@ def fetch_run_history(
                 "duration_ms": int(duration * 1000) if duration is not None else None,
                 "request_hash": r.request_hash,
                 "evidence_count": counts.get(r.id, 0),
+                "task_type": getattr(r, "task_type", None),
+                "attempt": getattr(r, "attempt", 1),
+                "max_attempts": getattr(r, "max_attempts", 1),
+                "input_tokens": getattr(r, "input_tokens", None),
+                "output_tokens": getattr(r, "output_tokens", None),
+                "cost_usd": getattr(r, "cost_usd", None),
+                "error_code": getattr(r, "error_code", None),
             }
         )
     return out
@@ -198,6 +205,13 @@ def run_history_to_dicts(runs: list[dict]) -> list[dict]:
             "duration_ms": r.get("duration_ms"),
             "request_hash": r.get("request_hash"),
             "evidence_count": r.get("evidence_count", 0),
+            "task_type": r.get("task_type"),
+            "attempt": r.get("attempt", 1),
+            "max_attempts": r.get("max_attempts", 1),
+            "input_tokens": r.get("input_tokens"),
+            "output_tokens": r.get("output_tokens"),
+            "cost_usd": r.get("cost_usd"),
+            "error_code": r.get("error_code"),
         }
         for r in runs
     ]

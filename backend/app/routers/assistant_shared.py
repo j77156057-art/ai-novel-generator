@@ -33,6 +33,7 @@ from sqlalchemy.orm import Session
 
 from app.llm.registry import ASSISTANT_ROLE, get_provider_registry
 from app.models import Evidence, Project
+from app.agent_run_meta import record_provider_usage
 from app.schemas import StrictRequest
 
 logger = logging.getLogger("router.assistant")
@@ -210,6 +211,10 @@ def finish_rule_run(
     run.status = "success"
     run.finished_at = _now_utc()
     run.model = model_label or "(local_fallback)"
+    try:
+        record_provider_usage(run, _ensure_assistant_provider())
+    except Exception:  # noqa: BLE001 - telemetry不能改变审核结论
+        pass
     db.commit()
     return {
         "answer": answer,

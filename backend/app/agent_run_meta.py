@@ -67,3 +67,26 @@ def payload(run: AgentRun) -> dict[str, Any]:
         return value if isinstance(value, dict) else {}
     except (TypeError, ValueError):
         return {}
+
+
+def record_provider_usage(run: AgentRun, provider: Any) -> None:
+    """把 provider 已确认收到的 usage/耗时写进任务审计行。
+
+    不猜 token。供应商没有返回 usage 时保持 NULL，避免把字符数冒充 token。
+    """
+    usage = getattr(provider, "last_usage", None)
+    if isinstance(usage, dict):
+        run.input_tokens = _int_or_none(usage.get("prompt_tokens") or usage.get("input_tokens"))
+        run.output_tokens = _int_or_none(usage.get("completion_tokens") or usage.get("output_tokens"))
+    stats = getattr(provider, "last_call_stats", None)
+    if isinstance(stats, dict):
+        total_ms = _int_or_none(stats.get("total_ms"))
+        if total_ms is not None:
+            run.duration_ms = total_ms
+
+
+def _int_or_none(value: Any) -> int | None:
+    try:
+        return int(value) if value is not None else None
+    except (TypeError, ValueError):
+        return None

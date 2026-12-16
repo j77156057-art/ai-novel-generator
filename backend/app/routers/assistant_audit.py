@@ -94,6 +94,9 @@ class AssistantAuditGenerationRequest(StrictRequest):
     project_id: int
     query: str | None = None
     version_id: int | None = None
+    #: 写后审校可锁定到当前生成段，缺省才审整个项目。
+    segment_no: int | None = None
+    generation_id: int | None = None
 
 
 # ====================================================================
@@ -386,9 +389,13 @@ def assistant_audit_generation(
     「像 AI」是风格判断，规则只提供可量化信号，最终话语权在人。
     """
     project = _require_project(db, body.project_id)
+    if body.segment_no is not None and body.generation_id is not None:
+        raise HTTPException(status_code=422, detail="segment_no 与 generation_id 只能传一个")
 
     def _rules() -> tuple[Any, dict[str, Any]]:
-        return run_generation_audit(db, project)
+        return run_generation_audit(
+            db, project, segment_no=body.segment_no, generation_id=body.generation_id
+        )
 
     def _no_issue_answer(stats: dict[str, Any]) -> str:
         return (
@@ -403,6 +410,7 @@ def assistant_audit_generation(
             f"项目 {stats.get('project_id')} 的 "
             f"{stats.get('segments_audited', 0)} 个生成段"
             f"（单段目标 {stats.get('generation_length', 0)} 字）"
+            f"，范围={stats.get('scope')}"
         )
 
     return _run_audit(
