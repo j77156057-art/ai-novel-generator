@@ -277,6 +277,20 @@ def _migrate_sqlite_columns(target_engine=None) -> None:  # noqa: ANN001
         # —— 第 7 步：AgentRun 增加调用性质说明列（invoke-generation 用）——
         # nullable：既有审计行（第 2/3/4 步写入的）没有这项，补 NULL 不破坏它们。
         ("agent_runs", "note", "TEXT"),
+        ("agent_runs", "task_type", "VARCHAR(64)"),
+        ("agent_runs", "payload_json", "TEXT"),
+        ("agent_runs", "idempotency_key", "VARCHAR(128)"),
+        ("agent_runs", "attempt", "INTEGER NOT NULL DEFAULT 1"),
+        ("agent_runs", "max_attempts", "INTEGER NOT NULL DEFAULT 1"),
+        ("agent_runs", "cancel_requested", "BOOLEAN NOT NULL DEFAULT 0"),
+        ("agent_runs", "lease_owner", "VARCHAR(128)"),
+        ("agent_runs", "lease_at", "DATETIME"),
+        ("agent_runs", "error_code", "VARCHAR(64)"),
+        ("agent_runs", "error_message", "TEXT"),
+        ("agent_runs", "duration_ms", "INTEGER"),
+        ("agent_runs", "input_tokens", "INTEGER"),
+        ("agent_runs", "output_tokens", "INTEGER"),
+        ("agent_runs", "cost_usd", "FLOAT"),
         # —— v3.0 KG：secret/event 类情报的事实文本（known_kind 消费路径）——
         # 漏这一项的后果与 style_narrative 相同：老库 INSERT 含 known_text 直接炸。
         ("kg_entity_knowledge", "known_text", "VARCHAR(200)"),

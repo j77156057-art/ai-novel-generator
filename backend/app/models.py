@@ -1168,6 +1168,21 @@ class AgentRun(Base):
     request_hash = Column(String(64), nullable=False)  # sha256
     model = Column(String(128), nullable=True, default="")
     note = Column(Text, nullable=True)  # 第 7 步：调用性质说明（如「助手调用生成」）
+    # 可恢复任务元数据。旧行全部允许为空，避免把历史审计记录误判成可重放任务。
+    task_type = Column(String(64), nullable=True)
+    payload_json = Column(Text, nullable=True)
+    idempotency_key = Column(String(128), nullable=True)
+    attempt = Column(Integer, nullable=False, default=1)
+    max_attempts = Column(Integer, nullable=False, default=1)
+    cancel_requested = Column(Boolean, nullable=False, default=False)
+    lease_owner = Column(String(128), nullable=True)
+    lease_at = Column(DateTime, nullable=True)
+    error_code = Column(String(64), nullable=True)
+    error_message = Column(Text, nullable=True)
+    duration_ms = Column(Integer, nullable=True)
+    input_tokens = Column(Integer, nullable=True)
+    output_tokens = Column(Integer, nullable=True)
+    cost_usd = Column(Float, nullable=True)
 
 
 class Evidence(Base):

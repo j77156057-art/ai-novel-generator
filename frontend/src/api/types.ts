@@ -898,6 +898,11 @@ export interface DiagnosticsReport {
       role: string;
       model: string | null;
       note: string;
+      task_type?: string | null;
+      attempt?: number;
+      max_attempts?: number;
+      duration_ms?: number | null;
+      error_code?: string | null;
       started_at: string | null;
       finished_at: string | null;
     }>;
@@ -922,6 +927,12 @@ export interface DiagnosticsRunDetail {
   note: string; request_hash: string; started_at: string | null; finished_at: string | null;
   evidence_count: number; stale: boolean;
   recovery: { available: boolean; action: string; reason: string };
+  cancel_requested?: boolean;
+  attempt?: number;
+  max_attempts?: number;
+  duration_ms?: number | null;
+  error_code?: string | null;
+  error_message?: string | null;
 }
 
 /**

@@ -24,6 +24,7 @@ from app.db import engine
 from app.db import get_db
 from app.llm.registry import ASSISTANT_ROLE, DISTILLER_ROLE, WRITER_ROLE
 from app.models import AgentRun, Evidence
+from app.agent_run_meta import STALE_SECONDS, request_cancel, take_over
 from app.routers.settings import _role_block
 from app.web_search import service as web_search_service
 
@@ -107,6 +108,11 @@ def _run_status(db: Session) -> dict[str, Any]:
             "role": run.role,
             "model": run.model,
             "note": (run.note or "")[:180],
+            "task_type": run.task_type,
+            "attempt": run.attempt,
+            "max_attempts": run.max_attempts,
+            "duration_ms": run.duration_ms,
+            "error_code": run.error_code,
             "started_at": run.started_at.isoformat() if run.started_at else None,
             "finished_at": run.finished_at.isoformat() if run.finished_at else None,
         }
@@ -277,7 +283,7 @@ def diagnostic_run_detail(run_id: int, db: Session = Depends(get_db)) -> dict[st
         raise HTTPException(status_code=404, detail="任务不存在或已被清理")
     evidence_count = db.scalar(select(func.count(Evidence.id)).where(Evidence.run_id == run.id)) or 0
     started = run.started_at.timestamp() if run.started_at else None
-    stale = bool(run.status == "running" and started and started < time.time() - _STALE_SECONDS)
+    stale = bool(run.status == "running" and started and started < time.time() - STALE_SECONDS)
     return {
         "id": run.id,
         "project_id": run.project_id,
@@ -290,9 +296,36 @@ def diagnostic_run_detail(run_id: int, db: Session = Depends(get_db)) -> dict[st
         "finished_at": run.finished_at.isoformat() if run.finished_at else None,
         "evidence_count": int(evidence_count),
         "stale": stale,
+        "cancel_requested": bool(run.cancel_requested),
+        "attempt": run.attempt,
+        "max_attempts": run.max_attempts,
+        "duration_ms": run.duration_ms,
+        "error_code": run.error_code,
+        "error_message": (run.error_message or "")[:2000] or None,
         "recovery": {
             "available": False,
             "action": "重新发起",
             "reason": "该任务没有统一可重放参数，需从原业务入口重新发起。",
         },
     }
+
+
+@router.post("/runs/{run_id}/cancel")
+def cancel_run(run_id: int, db: Session = Depends(get_db)) -> dict[str, Any]:
+    run = db.get(AgentRun, run_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail="任务不存在或已被清理")
+    request_cancel(db, run)
+    return {"ok": True, "id": run.id, "status": run.status, "cancel_requested": bool(run.cancel_requested)}
+
+
+@router.post("/runs/{run_id}/takeover")
+def takeover_run(run_id: int, db: Session = Depends(get_db)) -> dict[str, Any]:
+    run = db.get(AgentRun, run_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail="任务不存在或已被清理")
+    try:
+        take_over(db, run, f"diagnostics:{os.getpid()}")
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {"ok": True, "id": run.id, "lease_owner": run.lease_owner, "lease_at": run.lease_at.isoformat() if run.lease_at else None}

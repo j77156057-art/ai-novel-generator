@@ -89,6 +89,7 @@ from app.agents.chat_cards import (
 )
 from app.db import get_db
 from app.models import AgentRun, Evidence, Generation, Project
+from app.agent_run_meta import attach_task
 from app.web_search import service as web_search_service
 from app.routers.assistant_shared import (
     _build_evidence_row,
@@ -1708,6 +1709,7 @@ def assistant_qa(body: AssistantQARequest, db: Session = Depends(get_db)) -> dic
     )
     db.add(run)
     db.flush()  # 拿到 run.id 给 evidence 外键用
+    attach_task(run, task_type="assistant.qa", payload=body.model_dump(mode="json"), idempotency_key=request_hash)
     run_id = run.id
 
     # 2) 证据收集：优先模型自主选工具（有界循环 ≤3 步），失败回落确定性三工具路径。
@@ -2599,6 +2601,8 @@ def assistant_chat_stream(
             sdb.add(run)
             sdb.commit()
             sdb.refresh(run)
+            attach_task(run, task_type="assistant.chat_stream", payload=body.model_dump(mode="json"), idempotency_key=run.request_hash)
+            sdb.commit()
 
             attachment_plan: dict[str, Any] = {
                 "metadata": [],
@@ -3599,6 +3603,7 @@ def assistant_analyze_logs(
         model="",
         note="日志分析（只读）",
     )
+    attach_task(run, task_type="assistant.analyze_logs", payload=body.model_dump(mode="json"), idempotency_key=request_hash)
     db.add(run)
     db.flush()
     run_id = run.id
