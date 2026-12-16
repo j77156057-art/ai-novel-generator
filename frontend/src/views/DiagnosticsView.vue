@@ -1,0 +1,94 @@
+<script setup lang="ts">
+import { computed, onMounted, ref } from "vue";
+import { Activity, CheckCircle2, CircleAlert, Database, Download, Globe2, RefreshCw, Server, TriangleAlert } from "@lucide/vue";
+import { api } from "@/api/client";
+import type { DiagnosticsReport } from "@/api/types";
+
+const report = ref<DiagnosticsReport | null>(null);
+const loading = ref(false);
+const error = ref("");
+const backupBusy = ref(false);
+const notice = ref("");
+
+const modelRows = computed(() => report.value ? Object.entries(report.value.models).map(([key, value]) => ({ key, ...value })) : []);
+const formatBytes = (value: number | null) => {
+  if (value == null) return "—";
+  if (value < 1024) return `${value} B`;
+  if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`;
+  return `${(value / 1024 / 1024).toFixed(1)} MB`;
+};
+const roleName = (key: string) => ({ writer: "正文", assistant: "助手", distiller: "蒸馏" }[key] || key);
+
+async function load(): Promise<void> {
+  loading.value = true;
+  error.value = "";
+  try { report.value = await api.getDiagnostics(); }
+  catch (err) { error.value = err instanceof Error ? err.message : String(err); }
+  finally { loading.value = false; }
+}
+async function backup(download = false): Promise<void> {
+  backupBusy.value = true; notice.value = "";
+  try {
+    if (download) api.downloadDiagnosticsBackup();
+    else { const result = await api.createDiagnosticsBackup(); notice.value = `备份已创建 · ${result.filename}`; }
+  } catch (err) { notice.value = err instanceof Error ? err.message : String(err); }
+  finally { backupBusy.value = false; }
+}
+onMounted(load);
+</script>
+
+<template>
+  <section class="diagnostics-page">
+    <header class="diagnostics-hero">
+      <div>
+        <p class="eyebrow">系统 · 运行面板</p>
+        <h1>诊断中心</h1>
+        <p class="lede">一眼确认服务、模型、联网和后台任务是否真的在工作。这里显示的是运行时事实，不是配置猜测。</p>
+      </div>
+      <div class="hero-actions">
+        <button class="btn ghost" :disabled="loading" @click="load"><RefreshCw :size="15" :class="{ spin: loading }" />刷新状态</button>
+        <button class="btn primary" :disabled="backupBusy" @click="backup(true)"><Download :size="15" />下载诊断备份</button>
+      </div>
+    </header>
+
+    <p v-if="error" class="notice error"><CircleAlert :size="16" />{{ error }}</p>
+    <p v-if="notice" class="notice"><CheckCircle2 :size="16" />{{ notice }}</p>
+    <template v-if="report">
+      <div class="status-banner" :class="report.ok ? 'good' : 'warn'">
+        <CheckCircle2 v-if="report.ok" :size="20" /><TriangleAlert v-else :size="20" />
+        <div><strong>{{ report.ok ? "系统状态正常" : "需要留意" }}</strong><span>检查于 {{ report.generated_at }} · {{ report.version.git_sha || "未识别版本" }}</span></div>
+      </div>
+      <div class="grid">
+        <article class="panel">
+          <div class="panel-title"><Server :size="17" /><h2>代码版本</h2></div>
+          <dl><dt>提交</dt><dd class="mono">{{ report.version.git_sha || "—" }}</dd><dt>工作区</dt><dd>{{ report.version.dirty ? "有未提交改动" : "干净" }}</dd><dt>进程</dt><dd>{{ report.version.fresh ? "与当前代码一致" : "需要重启服务" }}</dd></dl>
+        </article>
+        <article class="panel">
+          <div class="panel-title"><Database :size="17" /><h2>数据库</h2></div>
+          <dl><dt>连接</dt><dd :class="report.database.ok ? 'ok' : 'bad'">{{ report.database.ok ? "正常" : "失败" }}</dd><dt>类型</dt><dd>{{ report.database.dialect }}</dd><dt>文件</dt><dd>{{ report.database.path || "远程数据库" }} · {{ formatBytes(report.database.size_bytes) }}</dd></dl>
+          <button class="text-action" :disabled="backupBusy" @click="backup(false)">创建 SQLite 备份 →</button>
+        </article>
+        <article class="panel wide">
+          <div class="panel-title"><Activity :size="17" /><h2>AgentRun 任务</h2><span class="panel-meta">{{ report.agent_runs.running }} 运行中</span></div>
+          <div class="metrics"><div><b>{{ report.agent_runs.pending }}</b><span>排队</span></div><div><b>{{ report.agent_runs.success }}</b><span>成功</span></div><div><b>{{ report.agent_runs.failed }}</b><span>失败</span></div><div :class="{ danger: report.agent_runs.stale_running }"><b>{{ report.agent_runs.stale_running }}</b><span>疑似卡住</span></div></div>
+          <p v-if="!report.agent_runs.recent_failures.length" class="muted">最近没有失败任务。</p>
+          <ul v-else class="failure-list"><li v-for="run in report.agent_runs.recent_failures" :key="run.id"><span>#{{ run.id }} · {{ run.note || run.role }}</span><small>{{ run.model || "未记录模型" }}</small></li></ul>
+        </article>
+        <article class="panel wide">
+          <div class="panel-title"><Activity :size="17" /><h2>模型实际生效</h2></div>
+          <div class="model-list"><div v-for="row in modelRows" :key="row.key" class="model-row"><div><strong>{{ roleName(row.key) }}</strong><span>{{ row.label }} · {{ row.model || "未配置" }}</span></div><span class="pill" :class="row.is_fallback ? 'fallback' : 'live'">{{ row.is_fallback ? "本地回落" : "真实调用" }}</span></div></div>
+        </article>
+        <article class="panel">
+          <div class="panel-title"><Globe2 :size="17" /><h2>联网搜索</h2></div>
+          <dl><dt>状态</dt><dd>{{ report.web_search.enabled ? (report.web_search.configured ? "已启用" : "已开但未配置") : "未启用" }}</dd><dt>渠道</dt><dd>{{ report.web_search.provider }}</dd><dt>密钥</dt><dd>{{ report.web_search.has_key ? "已配置（已隐藏）" : "未配置" }}</dd></dl>
+        </article>
+      </div>
+    </template>
+  </section>
+</template>
+
+<style scoped>
+.diagnostics-page{max-width:1120px;margin:0 auto;padding:clamp(22px,4vw,54px) 3%;color:var(--fg)}
+.diagnostics-hero{display:flex;justify-content:space-between;gap:24px;align-items:end;margin-bottom:28px}.eyebrow{color:var(--accent);font-size:12px;letter-spacing:.12em;text-transform:uppercase;margin:0 0 8px}.diagnostics-hero h1{font:700 clamp(30px,5vw,48px) var(--font-serif);margin:0 0 10px}.lede{max-width:600px;color:var(--fg-muted);line-height:1.7;margin:0}.hero-actions{display:flex;gap:8px;flex-wrap:wrap}.status-banner{display:flex;gap:12px;align-items:center;padding:16px 18px;border:1px solid var(--border);border-radius:var(--radius-md);margin-bottom:16px}.status-banner.good{background:color-mix(in srgb,#247b5a 10%,var(--bg-elev));color:#237354}.status-banner.warn{background:color-mix(in srgb,#b36b16 12%,var(--bg-elev));color:#9a5b12}.status-banner strong,.status-banner span{display:block}.status-banner span{font-size:12px;color:var(--fg-muted);margin-top:3px}.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}.panel{border:1px solid var(--border);border-radius:var(--radius-md);background:var(--bg-elev);padding:18px;min-width:0}.panel.wide{grid-column:span 2}.panel-title{display:flex;align-items:center;gap:8px;margin-bottom:16px;color:var(--accent-ink)}.panel-title h2{font-size:15px;margin:0}.panel-meta{margin-left:auto;color:var(--fg-muted);font-size:12px}.panel dl{display:grid;grid-template-columns:62px 1fr;gap:10px 12px;margin:0;font-size:13px}.panel dt{color:var(--fg-muted)}.panel dd{margin:0;overflow:hidden;text-overflow:ellipsis}.mono{font-family:ui-monospace,monospace}.ok{color:#237354}.bad,.danger{color:#b04b3f}.metrics{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}.metrics div{background:var(--bg-sunken);border-radius:10px;padding:13px}.metrics b,.metrics span{display:block}.metrics b{font-size:23px}.metrics span{color:var(--fg-muted);font-size:12px;margin-top:3px}.failure-list{list-style:none;padding:0;margin:15px 0 0;border-top:1px solid var(--border)}.failure-list li{display:flex;justify-content:space-between;gap:10px;padding:9px 0;border-bottom:1px solid var(--border);font-size:12px}.failure-list small{color:var(--fg-muted)}.model-list{display:grid;gap:8px}.model-row{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:10px 12px;background:var(--bg-sunken);border-radius:9px}.model-row strong,.model-row span{display:block}.model-row span{font-size:12px;color:var(--fg-muted);margin-top:3px}.pill{padding:4px 8px;border-radius:99px;font-size:11px!important;white-space:nowrap}.pill.live{background:#d9eee4;color:#237354}.pill.fallback{background:#f8e8d2;color:#9a5b12}.text-action{border:0;background:none;color:var(--accent);padding:14px 0 0;cursor:pointer;font-size:12px}.muted{font-size:12px;color:var(--fg-muted)}.notice{display:flex;align-items:center;gap:7px;color:#237354;font-size:13px}.notice.error{color:#b04b3f}.spin{animation:spin .8s linear infinite}@keyframes spin{to{transform:rotate(360deg)}}
+@media(max-width:720px){.diagnostics-hero{display:block}.hero-actions{margin-top:18px}.grid{grid-template-columns:1fr}.panel.wide{grid-column:auto}.metrics{grid-template-columns:repeat(2,1fr)}}
+</style>

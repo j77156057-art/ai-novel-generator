@@ -188,6 +188,8 @@ import type {
   WebSearchConfig,
   WebSearchConfigIn,
   WebSearchTestResult,
+  DiagnosticsReport,
+  DiagnosticsBackup,
   VoiceCard,
   SceneType,
 } from "./types";
@@ -1294,6 +1296,17 @@ export const api = {
       "/settings/web-search/test",
       jsonInit("POST", { query }),
     ),
+
+  getDiagnostics: () => request<DiagnosticsReport>("/diagnostics"),
+  createDiagnosticsBackup: () => request<DiagnosticsBackup>("/diagnostics/backup", jsonInit("POST")),
+  downloadDiagnosticsBackup: () => {
+    const a = document.createElement("a");
+    a.href = `${BASE}/diagnostics/backup/download`;
+    a.download = "";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  },
 
   saveLlmConfig: (body: LlmConfigIn) =>
     request<LlmConfig>("/settings/llm", jsonInit("PUT", body)),

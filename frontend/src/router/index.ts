@@ -148,6 +148,12 @@ const routes = [
     component: () => import("@/views/LlmSettings.vue"),
     meta: { title: "模型设置", idx: "04" },
   },
+  {
+    path: "/diagnostics",
+    name: "diagnostics",
+    component: () => import("@/views/DiagnosticsView.vue"),
+    meta: { title: "诊断中心", idx: "05" },
+  },
 ];
 
 export const router = createRouter({

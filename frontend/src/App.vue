@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Feather, Library, PenLine, MessagesSquare, Gamepad2, ChevronLeft, Moon, Sun } from "@lucide/vue";
+import { Feather, Library, PenLine, MessagesSquare, Gamepad2, ChevronLeft, Moon, Sun, Activity } from "@lucide/vue";
 import { computed, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { api } from "@/api/client";
@@ -88,8 +88,9 @@ const links = computed(() => [
   { label: "写作", to: workspaceTo.value, icon: PenLine },
   { label: "文游", to: playTo.value, icon: Gamepad2 },
   { label: "助手", to: assistantTo.value, icon: MessagesSquare },
+  { label: "诊断", to: "/diagnostics", icon: Activity },
 ]);
-const active = computed(() => route.path.endsWith("/assistant") ? "助手" : route.path.endsWith("/play") || route.path.endsWith("/theatre") ? "文游" : route.params.id ? "写作" : "书架");
+const active = computed(() => route.path === "/diagnostics" ? "诊断" : route.path.endsWith("/assistant") ? "助手" : route.path.endsWith("/play") || route.path.endsWith("/theatre") ? "文游" : route.params.id ? "写作" : "书架");
 // ---- 返回上一页 ----
 //
 // 为什么要有：三页形态下隐藏页（章纲 / 图谱 / 素材 / 资产…）仍可直达，

@@ -1,0 +1,235 @@
+# -*- coding: utf-8 -*-
+"""开源单用户运行诊断。
+
+这个路由只读汇总服务当前状态，密钥永远只返回是否存在和脱敏值。SQLite
+备份使用原生 backup API，备份文件落在 ``experiments``，不会覆盖正在运行的库。
+"""
+from __future__ import annotations
+
+import os
+import sqlite3
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import FileResponse
+from sqlalchemy import func, select, text
+from sqlalchemy.orm import Session
+
+from app import health as health_mod
+from app.db import engine
+from app.db import get_db
+from app.llm.registry import ASSISTANT_ROLE, DISTILLER_ROLE, WRITER_ROLE
+from app.models import AgentRun
+from app.routers.settings import _role_block
+from app.web_search import service as web_search_service
+
+router = APIRouter(prefix="/api/diagnostics", tags=["diagnostics"])
+
+_BACKUP_DIR = Path(__file__).resolve().parents[3] / "experiments" / "diagnostics" / "backups"
+_STALE_SECONDS = 30 * 60
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _database_path() -> Path | None:
+    if not str(engine.url).startswith("sqlite") or not engine.url.database:
+        return None
+    path = Path(engine.url.database)
+    return path if path.is_absolute() else (Path.cwd() / path).resolve()
+
+
+def _safe_relative(path: Path) -> str:
+    try:
+        return path.resolve().relative_to(Path(__file__).resolve().parents[3]).as_posix()
+    except ValueError:
+        return path.name
+
+
+def _database_status() -> dict[str, Any]:
+    path = _database_path()
+    result: dict[str, Any] = {
+        "ok": False,
+        "dialect": engine.url.get_backend_name(),
+        "path": _safe_relative(path) if path else None,
+        "size_bytes": None,
+        "journal_mode": None,
+    }
+    try:
+        with engine.connect() as connection:
+            connection.execute(text("SELECT 1"))
+            if path and path.exists():
+                result["size_bytes"] = path.stat().st_size
+            if path:
+                row = connection.execute(text("PRAGMA journal_mode")).first()
+                result["journal_mode"] = str(row[0]) if row else None
+        result["ok"] = True
+    except Exception:  # noqa: BLE001 - 诊断接口不能把内部路径回显给浏览器
+        result["error"] = "数据库连接失败，请查看服务日志"
+    return result
+
+
+def _run_status(db: Session) -> dict[str, Any]:
+    try:
+        counts = {
+            row.status: int(row.total)
+            for row in db.execute(
+                select(AgentRun.status, func.count(AgentRun.id).label("total")).group_by(AgentRun.status)
+            ).all()
+        }
+    except Exception:  # noqa: BLE001 - 新库尚未建表时诊断仍应可用
+        return {
+            "pending": 0,
+            "running": 0,
+            "success": 0,
+            "failed": 0,
+            "stale_running": 0,
+            "recent_failures": [],
+            "available": False,
+            "error": "AgentRun 表尚未就绪",
+        }
+    cutoff = datetime.now(timezone.utc).replace(tzinfo=None).timestamp() - _STALE_SECONDS
+    running = db.scalars(select(AgentRun).where(AgentRun.status == "running")).all()
+    stale = [run for run in running if run.started_at and run.started_at.timestamp() < cutoff]
+    recent_failures = db.scalars(
+        select(AgentRun).where(AgentRun.status == "failed").order_by(AgentRun.id.desc()).limit(8)
+    ).all()
+
+    def brief(run: AgentRun) -> dict[str, Any]:
+        return {
+            "id": run.id,
+            "project_id": run.project_id,
+            "role": run.role,
+            "model": run.model,
+            "note": (run.note or "")[:180],
+            "started_at": run.started_at.isoformat() if run.started_at else None,
+            "finished_at": run.finished_at.isoformat() if run.finished_at else None,
+        }
+
+    return {
+        "pending": counts.get("pending", 0) + counts.get("queued", 0),
+        "running": counts.get("running", 0),
+        "success": counts.get("success", 0),
+        "failed": counts.get("failed", 0),
+        "stale_running": len(stale),
+        "recent_failures": [brief(run) for run in recent_failures],
+        "available": True,
+    }
+
+
+def _model_status() -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for role, label in ((WRITER_ROLE, "正文"), (ASSISTANT_ROLE, "助手"), (DISTILLER_ROLE, "蒸馏")):
+        try:
+            block = _role_block(role)
+            result[role] = {
+                "label": block.get("label") or label,
+                "provider": block.get("provider"),
+                "model": block.get("model"),
+                "effective_provider": block.get("effective_provider", block.get("provider")),
+                "is_fallback": bool(block.get("is_fallback")),
+                "has_key": bool(block.get("has_key")),
+                "thinking": block.get("thinking"),
+            }
+        except Exception as exc:  # noqa: BLE001
+            result[role] = {"label": label, "ok": False, "error": str(exc)[:180]}
+    return result
+
+
+def build_report(db: Session) -> dict[str, Any]:
+    health = health_mod.snapshot()
+    search = web_search_service.load_config(db)
+    runs = _run_status(db)
+    report = {
+        "generated_at": _now_iso(),
+        "ok": True,
+        "version": {
+            "git_sha": health.get("git_sha"),
+            "dirty": health.get("dirty"),
+            "fresh": health.get("fresh"),
+            "started_at": health.get("started_at"),
+            "build_time": health.get("build_time"),
+            "build_time_file": health.get("build_time_file"),
+        },
+        "database": _database_status(),
+        "models": _model_status(),
+        "web_search": {
+            "enabled": search.enabled,
+            "configured": search.configured,
+            "provider": search.provider,
+            "has_key": bool(search.api_key),
+            "base_url": search.base_url,
+            "max_results": search.max_results,
+            "timeout": search.timeout,
+        },
+        "agent_runs": runs,
+        "recovery": {
+            "stale_runs": runs["stale_running"],
+            "recoverable": True,
+            "stale_after_minutes": _STALE_SECONDS // 60,
+        },
+    }
+    report["ok"] = bool(report["database"]["ok"] and report["version"]["fresh"] is not False)
+    return report
+
+
+@router.get("")
+def diagnostics(db: Session = Depends(get_db)) -> dict[str, Any]:
+    return build_report(db)
+
+
+@router.get("/report")
+def diagnostics_report(db: Session = Depends(get_db)) -> dict[str, Any]:
+    return build_report(db)
+
+
+def _make_backup() -> Path:
+    source = _database_path()
+    if source is None or not source.exists():
+        raise HTTPException(status_code=400, detail="当前数据库不是可备份的 SQLite 文件")
+    _BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-%f")
+    target = _BACKUP_DIR / f"novel-{stamp}-{os.getpid()}.db"
+    source_conn = sqlite3.connect(str(source), timeout=15)
+    target_conn = sqlite3.connect(str(target))
+    try:
+        source_conn.backup(target_conn)
+        check = target_conn.execute("PRAGMA quick_check").fetchone()
+        if not check or str(check[0]).lower() != "ok":
+            raise RuntimeError("SQLite 备份完整性检查失败")
+        target_conn.commit()
+    finally:
+        target_conn.close()
+        source_conn.close()
+    return target
+
+
+@router.post("/backup")
+def create_backup() -> dict[str, Any]:
+    target = _make_backup()
+    return {
+        "ok": True,
+        "filename": target.name,
+        "path": _safe_relative(target),
+        "size_bytes": target.stat().st_size,
+        "download_url": "/api/diagnostics/backup/download",
+    }
+
+
+@router.get("/backup/download")
+def download_backup() -> FileResponse:
+    target = _make_backup()
+    return FileResponse(target, filename=target.name, media_type="application/x-sqlite3")
+
+
+@router.get("/backups")
+def list_backups() -> dict[str, Any]:
+    if not _BACKUP_DIR.exists():
+        return {"backups": []}
+    items = []
+    for path in sorted(_BACKUP_DIR.glob("*.db"), key=lambda item: item.stat().st_mtime, reverse=True)[:20]:
+        items.append({"filename": path.name, "size_bytes": path.stat().st_size, "created_at": datetime.fromtimestamp(path.stat().st_mtime, timezone.utc).isoformat(timespec="seconds")})
+    return {"backups": items}

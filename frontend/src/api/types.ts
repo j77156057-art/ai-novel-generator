@@ -847,6 +847,72 @@ export interface WebSearchTestResult {
   preview?: string[];
 }
 
+export interface DiagnosticsReport {
+  ok: boolean;
+  generated_at: string;
+  version: {
+    git_sha: string | null;
+    dirty: boolean | null;
+    fresh: boolean;
+    started_at: string | null;
+    build_time: string | null;
+    build_time_file: string | null;
+  };
+  database: {
+    ok: boolean;
+    dialect: string;
+    path: string | null;
+    size_bytes: number | null;
+    journal_mode: string | null;
+    error?: string;
+  };
+  models: Record<string, {
+    label: string;
+    provider?: string;
+    model?: string;
+    effective_provider?: string;
+    is_fallback?: boolean;
+    has_key?: boolean;
+    thinking?: string;
+    ok?: boolean;
+    error?: string;
+  }>;
+  web_search: {
+    enabled: boolean;
+    configured: boolean;
+    provider: string;
+    has_key: boolean;
+    base_url: string;
+    max_results: number;
+    timeout: number;
+  };
+  agent_runs: {
+    pending: number;
+    running: number;
+    success: number;
+    failed: number;
+    stale_running: number;
+    recent_failures: Array<{
+      id: number;
+      project_id: number;
+      role: string;
+      model: string | null;
+      note: string;
+      started_at: string | null;
+      finished_at: string | null;
+    }>;
+  };
+  recovery: { stale_runs: number; recoverable: boolean; stale_after_minutes: number };
+}
+
+export interface DiagnosticsBackup {
+  ok: boolean;
+  filename: string;
+  path: string;
+  size_bytes: number;
+  download_url: string;
+}
+
 /**
  * 前端「分角色保存」载荷（RoleModelPanel → LlmSettings 视图 → api）。
  *
