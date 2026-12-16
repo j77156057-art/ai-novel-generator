@@ -3,7 +3,7 @@ import {computed, nextTick, onMounted, onUnmounted, ref} from "vue";
 import {useRoute} from "vue-router";
 import {ArrowRight, Check, ChevronLeft, CirclePlus, Feather, GitBranch, History, LoaderCircle, LockKeyhole, Play, Search, X} from "@lucide/vue";
 import {api} from "@/api/client";
-import type {CastMember, Lobby, Performance, TheatreCard, TheatreInput} from "@/api/theatre";
+import type {CastMember, Lobby, Performance, StateChange, TheatreCard, TheatreInput} from "@/api/theatre";
 import {groupCards, profileLabels} from "@/utils/theatre";
 import {errorText} from "@/utils/errors";
 import TheatreExcerpt from "@/components/TheatreExcerpt.vue";
@@ -99,6 +99,25 @@ const present = computed(()=>members.value.filter(c=>!absent.value.has(c.name)))
 const branches = computed(()=>room.value?.history.filter(r=>r.parent_id===current.value?.summary.id) || []);
 const siblings = computed(()=>room.value?.history.filter(r=>r.parent_id && r.parent_id===current.value?.summary.parent_id && r.id!==last.value?.id) || []);
 const filteredHistory = computed(()=>room.value?.history.filter(r=>(r.place+r.hook).includes(filter.value.trim())));
+const allChanges = computed<StateChange[]>(()=>current.value?.rounds.flatMap(round=>round.changes || []) || []);
+const latestChanges = computed<StateChange[]>(()=>{
+  const latest = new Map<string, StateChange>();
+  for (const change of allChanges.value) latest.set(change.kind+"\u0000"+change.target, change);
+  return [...latest.values()];
+});
+const stateGroups = computed(()=>({
+  scene: latestChanges.value.filter(change=>change.kind==="scene"),
+  character: latestChanges.value.filter(change=>change.kind==="character"),
+  relationship: latestChanges.value.filter(change=>change.kind==="relationship"),
+  resource: latestChanges.value.filter(change=>change.kind==="resource"),
+  rule: latestChanges.value.filter(change=>change.kind==="rule"),
+  item: latestChanges.value.filter(change=>change.kind==="item"),
+}));
+const characterStates = computed(()=>members.value.map(member=>({
+  name: member.name,
+  status: absent.value.has(member.name) ? "已离场" : "在场",
+  change: latestChanges.value.find(change=>change.kind==="character" && change.target===member.name),
+})));
 const warning = computed(()=>{
   if (!current.value) {
     if (cast.value.length<2) return "请选 2 至 4 位人物";
@@ -382,6 +401,15 @@ const ideas=[
     <div class="runtime-item"><span class="runtime-icon">◎</span><div><small>在场角色</small><b>{{current ? present.length+' 人' : cast.length+' / 4 已选'}}</b></div></div>
     <div class="runtime-item"><span class="runtime-icon">▣</span><div><small>可用卡片</small><b>{{cardCount}} 张</b></div></div>
     <div class="runtime-state"><small>引擎状态</small><span>{{stateHint}}</span></div>
+  </section>
+  <section v-if="current" class="state-dashboard" aria-label="当前世界状态">
+    <div class="dashboard-heading"><div><div class="section-kicker">运行快照 · 第 {{roundNumber}} 回</div><h2>当前世界状态</h2></div><small>{{latestChanges.length}} 个状态对象已追踪</small></div>
+    <div class="dashboard-grid">
+      <article class="state-card characters-card"><div class="state-card-head"><span class="state-symbol">◉</span><b>角色</b><small>{{present.length}} 人在场</small></div><div class="character-state-list"><div v-for="item in characterStates" :key="item.name" class="character-state-row"><span class="mini-seal">{{item.name[0]}}</span><div><b>{{item.name}}</b><small>{{item.status}}{{item.change ? ' · '+item.change.after : ''}}</small></div></div></div></article>
+      <article class="state-card"><div class="state-card-head"><span class="state-symbol">↔</span><b>关系</b><small>{{stateGroups.relationship.length}} 项</small></div><div v-if="stateGroups.relationship.length" class="state-change-list"><div v-for="change in stateGroups.relationship" :key="change.target" class="state-change-item"><b>{{change.target}}</b><span>{{change.after}}</span></div></div><p v-else class="state-empty">关系会在可观察的行动后更新。</p></article>
+      <article class="state-card"><div class="state-card-head"><span class="state-symbol">◇</span><b>资源与道具</b><small>{{stateGroups.resource.length+stateGroups.item.length}} 项</small></div><div v-if="stateGroups.resource.length || stateGroups.item.length" class="state-change-list"><div v-for="change in [...stateGroups.resource,...stateGroups.item]" :key="change.kind+change.target" class="state-change-item"><b>{{change.target}}</b><span>{{change.after}}</span></div></div><p v-else class="state-empty">还没有公开资源变化。</p></article>
+      <article class="state-card"><div class="state-card-head"><span class="state-symbol">⌁</span><b>规则与场景</b><small>{{stateGroups.rule.length+stateGroups.scene.length}} 项</small></div><div v-if="stateGroups.rule.length || stateGroups.scene.length" class="state-change-list"><div v-for="change in [...stateGroups.rule,...stateGroups.scene]" :key="change.kind+change.target" class="state-change-item"><b>{{change.target}}</b><span>{{change.after}}</span></div></div><p v-else class="state-empty">规则卡会在满足条件时留下记录。</p></article>
+    </div>
   </section>
   <section class="engine-protocol" aria-label="引擎运行协议">
     <div class="protocol-lead"><span class="protocol-mark">✦</span><div><b>幕后运行协议</b><small>你看到的是结果，复杂工作由引擎自动完成</small></div></div>
@@ -884,7 +912,10 @@ dialog::backdrop{background:#091b1b76;backdrop-filter:blur(3px)}
   .buttons{margin-left:auto}
 }
 /* engine protocol and opening templates */
+.state-dashboard{margin:0 0 18px;padding:18px;border:1px solid var(--border);border-radius:12px;background:var(--bg-elev);box-shadow:var(--shadow-sm)}.dashboard-heading{display:flex;align-items:flex-end;justify-content:space-between;gap:14px;margin-bottom:13px}.dashboard-heading h2{font-size:21px;margin:5px 0 0}.dashboard-heading>small{color:var(--fg-faint);font-size:11px}.dashboard-grid{display:grid;grid-template-columns:1.05fr 1fr 1fr 1fr;gap:9px}.state-card{min-width:0;padding:12px;border:1px solid var(--border);border-radius:9px;background:var(--bg-sunken)}.state-card-head{display:flex;align-items:center;gap:7px;margin-bottom:10px}.state-card-head b{font-size:12px}.state-card-head small{margin-left:auto;color:var(--fg-faint);font-size:10px}.state-symbol{display:grid;place-items:center;width:21px;height:21px;border-radius:6px;color:var(--accent-ink);background:var(--accent-soft);font-size:12px}.character-state-list,.state-change-list{display:grid;gap:6px}.character-state-row{display:flex;align-items:center;gap:7px;min-width:0}.mini-seal{display:grid;place-items:center;width:23px;height:23px;flex:none;border-radius:45%;color:#fffaf0;background:#2d6962;font-family:var(--font-serif);font-size:12px}.character-state-row:nth-child(2) .mini-seal{background:#a0503f}.character-state-row:nth-child(3) .mini-seal{background:#4b647f}.character-state-row div{min-width:0}.character-state-row b,.character-state-row small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.character-state-row b{font-size:12px}.character-state-row small{color:var(--fg-muted);font-size:10px}.state-change-item{display:grid;gap:2px;padding:5px 0;border-bottom:1px solid var(--border)}.state-change-item:last-child{border-bottom:0}.state-change-item b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px}.state-change-item span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--fg-muted);font-size:11px}.state-empty{margin:0;color:var(--fg-faint);font-size:11px;line-height:1.6}
 .loaded-cards{display:grid;gap:6px;margin-top:13px;padding-top:11px;border-top:1px dashed var(--border)}.loaded-cards>small{font-size:10px;color:var(--fg-faint);letter-spacing:.1em;text-transform:uppercase}.loaded-card{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:5px 8px;border-radius:6px;color:var(--accent-ink);background:var(--accent-soft);font-size:11px}
 .engine-protocol{display:grid;grid-template-columns:minmax(190px,1fr) minmax(330px,2fr) auto;gap:18px;align-items:center;margin:0 0 22px;padding:13px 16px;border:1px solid var(--border);border-radius:12px;background:var(--bg-elev);box-shadow:var(--shadow-sm)}.protocol-lead{display:flex;align-items:center;gap:10px}.protocol-mark{display:grid;place-items:center;width:28px;height:28px;border-radius:9px;color:var(--accent-ink);background:var(--accent-soft)}.protocol-lead b,.protocol-lead small{display:block}.protocol-lead b{font-size:12px}.protocol-lead small{font-size:10px;color:var(--fg-muted);margin-top:2px}.protocol-track{display:flex;align-items:center;justify-content:center;gap:9px;color:var(--fg-muted);font-size:11px}.protocol-track span{display:inline-flex;align-items:center;gap:5px;white-space:nowrap}.protocol-track i{font-style:normal;color:var(--accent-ink);font-size:9px;font-weight:700}.protocol-track em{font-style:normal;color:var(--border-strong)}.inventory{display:flex;gap:5px;justify-content:flex-end;flex-wrap:wrap}.inventory-chip{padding:4px 7px;border-radius:5px;background:var(--bg-sunken);color:var(--fg-muted);font-size:10px;white-space:nowrap}.inventory-chip b{color:var(--accent-ink)}.template-row{display:flex;align-items:center;gap:7px;flex-wrap:wrap;margin-top:15px}.template-row>small{font-size:11px;color:var(--fg-faint);margin-right:2px}.template-chip{border:1px solid var(--border);border-radius:20px;padding:5px 10px;color:var(--fg-muted);background:var(--bg-sunken);font:inherit;font-size:11px;cursor:pointer;transition:border-color .16s ease,color .16s ease,background .16s ease}.template-chip:hover{border-color:var(--accent-line);color:var(--accent-ink);background:var(--accent-soft)}
 @media(max-width:760px){.engine-protocol{grid-template-columns:1fr;gap:10px}.protocol-track{justify-content:flex-start;overflow:auto;padding-bottom:2px}.inventory{justify-content:flex-start}}
+@media(max-width:950px){.dashboard-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:520px){.dashboard-grid{grid-template-columns:1fr}.dashboard-heading{display:grid;gap:4px}.dashboard-heading>small{margin:0}}
 </style>
