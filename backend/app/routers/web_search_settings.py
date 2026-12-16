@@ -94,6 +94,7 @@ def _payload(db: Session) -> dict:
         "max_results": cfg.max_results,
         "timeout": cfg.timeout,
         "safe_search": cfg.safe_search,
+        "writer_enabled": cfg.writer_enabled,
         "providers": _PROVIDERS,
     }
 
@@ -107,6 +108,7 @@ class WebSearchConfigIn(StrictRequest):
     max_results: int | None = None
     timeout: int | None = None
     safe_search: bool | None = None
+    writer_enabled: bool | None = None
 
 
 class WebSearchTestIn(StrictRequest):
@@ -146,6 +148,8 @@ def put_web_search_config(
         _set(db, service.K_TIMEOUT, str(body.timeout))
     if body.safe_search is not None:
         _set(db, service.K_SAFE, "on" if body.safe_search else "off")
+    if body.writer_enabled is not None:
+        _set(db, service.K_WRITER_ENABLED, "on" if body.writer_enabled else "off")
     if body.enabled is not None:
         _set(db, service.K_ENABLED, "on" if body.enabled else "off")
     db.commit()

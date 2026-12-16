@@ -152,6 +152,7 @@ import type {
   ProjectOut,
   ProjectPatch,
   StoryPlanResponse,
+  StoryGraphResponse,
   ProjectSummary,
   RegenerateStreamDoneMeta,
   Reminders,
@@ -973,6 +974,12 @@ export const api = {
     request<Graph>(
       `/projects/${projectId}/kg?type=${type}${source ? `&source=${encodeURIComponent(source)}` : ""}`,
     ),
+
+  /** 正文、事件、伏笔、版本与时间线的统一只读故事图。 */
+  getStoryGraph: (projectId: number, opts: { limit?: number } = {}) => {
+    const query = opts.limit == null ? "" : `?event_limit=${encodeURIComponent(String(opts.limit))}&generation_limit=${encodeURIComponent(String(opts.limit))}`;
+    return request<StoryGraphResponse>(`/projects/${projectId}/story-graph${query}`);
+  },
 
   // ---------- 向导（选语料 → 类型/风格 → 内容 → 构思 → 生成） ----------
   proposePremise: (projectId: number) =>

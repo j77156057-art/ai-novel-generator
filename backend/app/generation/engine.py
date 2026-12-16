@@ -8290,6 +8290,7 @@ class _GenerationPrep:
     merge_cap: float | None
     system: str
     user: str
+    writer_research: dict
 
 
 @dataclass
@@ -8577,6 +8578,22 @@ def _prepare_generation(
         short_part=short_part,
         is_final=is_final,
     )
+    # 可选的写前联网研究只提供外部摘要，不能覆盖本地剧情事实。
+    # 同步与流式生成都从这里取结果，保持两条路径口径一致。
+    from app.web_search.service import writer_research
+
+    research_query = "；".join(
+        item for item in (
+            f"题材：{project.genre}" if project.genre else "",
+            f"本章目标：{chapter_outline}" if chapter_outline else "",
+            f"当前剧情点：{node_prompt}" if node_prompt else "",
+        ) if item
+    )[:1000]
+    writer_research_info = writer_research(db, query=research_query)
+    if writer_research_info.get("notes_block"):
+        user = f"{user}\n\n{writer_research_info['notes_block']}\n\n"
+        user += "资料使用边界：外部资料只用于补充背景与核对常识，不得改写本书既定事实、角色动机、时间线或伏笔。"
+    ctx["writer_research"] = writer_research_info
     return _GenerationPrep(
         provider=provider,
         max_chars=max_chars,
@@ -8595,6 +8612,7 @@ def _prepare_generation(
         merge_cap=_merge_spc_cap(gate_limits_meta),
         system=system,
         user=user,
+        writer_research=writer_research_info,
     )
 
 
@@ -10099,6 +10117,11 @@ def _generate_next_segment_once(
         research, backfill_adoption(db, research, text)
     )
     quality["author_research"] = author_research
+    quality["writer_research"] = {
+        key: prep.writer_research.get(key)
+        for key in ("enabled", "status", "query", "provider", "cached", "fetched_at", "error", "sources")
+        if key in prep.writer_research
+    }
 
     gen, segment_no = _commit_segment(
         db, project, text, summary,
@@ -10429,6 +10452,11 @@ def _generate_next_segment_stream_once(
         research, backfill_adoption(db, research, text)
     )
     quality["author_research"] = author_research
+    quality["writer_research"] = {
+        key: prep.writer_research.get(key)
+        for key in ("enabled", "status", "query", "provider", "cached", "fetched_at", "error", "sources")
+        if key in prep.writer_research
+    }
 
     gen, segment_no = _commit_segment(
         db, project, text, summary,

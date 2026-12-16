@@ -37,6 +37,7 @@ K_BASE_URL = "web_search.base_url"
 K_MAX_RESULTS = "web_search.max_results"
 K_TIMEOUT = "web_search.timeout"
 K_SAFE = "web_search.safe_search"
+K_WRITER_ENABLED = "web_search.writer_enabled"
 
 _DEFAULT_BASE_URL = "https://api.tavily.com"
 _CACHE_TTL_SECONDS = 3600
@@ -87,6 +88,7 @@ class WebSearchConfig:
     max_results: int
     timeout: int
     safe_search: bool
+    writer_enabled: bool = False
 
     @property
     def configured(self) -> bool:
@@ -146,6 +148,9 @@ def load_config(db: Session | None = None) -> WebSearchConfig:
     except (TypeError, ValueError):
         timeout = 8
     safe = parse_bool(safe_raw)
+    writer_flag = parse_bool(_db_value(db, K_WRITER_ENABLED))
+    if writer_flag is None:
+        writer_flag = bool(getattr(settings, "web_search_writer_enabled", False))
     return WebSearchConfig(
         enabled=bool(flag),
         provider=provider or "none",
@@ -154,6 +159,7 @@ def load_config(db: Session | None = None) -> WebSearchConfig:
         max_results=max_results,
         timeout=timeout,
         safe_search=True if safe is None else safe,
+        writer_enabled=bool(writer_flag),
     )
 
 
@@ -349,6 +355,40 @@ def to_sources(bundle: SearchBundle | None) -> list[dict]:
         }
         for index, item in enumerate(bundle.results, 1)
     ]
+
+
+def writer_research(
+    db: Session | None,
+    *,
+    query: str,
+    max_results: int = 5,
+) -> dict:
+    """给正文 Writer 的只读研究块。
+
+    写前研究是显式开关，失败、未配置和空查询都返回可记录的状态，
+    不阻塞正文生成。网页摘要永远以 ``format_prompt_block`` 的不可信资料块
+    注入，避免把网页里的祈使句当成创作指令。
+    """
+    cfg = load_config(db)
+    if not cfg.writer_enabled:
+        return {"enabled": False, "status": "disabled", "sources": [], "query": ""}
+    text = " ".join(str(query or "").split())[:240]
+    if len(text) < 4:
+        return {"enabled": True, "status": "skipped", "reason": "query_too_short", "sources": [], "query": text}
+    bundle = search(db, text, force=True, max_results=max(1, min(max_results, 10)))
+    if bundle is None:
+        return {"enabled": True, "status": "unavailable", "reason": "not_configured", "sources": [], "query": text}
+    return {
+        "enabled": True,
+        "status": "error" if bundle.error else ("ok" if bundle.results else "empty"),
+        "query": bundle.query,
+        "provider": bundle.provider,
+        "cached": bundle.cached,
+        "fetched_at": bundle.fetched_at,
+        "error": bundle.error,
+        "sources": to_sources(bundle),
+        "notes_block": format_prompt_block(bundle),
+    }
 
 
 def test_connection(db: Session | None, query: str = "联网搜索测试") -> dict:

@@ -792,6 +792,9 @@ class Settings(BaseSettings):
     web_search_max_results: int = 30
     web_search_timeout: int = 8
     web_search_safe_search: bool = True
+    # 正文 Writer 写前研究默认关闭。开启后每次正文生成会做一次轻量摘要检索，
+    # 结果仅作为只读外部资料注入，不改变本地作品事实。
+    web_search_writer_enabled: bool = False
 
     # ------------------------------------------------------------------
     # 量级与体系护栏（power_guard，独立区块）

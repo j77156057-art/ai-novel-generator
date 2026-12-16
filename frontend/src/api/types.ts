@@ -402,6 +402,41 @@ export interface Graph {
   edges: KgEdge[];
 }
 
+/**
+ * 统一故事图节点。`story-graph` 把正文、事件、伏笔、版本和时间线
+ * 汇到同一张只读图里，字段保持可扩展，旧项目缺数据时仍可正常渲染。
+ */
+export interface StoryGraphNode {
+  id: string;
+  kind: "generation" | "event" | "foreshadow" | "version" | "timeline" | string;
+  label: string;
+  chapter?: number | null;
+  segment_no?: number | null;
+  status?: string | null;
+  version?: string | number | null;
+  meta?: Record<string, unknown>;
+}
+
+export interface StoryGraphEdge {
+  source: string;
+  target: string;
+  type: string;
+  confidence?: number | null;
+  meta?: Record<string, unknown>;
+}
+
+/** GET /api/projects/{id}/story-graph。只读的跨正文/总纲/伏笔版本因果图。 */
+export interface StoryGraphResponse {
+  nodes: StoryGraphNode[];
+  edges: StoryGraphEdge[];
+  meta: {
+    timeline_revision?: string | null;
+    current_generation?: number | null;
+    open_foreshadows?: number;
+    [key: string]: unknown;
+  };
+}
+
 export interface CharacterRelation {
   name: string;
   relation: string | null;
@@ -822,6 +857,8 @@ export interface WebSearchConfig {
   max_results: number;
   timeout: number;
   safe_search: boolean;
+  /** 正文 Writer 是否在生成前读取公开摘要。 */
+  writer_enabled: boolean;
   providers: WebSearchProviderMeta[];
 }
 
@@ -833,6 +870,7 @@ export interface WebSearchConfigIn {
   max_results?: number;
   timeout?: number;
   safe_search?: boolean;
+  writer_enabled?: boolean;
 }
 
 export interface WebSearchTestResult {

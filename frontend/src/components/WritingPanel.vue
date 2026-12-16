@@ -44,6 +44,8 @@ import type {
   PlotBible,
   PlotTimelineState,
   ProjectOut,
+  StoryGraphNode,
+  StoryGraphResponse,
 } from "@/api/types";
 import type { TheatreRecord } from "@/api/theatre";
 
@@ -92,7 +94,7 @@ const emit = defineEmits<{
   }): void;
 }>();
 
-type TabKey = "text" | "draft" | "setting" | "plot" | "timeline" | "kg" | "context";
+type TabKey = "text" | "draft" | "setting" | "plot" | "timeline" | "story-graph" | "kg" | "context";
 
 const router = useRouter();
 
@@ -102,6 +104,7 @@ const TAB_LABELS: { key: TabKey; label: string }[] = [
   { key: "setting", label: "设定" },
   { key: "plot", label: "剧情" },
   { key: "timeline", label: "世界线" },
+  { key: "story-graph", label: "故事图" },
   { key: "kg", label: "图谱" },
   { key: "context", label: "上下文" },
 ];
@@ -432,6 +435,11 @@ const kgError = ref("");
 const kgRebuilding = ref(false);
 const kgRebuildConfirm = ref(false);
 const kgRebuildNote = ref("");
+
+const storyGraph = ref<StoryGraphResponse | null>(null);
+const storyGraphLoading = ref(false);
+const storyGraphError = ref("");
+const storyGraphFocus = ref<string | null>(null);
 /**
  * 图谱来源：默认只看**生成正文**这一侧。
  * `/kg` 不带 source 时会把参考语料图谱一起并进来（几千个节点），
@@ -574,6 +582,20 @@ async function loadKg(): Promise<void> {
   }
 }
 
+async function loadStoryGraph(): Promise<void> {
+  if (storyGraphLoading.value) return;
+  storyGraphLoading.value = true;
+  storyGraphError.value = "";
+  try {
+    storyGraph.value = await api.getStoryGraph(props.projectId, { limit: 240 });
+    storyGraphFocus.value = null;
+  } catch (err) {
+    storyGraphError.value = `故事图读取失败：${textOf(err)}`;
+  } finally {
+    storyGraphLoading.value = false;
+  }
+}
+
 /** 切换图谱来源：生成正文 / 全部（含参考语料）。 */
 function switchKgSource(source: "generated" | "all"): void {
   if (kgSource.value === source) return;
@@ -604,6 +626,7 @@ function switchTab(key: TabKey): void {
   tab.value = key;
   if (key === "timeline" && timeline.value === null) void loadTimeline();
   if (key === "kg" && kg.value === null) void loadKg();
+  if (key === "story-graph" && storyGraph.value === null) void loadStoryGraph();
   if (key === "context") void loadContext();
 }
 
@@ -1432,6 +1455,48 @@ const kgByType = computed<{ type: string; label: string; count: number; names: s
 
 const kgEdgeCount = computed(() => kg.value?.edges.length ?? 0);
 
+const storyGraphNodes = computed(() => storyGraph.value?.nodes ?? []);
+const storyGraphEdges = computed(() => storyGraph.value?.edges ?? []);
+const storyGraphKinds = computed(() => {
+  const labels: Record<string, string> = {
+    generation: "正文",
+    event: "事件",
+    foreshadow: "伏笔",
+    version: "版本",
+    timeline: "世界线",
+  };
+  const counts = new Map<string, number>();
+  for (const node of storyGraphNodes.value) counts.set(node.kind, (counts.get(node.kind) ?? 0) + 1);
+  return [...counts.entries()].map(([kind, count]) => ({ kind, label: labels[kind] ?? kind, count }));
+});
+const storyGraphColumns = computed(() => {
+  const order = ["timeline", "generation", "event", "foreshadow", "version"];
+  const groups = new Map<string, StoryGraphNode[]>();
+  for (const node of storyGraphNodes.value) {
+    const list = groups.get(node.kind) ?? [];
+    list.push(node);
+    groups.set(node.kind, list);
+  }
+  return [...groups.entries()]
+    .sort(([a], [b]) => (order.indexOf(a) < 0 ? 99 : order.indexOf(a)) - (order.indexOf(b) < 0 ? 99 : order.indexOf(b)))
+    .map(([kind, nodes]) => ({ kind, nodes: nodes.slice(0, 32) }));
+});
+const storyGraphNodeClass = (node: StoryGraphNode): string => `story-graph-node kind-${node.kind}`;
+const storyGraphNodeLabel = (node: StoryGraphNode): string => {
+  const chapter = node.chapter == null ? "" : ` · 第${node.chapter}章`;
+  return `${node.label}${chapter}`;
+};
+function storyGraphConnected(nodeId: string): boolean {
+  if (!storyGraphFocus.value) return true;
+  return nodeId === storyGraphFocus.value || storyGraphEdges.value.some(
+    (edge) => (edge.source === storyGraphFocus.value && edge.target === nodeId)
+      || (edge.target === storyGraphFocus.value && edge.source === nodeId),
+  );
+}
+function storyGraphSelect(nodeId: string): void {
+  storyGraphFocus.value = storyGraphFocus.value === nodeId ? null : nodeId;
+}
+
 // ==================================================================
 // 生命周期
 // ==================================================================
@@ -1983,6 +2048,60 @@ watch(
               </div>
             </section>
 
+            <!-- 统一故事图：把正文、事件、伏笔、版本和世界线放到一张可追溯图里。 -->
+            <section v-else-if="tab === 'story-graph'" class="wp-pane story-graph-pane">
+              <div class="wp-inline-actions">
+                <button class="btn sm" type="button" :disabled="storyGraphLoading" @click="loadStoryGraph">
+                  {{ storyGraphLoading ? "读取中…" : "刷新故事图" }}
+                </button>
+                <span class="faint">只读聚合 · 点击节点查看相邻因果</span>
+              </div>
+              <div v-if="storyGraphError" class="notice err">{{ storyGraphError }}</div>
+              <div v-if="storyGraphLoading && !storyGraph" class="wp-loading faint">正在整理版本与因果…</div>
+              <template v-else-if="storyGraph">
+                <div class="story-graph-summary">
+                  <span class="mono">{{ storyGraphNodes.length }} 个节点</span>
+                  <span class="mono">{{ storyGraphEdges.length }} 条连接</span>
+                  <span v-if="storyGraph.meta.current_generation" class="tag accent">最新正文 · 第{{ storyGraph.meta.current_generation }}段</span>
+                  <span v-if="storyGraph.meta.open_foreshadows != null" class="tag warn">未回收伏笔 · {{ storyGraph.meta.open_foreshadows }}</span>
+                </div>
+                <div v-if="!storyGraphNodes.length" class="wp-empty">
+                  还没有可追踪的故事资产。写下第一段正文或规划世界线后，这里会自动出现节点。
+                </div>
+                <template v-else>
+                  <div class="story-graph-kinds">
+                    <span v-for="item in storyGraphKinds" :key="item.kind" class="story-graph-kind">
+                      <i :class="`story-graph-dot kind-${item.kind}`" />{{ item.label }} {{ item.count }}
+                    </span>
+                  </div>
+                  <div class="story-graph-board">
+                    <div v-for="column in storyGraphColumns" :key="column.kind" class="story-graph-column">
+                      <div class="story-graph-column-title">{{ storyGraphKinds.find((item) => item.kind === column.kind)?.label ?? column.kind }}</div>
+                      <button
+                        v-for="node in column.nodes"
+                        :key="node.id"
+                        type="button"
+                        class="story-graph-card"
+                        :class="[storyGraphNodeClass(node), { dim: !storyGraphConnected(node.id), selected: storyGraphFocus === node.id }]"
+                        @click="storyGraphSelect(node.id)"
+                      >
+                        <strong>{{ storyGraphNodeLabel(node) }}</strong>
+                        <small v-if="node.status || node.version">{{ [node.status, node.version ? `v${node.version}` : ""].filter(Boolean).join(" · ") }}</small>
+                      </button>
+                      <span v-if="column.nodes.length >= 32" class="faint story-graph-more">还有更多节点…</span>
+                    </div>
+                  </div>
+                  <div v-if="storyGraphFocus" class="story-graph-links">
+                    <div class="story-graph-column-title">当前节点的连接</div>
+                    <span v-for="edge in storyGraphEdges.filter((item) => item.source === storyGraphFocus || item.target === storyGraphFocus).slice(0, 12)" :key="`${edge.source}-${edge.target}-${edge.type}`" class="story-graph-link">
+                      {{ edge.type }} · {{ edge.source === storyGraphFocus ? edge.target : edge.source }}
+                    </span>
+                    <span v-if="!storyGraphEdges.some((item) => item.source === storyGraphFocus || item.target === storyGraphFocus)" class="faint">暂无相邻连接</span>
+                  </div>
+                </template>
+              </template>
+            </section>
+
             <!-- 装配上下文（只读预览：下一次生成实际会发给模型的内容） -->
             <section v-else-if="tab === 'context'" class="wp-pane">
               <div class="wp-inline-actions">
@@ -2406,6 +2525,37 @@ watch(
   padding-top: 10px;
 }
 .wp-pane { display: flex; flex-direction: column; gap: 8px; }
+.story-graph-summary,
+.story-graph-kinds,
+.story-graph-links { display: flex; align-items: center; flex-wrap: wrap; gap: 7px 12px; color: var(--fg-faint); font-size: var(--fs-2xs); }
+.story-graph-summary { padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius-md); background: color-mix(in srgb, var(--accent-soft) 28%, var(--bg-elev)); }
+.story-graph-kinds { padding: 2px 2px 4px; }
+.story-graph-kind { display: inline-flex; align-items: center; gap: 5px; }
+.story-graph-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
+.story-graph-dot.kind-generation { background: #5b8def; }
+.story-graph-dot.kind-event { background: #c47a4c; }
+.story-graph-dot.kind-foreshadow { background: #a56bd7; }
+.story-graph-dot.kind-version { background: #4a9b7d; }
+.story-graph-dot.kind-timeline { background: #d2a33e; }
+.story-graph-board { display: grid; grid-template-columns: repeat(5, minmax(115px, 1fr)); gap: 8px; padding: 10px 0 2px; overflow-x: auto; }
+.story-graph-column { display: grid; align-content: start; gap: 6px; min-width: 115px; }
+.story-graph-column-title { color: var(--fg-faint); font-size: var(--fs-3xs); letter-spacing: .08em; text-transform: uppercase; }
+.story-graph-card { display: grid; gap: 3px; width: 100%; padding: 9px 10px; border: 1px solid var(--border); border-left: 3px solid var(--accent-line); border-radius: 9px; background: var(--bg-elev); color: var(--fg); text-align: left; cursor: pointer; transition: opacity .16s ease, border-color .16s ease, transform .16s ease, background .16s ease; }
+.story-graph-card:hover { transform: translateY(-1px); border-color: var(--accent-line); background: var(--accent-soft); }
+.story-graph-card.selected { border-color: var(--accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 20%, transparent); }
+.story-graph-card.dim { opacity: .28; }
+.story-graph-card strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-2xs); }
+.story-graph-card small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg-faint); font-size: var(--fs-3xs); }
+.story-graph-card.kind-generation { border-left-color: #5b8def; }
+.story-graph-card.kind-event { border-left-color: #c47a4c; }
+.story-graph-card.kind-foreshadow { border-left-color: #a56bd7; }
+.story-graph-card.kind-version { border-left-color: #4a9b7d; }
+.story-graph-card.kind-timeline { border-left-color: #d2a33e; }
+.story-graph-more { font-size: var(--fs-3xs); }
+.story-graph-links { padding: 10px 12px; border-top: 1px dashed var(--border); }
+.story-graph-links .story-graph-column-title { width: 100%; }
+.story-graph-link { padding: 4px 7px; border-radius: 6px; background: var(--bg-sunken); color: var(--fg); font-size: var(--fs-3xs); }
+@media (max-width: 720px) { .story-graph-board { grid-template-columns: repeat(5, minmax(132px, 1fr)); } }
 
 .wp-text-meta {
   display: flex;

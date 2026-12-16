@@ -189,6 +189,7 @@ async function saveWebSearch(): Promise<void> {
       max_results: cfg.max_results,
       timeout: cfg.timeout,
       safe_search: cfg.safe_search,
+      writer_enabled: cfg.writer_enabled,
     });
     webSearchKey.value = "";
     webSearchNotice.value = { kind: "ok", text: "联网搜索配置已保存。" };
@@ -412,9 +413,16 @@ async function onSaveKgExtract(payload: LlmKgExtractSavePayload): Promise<void> 
           <input type="checkbox" v-model="webSearch.safe_search" />
           安全搜索
         </label>
+        <label class="checkbox web-search-writer">
+          <input type="checkbox" v-model="webSearch.writer_enabled" />
+          正文写前研究
+        </label>
       </div>
       <p v-if="searchProviderMeta?.key_hint" class="hint web-search-hint">
         {{ searchProviderMeta.key_hint }}
+      </p>
+      <p v-if="webSearch.writer_enabled" class="hint web-search-hint">
+        已开启正文写前研究。每段只读取公开网页摘要，作为只读背景资料注入，不会覆盖作品圣经、时间线或角色事实。
       </p>
       <p
         v-if="searchUrlMissing"
