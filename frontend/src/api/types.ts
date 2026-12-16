@@ -911,6 +911,17 @@ export interface DiagnosticsBackup {
   path: string;
   size_bytes: number;
   download_url: string;
+  created_at?: string;
+  sha256?: string;
+  integrity?: "ok" | "failed" | "unknown";
+}
+
+export interface DiagnosticsBackupList { backups: Array<Pick<DiagnosticsBackup, "filename" | "size_bytes" | "created_at" | "sha256" | "integrity">>; }
+export interface DiagnosticsRunDetail {
+  id: number; project_id: number; role: string; status: string; model: string | null;
+  note: string; request_hash: string; started_at: string | null; finished_at: string | null;
+  evidence_count: number; stale: boolean;
+  recovery: { available: boolean; action: string; reason: string };
 }
 
 /**

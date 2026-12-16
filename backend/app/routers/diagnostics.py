@@ -7,7 +7,9 @@
 from __future__ import annotations
 
 import os
+import hashlib
 import sqlite3
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -21,7 +23,7 @@ from app import health as health_mod
 from app.db import engine
 from app.db import get_db
 from app.llm.registry import ASSISTANT_ROLE, DISTILLER_ROLE, WRITER_ROLE
-from app.models import AgentRun
+from app.models import AgentRun, Evidence
 from app.routers.settings import _role_block
 from app.web_search import service as web_search_service
 
@@ -207,14 +209,39 @@ def _make_backup() -> Path:
     return target
 
 
+def _inspect_backup(path: Path) -> dict[str, Any]:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for block in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(block)
+    integrity = "unknown"
+    try:
+        connection = sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True, timeout=8)
+        try:
+            row = connection.execute("PRAGMA quick_check").fetchone()
+            integrity = "ok" if row and str(row[0]).lower() == "ok" else "failed"
+        finally:
+            connection.close()
+    except sqlite3.Error:
+        integrity = "failed"
+    stat = path.stat()
+    return {
+        "filename": path.name,
+        "size_bytes": stat.st_size,
+        "created_at": datetime.fromtimestamp(stat.st_mtime, timezone.utc).isoformat(timespec="seconds"),
+        "sha256": digest.hexdigest(),
+        "integrity": integrity,
+    }
+
+
 @router.post("/backup")
 def create_backup() -> dict[str, Any]:
     target = _make_backup()
+    detail = _inspect_backup(target)
     return {
         "ok": True,
-        "filename": target.name,
+        **detail,
         "path": _safe_relative(target),
-        "size_bytes": target.stat().st_size,
         "download_url": "/api/diagnostics/backup/download",
     }
 
@@ -231,5 +258,41 @@ def list_backups() -> dict[str, Any]:
         return {"backups": []}
     items = []
     for path in sorted(_BACKUP_DIR.glob("*.db"), key=lambda item: item.stat().st_mtime, reverse=True)[:20]:
-        items.append({"filename": path.name, "size_bytes": path.stat().st_size, "created_at": datetime.fromtimestamp(path.stat().st_mtime, timezone.utc).isoformat(timespec="seconds")})
+        try:
+            items.append(_inspect_backup(path))
+        except OSError:
+            continue
     return {"backups": items}
+
+
+@router.get("/runs/{run_id}")
+def diagnostic_run_detail(run_id: int, db: Session = Depends(get_db)) -> dict[str, Any]:
+    """诊断中心的只读任务详情。
+
+    AgentRun 没有统一的可重放 payload，不能伪造“重试”按钮。这里返回事实、
+    证据数量和恢复建议，调用方据此回到对应业务入口重新发起任务。
+    """
+    run = db.get(AgentRun, run_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail="任务不存在或已被清理")
+    evidence_count = db.scalar(select(func.count(Evidence.id)).where(Evidence.run_id == run.id)) or 0
+    started = run.started_at.timestamp() if run.started_at else None
+    stale = bool(run.status == "running" and started and started < time.time() - _STALE_SECONDS)
+    return {
+        "id": run.id,
+        "project_id": run.project_id,
+        "role": run.role,
+        "status": run.status,
+        "model": run.model,
+        "note": (run.note or "")[:2000],
+        "request_hash": run.request_hash,
+        "started_at": run.started_at.isoformat() if run.started_at else None,
+        "finished_at": run.finished_at.isoformat() if run.finished_at else None,
+        "evidence_count": int(evidence_count),
+        "stale": stale,
+        "recovery": {
+            "available": False,
+            "action": "重新发起",
+            "reason": "该任务没有统一可重放参数，需从原业务入口重新发起。",
+        },
+    }

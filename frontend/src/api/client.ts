@@ -190,6 +190,8 @@ import type {
   WebSearchTestResult,
   DiagnosticsReport,
   DiagnosticsBackup,
+  DiagnosticsBackupList,
+  DiagnosticsRunDetail,
   VoiceCard,
   SceneType,
 } from "./types";
@@ -1299,6 +1301,8 @@ export const api = {
 
   getDiagnostics: () => request<DiagnosticsReport>("/diagnostics"),
   createDiagnosticsBackup: () => request<DiagnosticsBackup>("/diagnostics/backup", jsonInit("POST")),
+  listDiagnosticsBackups: () => request<DiagnosticsBackupList>("/diagnostics/backups"),
+  getDiagnosticsRun: (runId: number) => request<DiagnosticsRunDetail>(`/diagnostics/runs/${runId}`),
   downloadDiagnosticsBackup: () => {
     const a = document.createElement("a");
     a.href = `${BASE}/diagnostics/backup/download`;
