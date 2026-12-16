@@ -92,6 +92,14 @@ export interface Round {
   choices?: string[];
   state?: string;
   check?: {roll:number; difficulty:number; success:boolean};
+  changes?: StateChange[];
+}
+export interface StateChange {
+  kind: "scene"|"character"|"relationship"|"resource"|"rule"|"item";
+  target: string;
+  before?: string;
+  after: string;
+  reason?: string;
 }
 interface Setting {
   chapter: number;

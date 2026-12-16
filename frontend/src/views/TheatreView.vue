@@ -553,6 +553,13 @@ const ideas=[
                   检定 {{last.check.roll}} / {{last.check.difficulty}} · {{last.check.success?'通过':'未通过'}}
                 </div>
                 <div class="sim-state"><small>世界引擎状态</small>{{last.state || stateHint}}</div>
+                <div v-if="last.changes?.length" class="change-ledger">
+                  <small>状态变化</small>
+                  <div v-for="change in last.changes" :key="change.kind+'-'+change.target+'-'+change.after" class="change-row">
+                    <span class="change-kind">{{change.kind==='resource'?'资源':change.kind==='relationship'?'关系':change.kind==='character'?'角色':change.kind==='item'?'道具':change.kind==='rule'?'规则':'场景'}}</span>
+                    <b>{{change.target}}</b><span v-if="change.before" class="change-before">{{change.before}}</span><span class="change-arrow">→</span><span>{{change.after}}</span>
+                  </div>
+                </div>
                 <div v-if="last.choices?.length" class="choices">
                   <small>你可以尝试</small>
                   <button v-for="choice in last.choices" :key="choice" class="link-btn" :disabled="!!busy || !player"
@@ -808,6 +815,7 @@ blockquote{margin:6px 0 0;font-size:19px;line-height:1.9;white-space:pre-line}
 .check-result.success{color:var(--ok,var(--accent-ink))}
 .sim-state{margin-top:12px;padding-top:10px;border-top:1px dashed var(--border);font-size:14px}
 .sim-state small{display:block}
+.change-ledger{margin-top:13px;padding-top:11px;border-top:1px dashed var(--border)}.change-ledger>small{display:block;margin-bottom:7px}.change-row{display:flex;align-items:center;gap:7px;flex-wrap:wrap;padding:5px 0;font-size:12px;color:var(--fg)}.change-kind{padding:2px 6px;border-radius:4px;background:var(--bg-elev);color:var(--accent-ink);font-size:10px}.change-before{color:var(--fg-muted);text-decoration:line-through}.change-arrow{color:var(--accent-ink);font-weight:700}
 .outcome .choices{display:grid;gap:5px;margin-top:12px;padding-top:10px;border-top:1px dashed var(--border)}
 .outcome .choices .link-btn{text-align:left}
 .memory{border:0;margin:10px 0 0}
