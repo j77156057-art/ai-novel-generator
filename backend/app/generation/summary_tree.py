@@ -50,6 +50,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from typing import Callable
 
 
@@ -89,6 +90,24 @@ def budget_for_generation(generation_length: int | None) -> int:
 # （sealed 要求整卷齐备），一个空摘要就能把整条 L2/L3 链路永久卡死；
 # 记占位则链路继续推进，且缺失量在 report 里可见，不静默。
 MISSING_L1 = "（本段摘要缺失）"
+
+
+def summary_data(value) -> dict:
+    """把历史摘要值归一成结构化对象，兼容 JSON 列里的旧字符串。"""
+    parsed = value
+    if isinstance(parsed, str):
+        try:
+            parsed = json.loads(parsed)
+        except (TypeError, ValueError):
+            return {"text": parsed} if parsed.strip() else {}
+        if isinstance(parsed, str):
+            return {"text": parsed} if parsed.strip() else {}
+    return dict(parsed) if isinstance(parsed, dict) else {}
+
+
+def summary_text(value) -> str:
+    """取一段摘要正文；旧 JSON 字符串和旧纯文本都可读。"""
+    return str(summary_data(value).get("text") or "")
 
 
 # ———————————————————————————— 基础访问 ————————————————————————————

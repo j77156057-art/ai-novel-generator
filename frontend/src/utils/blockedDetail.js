@@ -72,5 +72,24 @@ export function blockedDetailText(detail) {
     return `${where}没有写入：${reason}。章号必须由系统按章纲生成，不能用段号顶替。`;
   }
 
+  if (kind === "narrative_runtime") {
+    const report = detail.narrative_runtime && typeof detail.narrative_runtime === "object"
+      ? detail.narrative_runtime
+      : {};
+    const count = Number(report.hard_violation_count ?? 0);
+    const evidence = Array.isArray(report.blocking_evidence) ? report.blocking_evidence : [];
+    const samples = evidence.slice(0, 2).map((item) => {
+      const row = item && typeof item === "object" ? item : {};
+      const card = String(row.card ?? row.name ?? "设定卡");
+      const rule = String(row.rule ?? row.missing ?? "规则冲突");
+      return `${card}：${Array.isArray(rule) ? rule.join("、") : rule}`;
+    });
+    return (
+      `${where}${label}没有保存：作者标为强制的设定卡仍有 ${count} 条冲突` +
+      (samples.length ? `：${samples.join("；")}` : "") +
+      "。原正文保持不变，请先修正设定冲突再重试。"
+    );
+  }
+
   return null;
 }

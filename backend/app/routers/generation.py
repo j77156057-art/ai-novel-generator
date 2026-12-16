@@ -14,8 +14,8 @@
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel  # noqa: F401 - 供类型标注/未来扩展保留
-from sqlalchemy import func, select
+from pydantic import Field, BaseModel  # noqa: F401 - 供类型标注/未来扩展保留
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 import json as _json
@@ -24,6 +24,7 @@ import logging
 from app.config import settings
 from app.db import get_db
 from app.generation import chapter_labels
+from app.generation.summary_tree import summary_data
 from app.generation import (
     build_context,
     generate_loop,
@@ -31,12 +32,14 @@ from app.generation import (
 )
 from app.generation.engine import _apply_gate_limits, _catalog_skeleton, _character_template_block, _narrative_entity_names, _style_info, _style_narrative, _style_profile, _style_source_ids, _next_segment_no, current_node_prompt, is_short_project, short_part_sizes, preflight_timeline_gate, _timeline_progress, _chapter_ordinal
 from app.generation.continuity_guard import ContinuityBlocked
+from app.generation.narrative_runtime import NarrativeRuntimeBlocked
 from app.generation.length_guard import LengthBlocked
 from app.generation.outline_notice import build_notice
 from app.generation.writing_gate import WritingGateBlocked, run_writing_gate
 from app.generation.prompts import build_system_prompt, build_user_prompt, chapter_outline_entry, tone_directive
 from app.generation.repetition import parse_quality
 from app.generation.story_cards import render_for_project as _render_story_cards
+from app.creative_feedback import feedback_context, text_version
 from app.models import Generation, Project
 from app.schemas import StrictRequest
 
@@ -46,6 +49,8 @@ _logger = logging.getLogger(__name__)
 
 
 class GenerateBody(StrictRequest):
+    instruction: str | None = Field(default=None, max_length=16000)
+    expected_chapter: int | None = Field(default=None, strict=True, ge=1, le=9999)
     project_id: int
     novel_ids: list[int] | None = None  # 缺省用 project.reference_novel_ids
     max_chars: int | None = None  # 缺省用 project.generation_length
@@ -59,6 +64,8 @@ class GenerateBody(StrictRequest):
     chapter_opening: str | None = None
     # 伏笔节奏：off=不注入台账 / auto=按规划器现算 / manual=按台账作者设置。
     foreshadow_mode: str = "auto"
+    # 仅续写时可选引用同作品内一条角色剧场分支的公开状态。
+    theatre_round_id: int | None = Field(default=None, gt=0, strict=True)
 
 
 class GenerateLoopBody(StrictRequest):
@@ -79,6 +86,7 @@ class GeneratePlanBody(StrictRequest):
 
 
 class RegenerateBody(StrictRequest):
+    instruction: str | None = Field(default=None, max_length=16000)
     project_id: int
     segment_no: int
     novel_ids: list[int] | None = None
@@ -90,12 +98,15 @@ class RegenerateBody(StrictRequest):
     # 快速模式：跳过复述/对白下限等模型校正，重写轮限 1 次；
     # 只保留确定性并段/段数/引号/字数守卫（与 /generate-stream 同口径）。
     fast: bool = False
+    # 作者选择的角色剧场状态，作为本次重写的公开场景参照。
+    theatre_round_id: int | None = Field(default=None, gt=0, strict=True)
 
 
 class UpdateGenerationTextBody(StrictRequest):
-    """手动改正文：只收 text，段号/章身份不允许经这里改。"""
+    """手动改正文。新客户端提交开始编辑时的版本，旧客户端仍可仅发正文。"""
 
     text: str
+    expected_text_version: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
 
 
 class CoherenceAckBody(StrictRequest):
@@ -226,6 +237,7 @@ def _to_generation_out(gen: Generation, preview: int | None = None) -> dict:
         "segment_no": gen.segment_no,
         "chapter_range": gen.chapter_range,
         "text": shown_text,
+        "text_version": text_version(raw_text),
         # 真实字符数：预览模式也能正确显示字数，不必依赖被截断的 text。
         "chars": len(raw_text),
         "summary": gen.summary,
@@ -248,6 +260,80 @@ def _load_materials(raw: str | None) -> list[dict]:
     return [v for v in value if isinstance(v, dict)] if isinstance(value, list) else []
 
 
+def _check_destination(db, project, body, plan):
+    if body.expected_chapter is None:
+        return
+    if (plan["chapter"] != body.expected_chapter or plan["chapter_end"] != body.expected_chapter
+            or chapter_labels.next_chapter_number(db, project.id) != body.expected_chapter):
+        raise HTTPException(409, "正文进度已变化，请回到剧场重新核对目标章节。")
+
+
+def _selected_theatre_context(
+    db: Session, project: Project, round_id: int | None, target_chapter: int | None,
+) -> dict | None:
+    """Resolve an author-selected performance into a validated public snapshot."""
+    if round_id is None:
+        return None
+    from app.generation.theatre import writer_snapshot
+
+    snapshot = writer_snapshot(db, project.id, round_id)
+    scene = snapshot.get("scene") or {}
+    scene_chapter = scene.get("chapter")
+    if (
+        target_chapter is not None
+        and type(scene_chapter) is int
+        and scene_chapter > target_chapter
+    ):
+        raise HTTPException(409, "不能把未来章节的排演状态写进较早章节。")
+    return snapshot
+
+
+def _latest_theatre_context(
+    db: Session, project: Project, target_chapter: int | None,
+) -> dict | None:
+    """Resolve the newest usable public文游 projection for正文 generation.
+
+    文游 is an auxiliary layer of writing, so callers that do not explicitly pick a
+    branch still receive the latest already-recorded public experience.  The
+    projection is rebuilt through ``writer_snapshot`` and invalid or future branches
+    are skipped.  This keeps private plans, secrets, and sibling choices out of the
+    writer context without making the author wire a round id by hand.
+    """
+    from app.generation.theatre import KIND, writer_snapshot
+    from app.models import AssistantMessage
+
+    rows = db.scalars(
+        select(AssistantMessage).where(
+            AssistantMessage.project_id == project.id,
+            AssistantMessage.kind == KIND,
+        ).order_by(AssistantMessage.id.desc()).limit(80)
+    ).all()
+    for row in rows:
+        try:
+            snapshot = writer_snapshot(db, project.id, row.id)
+            scene = snapshot.get("scene") or {}
+            chapter = scene.get("chapter")
+            if (
+                target_chapter is not None
+                and type(chapter) is int
+                and chapter > target_chapter
+            ):
+                continue
+            return snapshot
+        except Exception:  # noqa: BLE001 — stale or malformed history must not block writing
+            continue
+    return None
+
+
+def _resolve_theatre_context(
+    db: Session, project: Project, round_id: int | None, target_chapter: int | None,
+) -> dict | None:
+    """Use an explicit branch when supplied, otherwise auto attach public state."""
+    if round_id is not None:
+        return _selected_theatre_context(db, project, round_id, target_chapter)
+    return _latest_theatre_context(db, project, target_chapter)
+
+
 @router.post("/generate")
 def generate(body: GenerateBody, db: Session = Depends(get_db)) -> dict:
     proj = _require_project(db, body.project_id)
@@ -260,6 +346,10 @@ def generate(body: GenerateBody, db: Session = Depends(get_db)) -> dict:
         {"label": None, "chapter": None, "chapter_end": None}
         if short else _chapter_plan(db, proj, body.chapter_range)
     )
+    _check_destination(db, proj, body, plan)
+    theatre_context = _resolve_theatre_context(
+        db, proj, body.theatre_round_id, plan["chapter"],
+    )
     _begin_generation(proj.id)
     try:
         result = generate_next_segment(
@@ -267,9 +357,11 @@ def generate(body: GenerateBody, db: Session = Depends(get_db)) -> dict:
             chapter_range=plan["label"], fast_mode=body.fast,
             chapter_opening=body.chapter_opening,
             foreshadow_mode=_foreshadow_mode(body.foreshadow_mode),
+            theatre_context=theatre_context,
+            **({"instruction": body.instruction} if body.instruction else {}),
         )
     except (LengthBlocked, chapter_labels.ChapterIdentityError,
-            ContinuityBlocked) as exc:
+            ContinuityBlocked, NarrativeRuntimeBlocked) as exc:
         # 两条生成侧硬判据：章身份解析失败 / 压缩后仍超篇幅上限 → 不落正文。
         # 422 带 blocked 明细（哪一段、原文、实测与上限），不是 500。
         raise HTTPException(status_code=422, detail=exc.to_dict()) from exc
@@ -369,6 +461,10 @@ def generate_stream(body: GenerateBody, db: Session = Depends(get_db)):
         {"label": None, "chapter": None, "chapter_end": None}
         if short else _chapter_plan(db, proj, body.chapter_range)
     )
+    _check_destination(db, proj, body, plan)
+    theatre_context = _resolve_theatre_context(
+        db, proj, body.theatre_round_id, plan["chapter"],
+    )
     # 开流前校验：非法值要在 200 之前回 422，不能等 SSE 起来才报错。
     foreshadow_mode = _foreshadow_mode(body.foreshadow_mode)
     # 开流前预检时间线写前闸门：一旦返回 StreamingResponse，生成器里抛的 409
@@ -403,18 +499,22 @@ def generate_stream(body: GenerateBody, db: Session = Depends(get_db)):
         sdb = SessionLocal()
         try:
             p = sdb.get(Project, project_id)
+            if body.expected_chapter is not None:
+                _check_destination(sdb, p, body, plan)
             for ev in generate_next_segment_stream(
                 sdb, p, novel_ids=novel_ids, max_chars=body.max_chars,
                 chapter_range=plan["label"], fast_mode=body.fast,
                 chapter_opening=body.chapter_opening,
                 foreshadow_mode=foreshadow_mode,
+                theatre_context=theatre_context,
+                **({"instruction": body.instruction} if body.instruction else {}),
             ):
                 if ev.get("type") == "done":
                     ev = {**ev, "outline": outline_notice}
                     _maybe_research_after_stream(sdb, project_id, ev.get("segment_no"))
                 yield f"data: {_json.dumps(ev, ensure_ascii=False)}\n\n"
         except (LengthBlocked, chapter_labels.ChapterIdentityError,
-                ContinuityBlocked) as exc:
+                ContinuityBlocked, NarrativeRuntimeBlocked) as exc:
             # 阻断也按 SSE 事件下发：前端能拿到 blocked 明细，而不是只看到断流。
             yield f"data: {_json.dumps({'type': 'error', 'message': str(exc), **exc.to_dict()}, ensure_ascii=False)}\n\n"
         except Exception as exc:  # noqa: BLE001 - 把异常也作为 SSE 事件下发，前端可提示
@@ -463,6 +563,11 @@ def regenerate_stream(body: RegenerateBody, db: Session = Depends(get_db)):
         span = chapter_labels.label_span(target.chapter_range)
     # 没有章号（标签是「段N」）就不涉及章纲，回执整个省略，前端按缺省处理。
     outline_notice = build_notice(db, proj, span[0], span[1]) if span else None
+    if body.theatre_round_id is not None and span is None:
+        raise HTTPException(409, "目标段没有章节标记，无法校验排演状态的先后顺序。")
+    theatre_context = _resolve_theatre_context(
+        db, proj, body.theatre_round_id, span[0] if span else None,
+    )
     # 流式响应期间依赖会话已关闭：先取出纯值，生成器里绝不再读 ORM 属性
     # （commit 会 expire 全部字段，访问 proj.id 也会触发 DetachedInstanceError）。
     project_id = proj.id
@@ -473,7 +578,8 @@ def regenerate_stream(body: RegenerateBody, db: Session = Depends(get_db)):
     from app.agents.dialog.snapshot import SnapshotBusy, begin_snapshot
 
     try:
-        snapshot = begin_snapshot(db, proj, target)
+        snapshot = begin_snapshot(db, proj, target,
+                                  **({"instruction": body.instruction} if body.instruction else {}))
     except SnapshotBusy as exc:
         _end_generation(project_id)
         raise HTTPException(status_code=409, detail=exc.detail) from exc
@@ -494,6 +600,8 @@ def regenerate_stream(body: RegenerateBody, db: Session = Depends(get_db)):
                 snapshot_id=snapshot_id,
                 expected_before=expected_before,
                 foreshadow_mode=foreshadow_mode,
+                theatre_context=theatre_context,
+                **({"instruction": body.instruction} if body.instruction else {}),
                 fast_mode=body.fast,
             ):
                 if outline_notice is not None and ev.get("type") == "done":
@@ -504,7 +612,7 @@ def regenerate_stream(body: RegenerateBody, db: Session = Depends(get_db)):
 
             fail_snapshot(sdb, snapshot_id, type(exc).__name__)
             payload = {"type": "error", "message": str(exc)}
-            if isinstance(exc, ContinuityBlocked):
+            if isinstance(exc, (ContinuityBlocked, NarrativeRuntimeBlocked)):
                 # 连续性阻断同样带结构化明细：哪条冲突、原文、台账要求。
                 payload.update(exc.to_dict())
             yield f"data: {_json.dumps(payload, ensure_ascii=False)}\n\n"
@@ -557,7 +665,7 @@ def generate_loop_endpoint(body: GenerateLoopBody, db: Session = Depends(get_db)
     except WritingGateBlocked as exc:
         raise HTTPException(status_code=409, detail=exc.to_dict()) from exc
     except (LengthBlocked, chapter_labels.ChapterIdentityError,
-            ContinuityBlocked) as exc:
+            ContinuityBlocked, NarrativeRuntimeBlocked) as exc:
         # 前几段已按序落库，阻断段不落；回执里带 blocked 明细与段号。
         raise HTTPException(status_code=422, detail=exc.to_dict()) from exc
     except ValueError as exc:
@@ -651,6 +759,7 @@ def generate_plan(body: GeneratePlanBody, db: Session = Depends(get_db)) -> dict
         ),
         # 预检必须与真实生成同源：设定卡的增删改要能在这里直接看到效果。
         story_cards_block=_render_story_cards(db, proj.id),
+        author_preferences=feedback_context(db, proj.id)[0],
         foreshadow_block=ctx.get("foreshadow_block"),
         # v21：本章大纲点名的角色约束也要出现在预检里。
         chapter_outline=(
@@ -851,6 +960,9 @@ def update_generation_text(
         raise HTTPException(status_code=400, detail="正文不能为空")
     if len(text) > 200_000:
         raise HTTPException(status_code=400, detail="正文过长（上限 200000 字）")
+    conflict = "正文已在别处修改。请先复制你的修改，再重新打开最新版对照。"
+    if body.expected_text_version and text_version(gen.text or "") != body.expected_text_version:
+        raise HTTPException(status_code=409, detail=conflict)
     old_text = (gen.text or "").replace("\r\n", "\n").replace("\r", "\n").strip()
     if text == old_text:
         # 没改动就不重算：省一次摘要调用，也不把已有 quality 结论清掉
@@ -865,11 +977,15 @@ def update_generation_text(
                 "errors": [],
             },
         }
-    gen.text = text
-    gen.quality_json = None
-    # 素材脚注描述的是「生成这段时注入了哪些素材」。作者手改后正文已不是
-    # 模型那版，脚注继续挂着会指向「这段其实没照它写」的素材，一并清空。
-    gen.materials_json = None
+    # 读后到提交前仍可能被别的窗口修改。条件更新同时使旧稿的质检、脚注失效。
+    result = db.execute(update(Generation).where(
+        Generation.id == generation_id, Generation.project_id == project_id,
+        Generation.text == gen.text,
+    ).values(text=text, quality_json=None, materials_json=None, review_json=None)
+        .execution_options(synchronize_session=False))
+    if result.rowcount != 1:
+        db.rollback()
+        raise HTTPException(status_code=409, detail=conflict)
     db.commit()
     db.refresh(gen)
 
@@ -958,8 +1074,23 @@ def _resync_after_manual_edit(db: Session, project: Project, gen: Generation, te
         "kg_stats": None,
         "v3_enqueued": False,
         "v3_pending": None,
+        "narrative_runtime": None,
         "errors": [],
     }
+
+    # —— 0. 叙事运行时复核 ——
+    # 所有会改写既有正文的入口共用此处，包括手动改稿和工作台采纳。
+    # 作者已提交的正文不会因为规则启发式结果被撤销，只把报告附回质量数据。
+    try:
+        from app.generation.engine import attach_narrative_runtime_review
+
+        runtime_report = attach_narrative_runtime_review(db, project, gen)
+        if runtime_report is not None:
+            out["narrative_runtime"] = runtime_report
+    except Exception as exc:  # noqa: BLE001 — 复核不可用时仍保留已提交正文
+        db.rollback()
+        out["errors"].append(f"角色与场景复核失败：{str(exc)[:120]}")
+        _logger.warning("手动改正文后叙事运行时复核失败: %s", exc)
 
     # —— 1. 剧情总结（L1）——
     # 摘要由模型重写；超长段先做首尾截断（模型上下文/超时都不该被一段吃掉）。
@@ -985,9 +1116,15 @@ def _resync_after_manual_edit(db: Session, project: Project, gen: Generation, te
             _logger.warning("手动改正文后摘要模型失败，改用截断兜底: %s", exc)
         if not summary_text:
             raise ValueError("模型返回了空摘要")
-        merged = dict(gen.summary or {})
+        merged = summary_data(gen.summary)
         merged["text"] = summary_text
-        gen.summary = merged
+        written = db.execute(update(Generation).where(
+            Generation.id == gen.id, Generation.project_id == project.id, Generation.text == text,
+        ).values(summary=merged).execution_options(synchronize_session=False))
+        if written.rowcount != 1:
+            db.rollback()
+            out["errors"].append("正文又有更新，已停止旧稿的摘要和图谱重算。")
+            return out
         db.commit()
         db.refresh(gen)
         out["summary"] = True

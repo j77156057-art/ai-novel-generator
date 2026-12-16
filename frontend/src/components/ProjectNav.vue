@@ -2,7 +2,7 @@
 /**
  * 项目内统一导航：所有 `/projects/:id/*` 页面共用同一组入口。
  *
- * 2026-12-08 收敛为两项（写作 / 助手）：章纲、知识图谱、素材包、项目资产
+ * 2026-12-16 收敛为三项（写作 / 文游 / 助手）：章纲、知识图谱、素材包、项目资产
  * 不再出现在导航里。它们仍可通过写作页「⋯ 更多」或助手对话打开；隐藏页
  * 沿用「写作」高亮，靠顶栏面包屑显示真实页名，避免用户迷失。
  *
@@ -19,11 +19,13 @@ const base = computed(() => `/projects/${props.projectId}`);
 const items = computed(() => [
   { key: "assistant", label: "助手", to: `${base.value}/assistant`, hint: "对话式创作与续写" },
   { key: "workspace", label: "写作", to: base.value, hint: "正文、设定与生成" },
+  { key: "play", label: "文游", to: `${base.value}/play`, hint: "角色、场景与模拟状态" },
 ]);
 
 const activeKey = computed(() => {
   const path = route.path;
   if (path.startsWith(`${base.value}/assistant`)) return "assistant";
+  if (path.startsWith(`${base.value}/play`) || path.startsWith(`${base.value}/theatre`)) return "play";
   // 隐藏页（章纲 / 图谱 / 素材 / 资产及其子页）统一归到「写作」：
   // 它们都是写作流程的一部分，只是入口不再常驻导航。
   return "workspace";

@@ -1,6 +1,6 @@
 """设定卡 CRUD：/api/projects/{project_id}/story-cards
 
-卡片是作者意图，写入即生效——不做审批、不做 diff。三条硬规则：
+卡片是作者意图，写入即生效。更新支持乐观版本校验，避免并发覆盖。三条硬规则：
 
 1. **未知字段键直接拒绝**（422），不静默丢弃：静默无效比报错更难排查；
 2. **删除是真删**（不软删）；想临时停用请把 `enabled` 置 false；
@@ -9,6 +9,8 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import hashlib
+import json
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
@@ -42,6 +44,7 @@ class StoryCardPatch(StrictRequest):
     fields: dict[str, str] | None = None
     enabled: bool | None = None
     sort_order: int | None = None
+    expected_version: str | None = None
 
 
 def _project_or_404(db: Session, project_id: int) -> Project:
@@ -58,6 +61,22 @@ def _card_or_404(db: Session, project_id: int, card_id: int) -> StoryCard:
     return card
 
 
+def _card_version(card: StoryCard) -> str:
+    """内容指纹与 DB 更新时间组成的乐观锁版本，不增加表列或迁移。"""
+    state = {
+        "id": card.id,
+        "project_id": card.project_id,
+        "kind": card.kind,
+        "title": card.title,
+        "fields": card.fields or {},
+        "enabled": bool(card.enabled),
+        "sort_order": card.sort_order,
+        "updated_at": card.updated_at.isoformat() if card.updated_at else None,
+    }
+    canonical = json.dumps(state, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
 def _serialize(card: StoryCard) -> dict:
     return {
         "id": card.id,
@@ -69,6 +88,7 @@ def _serialize(card: StoryCard) -> dict:
         "sort_order": card.sort_order,
         "created_at": card.created_at.isoformat() if card.created_at else None,
         "updated_at": card.updated_at.isoformat() if card.updated_at else None,
+        "version": _card_version(card),
     }
 
 
@@ -182,6 +202,17 @@ def update_story_card(
 ) -> dict:
     _project_or_404(db, project_id)
     card = _card_or_404(db, project_id, card_id)
+    if body.expected_version is not None and body.expected_version != _card_version(card):
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "error": "stale",
+                "message": "这张创作约定已在别处更新，当前修改没有保存。",
+                "hint": "刷新并检查最新内容后再合并修改。",
+                "expected_version": body.expected_version,
+                "current_version": _card_version(card),
+            },
+        )
 
     target_kind = body.kind if body.kind is not None else card.kind
     target_title = body.title if body.title is not None else card.title
@@ -193,13 +224,46 @@ def update_story_card(
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
-    card.kind = kind
-    card.title = title
-    card.fields = fields
+    values = {
+        "kind": kind,
+        "title": title,
+        "fields": fields,
+        "updated_at": datetime.now(timezone.utc),
+    }
     if body.enabled is not None:
-        card.enabled = bool(body.enabled)
+        values["enabled"] = bool(body.enabled)
     if body.sort_order is not None:
-        card.sort_order = body.sort_order
+        values["sort_order"] = body.sort_order
+
+    query = db.query(StoryCard).filter(
+        StoryCard.id == card_id,
+        StoryCard.project_id == project_id,
+    )
+    if body.expected_version is not None:
+        # 时间戳用于快速版本比较，旧字段快照同时进入 CAS 条件，避免
+        # 两个并发写入恰好生成相同时间戳时仍覆盖较新的创作约定。
+        query = query.filter(
+            StoryCard.updated_at == card.updated_at,
+            StoryCard.kind == card.kind,
+            StoryCard.title == card.title,
+            StoryCard.fields == card.fields,
+            StoryCard.enabled == bool(card.enabled),
+            StoryCard.sort_order == card.sort_order,
+        )
+    affected = query.update(values, synchronize_session=False)
+    if affected != 1:
+        db.rollback()
+        latest = db.get(StoryCard, card_id)
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "error": "stale",
+                "message": "这张创作约定刚刚被并发更新，当前修改没有保存。",
+                "hint": "刷新并检查最新内容后再合并修改。",
+                "expected_version": body.expected_version,
+                "current_version": _card_version(latest) if latest else None,
+            },
+        )
     db.commit()
     db.refresh(card)
     return _serialize(card)

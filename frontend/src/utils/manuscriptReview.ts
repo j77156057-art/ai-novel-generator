@@ -1,0 +1,76 @@
+import type { CreativeFeedbackOut, GenerationOut, GenerationQuality } from "@/api/types";
+import { generationTarget } from "@/composables/useCreativeFeedback";
+import { narrativeRuntimeReview } from "@/utils/narrativeRuntimeReview";
+
+type Segment = Pick<GenerationOut, "id" | "segment_no" | "text_version" | "quality">;
+export type Check = { label: string; state: "ok" | "issue" | "unknown"; detail: string };
+
+function checks(q?: GenerationQuality | null): Check[] {
+  const results: Check[] = [];
+  function verdict(label: string, report: Record<string, unknown> | undefined, issues: Record<string, string>) {
+    const code = String(report?.verdict ?? "");
+    const issue = Object.hasOwn(issues, code) ? issues[code] : undefined;
+    const skipped = code === "skipped_short" ? "文本过短，已跳过" : code === "not_applicable" ? "不适用" : "未检测";
+    results.push({
+      label, state: issue ? "issue" : code === "ok" ? "ok" : "unknown",
+      detail: issue || (code === "ok" ? "未发现问题" : skipped),
+    });
+  }
+  verdict("重复", q?.repetition, { degenerate: "相似句段过多，建议合并重复描写" });
+  verdict("篇幅", q?.length, { short: "篇幅偏短，可补充关键场景", long: "篇幅偏长，可精简过渡" });
+  verdict("文体", q?.summary_style, { summary_style: "叙述接近梗概，可改成具体动作与对白" });
+  const findings = q?.coherence?.findings;
+  const acknowledged = q?.coherence?.acknowledged;
+  const ack = new Set(Array.isArray(acknowledged) ? acknowledged : []);
+  if (!Array.isArray(findings) || findings.some(f => !f || typeof f !== "object" || Array.isArray(f))) {
+    results.push({ label: "一致性", state: "unknown", detail: "未检测" });
+  } else {
+    const open = findings.filter(f => !f.key || !ack.has(f.key));
+    results.push({ label: "一致性", state: open.length ? "issue" : "ok",
+      detail: open.length ? open.map(f => String(f.message || "一处疑点待确认")).join(" / ")
+        : findings.length ? "疑点已确认" : "未发现疑点" });
+  }
+  const runtime = narrativeRuntimeReview(q?.narrative_runtime);
+  if (!runtime) {
+    results.push({ label: "角色与场景", state: "unknown", detail: "未检测" });
+  } else {
+    const detail = runtime.findings.map(finding => {
+      const reason = finding.reasons.join("；") || "建议结合上下文复核";
+      const evidence = finding.evidence.length ? `；证据：${finding.evidence.join("；")}` : "";
+      return `${finding.label}：${reason}${evidence}`;
+    }).join(" / ");
+    const flagged = runtime.blocked || runtime.findings.length > 0
+      || ["warn", "repair", "block"].includes(runtime.status);
+    results.push({
+      label: "角色与场景",
+      state: flagged ? "issue" : runtime.status === "pass" ? "ok" : "unknown",
+      detail: detail || (runtime.status === "pass" ? "未发现问题" : runtime.summary),
+    });
+  }
+  if (q?.truncated === true) results.push({ label: "结尾", state: "issue", detail: "可能被截断，请核对最后一句" });
+  return results;
+}
+
+export function manuscriptReview(segment: Segment, history: Record<string, CreativeFeedbackOut>) {
+  const target = generationTarget(segment);
+  const saved = target && history[target.target_key];
+  const results = checks(segment.quality);
+  const issues = results.filter(c => c.state === "issue");
+  const status = saved ? {accepted: "已采纳", revise: "待调整", rejected: "不采纳"}[saved.feedback]
+    : issues.length ? "有疑点" : results.every(c => c.state === "ok") ? "待确认"
+    : results.every(c => c.state === "unknown") ? "未检测" : "部分未检测";
+  return { segment, target, saved, results, status, issues,
+    pending: !!target && (!saved || saved.feedback === "revise") };
+}
+
+/** Put runtime findings first so the assistant receives concrete continuity evidence. */
+export function manuscriptDiscussionHints(
+  review: Pick<ReturnType<typeof manuscriptReview>, "issues">,
+): string {
+  const runtime = review.issues.filter(item => item.label === "角色与场景");
+  const remaining = review.issues.filter(item => item.label !== "角色与场景");
+  return [...runtime, ...remaining]
+    .map(item => `${item.label}：${item.detail}`)
+    .join("\n")
+    .slice(0, 1600);
+}

@@ -135,6 +135,8 @@ def should_extract(query: str) -> bool:
     这类措辞的句子即使夹着「第 N 段」，仍按陈述处理。
     """
     text = (query or "").strip()
+    if text.startswith("只讨论这条反馈"):
+        return False
     if len(text) < 6:
         return False
     # 明确疑问句式先判；「能不能加入修仙境界？」里的「不能」不能被当成偏好。
@@ -331,7 +333,11 @@ def prompt_block(
     长期记忆无条件带——它是长期生效的约束，不是上下文。
     `chat_session_id` 给了就按会话取最近对话（长期记忆仍是项目级）。
     """
+    from app.creative_feedback import feedback_context
     parts: list[str] = []
+    preferences, cases = feedback_context(db, project_id, include_cases=True)
+    if preferences:
+        parts.append(preferences)
     try:
         memories = list_memories(db, project_id, limit=PROMPT_MEMORIES)
     except Exception:  # noqa: BLE001 - 读记忆失败不影响问答
@@ -368,6 +374,8 @@ def prompt_block(
         parts.append("\n".join(lines))
 
     block = "\n\n".join(parts)
+    if cases and len(block) + len(cases) + 2 <= PROMPT_BLOCK_CHARS:
+        block = (block + "\n\n" + cases).strip()
     if len(block) > PROMPT_BLOCK_CHARS:
         block = block[:PROMPT_BLOCK_CHARS].rstrip() + "\n…（记忆已截断）"
     return block

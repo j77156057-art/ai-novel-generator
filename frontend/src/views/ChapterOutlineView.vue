@@ -955,6 +955,8 @@ onUnmounted(() => {
   </div>
 
   <template v-else-if="data">
+    <router-link v-if="!isShort" class="btn" :to="`/projects/${projectId}/story-plan`">全书总纲</router-link>
+    <router-link v-if="!isShort" class="btn primary" :to="`/projects/${projectId}/outline-room`">和助手推敲大纲与钩子</router-link>
     <section class="card">
       <div class="card-title">区间查看</div>
       <div class="range-row">

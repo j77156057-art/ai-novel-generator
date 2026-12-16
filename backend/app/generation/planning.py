@@ -141,7 +141,19 @@ SYSTEM = '''你是小说剧情规划编辑。根据 premise、已确认剧情圣
 遵守人物白名单与时间地点边界，不增加幕后组织、死亡或超自然。结构完整只是草案，不能冒充剧情已执行。'''
 
 def source_fingerprint(project):
-    source={'premise':project.premise,'bible':project.plot_bible,'outline':project.outline,'timeline':project.plot_timeline}
+    # Candidate plans depend on both story facts and the creative brief sent to
+    # the model. A title, genre, style, or target length change must invalidate
+    # a proposal produced from the previous brief.
+    source={
+        'title':project.title,
+        'genre':project.genre,
+        'style':project.style,
+        'target_length':project.target_length,
+        'premise':project.premise,
+        'bible':project.plot_bible,
+        'outline':project.outline,
+        'timeline':project.plot_timeline,
+    }
     return hashlib.sha256(json.dumps(source,ensure_ascii=False,sort_keys=True).encode()).hexdigest()
 
 def validate_nodes(raw, count=None):

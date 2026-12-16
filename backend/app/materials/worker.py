@@ -427,32 +427,32 @@ _YEAR_COMMIT_EVERY = 5
 
 
 def _enrich_years_from_pages(db, job: MaterialResearchJob) -> None:
-    """把本任务里年份未知的素材按 URL 抓页面补发布年份。
+    """抓取本任务素材页的有界正文证据，并补发布年份。
 
-    只处理本任务新入库、年份为空、有真实 URL 的行；总时长有上限（默认 180s），
-    超时即停。任何单页失败都跳过，不影响素材本身。
+    只处理本任务新入库、尚无证据、有真实 URL 的行；总时长有上限（默认
+    180s），超时即停。任何单页失败都跳过，不影响素材本身。正文只存受限摘录，
+    来源 URL、抓取时间和正文哈希存进现有 tags JSON 字段。
 
     抓页并发（2026-11-23）：串行时每页最多 5s，180s 预算常常只够 30 多页；
     改成 4 线程抓取（网络在线程里，写库仍回主线程，避免跨线程复用 Session），
     同一预算能覆盖全部素材，素材包「年份未知」的比例明显下降。
     """
-    rows = list(
-        db.scalars(
-            select(ProjectMaterial)
-            .where(
-                ProjectMaterial.project_id == job.project_id,
-                ProjectMaterial.job_id == job.id,
-                ProjectMaterial.published_year.is_(None),
-                ProjectMaterial.url.isnot(None),
-            )
-            .order_by(ProjectMaterial.id.asc())
-            .limit(max(1, job.target_raw))
-        ).all()
-    )
+    candidates = list(db.scalars(
+        select(ProjectMaterial)
+        .where(
+            ProjectMaterial.project_id == job.project_id,
+            ProjectMaterial.job_id == job.id,
+            ProjectMaterial.url.isnot(None),
+        )
+        .order_by(ProjectMaterial.id.asc())
+        .limit(max(1, job.target_raw))
+    ).all())
+    rows = [row for row in candidates if store.source_evidence_of(row) is None]
     if not rows:
         return
     deadline = time.monotonic() + 180.0
     enriched = 0
+    evidence_enriched = 0
     finished = 0
     cancelled = False
 
@@ -467,7 +467,13 @@ def _enrich_years_from_pages(db, job: MaterialResearchJob) -> None:
                 nxt = next(iterator)
             except StopIteration:
                 return
-            in_flight[pool.submit(research.fetch_published_year, nxt.url or "")] = nxt
+            in_flight[
+                pool.submit(
+                    research.fetch_page_evidence,
+                    nxt.url or "",
+                    query=str(nxt.query or ""),
+                )
+            ] = nxt
 
         for _ in range(_YEAR_FETCH_WORKERS):
             _submit_next()
@@ -484,13 +490,23 @@ def _enrich_years_from_pages(db, job: MaterialResearchJob) -> None:
                     continue
                 finished += 1
                 try:
-                    year, text = fut.result()
+                    evidence = fut.result()
                 except Exception:  # noqa: BLE001 —— 单页失败不影响素材
-                    year, text = None, ""
-                if year is not None:
-                    row.published_year = year
-                    row.published_at = (text or str(year))[:64]
-                    enriched += 1
+                    evidence = None
+                if isinstance(evidence, dict):
+                    year = evidence.get("year")
+                    if isinstance(year, int) and 1950 <= year <= 2100:
+                        row.published_year = year
+                        row.published_at = str(evidence.get("published_at") or year)[:64]
+                        enriched += 1
+                    excerpt = str(evidence.get("excerpt") or "").strip()
+                    source_evidence = evidence.get("source_evidence")
+                    if source_evidence and len(excerpt) >= 40:
+                        row.snippet = excerpt[:1600]
+                        row.tags = store.with_source_evidence(
+                            store.tags_of(row), source_evidence,
+                        )
+                        evidence_enriched += 1
                 if finished % _YEAR_COMMIT_EVERY == 0:
                     job.heartbeat_at = datetime.now(timezone.utc)
                     db.commit()
@@ -503,8 +519,13 @@ def _enrich_years_from_pages(db, job: MaterialResearchJob) -> None:
                     _submit_next()
             if cancelled:
                 break
-    if enriched:
-        job.meta = {**(job.meta or {}), "year_enriched": enriched}
+    if enriched or evidence_enriched:
+        job.meta = {
+            **(job.meta or {}),
+            "year_enriched": enriched,
+            "evidence_enriched": evidence_enriched,
+            "page_fetch_attempted": finished,
+        }
     job.heartbeat_at = datetime.now(timezone.utc)
     db.commit()
 

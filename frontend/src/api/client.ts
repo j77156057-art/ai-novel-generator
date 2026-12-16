@@ -386,7 +386,16 @@ async function streamSse(
         continue; // 半帧 / 非 JSON：跳过
       }
       if (ev?.type === "error") {
-        throw new ApiError(500, String(ev.message || errorLabel));
+        const detail = ev && typeof ev === "object" ? ev : undefined;
+        const blocked = detail && (detail as { status?: unknown }).status === "blocked";
+        const readable = detail ? detailText(detail) : null;
+        throw new ApiError(
+          blocked ? 422 : 500,
+          readable && readable !== "[object Object]"
+            ? readable
+            : String(ev.message || errorLabel),
+          detail,
+        );
       }
       try {
         onEvent(ev);
@@ -449,6 +458,60 @@ function assistantEndpointPath(endpoint: string): string {
 
 // ---------- 语料 ----------
 export const api = {
+  auditStory: (pid:number,id:number,revision:string) =>
+    request<import("./storyPlan").StoryTurn>(`/projects/${pid}/story-room/${id}/audit`,jsonInit("POST",{revision})),
+  preserveStory: (pid:number,id:number,revision:string,target:string,keep:boolean) =>
+    request<import("./storyPlan").StoryTurn>(`/projects/${pid}/story-room/${id}/preserve`,jsonInit("PUT",{revision,target,keep})),
+  tryStory: (pid:number,id:number,revision:string,finding:number,option:number) =>
+    request<import("./storyPlan").StoryTurn>(`/projects/${pid}/story-room/${id}/trial`,jsonInit("POST",{revision,finding,option})),
+  storyAutomation: (pid:number,id:number,enabled:boolean,revision:number) =>
+    request<import("./storyPlan").StoryRoom>(`/projects/${pid}/story-room/${id}/automation`,jsonInit("PUT",{enabled,revision})),
+  storyLinks: (pid:number,id:number,links:import("./storyPlan").StoryEdge[],revision:number) =>
+    request<import("./storyPlan").StoryRoom>(`/projects/${pid}/story-room/${id}/links`,jsonInit("PUT",{links,revision})),
+  storyReading: (pid:number,id:number,chapter:number) =>
+    request<{chapter:number;version:string;excerpt:string}>(`/projects/${pid}/story-room/${id}/reading/${chapter}`),
+  storyReader: (pid:number,id:number,body:import("./storyPlan").ReaderVote) =>
+    request<import("./storyPlan").StoryRoom>(`/projects/${pid}/story-room/${id}/readers`,jsonInit("POST",body)),
+  theatre: (pid: number, before?: number) =>
+    request<import("./theatre").Lobby>(`/projects/${pid}/theatre${before ? "?before="+before : ""}`),
+  performance: (pid: number, id: number) =>
+    request<import("./theatre").Performance>(`/projects/${pid}/theatre/${id}`),
+  playRound: (pid: number, body: import("./theatre").TheatreInput) =>
+    request<import("./theatre").Performance>(`/projects/${pid}/theatre`, jsonInit("POST", body)),
+  theatrePlans: (pid:number, body:{source:number; horizon:number; focus:string; request_id:string}) =>
+    request<{source:number;plans:import("./theatre").TheatrePlan[]}>(
+      `/projects/${pid}/theatre/plans`, jsonInit("POST", body)),
+  storyRoom: (pid:number, before?:number) =>
+    request<import("./storyPlan").StoryRoom>(`/projects/${pid}/story-room${before ? "?before="+before : ""}`),
+  storyRound: (pid:number, id:number) =>
+    request<import("./storyPlan").StoryTurn>(`/projects/${pid}/story-room/${id}`),
+  discussStory: (pid:number, body:import("./storyPlan").StoryRequest) =>
+    request<import("./storyPlan").StoryTurn>(`/projects/${pid}/story-room`, jsonInit("POST",body)),
+  adoptStory: (pid:number, id:number) =>
+    request<import("./storyPlan").StoryRoom>(`/projects/${pid}/story-room/${id}/apply`, jsonInit("POST",{confirm:true})),
+  reviewThread: (pid:number, id:number, index:number) =>
+    request<import("./storyPlan").StoryReview>(`/projects/${pid}/story-room/${id}/review/${index}`,jsonInit("POST",{})),
+  outlineRoom: (pid: number, start: number, count: number, before?: number) =>
+    request<import("./types").OutlineRoom>(`/projects/${pid}/outline-room?start=${start}&count=${count}${before ? "&before=" + before : ""}`),
+  outlineRound: (pid: number, id: number) =>
+    request<import("./types").OutlineDiscussion>(`/projects/${pid}/outline-room/${id}`),
+  discussOutline: (pid: number, body: {
+    request_id: string; parent_id?: number; start: number; count: number; base: string;
+    mode: import("./types").OutlineMode; message: string; focus?: number; restart: boolean;
+    arc?: string; entries?: import("./types").OutlineBeat[];
+  }) => request<import("./types").OutlineDiscussion>(`/projects/${pid}/outline-room`, jsonInit("POST", body)),
+  adoptOutline: (pid: number, id: number) =>
+    request<import("./types").OutlineTurn>(`/projects/${pid}/outline-room/${id}/apply`, jsonInit("POST", {confirm:true})),
+  listRevisions: (pid: number, gid: number, before?: number) =>
+    request<{items: import("./types").RevisionCandidate[]; before_id: number | null}>(
+      `/projects/${pid}/generations/${gid}/revisions${before ? '?before_id=' + before : ''}`),
+  proposeRevision: (pid: number, gid: number, body: {
+    request_id: string; base_version: string; instruction: string; text?: string;
+  }) => request<{item: import("./types").RevisionCandidate}>(
+    `/projects/${pid}/generations/${gid}/revisions`, jsonInit("POST", body)),
+  decideRevision: (pid: number, gid: number, rid: number, decision: "apply" | "discard") =>
+    request<{item: import("./types").RevisionCandidate; cascade?: import("./types").GenerationEditCascade}>(
+      `/projects/${pid}/generations/${gid}/revisions/${rid}/decide`, jsonInit("POST", {decision})),
   listNovels: () => request<NovelOut[]>("/novels"),
 
   uploadNovel: (file: File, dropForeignBlocks = false) => {
@@ -952,6 +1015,9 @@ export const api = {
     chapterOpening?: string | null,
     foreshadowMode?: "auto" | "manual" | "off" | null,
     fast?: boolean,
+    instruction?: string | null,
+    expectedChapter?: number | null,
+    theatreRoundId?: number | null,
   ): Promise<void> =>
     streamSse(
       `${BASE}/generate-stream`,
@@ -962,6 +1028,11 @@ export const api = {
           chapter_opening: chapterOpening ?? null,
           foreshadow_mode: foreshadowMode ?? "auto",
           fast: fast ?? false,
+          ...(instruction?.trim() ? { instruction } : {}),
+          ...(expectedChapter ? { expected_chapter: expectedChapter } : {}),
+          ...(Number.isInteger(theatreRoundId) && (theatreRoundId ?? 0) > 0
+            ? { theatre_round_id: theatreRoundId }
+            : {}),
         }),
         ...(signal ? { signal } : {}),
       },
@@ -986,6 +1057,8 @@ export const api = {
     onStage?: (stage: GenerationStageEvent) => void,
     foreshadowMode?: "auto" | "manual" | "off" | null,
     fast?: boolean,
+    instruction?: string | null,
+    theatreRoundId?: number | null,
   ): Promise<void> =>
     streamSse(
       `${BASE}/regenerate-stream`,
@@ -996,6 +1069,10 @@ export const api = {
           max_chars: maxChars ?? null,
           foreshadow_mode: foreshadowMode ?? "auto",
           fast: fast ?? false,
+          ...(instruction?.trim() ? { instruction } : {}),
+          ...(Number.isInteger(theatreRoundId) && (theatreRoundId ?? 0) > 0
+            ? { theatre_round_id: theatreRoundId }
+            : {}),
         }),
         ...(signal ? { signal } : {}),
       },
@@ -1061,10 +1138,18 @@ export const api = {
    * 后端会重算剧情总结与摘要树、重建图谱，并把 v3 批抽重新入队；
    * 任何配套步骤失败都随 `cascade.errors` 返回，正文本身已保存。
    */
-  updateGenerationText: (projectId: number, generationId: number, text: string) =>
+  updateGenerationText: (
+    projectId: number,
+    generationId: number,
+    text: string,
+    expectedTextVersion?: string,
+  ) =>
     request<GenerationEditResult>(
       `/generations/${projectId}/${generationId}`,
-      jsonInit("PATCH", { text }),
+      jsonInit("PATCH", {
+        text,
+        ...(expectedTextVersion ? { expected_text_version: expectedTextVersion } : {}),
+      }),
     ),
 
   /** 当前时间线（世界线）存档：节点 + 章区间 + 当前锚点，只读。 */
@@ -1436,6 +1521,41 @@ export const api = {
       "/assistant/invoke-generation",
       jsonInit("POST", body),
     ),
+
+  recordCreativeFeedback: (body: {
+    project_id: number;
+    target_key: string;
+    target_kind?: "generation" | "plan" | "action_card";
+    feedback: import("@/api/types").CreativeFeedbackKind;
+    instruction?: string;
+    target_excerpt?: string;
+    segment_no?: number | null;
+    agent_run_id?: number | null;
+    chat_session_id?: string | null;
+    expected_revision?: number | null;
+  }) => request<{ ok: boolean; feedback: import("@/api/types").CreativeFeedbackOut }>(
+    "/assistant/creative-feedback",
+    jsonInit("POST", body),
+  ),
+
+  listCreativeFeedback: (projectId: number, beforeId?: number) => {
+    const query = new URLSearchParams({ project_id: String(projectId) });
+    if (beforeId) query.set("before_id", String(beforeId));
+    return request<{
+      project_id: number;
+      items: import("@/api/types").CreativeFeedbackOut[];
+      count: number;
+      before_id: number | null;
+    }>(`/assistant/creative-feedback?${query.toString()}`);
+  },
+  setCreativePreference: (feedbackId: number, body: {
+    project_id: number;
+    expected_revision: number;
+    preference: string;
+  }) => request<{ ok: boolean; feedback: import("@/api/types").CreativeFeedbackOut }>(
+    `/assistant/creative-feedback/${feedbackId}/preference`,
+    jsonInit("PATCH", body),
+  ),
 
   /**
    * 执行一张待确认卡片。

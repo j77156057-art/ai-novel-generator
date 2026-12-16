@@ -8,6 +8,8 @@
 """
 from __future__ import annotations
 
+import json
+
 import pytest
 from fastapi import HTTPException
 from sqlalchemy import create_engine
@@ -227,4 +229,59 @@ def test_cascade_skips_tree_when_summary_totally_fails(db, monkeypatch):
     assert any("剧情总结" in item for item in out["errors"])
     db.refresh(gen)
     assert gen.text == "新的正文。"
+
+
+def test_cascade_upgrades_legacy_string_summary(db, monkeypatch):
+    project, gen = _seed(db)
+    gen.summary = "旧版纯文本摘要"
+    gen.text = "新的正文。"
+    db.commit()
+    db.refresh(gen)
+    _patch_cascade(monkeypatch)
+
+    out = _resync_after_manual_edit(db, project, gen, "新的正文。")
+
+    assert out["summary"] is True
+    assert out["tree"] is True
+    assert out["errors"] == []
+    db.refresh(gen)
+    assert gen.summary["text"].startswith("摘要：")
+
+
+def test_cascade_attaches_fresh_narrative_runtime_review(db, monkeypatch):
+    import app.generation.engine as engine_mod
+
+    project, gen = _seed(db)
+    gen.text = "新的正文。"
+    gen.quality_json = None
+    db.commit()
+    db.refresh(gen)
+    _patch_cascade(monkeypatch)
+    report = {"version": "narrative-runtime-v1", "status": "pass", "checks": {}}
+    monkeypatch.setattr(engine_mod, "review_saved_narrative_runtime", lambda *a, **k: report)
+
+    out = _resync_after_manual_edit(db, project, gen, "新的正文。")
+
+    db.refresh(gen)
+    assert out["narrative_runtime"] == report
+    assert json.loads(gen.quality_json)["narrative_runtime"] == report
+
+
+def test_summary_tree_rebuild_reads_legacy_string_and_dict_summaries(db):
+    from app.generation.engine import rebuild_summary_tree
+
+    project = Project(title="混合摘要重建")
+    db.add(project)
+    db.commit()
+    db.add_all([
+        Generation(project_id=project.id, segment_no=1, text="第一段", summary="旧版纯文本摘要"),
+        Generation(project_id=project.id, segment_no=2, text="第二段", summary={"text": "结构化摘要"}),
+    ])
+    db.commit()
+
+    stats = rebuild_summary_tree(db, project, provider=object())
+
+    db.refresh(project)
+    assert project.summary_tree["l1"] == {"1": "旧版纯文本摘要", "2": "结构化摘要"}
+    assert project.summary == ["旧版纯文本摘要", "结构化摘要"]
 

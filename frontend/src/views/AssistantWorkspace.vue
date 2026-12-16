@@ -1,5 +1,6 @@
 <script setup lang="ts">
 defineOptions({ name: "AssistantWorkspace" });
+import {useStoryCheck} from "@/composables/useStoryCheck";
 /**
  * 助手工作台（Assistant Workspace）—— 只有一条对话流。
  *
@@ -29,7 +30,7 @@ defineOptions({ name: "AssistantWorkspace" });
  * `issues` 回来（agent 自主调的只读工具），待确认写操作通过
  * `pending_actions` 回来。
  */
-import { computed, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, reactive, ref, watch } from "vue";
+import { computed, provide, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, reactive, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { ApiError, api } from "@/api/client";
 import AssistantActionCard from "@/components/AssistantActionCard.vue";
@@ -41,7 +42,13 @@ import AssistantComposer from "@/components/AssistantComposer.vue";
 import AssistantContextPanel from "@/components/AssistantContextPanel.vue";
 import AssistantMemoryDrawer from "@/components/AssistantMemoryDrawer.vue";
 import AssistantIssueList from "@/components/AssistantIssueList.vue";
-import ProjectNav from "@/components/ProjectNav.vue";
+import { creativeFeedbackKey, generationTarget, useCreativeFeedback, type FeedbackTarget } from "@/composables/useCreativeFeedback";
+import CreativeFeedbackPanel from "@/components/CreativeFeedbackPanel.vue";
+import {
+  PanelLeft, PanelRight, Menu, Plus, Ellipsis, Feather, ArrowUpRight, ArrowDown,
+  BookOpenText, Check, Copy, Quote, Search, X, Trash2, MessagesSquare,
+  ChevronRight, PencilLine, LoaderCircle, Settings2, History,
+} from "@lucide/vue";
 import AssistantWizardResult from "@/components/AssistantWizardResult.vue";
 import ChapterOpeningPicker from "@/components/ChapterOpeningPicker.vue";
 import InlineChapterCard from "@/components/InlineChapterCard.vue";
@@ -57,10 +64,10 @@ import { createAttachmentDraft } from "@/utils/assistantAttachments";
 import {
   claimKindLabel,
   ingestAttachmentResultText,
-  rewriteFeedbackLines,
   wizardActionLabel,
   wizardTargetLabel,
 } from "@/utils/assistantDisplay";
+import { canAutoRunCreativeAction } from "@/utils/creativeExecution";
 import { errorText as textOf } from "@/utils/errors";
 import { renderMarkdown } from "@/utils/markdown";
 import { useSidebarCollapse } from "@/utils/sidebarCollapse";
@@ -83,7 +90,6 @@ import {
   sessionsKeyFor,
   trimEvidence,
   type ChatSession,
-  type StoredCard,
   type StoredTurn,
 } from "./assistantChatHistory";
 import {
@@ -132,6 +138,7 @@ import type {
 const route = useRoute();
 const router = useRouter();
 const projectId = Number(route.params.id);
+const {status:storyCheckStatus,afterChapter}=useStoryCheck(projectId);
 const badId = !Number.isInteger(projectId) || projectId <= 0;
 
 // 协作模式与 AI 接管：按项目存本机，刷新/重开页面后保持上次选择。
@@ -140,13 +147,7 @@ const savedPrefs = loadAssistantPrefs(projectId);
 const hasSavedPrefs = hasAssistantPrefs(projectId);
 const assistantMode = ref<AssistantMode>(savedPrefs.mode);
 const autoPilot = ref(savedPrefs.autoPilot);
-//: 自由模式 + AI 接管时自动执行的卡片：只收「推进创作」的非破坏性动作。
-//: 删除 / 回滚 / 清空类卡片仍必须用户亲手确认。
-const AUTO_RUN_KINDS: ReadonlySet<string> = new Set([
-  "invoke_generation",
-  "chapter_outline_put",
-  "distill_start",
-]);
+//: AI 接管只自动推进单张安全续写或蒸馏卡，覆盖正文与其他写入保留用户确认。
 const MODE_OPTIONS = (Object.keys(ASSISTANT_MODE_META) as AssistantMode[]).map(
   (key) => ({ key, ...ASSISTANT_MODE_META[key] }),
 );
@@ -237,6 +238,9 @@ interface ActionCard {
   traceSupported: boolean;
   /** 写作卡片：生成/定位到的段号（点开面板时直接跳过去）。 */
   segmentNo?: number | null;
+  generationId?: number | null;
+  textVersion?: string | null;
+  feedbackIndex?: number;
   /** 写作卡片：正文开头预览（只用于卡片展示，完整正文在写作面板）。 */
   preview?: string;
   /** 写作卡片进度：已收到字数 / 已等待秒数 / 目标字数。 */
@@ -273,6 +277,7 @@ interface Turn {
   confidence: number;
   agentRunId: number;
   cards: ActionCard[];
+  autonomy?: AssistantQaResponse["autonomy"];
   /** 本次取证的执行方式（旧后端不返回 → 空串，不显示相关提示）。 */
   toolMode: "model" | "deterministic" | "chat" | "";
   /** 模型自主调用的工具轨迹（确定性路径为空数组）。 */
@@ -368,7 +373,9 @@ interface WizardStepState {
 // ==================================================================
 
 const turns = ref<Turn[]>([]);
-const query = ref("");
+const progressVisible = ref(false);
+const restoringConversation = ref(true);
+const sessionFilter = ref("");
 
 /** 右栏「子 Agent」事件：把每轮模型调用过的工具摊平成一条条对话记录。 */
 /** 落库的子 Agent 执行记录：刷新/重开页面后仍能看到历史输出。 */
@@ -416,13 +423,83 @@ const composerRef = ref<InstanceType<typeof AssistantComposer> | null>(null);
 function onStageDeepen(hint: string): void {
   const text = (hint || "").trim();
   if (!text) return;
-  query.value = text;
+  appendToComposer(text);
+}
+// 草稿只留在当前工作台内存。切换会话时保留各自的上传任务和未发送文本。
+function newComposerDraft() {
+  const files = createAttachmentDraft(api.uploadAssistantAttachment, textOf);
+  files.reset(projectId);
+  return reactive({ text: "", discussOnly: false, files, pending: [] as { text: string; discussOnly: boolean }[] });
+}
+const composerDrafts = new Map<string, ReturnType<typeof newComposerDraft>>();
+function sessionDraft(key: string) {
+  if (!composerDrafts.has(key)) composerDrafts.set(key, newComposerDraft());
+  return composerDrafts.get(key)!;
+}
+const discussionDraft = computed(() => sessionDraft(activeSessionId.value));
+const reviewHeld = computed(() =>
+  !!discussionDraft.value.pending.length || !!discussionDraft.value.text.trim(),
+);
+const currentDraft = computed(() => {
+  if (roleMode.value) return sessionDraft(activeSessionId.value + "/role/" + roleMode.value.character);
+  if (wizardActive.value && shouldStartWizard(assistantMode.value)) {
+    return sessionDraft(activeSessionId.value + "/wizard/" + wizard.value?.id);
+  }
+  return discussionDraft.value;
+});
+const query = computed({
+  get: () => currentDraft.value.text,
+  set: (value: string) => {
+    currentDraft.value.text = value;
+    if (!value.trim()) currentDraft.value.discussOnly = false;
+  },
+});
+const draft = computed(() => currentDraft.value.files);
+const reviewing = computed(() => currentDraft.value.discussOnly);
+function toggleDiscussion() {
+  if (currentDraft.value !== discussionDraft.value) return;
+  currentDraft.value.discussOnly = !reviewing.value;
   void nextTick(() => composerRef.value?.focus());
 }
-const draft = reactive(createAttachmentDraft(api.uploadAssistantAttachment, textOf));
-const canSend = computed(
-  () => !sending.value && !badId && !projectMissing.value && draft.request(query.value) !== null,
+const canSend = computed(() =>
+  !sending.value && !wizardBusy.value && !restoringConversation.value && !badId &&
+  !projectMissing.value && draft.value.request(query.value) !== null,
 );
+function appendToComposer(text: string) {
+  query.value = [query.value, text].filter(Boolean).join("\n");
+  void nextTick(() => composerRef.value?.focus());
+}
+function queueDraft(text: string, discussOnly: boolean) {
+  const slot = discussionDraft.value;
+  if (slot.text === text) {
+    if (discussOnly) slot.discussOnly = true;
+    return;
+  }
+  if (slot.text.trim() || slot.files.items.length || slot.pending.length || currentDraft.value !== slot) {
+    if (!slot.pending.some(item => item.text === text && item.discussOnly === discussOnly)) {
+      slot.pending.push({ text, discussOnly });
+    }
+    return;
+  }
+  slot.text = text;
+  slot.discussOnly ||= discussOnly;
+  void nextTick(() => composerRef.value?.focus());
+}
+function appendPendingDraft() {
+  if (currentDraft.value !== discussionDraft.value) return;
+  const pending = discussionDraft.value.pending.shift();
+  if (!pending) return;
+  appendToComposer(pending.text);
+  discussionDraft.value.discussOnly ||= pending.discussOnly;
+}
+function discardComposerDrafts(id: string) {
+  for (const [key, value] of composerDrafts) {
+    if (key === id || key.startsWith(id + "/")) {
+      value.files.reset(0);
+      composerDrafts.delete(key);
+    }
+  }
+}
 
 interface PreviewState {
   loading: boolean;
@@ -439,7 +516,7 @@ function previewOf(attachmentId: string): PreviewState {
 
 function addFiles(files: File[]): void {
   if (sending.value || badId) return;
-  void draft.add(files);
+  if (currentDraft.value === discussionDraft.value) void draft.value.add(files);
 }
 
 /** 展开 / 收起清洗预览：展开时才请求（避免每次上传都跑一遍扫描）。 */
@@ -459,7 +536,7 @@ async function togglePreview(attachmentId: string): Promise<void> {
 }
 
 function resetAttachments(): void {
-  draft.items = [];
+  draft.value.items = [];
   for (const id of Object.keys(previews)) delete previews[id];
 }
 
@@ -481,6 +558,7 @@ function makeUserTurn(text: string): Turn {
     confidence: 0,
     agentRunId: 0,
     cards: [],
+    autonomy: undefined,
     toolMode: "",
     toolTrace: [],
     toolSteps: 0,
@@ -510,6 +588,7 @@ function makeAssistantTurn(): Turn {
     confidence: 0,
     agentRunId: 0,
     cards: [],
+    autonomy: undefined,
     toolMode: "",
     toolTrace: [],
     toolSteps: 0,
@@ -613,6 +692,7 @@ const {
   toggleSessions,
   toggleContext,
 } = useSidebarCollapse();
+ctxCollapsed.value = true;
 /** 右栏面板：卡片确认后要让它重算工序链。 */
 const ctxPanelRef = ref<InstanceType<typeof AssistantContextPanel> | null>(null);
 
@@ -642,7 +722,7 @@ function serializeTurn(turn: Turn, force = false): StoredTurn | null {
   );
   // 只有卡片、没有文字的回答也要落盘，否则刷新后卡片会跟着整轮消失。
   // 中断轮即使一个字都没收到也要留一条：否则用户刷新后连「被中断」都看不到。
-  if (!isUser && !answer && !turn.error && !turn.cards.length && !interrupted) return null;
+  if (!isUser && !answer && !turn.error && !turn.cards.length && !turn.chapter && !interrupted) return null;
   const item: StoredTurn = {
     role: turn.role,
     text: isUser ? turn.text : "",
@@ -651,6 +731,7 @@ function serializeTurn(turn: Turn, force = false): StoredTurn | null {
     confidence: turn.confidence,
     agentRunId: turn.agentRunId,
   };
+  if (turn.chapter) item.chapter = { ...turn.chapter };
   if (!isUser && turn.synthetic) {
     item.synthetic = true;
   }
@@ -712,6 +793,9 @@ function serializeTurn(turn: Turn, force = false): StoredTurn | null {
           notice,
           segmentNo:
             c.segmentNo ?? (typeof bodySeg === "number" ? bodySeg : null),
+          generationId: c.generationId ?? null,
+          textVersion: c.textVersion ?? null,
+          feedbackIndex: c.feedbackIndex,
           preview: c.preview ?? "",
         };
       });
@@ -740,7 +824,7 @@ function saveHistory(force = false): void {
   if (!force && historyBusy()) return;
   let slice = turns.value.slice(-HISTORY_MAX_TURNS);
   // 截断后如果从一条助手消息开场，往前对齐到用户消息，别留下没头没尾的回答。
-  while (slice.length && slice[0].role === "assistant") slice = slice.slice(1);
+  while (slice.length && slice[0].role === "assistant" && !slice[0].chapter) slice = slice.slice(1);
   const payload: StoredTurn[] = [];
   for (const turn of slice) {
     const item = serializeTurn(turn, force);
@@ -774,6 +858,7 @@ function saveHistory(force = false): void {
   try {
     localStorage.setItem(sessionsKey(), JSON.stringify(chatSessions.value));
     localStorage.setItem(activeSessionKey(), activeSessionId.value);
+    historyStorageWarning.value = "";
   } catch {
     // 配额满 / 隐私模式：先尝试「瘦身」再写一次。
     // 用户口径（2026-12-07）：不做截断——瘦身只丢**最旧的会话**，
@@ -783,8 +868,9 @@ function saveHistory(force = false): void {
       const compact = active ? [active] : chatSessions.value.slice(-1);
       localStorage.setItem(sessionsKey(), JSON.stringify(compact));
       localStorage.setItem(activeSessionKey(), activeSessionId.value);
+      historyStorageWarning.value = "历史记录空间不足，已仅保留当前对话。";
     } catch {
-      /* 仍然写不进：历史只是便利功能，不影响当前会话 */
+      historyStorageWarning.value = "本机历史暂时无法保存，当前对话仍可继续。";
     }
   }
 }
@@ -860,6 +946,10 @@ function restoreTurnsFromStored(parsed: StoredTurn[]): Turn[] {
       turn.interrupted = raw.interrupted === true;
       turn.confidence = Number(raw.confidence) || 0;
       turn.agentRunId = Number(raw.agentRunId) || 0;
+      if (raw.chapter?.generationId) {
+        turn.chapter = { ...raw.chapter };
+        void loadSentencesFor(turn.chapter.generationId);
+      }
       turn.evidence = Array.isArray(raw.evidence)
         ? (raw.evidence.filter(
             (ev) => ev && typeof ev === "object",
@@ -908,7 +998,10 @@ function restoreTurnsFromStored(parsed: StoredTurn[]): Turn[] {
           sawLanding: false,
           traceSupported: false,
           segmentNo: typeof c.segmentNo === "number" ? c.segmentNo : null,
+          generationId: typeof c.generationId === "number" ? c.generationId : null,
+          textVersion: typeof c.textVersion === "string" ? c.textVersion : null,
           preview: typeof c.preview === "string" ? c.preview : "",
+          feedbackIndex: c.feedbackIndex,
           restored: true,
         }));
     }
@@ -936,7 +1029,9 @@ function restoreHistory(): void {
     }];
   }
   chatSessions.value = sessions;
-  const storedActive = localStorage.getItem(activeSessionKey()) || "";
+  let storedActive = "";
+  try { storedActive = localStorage.getItem(activeSessionKey()) || ""; }
+  catch { /* 无本地存储时使用内存会话 */ }
   const active =
     chatSessions.value.find((s) => s.id === storedActive) ||
     chatSessions.value[chatSessions.value.length - 1];
@@ -958,7 +1053,7 @@ function switchSession(id: string): void {
   sessionsOpen.value = false;
   if (id === activeSessionId.value) return;
   // 引导/角色对话是服务端状态，切走会与当前题卡错位；引导结束后再切。
-  if (wizardActive.value || roleMode.value) return;
+  if (restoringConversation.value || wizardActive.value || roleMode.value) return;
   // 回答还在流式时切走，这一轮的 turn 会挂在旧会话上、看起来像回答丢了。
   if (sending.value) return;
   flushHistory();
@@ -977,7 +1072,8 @@ function switchSession(id: string): void {
 
 /** 新建一条本机会话（不清服务端引导；引导进行中不允许切走）。 */
 function newChatSession(): void {
-  if (wizardActive.value || roleMode.value) return;
+  if (restoringConversation.value || wizardActive.value || roleMode.value) return;
+  sessionFilter.value = "";
   // 流式回答中新建会话会把这一轮的答案留在旧会话的孤儿 turn 上，等于丢了。
   if (sending.value) return;
   flushHistory();
@@ -1013,7 +1109,7 @@ function newChatSession(): void {
  */
 function deleteSession(id: string): void {
   // 正在流式回答时不许删：这一轮的 turn 还挂在被删的会话上，删了就等于把回答丢掉。
-  if (wizardActive.value || roleMode.value || sending.value) return;
+  if (restoringConversation.value || wizardActive.value || roleMode.value || sending.value) return;
   const ordered = sortedSessions.value;
   const index = ordered.findIndex((s) => s.id === id);
   if (index < 0) return;
@@ -1028,6 +1124,8 @@ function deleteSession(id: string): void {
     activeSessionId.value,
   );
   chatSessions.value = chatSessions.value.filter((s) => s.id !== id);
+  discardComposerDrafts(id);
+  if (chatSessions.value.length <= 1) sessionFilter.value = "";
 
   if (nextId === null) {
     const now = Date.now();
@@ -1053,6 +1151,7 @@ function deleteSession(id: string): void {
   try {
     localStorage.setItem(sessionsKey(), JSON.stringify(chatSessions.value));
     localStorage.setItem(activeSessionKey(), activeSessionId.value);
+    historyStorageWarning.value = "";
   } catch {
     /* 写不进去只影响刷新后的恢复 */
   }
@@ -1067,6 +1166,14 @@ const sortedSessions = computed<ChatSession[]>(() =>
   [...chatSessions.value].sort((a, b) => b.updatedAt - a.updatedAt),
 );
 
+const filteredSessions = computed(() => {
+  const word = sessionFilter.value.trim().toLocaleLowerCase();
+  if (!word) return sortedSessions.value;
+  return sortedSessions.value.filter(s =>
+    s.title.toLocaleLowerCase().includes(word) ||
+    s.turns.some(t => [t.text, t.answer].some(v => v?.toLocaleLowerCase().includes(word))),
+  );
+});
 watch(turns, scheduleHistorySave, { deep: true });
 
 // ==================================================================
@@ -1346,12 +1453,14 @@ onUnmounted(() => {
   window.removeEventListener("keydown", onGlobalKeydown);
   document.removeEventListener("visibilitychange", onVisibilityChange);
   flushHistory();
-  draft.reset(0);
+  for (const entry of composerDrafts.values()) entry.files.reset(0);
+  composerDrafts.clear();
 });
 
 // keep-alive 停用时停掉轮询/计时器；回来时若蒸馏任务仍在跑，继续轮询。
 onDeactivated(() => {
   pageAlive = false;
+  stopProgressPolling();
   // 离开路由前记下停在那一屏并立刻落盘：keep-alive 回来时恢复，
   // 同时避免组件稍后被缓存淘汰时丢掉最后的滚动位置。
   recordScrollNow();
@@ -1384,6 +1493,12 @@ onActivated(() => {
   // keep-alive 复用同一个 fullPath 时 onMounted 不会再跑：第二次点同一个
   // 「交给助手」入口也要把问题填回输入框。
   consumeAskQuery();
+  void feedbackStore.load();
+  if (!restoringConversation.value) {
+    void loadGenerationsForChat();
+    void loadDesk();
+    startProgressPolling();
+  }
   if (distillActive.value) void pollDistill();
 });
 
@@ -2410,7 +2525,7 @@ function recentRoleHistory(): { role: string; content: string }[] {
 // ==================================================================
 
 /** 把一次问答响应（流式 done 或一次性 /qa）落到气泡上。 */
-function applyAssistantResult(turn: Turn, res: AssistantQaResponse): void {
+function applyAssistantResult(turn: Turn, res: AssistantQaResponse, discussion: boolean): void {
   // 流式已经逐字写在 turn.answer 上；done 里的完整回答只用于「一个字都没收到」
   // 的兜底。无条件覆盖会让整段正文在收尾瞬间重排（看起来像闪一下/被替换）。
   if (!turn.answer) turn.answer = res.answer || "";
@@ -2437,7 +2552,8 @@ function applyAssistantResult(turn: Turn, res: AssistantQaResponse): void {
   turn.unsupportedClaims = res.unsupported_claims ?? [];
   // 本次读了哪些附件、是否由模型规划（旧后端不返回 → null，不渲染）。
   turn.attachmentPlan = res.attachments ?? null;
-  turn.cards = (res.pending_actions ?? []).map((action) => ({
+  turn.cards = (discussion ? [] : res.pending_actions ?? []).map((action, feedbackIndex) => ({
+    feedbackIndex,
     key: nextKey("card"),
     action,
     state: "pending" as CardState,
@@ -2451,21 +2567,26 @@ function applyAssistantResult(turn: Turn, res: AssistantQaResponse): void {
     sawLanding: false,
     traceSupported: true,
   }));
+  turn.autonomy = res.autonomy;
   // 说「记住…」/「忘掉…」时后端直接回了处理结果：抽屉与计数跟着刷新。
   if (res.memory_changed) memories.value = res.memories ?? [];
-  // 自由模式 + AI 接管：生成/章纲/蒸馏这类非破坏性卡片不再等用户点。
-  if (assistantMode.value === "free" && autoPilot.value) {
-    for (const card of turn.cards) {
-      if (card.state === "pending" && AUTO_RUN_KINDS.has(card.action.kind)) {
-        void confirmCard(card);
-      }
+  // 自由模式 + AI 接管：只有安全条件通过的单张动作会自动执行。
+  const autonomyFailed = res.autonomy?.decisions?.some((item) => item.status === "failed") ?? false;
+  if (!discussion && assistantMode.value === "free" && autoPilot.value && !res.autonomy?.executed?.length && !autonomyFailed) {
+    // 同一轮多张卡可能相互依赖，等待用户逐项确认。
+    const pending = turn.cards.filter((card) => card.state === "pending");
+    const card = pending[0];
+    if (pending.length === 1 && card && canAutoRunCreativeAction(card.action)) {
+      void confirmCard(card);
     }
   }
 }
 
 async function send(): Promise<void> {
-  const q = query.value.trim();
-  if (!q || sending.value) return;
+  if (!canSend.value) return;
+  const input = query.value.trim() || "请检查附件文本";
+  const discussion = reviewing.value || input.startsWith("只讨论");
+  const q = discussion && !input.startsWith("只讨论") ? "只讨论，先别改正文。\n" + input : input;
 
   // 「我想生成一本小说」= 流程模式下的引导入口：不丢给问答 agent，直接开状态机。
   // 自由模式则相反：交给 agent 自主推进，遇到关键抉择才问。
@@ -2473,6 +2594,7 @@ async function send(): Promise<void> {
     shouldStartWizard(assistantMode.value)
     && !wizardActive.value
     && !roleMode.value
+    && !discussion && !draft.value.items.length
     && looksLikeWizardIntent(q)
   ) {
     turns.value.push(makeUserTurn(q));
@@ -2497,8 +2619,8 @@ async function send(): Promise<void> {
   // 先把 user 气泡插进去，assistant 占位气泡同时置 loading：
   // 否则「提问 → 等待 → 出结果」之间界面是空的，用户会以为没点上。
   // 附件只随**普通问答**走；上传中/失败的草稿绝不能被静默丢掉。
-  const body = draft.request(q);
-  if (draft.items.length && !body) {
+  const body = draft.value.request(q);
+  if (draft.value.items.length && !body) {
     const notice = makeAssistantTurn();
     notice.loading = false;
     notice.answer = "附件还在上传中或上传失败，请先处理附件草稿再发送。";
@@ -2507,7 +2629,7 @@ async function send(): Promise<void> {
     return;
   }
   const userTurn = makeUserTurn(q);
-  userTurn.attachments = draft.items.map((item) => ({
+  userTurn.attachments = draft.value.items.map((item) => ({
     key: item.key,
     filename: item.metadata!.filename,
   }));
@@ -2534,7 +2656,7 @@ async function send(): Promise<void> {
       // 后端按会话取「最近对话」：带上当前本机会话 id，新建会话就不续旧上下文。
       chat_session_id: ensureChatSessionId(),
       mode: assistantMode.value,
-      auto_pilot: autoPilot.value,
+      auto_pilot: discussion ? false : autoPilot.value,
     };
     let res: AssistantQaResponse | null = null;
     turn.streaming = true;
@@ -2584,7 +2706,7 @@ async function send(): Promise<void> {
         throw streamErr;
       }
     }
-    if (res) applyAssistantResult(turn, res);
+    if (res) applyAssistantResult(turn, res, discussion);
     turn.loading = false;
     // 请求已把附件 id 交给后端（答疑/提卡都在服务端完成），草稿可以清空；
     // 真正的写库仍要用户在上方卡片上点确认。
@@ -2612,8 +2734,7 @@ function refillInterrupted(turn: Turn): void {
   for (let i = idx - 1; i >= 0; i -= 1) {
     const prev = turns.value[i];
     if (prev.role === "user" && prev.text.trim()) {
-      query.value = prev.text;
-      void nextTick(() => composerRef.value?.focus());
+      appendToComposer(prev.text);
       return;
     }
   }
@@ -2770,6 +2891,15 @@ async function confirmCard(card: ActionCard): Promise<void> {
     );
     card.state = "confirmed";
     card.result = res;
+    if (isGenerationCard(card) && res.segment && typeof res.segment === "object") {
+      const seg = res.segment as Partial<GenerationOut>;
+      if (seg.id && seg.segment_no) {
+        card.segmentNo = seg.segment_no;
+        card.generationId = seg.id;
+        card.textVersion = seg.text_version;
+        card.preview = seg.text?.slice(0, 150);
+      }
+    }
     card.notice = describeResult(res, card.action.kind);
     pushTrace(card, `完成，总耗时 ${elapsedText(card)}`, "ok");
     // 正文可能刚落库：目录和字数跟着刷新（失败也不影响卡片结论）。
@@ -2831,6 +2961,7 @@ function cancelCard(turn: Turn, card: ActionCard): void {
 
 const writingOpen = ref(false);
 const writingSegmentNo = ref<number | null>(null);
+const writingInstruction = ref("");
 const writingMode = ref<"view" | "continue" | "regenerate">("view");
 /** 同一面板再次从卡片打开时递增，触发面板开始新一轮生成。 */
 const writingRunKey = ref(0);
@@ -2852,6 +2983,36 @@ function isGenerationCard(card: ActionCard): boolean {
   if (card.action.kind === "invoke_generation") return true;
   const action = card.action.body?.action;
   return action === "generate_next" || action === "regenerate_segment";
+}
+
+const feedbackStore = useCreativeFeedback(projectId, () => activeSessionId.value, (draft) => {
+  if (query.value.trim()) return "已保留输入框里的草稿。清空后可点“继续讨论”。";
+  if (roleMode.value || wizardActive.value || sending.value) {
+    return "请等当前对话结束后再点“继续讨论”。";
+  }
+  queueDraft(draft, true);
+  memoryOpen.value = false;
+  if (writingOpen.value) closeWritingPanel();
+  void nextTick(() => composerRef.value?.focus());
+  return "已拟好讨论稿，确认后再发送。";
+});
+provide(creativeFeedbackKey, feedbackStore);
+const { history: feedbackHistory, error: feedbackError, loading: feedbackLoading } = feedbackStore;
+
+function cardFeedbackTarget(turn: Turn, card: ActionCard): FeedbackTarget | undefined {
+  if (card.state === "running" || turn.error || turn.interrupted) return;
+  if (isGenerationCard(card) && card.state === "confirmed") {
+    if (!card.generationId || !card.segmentNo) return;
+    return generationTarget({
+      id: card.generationId, segment_no: card.segmentNo, text_version: card.textVersion || undefined,
+    }, turn.agentRunId);
+  }
+  if (!turn.agentRunId || card.feedbackIndex == null) return;
+  return {
+    target_key: `card:${turn.agentRunId}:${card.feedbackIndex}`,
+    target_kind: "action_card",
+    agent_run_id: turn.agentRunId,
+  };
 }
 
 /** 主按钮文案：生成类卡片明确写「在写作面板」，避免以为点了就当场出正文。 */
@@ -2876,6 +3037,7 @@ function primaryLabel(card: ActionCard): string {
  */
 function openWritingPanel(card: ActionCard): void {
   const body = card.action.body ?? {};
+  writingInstruction.value = typeof body.instruction === "string" ? body.instruction : "";
   const action = typeof body.action === "string" ? body.action : "generate_next";
   writingMode.value = action === "regenerate_segment" ? "regenerate" : "continue";
   writingSegmentNo.value = typeof body.segment_no === "number" ? body.segment_no : null;
@@ -2905,6 +3067,7 @@ function openWritingPanel(card: ActionCard): void {
 
 /** 页头入口：只查看 / 修改，不自动生成。 */
 function openWritingPanelPlain(): void {
+  writingInstruction.value = "";
   writingMode.value = "view";
   writingSegmentNo.value = null;
   // 有生成在跑时保留卡片绑定，否则关掉再打开会让卡片停在「生成中」。
@@ -2922,16 +3085,20 @@ function openCardPanel(card: ActionCard): void {
   // 直接重跑会覆盖掉它。
   if (card.restored) {
     writingCardKey.value = card.key;
+    writingInstruction.value = "";
     writingMode.value = "view";
     writingSegmentNo.value = card.segmentNo ?? null;
     writingOpen.value = true;
     return;
   }
   if (card.state === "pending" || card.state === "failed") {
+    if (card.action.body?.action === "regenerate_segment"
+      && !window.confirm(`将覆盖第 ${card.action.body.segment_no} 段已有正文。确认按卡片要求重写？`)) return;
     openWritingPanel(card);
     return;
   }
   writingCardKey.value = card.key;
+  writingInstruction.value = "";
   writingMode.value = "view";
   writingSegmentNo.value = card.segmentNo ?? null;
   writingOpen.value = true;
@@ -2942,7 +3109,8 @@ async function loadCardPreview(card: ActionCard, segmentNo: number): Promise<voi
   try {
     // 只要 150 字预览：服务端截断，长书不必把整本正文拉回前端。
     const list = await api.listGenerations(projectId, { preview: 300 });
-    const seg = list.find((s) => s.segment_no === segmentNo);
+    const seg = list.find((s) => s.id === card.generationId && s.segment_no === segmentNo
+      && s.text_version === card.textVersion);
     const text = (seg?.text ?? "").trim();
     if (text) card.preview = text.length > 150 ? `${text.slice(0, 150)}…` : text;
   } catch {
@@ -3003,11 +3171,13 @@ function askRevisionForWizardResult(result: WizardCommitResult): void {
   );
 }
 
-function onWritingGenerated(payload: { segment_no: number; chars: number }): void {
+function onWritingGenerated(payload: { id: number; text_version?: string; segment_no: number; chars: number }): void {
   const card = writingCard.value;
-  if (card) {
+  if (card?.state === "running") {
     card.state = "confirmed";
     card.segmentNo = payload.segment_no;
+    card.generationId = payload.id;
+    card.textVersion = payload.text_version ?? null;
     card.notice = `已在写作面板生成第 ${payload.segment_no} 段（${payload.chars} 字）。`;
     pushTrace(card, `正文已写入：第 ${payload.segment_no} 段`, "ok");
     stopTrace(card);
@@ -3024,7 +3194,7 @@ function onWritingGenerated(payload: { segment_no: number; chars: number }): voi
 
 function onWritingFailed(message: string): void {
   const card = writingCard.value;
-  if (card) {
+  if (card?.state === "running") {
     card.state = "failed";
     card.notice = message;
     pushTrace(card, "写作面板生成失败", "err");
@@ -3053,6 +3223,7 @@ function onWritingProgress(payload: {
 }
 
 function onWritingUpdated(): void {
+  if (turns.value.some((t) => t.chapter)) void loadGenerationsForChat();
   void loadDesk();
   void loadWorkflow();
   refreshProject();
@@ -3107,6 +3278,11 @@ const latestSegment = computed<GenerationOut | null>(() => {
     (a, b) => (a.segment_no ?? 0) - (b.segment_no ?? 0),
   )[list.length - 1];
 });
+const closingParagraph = computed(() => {
+  const last = latestSegment.value?.text?.trim().split("\n").pop()?.trim() || "";
+  const chars = Array.from(last);
+  return chars.length > 110 ? "…" + chars.slice(-110).join("") : last;
+});
 const sentenceMap = ref<Record<number, GenerationSentence[]>>({});
 const chapterNotes = reactive<Record<number, string>>({});
 const writingProgress = ref<WritingProgress | null>(null);
@@ -3117,7 +3293,14 @@ async function loadGenerationsForChat(): Promise<void> {
   try {
     const list = await api.listGenerations(projectId);
     const map: Record<number, GenerationOut> = {};
-    for (const g of list) map[g.id] = g;
+    for (const g of list) {
+      map[g.id] = g;
+      const old = generationMap.value[g.id];
+      if (old && old.text_version !== g.text_version) {
+        delete sentenceMap.value[g.id];
+        if (turns.value.some((t) => t.chapter?.generationId === g.id)) void loadSentencesFor(g.id);
+      }
+    }
     generationMap.value = map;
   } catch {
     /* 正文读失败时章节卡显示加载中，不影响对话 */
@@ -3239,6 +3422,7 @@ async function startInlineGeneration(): Promise<void> {
     if (gen) {
       await loadSentencesFor(gen.id);
       addChapterTurn(gen);
+      void afterChapter(gen.chapter_range);
       // 生成完即问「哪里要改」（与写作面板同一条口径）。
       askWhatToRevise(
         `第 ${gen.segment_no} 段已生成并写入正文（${(gen.text || "").length} 字）。`,
@@ -3304,7 +3488,15 @@ function onChapterSave(turn: Turn, text: string): void {
 }
 
 function onChapterRewrite(turn: Turn, payload: { index: number; problem: string }): void {
-  if (turn.chapter) void rewriteChapterSentence(turn.chapter.generationId, payload);
+  if (!turn.chapter) return;
+  const id = turn.chapter.generationId;
+  const sentence = chapterSentences(turn).find(s => s.index === payload.index);
+  if (!sentence || !generationMap.value[id]?.text_version) {
+    chapterNotes[id] = "句子或正文版本已变化，请刷新本段。";
+    return;
+  }
+  const excerpt = sentence.text.slice(0, 600);
+  toStudio(id, `只改写第 ${payload.index} 句「${excerpt}」，其他文字原样保留。\n${payload.problem}`);
 }
 
 function onChapterPanel(turn: Turn): void {
@@ -3317,11 +3509,8 @@ async function saveChapterText(genId: number, next: string): Promise<void> {
   if (!gen) return;
   chapterNotes[genId] = "正在保存…";
   try {
-    await api.updateGenerationText(projectId, genId, next);
-    generationMap.value = {
-      ...generationMap.value,
-      [genId]: { ...gen, text: next },
-    };
+    const updated = await api.updateGenerationText(projectId, genId, next, gen.text_version);
+    generationMap.value = { ...generationMap.value, [genId]: updated };
     delete sentenceMap.value[genId];
     await loadSentencesFor(genId);
     chapterNotes[genId] = "这一句已保存。";
@@ -3333,43 +3522,32 @@ async function saveChapterText(genId: number, next: string): Promise<void> {
   }
 }
 
-/** 指出问题：交回现有局部 patch，只重写选中的那一句。 */
-async function rewriteChapterSentence(
-  genId: number,
-  payload: { index: number; problem: string },
-): Promise<void> {
-  const gen = generationMap.value[genId];
-  if (!gen) return;
-  chapterNotes[genId] = `正在重写第 ${payload.index} 句…`;
-  try {
-    const res = await api.assistantInvokeGeneration({
-      project_id: projectId,
-      action: "regenerate_segment",
-      segment_no: gen.segment_no,
-      instruction: `改写第 ${payload.index} 句：${payload.problem}`,
-    });
-    if (res.status === "needs_clarification") {
-      chapterNotes[genId] = "这句没定位准，请把问题说得更具体一点再试。";
-      return;
-    }
-    const list = await api.listGenerations(projectId);
-    const updated = list.find((g) => g.id === genId);
-    if (updated) {
-      generationMap.value = { ...generationMap.value, [genId]: updated };
-    }
-    delete sentenceMap.value[genId];
-    await loadSentencesFor(genId);
-    // 正文已落库，但后端可能带回「没完全照做」的提示（局部指令被整段重写 /
-    // 篇幅跌幅过大 / 文风硬指标未达标）。这些提示自带具体字数与比例，直接列出。
-    const feedback = rewriteFeedbackLines(res);
-    chapterNotes[genId] = ["这一句已重写。", ...feedback].join("\n");
-    await loadWritingProgress();
-  } catch (err) {
-    chapterNotes[genId] = `重写失败：${textOf(err)}`;
-  }
+const destinations = computed(() => Object.values(generationMap.value)
+  .filter(g => g.text_version && g.text?.trim()).sort((a, b) => b.segment_no - a.segment_no));
+const transfer = ref<{ key: string; instruction: string; id: number | null }>();
+watch(activeSessionId, () => { transfer.value = undefined; });
+function prepareRevision(turn: Turn, event: MouseEvent) {
+  const answer = (event.currentTarget as HTMLElement).closest(".turn")?.querySelector(".md-body");
+  const selection = window.getSelection();
+  const quote = selection && answer?.contains(selection.anchorNode) && answer.contains(selection.focusNode)
+    ? selection.toString().trim() : "";
+  const index = turns.value.indexOf(turn);
+  const question = turns.value[index - 1];
+  const match = question?.role === "user" && question.text.match(/^(?:只讨论，先别改正文。\s*)?只讨论第\s*(\d+)\s*段/);
+  const target = match ? destinations.value.find(g => g.segment_no === Number(match[1]))
+    : destinations.value.length === 1 ? destinations.value[0] : null;
+  transfer.value = { key: turn.key, instruction: quote || turn.answer.trim(), id: target?.id ?? null };
+}
+function toStudio(id: number, instruction: string) {
+  const segment = generationMap.value[id];
+  if (!segment?.text_version || !instruction.trim() || instruction.length > 4000) return;
+  void router.push({ path: `/projects/${projectId}`, state: {
+    revisionDraft: { projectId, id, version: segment.text_version, instruction: instruction.trim() },
+  } });
 }
 
 function openPanelForChapter(segmentNo: number): void {
+  writingInstruction.value = "";
   writingMode.value = "view";
   writingSegmentNo.value = segmentNo;
   writingCardKey.value = null;
@@ -3733,7 +3911,7 @@ function selectChapter(ch: ChapterRow): void {
 function askAboutChapter(): void {
   const row = selectedChapterRow.value;
   if (!row) return;
-  query.value = `第 ${row.chapter} 章《${row.title}》`;
+  appendToComposer(`第 ${row.chapter} 章《${row.title}》`);
   railOpen.value = false;
   void nextTick(() => composerRef.value?.focus());
 }
@@ -3791,8 +3969,7 @@ const commandItems = computed(() =>
 );
 
 function useQuickPrompt(text: string): void {
-  query.value = text;
-  void nextTick(() => composerRef.value?.focus());
+  appendToComposer(text);
 }
 
 /* ---- 右栏上下文：全部来自项目真实数据，不编造 ---- */
@@ -3992,6 +4169,27 @@ function thinkingText(thinking: AssistantThinking): string {
   return `${thinking.chars} 字`;
 }
 
+const copyStatus = ref<{ key: string; text: string } | null>(null);
+let copyTimer: number | undefined;
+async function copyMessage(turn: Turn) {
+  const key = activeSessionId.value + turn.key;
+  try {
+    await navigator.clipboard.writeText(turn.role === "user" ? turn.text : turn.answer);
+    copyStatus.value = { key, text: "已复制" };
+  } catch {
+    copyStatus.value = { key, text: "请选中文字复制" };
+  }
+  window.clearTimeout(copyTimer);
+  copyTimer = window.setTimeout(() => { copyStatus.value = null; }, 2200);
+}
+onUnmounted(() => window.clearTimeout(copyTimer));
+
+function quoteAnswer(turn: Turn) {
+  const quote = turn.answer.trim().split("\n").map(line => "> " + line).join("\n");
+  appendToComposer("只讨论以下内容，先别改正文。\n" + quote + "\n\n");
+  discussionDraft.value.discussOnly = true;
+}
+
 function answerHtml(turn: Turn): string {
   return renderMarkdown(
     turn.answer || "（助手未返回文字回答，请直接看下方证据）",
@@ -4049,6 +4247,7 @@ const memoryOpen = ref(false);
 const memoryLoading = ref(false);
 const memoryError = ref("");
 const memoryBusy = ref(false);
+const historyStorageWarning = ref("");
 
 async function loadMemories(): Promise<void> {
   if (badId) return;
@@ -4067,7 +4266,10 @@ async function loadMemories(): Promise<void> {
 
 function toggleMemory(): void {
   memoryOpen.value = !memoryOpen.value;
-  if (memoryOpen.value) void loadMemories();
+  if (memoryOpen.value) {
+    void loadMemories();
+    void feedbackStore.load();
+  }
 }
 
 async function removeMemory(item: AssistantMemory): Promise<void> {
@@ -4135,7 +4337,7 @@ const lastAssistantKey = computed(() => {
 function showPlanCard(turn: Turn): boolean {
   return (
     turn.key === lastAssistantKey.value &&
-    !turn.loading &&
+    !turn.loading && !turn.streaming && !turn.error && !turn.cards.length && !turn.chapter &&
     !turn.wizard &&
     !turn.note &&
     !turn.notice &&
@@ -4149,21 +4351,32 @@ function showPlanCard(turn: Turn): boolean {
  * 自动发送会跳过「用户确认自己要问什么」这一步，也容易带上过期上下文。
  * onMounted 与 keep-alive 的 onActivated 都要跑：同一个快捷入口第二次点击
  * 会复用缓存实例，onMounted 不再执行；旧写法看起来就是「点了没反应」。
- * 已有未发送草稿时不覆盖，只聚焦——避免把用户正在写的话冲掉。
+ * 已有草稿时把问题暂存，等作者主动追加。
  */
 function consumeAskQuery(): void {
+  if (!pageAlive || badId || projectId !== Number(route.params.id) || !historyReady) return;
+  // 审稿摘录只在本次导航中传递，避免把原文和意见放入 URL。
+  const draft = window.history.state?.manuscriptDraft;
+  if (typeof draft === "string" && draft.trim()) {
+    const { manuscriptDraft, ...state } = window.history.state;
+    window.history.replaceState(state, "");
+    queueDraft(draft, true);
+    return;
+  }
   const ask = route.query.ask;
   if (typeof ask !== "string" || !ask.trim()) return;
-  if (!query.value.trim()) query.value = ask.trim();
+  queueDraft(ask.trim(), ask.trim().startsWith("只讨论"));
   void nextTick(() => composerRef.value?.focus());
 }
+
+watch(() => route.query.ask, () => {
+  if (route.path === `/projects/${projectId}/assistant`) consumeAskQuery();
+});
 
 onMounted(async () => {
   if (badId) return;
   // 历史子 Agent 记录：与本地对话历史并行加载，刷新后仍能看到历史输出。
   void loadSubAgentHistory();
-  // 附件草稿按项目隔离：路由里的项目 id 就是暂存区的 scope。
-  draft.reset(projectId);
   // 先恢复本地历史，再让引导卡/通知入列，保证消息顺序自然。
   // （只还原文字；卡片类内容不恢复，见上方 history 小节。）
   restoreHistory();
@@ -4193,9 +4406,12 @@ onMounted(async () => {
   ]);
   try {
     // 恢复未完成的创作引导（会话在服务端，刷新/关页不丢）。
+    void feedbackStore.load();
     await loadWizard();
   } catch {
     /* 引导恢复失败不影响问答 */
+  } finally {
+    restoringConversation.value = false;
   }
   // 章节目录 / 字数：装饰性辅助，慢一点不影响首屏可聊。
   void loadDesk();
@@ -4206,16 +4422,15 @@ onMounted(async () => {
   // 记忆条数要显示在页头按钮上：先读一次（读不到就显示 0）。
   void loadMemories();
   // 引导卡先入列，再开始轮询：回执/卡住提醒是「之后发生的事」，必须排在卡片后面。
-  pageAlive = true;
-  void pollDistill();
-  startProgressPolling();
+  if (pageAlive) {
+    void pollDistill();
+    startProgressPolling();
+  }
 });
 </script>
 
 <template>
   <div class="asst-root">
-  <!-- 与其他项目页保持一致的项目导航：从助手页也能直达章纲 / 图谱 / 素材包 -->
-  <ProjectNav v-if="!badId" :project-id="projectId" />
   <div
     class="desk"
     :class="{ 'sessions-collapsed': sessionsCollapsed, 'ctx-collapsed': ctxCollapsed }"
@@ -4304,10 +4519,6 @@ onMounted(async () => {
     <!-- 左：本机会话列表（引导进行中锁定，避免与服务端题卡错位） -->
     <aside class="sessions-rail" :class="{ open: sessionsOpen }" aria-label="对话会话">
       <div class="sr-head">
-        <!-- 主题开关只在顶栏保留一个：这里再放一个等于同一件事两个入口。 -->
-        <div class="sr-head-row">
-          <div class="sr-kicker"><span class="sr-mark" aria-hidden="true">墨</span>助手</div>
-        </div>
         <!-- 标题只出现一次；有多本书时在标题右侧放一个「切换」小按钮，
              不再用下拉把书名重复一遍。 -->
         <div class="sr-title-row">
@@ -4331,7 +4542,7 @@ onMounted(async () => {
       <button
         class="new-chat"
         type="button"
-        :disabled="wizardActive || !!roleMode || sending"
+        :disabled="restoringConversation || wizardActive || !!roleMode || sending"
         :title="sending
           ? '正在回答，结束后再新建会话'
           : (wizardActive
@@ -4339,13 +4550,18 @@ onMounted(async () => {
             : (roleMode ? '角色对话进行中，先结束角色对话再新建' : '新建一条本机对话'))"
         @click="newChatSession"
       >
-        <span aria-hidden="true">＋</span> 新建对话
+        <Plus :size="16" /> 新建对话
       </button>
 
-      <div class="sr-group">本机对话</div>
+      <label v-if="chatSessions.length > 1" class="session-filter">
+        <Search :size="15" />
+        <input type="search" v-model="sessionFilter" aria-label="搜索本书对话" placeholder="搜索本书对话" />
+      </label>
+      <div class="sr-group"><History :size="14" />对话记录</div>
       <div class="session-list">
+        <p v-if="!filteredSessions.length" class="no-session">没有匹配的对话</p>
         <div
-          v-for="s in sortedSessions"
+          v-for="s in filteredSessions"
           :key="s.id"
           class="session-item"
           :class="{ on: s.id === activeSessionId }"
@@ -4353,7 +4569,7 @@ onMounted(async () => {
           <button
             type="button"
             class="session-pick"
-            :disabled="wizardActive || !!roleMode || sending"
+            :disabled="restoringConversation || wizardActive || !!roleMode || sending"
             :title="wizardActive
               ? '引导进行中，先在题卡里点「退出引导」再切换会话'
               : (roleMode ? '角色对话进行中，先结束角色对话再切换会话' : '')"
@@ -4372,15 +4588,15 @@ onMounted(async () => {
               ? '引导 / 角色对话进行中，暂时不能删除会话'
               : '删除这条本机会话'"
             aria-label="删除会话"
-            :disabled="wizardActive || !!roleMode || sending"
+            :disabled="restoringConversation || wizardActive || !!roleMode || sending"
             @click.stop="deleteSession(s.id)"
-          >×</button>
+          ><Trash2 :size="14" /></button>
         </div>
       </div>
 
       <div class="sr-foot">
         <button class="link-btn" :class="{ on: memoryOpen }" @click="toggleMemory">
-          记忆 <span class="memory-count">{{ memories.length }}</span>
+          记忆与反馈 <span class="memory-count">{{ memories.length + feedbackHistory.length }}</span>
         </button>
         <button v-if="chapterRail.length && !isShortWork" class="link-btn" @click="railOpen = true">
           目录 {{ writtenChapterCount }}/{{ chapterRail.length }}
@@ -4400,22 +4616,18 @@ onMounted(async () => {
           :aria-label="sessionsCollapsed ? '展开会话列表' : '收起会话列表'"
           :title="sessionsCollapsed ? '展开会话列表' : '收起会话列表'"
           @click="toggleSessions"
-        >{{ sessionsCollapsed ? "»" : "«" }}</button>
+        ><PanelLeft :size="17" /></button>
         <button
           class="icon-btn sessions-toggle"
           type="button"
           aria-label="打开会话列表"
           @click="sessionsOpen = true"
-        >☰</button>
+        ><Menu :size="17" /></button>
         <div class="chat-top-main">
-          <span class="chat-live" :class="{ busy: sending }" aria-hidden="true" />
+          <LoaderCircle v-if="sending" class="responding" :size="15" aria-label="正在回复" />
           <span class="chat-book">{{ project?.title || "未命名作品" }}</span>
           <span class="chat-slash" aria-hidden="true">/</span>
-          <span class="chat-mode">助手</span>
-          <span
-            v-if="activeSession?.title && activeSession.title !== '新对话'"
-            class="chat-session"
-          >{{ activeSession.title }}</span>
+          <span class="chat-mode">{{ roleMode?.character || (wizardActive ? "创作引导" : activeSession?.title || "新对话") }}</span>
         </div>
         <div class="chat-top-meta">
           <!-- 宽屏：右栏收起 / 展开；窄屏右栏是抽屉，入口在「⋯ 更多 → 上下文」 -->
@@ -4433,12 +4645,12 @@ onMounted(async () => {
             aria-label="模型设置"
             @click="openModelSettings"
           >
-            <i aria-hidden="true" />
-            {{ assistantCfg?.label || "未配置" }}
+            <Settings2 :size="14" /><span>{{ assistantCfg?.is_fallback ? "本地模式" : assistantCfg?.label || "模型设置" }}</span>
           </button>
           <!-- 页头只留必要入口：写下一章是主操作，其余收进「⋯ 更多」，
                避免一排按钮和对话抢注意力。上下文 / 记忆是窄屏才需要的，
                放进菜单后仍随断点出现，不再各占一个按钮。 -->
+          <router-link class="link-btn" :to="`/projects/${projectId}/play`">文游</router-link>
           <button
             class="link-btn"
             :title="isShortWork
@@ -4447,8 +4659,11 @@ onMounted(async () => {
             @click="openInlineWriter"
           >{{ isShortWork ? "写下一段" : "写下一章" }}</button>
           <details class="chat-more">
-            <summary class="link-btn secondary" aria-label="更多操作" title="更多操作">⋯</summary>
+            <summary class="link-btn secondary" aria-label="更多操作" title="更多操作"><Ellipsis :size="18" /></summary>
             <div class="chat-more-menu" @click="closeChatMore">
+              <button type="button" class="chat-more-item" @click="progressVisible = !progressVisible">
+                {{ progressVisible ? '收起写作进度' : '写作进度' }}
+              </button>
               <button
                 type="button"
                 class="chat-more-item"
@@ -4464,7 +4679,7 @@ onMounted(async () => {
                 type="button"
                 class="chat-more-item memory-toggle"
                 @click="toggleMemory"
-              >记忆 {{ memories.length }}</button>
+              >记忆与反馈 {{ memories.length + feedbackHistory.length }}</button>
             </div>
           </details>
           <!-- 右栏折叠按钮放在信息组末尾：贴近右栏边缘，方向与左栏按钮对称 -->
@@ -4474,7 +4689,7 @@ onMounted(async () => {
             :aria-label="ctxCollapsed ? '展开右侧栏' : '收起右侧栏'"
             :title="ctxCollapsed ? '展开右侧栏（含子 Agent）' : '收起右侧栏'"
             @click="toggleContext"
-          >{{ ctxCollapsed ? "«" : "»" }}</button>
+          ><PanelRight :size="17" /></button>
         </div>
       </header>
 
@@ -4486,41 +4701,45 @@ onMounted(async () => {
   <div class="chat-row">
   <section class="card assistant chat-card">
     <!-- ==================== 对话流 ==================== -->
+    <div class="discussion-body">
+    <router-link v-if="storyCheckStatus" role="status" class="notice" :to="`/projects/${projectId}/story-plan?view=threads`">{{storyCheckStatus}} · 查看伏笔</router-link>
     <div ref="streamEl" class="stream" @scroll.passive="onStreamScroll">
       <div v-if="!hasHistory" class="stream-empty">
-        <div class="stream-empty-mark">墨</div>
-        <h2>从哪一段开始？</h2>
-        <p>可以直接聊剧情走向，也可以让我查正文、对设定、给桥段。</p>
-        <div class="stream-prompts">
+        <div class="opening-label"><Feather :size="20" />{{ project?.title || "创作讨论" }}</div>
+        <h2>{{ reviewing ? "一起推敲故事" : bookSegments ? "接下来，故事往哪走？" : "这个故事，从哪里开始？" }}</h2>
+        <blockquote v-if="latestSegment && closingParagraph && !reviewing" class="opening-excerpt">
+          {{ closingParagraph }}
+          <cite>第 {{ latestSegment.segment_no }} 段 · 末尾</cite>
+        </blockquote>
+        <p v-if="reviewing" class="opening-note">这轮可以聊剧情、人物和写法，确认方向后再动笔。</p>
+        <div v-else-if="QUICK_PROMPTS.length" class="stream-prompts">
           <button
             v-for="p in QUICK_PROMPTS"
             :key="p.label"
             type="button"
             class="prompt-card"
+            :title="p.text"
             @click="useQuickPrompt(p.text)"
           >
             <b>{{ p.label }}</b>
-            <span>{{ p.text }}</span>
+            <ArrowUpRight :size="15" />
           </button>
         </div>
         <button
-          v-if="assistantMode === 'flow'"
+          v-if="assistantMode === 'flow' && !reviewing && !bookSegments"
           class="btn primary sm"
-          :disabled="wizardBusy || badId || projectMissing"
+          :disabled="restoringConversation || wizardBusy || badId || projectMissing"
           @click="startWizardFlow('好，我一步一步问你。先定这次要做哪一种作品。')"
         >
           {{ wizardBusy ? "准备中…" : "开始创作引导" }}
         </button>
-        <p v-else class="note">
-          自由模式：直接说「写一本都市悬疑」就行。设定、大纲和推进由 agent 自己定，
-          只有题材、字数、段数这些关键项才会停下来问你。
-        </p>
+
       </div>
 
-      <div v-for="turn in turns" :key="turn.key" class="turn" :class="turn.role">
+      <div v-for="turn in turns" :key="activeSessionId + turn.key" class="turn" :class="turn.role">
         <!-- 用户消息：紧凑靠右，不用大头像 -->
         <div v-if="turn.role === 'user'" class="msg-entry user">
-          <div class="msg-meta"><span class="msg-who">你</span></div>
+
           <div class="bubble user">
             <div>{{ turn.text }}</div>
             <div v-if="turn.attachments?.length" class="file-list sent">
@@ -4528,6 +4747,11 @@ onMounted(async () => {
                 {{ file.filename }}
               </span>
             </div>
+          </div>
+          <div class="message-actions">
+            <span v-if="copyStatus?.key === activeSessionId + turn.key" role="status">{{ copyStatus.text }}</span>
+            <button type="button" aria-label="复制提问" title="复制提问" @click="copyMessage(turn)"><Copy :size="14" /></button>
+            <button type="button" aria-label="重新编辑提问" title="重新编辑提问" @click="appendToComposer(turn.text)"><PencilLine :size="14" /></button>
           </div>
         </div>
 
@@ -4537,8 +4761,7 @@ onMounted(async () => {
           class="bubble assistant wizard-bubble"
         >
           <div class="msg-head">
-            <span class="msg-avatar">AI</span>
-            <span class="msg-name">创作引导</span>
+            <BookOpenText :size="16" /><span class="msg-name">{{ turn.notice ? "进度更新" : turn.packDraft ? "创作方法" : "创作引导" }}</span>
           </div>
           <div v-if="turn.error" class="notice err">{{ turn.error }}</div>
           <p v-if="turn.text" class="wz-prose" :class="{ note: turn.note }">{{ turn.text }}</p>
@@ -4748,32 +4971,11 @@ onMounted(async () => {
         <!-- 助手回答：扁平消息 + Markdown + 本轮读取步骤 -->
         <div v-else class="bubble assistant flat">
           <div class="msg-head">
-            <span class="spark-dot" aria-hidden="true"></span>
-            <span class="msg-name">助手</span>
-            <span v-if="turn.historical" class="tag" title="从本机历史恢复的文本记录">
-              历史
-            </span>
-            <div class="row tight bubble-meta" style="align-items: center">
-              <span
-                v-if="turn.agentRunId"
-                class="tag"
-                :class="confidenceTag(turn.confidence)"
-                :title="confidenceLabel(turn.confidence)"
-              >
-                把握 {{ Math.round(turn.confidence * 100) }}%
-              </span>
-            </div>
+            <Feather :size="17" /><span class="msg-name">创作助手</span>
+            <span v-if="turn.historical" class="restored" title="从本机历史恢复"><History :size="13" />历史</span>
           </div>
-
-          <!--
-            本轮数据块：只占一行 chip，明细点开小窗口看。
-            资料 / 证据 / 工具调用 / 联网来源不再整块铺在正文下面 —— 长回答
-            会把这些块推到很远，用户得翻很久才能回到输入框。
-          -->
-          <AssistantDataChips
-            :chips="turnChips(turn)"
-            @open="(kind) => openDetail(turn, kind)"
-          />
+          <AssistantDataChips v-if="turn.loading || turn.streaming"
+            :chips="turnChips(turn)" @open="(kind) => openDetail(turn, kind)" />
 
           <div
             v-if="turn.loading && !turn.answer && !displaySteps(turn).length"
@@ -4793,28 +4995,75 @@ onMounted(async () => {
 
           <!-- Markdown 正文：流式时逐字出现，所以不放在 !loading 分支里 -->
           <div
-            v-if="turn.answer || (!turn.loading && !turn.interrupted)"
+            v-if="turn.answer || (!turn.loading && !turn.interrupted && !turn.error && !turn.chapter && !turn.cards.length)"
             class="md-body"
             v-html="answerHtml(turn)"
           ></div>
           <span v-if="turn.streaming" class="stream-cursor">▍</span>
-
-          <!-- 推理留痕：渠道确实在做推理时如实标出耗时，不再被悄悄吃掉 -->
-          <div
-            v-if="turn.thinking"
-            class="think-line"
-            :title="`推理 ${turn.thinking.chars} 字；内容不展示，仅记录耗时与字数`"
-          >
-            <span class="think-chevron" aria-hidden="true">›</span>
-            <span>思考了 {{ thinkingText(turn.thinking) }}</span>
-            <span class="think-chars">{{ turn.thinking.chars }} 字推理</span>
+          <div v-if="!turn.loading && !turn.streaming && turn.answer" class="message-actions">
+            <button type="button" aria-label="复制回答" title="复制回答" @click="copyMessage(turn)">
+              <Check v-if="copyStatus?.key === activeSessionId + turn.key && copyStatus.text === '已复制'" :size="14" />
+              <Copy v-else :size="14" />复制
+            </button>
+            <button v-if="!wizardActive && !roleMode" type="button" @click="quoteAnswer(turn)">
+              <Quote :size="14" />引用讨论
+            </button>
+            <button v-if="!isShortWork && !wizardActive && !roleMode && !turn.interrupted && !turn.error && !turn.synthetic"
+              type="button" @click="router.push({path: `/projects/${projectId}/story-plan`, state: {storyIdea: turn.answer}})">
+              <BookOpenText :size="14" />带去构思全书
+            </button>
+            <button v-if="!isShortWork && !wizardActive && !roleMode && !turn.interrupted && !turn.error && !turn.synthetic"
+              type="button" @click="router.push({path: `/projects/${projectId}/outline-room`, state: {outlineIdea: turn.answer}})">
+              <BookOpenText :size="14" />带去排纲
+            </button>
+            <button v-if="destinations.length && !wizardActive && !roleMode && !turn.synthetic && !turn.interrupted && !turn.error"
+              type="button" @mousedown.prevent @click="prepareRevision(turn, $event)" title="可选中回答中的一部分再试改">
+              <PencilLine :size="14" />带去试改
+            </button>
+            <span v-if="copyStatus?.key === activeSessionId + turn.key" role="status">{{ copyStatus.text }}</span>
           </div>
+          <form v-if="transfer && transfer.key === turn.key" class="transfer"
+            @submit.prevent="transfer.id && toStudio(transfer.id, transfer.instruction)">
+            <label>试改哪一段
+              <select v-model="transfer.id" class="input">
+                <option :value="null" disabled>选择正文段落</option>
+                <option v-for="g in destinations" :key="g.id" :value="g.id">第 {{ g.segment_no }} 段 · {{ g.text?.trim().slice(0,24) }}</option>
+              </select>
+            </label>
+            <label>保留想采用的建议
+              <textarea v-model="transfer.instruction" class="input" rows="4"></textarea>
+            </label>
+            <div>
+              <span v-if="transfer.instruction.length > 4000" role="alert">请精简到 4000 字以内</span>
+              <span v-else>打开比稿后再决定是否生成</span>
+              <button type="button" class="btn ghost sm" @click="transfer = undefined">取消</button>
+              <button class="btn primary sm" :disabled="!transfer.id || !transfer.instruction.trim() || transfer.instruction.length > 4000">打开比稿</button>
+            </div>
+          </form>
+          <details v-if="!turn.loading && !turn.streaming && (turnChips(turn).length || turn.thinking || turn.agentRunId || turn.toolMode === 'deterministic')" class="reply-details">
+            <summary><ChevronRight :size="14" />回答依据<span v-if="turn.evidence.length"> · {{ turn.evidence.length }} 条证据</span></summary>
+            <AssistantDataChips :chips="turnChips(turn)" @open="(kind) => openDetail(turn, kind)" />
+            <div class="reply-meta">
+              <span v-if="turn.agentRunId" :title="confidenceLabel(turn.confidence)">参考置信度 {{ Math.round(turn.confidence * 100) }}%</span>
+              <span v-if="turn.thinking">思考 {{ thinkingText(turn.thinking) }}</span>
+              <span v-if="turn.toolMode === 'deterministic'">本轮按规则检索资料</span>
+            </div>
+          </details>
+          <div v-if="!turn.loading && turn.autonomy?.enabled && (turn.autonomy.executed.length || turn.autonomy.deferred.length)" class="autonomy-note">
+            <span class="autonomy-dot" aria-hidden="true"></span>
+            <span v-if="turn.autonomy.executed.length">接管 Agent 已完成 {{ turn.autonomy.executed.length }} 项安全动作。</span>
+            <span v-if="turn.autonomy.deferred.length">{{ turn.autonomy.deferred.length }} 项高风险动作仍等你确认。</span>
+          </div>
+          <CreativeFeedbackPanel
+            v-if="turn.agentRunId > 0 && !turn.synthetic && !turn.error && !turn.loading && !turn.streaming && !turn.interrupted && turn.answer && !turn.chapter"
+            :target="{ target_key: `run:${turn.agentRunId}`, target_kind: 'plan', agent_run_id: turn.agentRunId }"
+          />
 
           <!-- 章节正文直接展开在对话里：选句、改句、指出问题都在这张卡上 -->
           <InlineChapterCard
             v-if="turn.chapter"
             :chapter-range="turn.chapter.chapterRange"
-            :chars="turn.chapter.chars"
+            :chars="generationMap[turn.chapter.generationId]?.text?.length ?? turn.chapter.chars"
             :text="chapterText(turn)"
             :sentences="chapterSentences(turn)"
             :note="chapterNote(turn)"
@@ -4823,17 +5072,19 @@ onMounted(async () => {
             @open-panel="onChapterPanel(turn)"
           />
 
+          <CreativeFeedbackPanel v-if="turn.chapter" :target="generationTarget(generationMap[turn.chapter.generationId])" />
+
           <!-- 本次推进计划：只显示当前阶段一行；完整阶段卡在右侧上下文面板 -->
-          <div v-if="showPlanCard(turn) && focusStage" class="plan-card">
-            <div class="plan-head">
+          <details v-if="showPlanCard(turn) && focusStage" class="plan-card">
+            <summary class="plan-head">
               <span class="plan-title">当前阶段</span>
-              <span class="plan-count">{{ focusStage.state_label }}</span>
-            </div>
+              <span class="plan-count">{{ focusStage.title }} · {{ focusStage.state_label }}</span>
+            </summary>
             <p class="plan-note">
-              {{ focusStage.title }} · {{ focusStage.artifact.summary }}
+              {{ focusStage.artifact.summary }}
             </p>
             <p class="plan-reason">{{ focusStage.reason }}</p>
-          </div>
+          </details>
 
           <template v-if="!turn.loading">
             <!-- agent 自主跑出的 issues：复用统一渲染器（文字 + 色标双编码）。
@@ -4843,16 +5094,6 @@ onMounted(async () => {
               :issues="turn.issues"
               :rules-evaluated="turn.rulesEvaluated"
             />
-
-            <!-- 确定性回落时留一行说明（工具轨迹明细在小窗口里看）。
-                 回落原因是异常类名 + 消息，只放进 title，不铺在正文里。 -->
-            <div
-              v-if="turn.toolMode === 'deterministic' && !turn.toolTrace.length"
-              class="tool-mode-hint"
-              :title="turn.toolFallbackReason ? `原因：${turn.toolFallbackReason}` : undefined"
-            >
-              本次由确定性检索取证（模型未自主调用工具）。
-            </div>
 
             <!-- 无据断言：答案里声称做过没做过的事（后端 claim_guard 判定）。
                  答案本身已带「⚠ 未经核对」前缀，这里补「具体哪几条」，
@@ -4911,8 +5152,8 @@ onMounted(async () => {
 
             <!-- 待确认卡片：pending_actions 为空时这块整个不渲染 -->
             <div v-if="turn.cards.length" class="cards">
-              <div class="cards-hint">
-                助手的动作卡片；写作卡片点开即可在右侧查看/修改正文（不会直接改库）：
+              <div v-if="turn.cards.some(card => isGenerationCard(card) && card.state === 'pending')" class="cards-hint">
+                启动写作会生成并保存正文。
               </div>
               <template v-for="card in turn.cards" :key="card.key">
                 <AssistantGenerationCard
@@ -4935,6 +5176,7 @@ onMounted(async () => {
                   @toggle="toggle"
                   @drop-foreign-blocks="dropForeignBlocks[card.key] = $event"
                 />
+                <CreativeFeedbackPanel :target="cardFeedbackTarget(turn, card)" />
               </template>
             </div>
           </template>
@@ -4994,14 +5236,35 @@ onMounted(async () => {
       <p v-if="inline.error" class="notice err stream-inline-error">{{ inline.error }}</p>
     </div>
 
+    <button v-if="!stickToBottom && hasHistory" class="jump-latest" aria-label="回到最新消息" title="回到最新消息" @click="scrollToBottom(true)"><ArrowDown :size="17" /></button>
+    </div>
+
+    <div v-if="historyStorageWarning" class="notice warn history-storage-warning">
+      {{ historyStorageWarning }}
+    </div>
+
     <!-- ==================== 输入 ==================== -->
-    <div class="assistant-modes">
-      <div class="mode-switch" role="group" aria-label="协作模式">
+    <div v-if="currentDraft !== discussionDraft && reviewHeld" class="draft-choice" role="status">
+      讨论稿已暂存，{{ roleMode ? "结束角色对话" : "退出引导" }}后可继续讨论。
+    </div>
+    <div v-else-if="discussionDraft.pending.length" class="draft-choice" role="status">
+      <span class="pending-title" :title="discussionDraft.pending[0].text">{{ discussionDraft.pending.length }} 条待合并 · {{ discussionDraft.pending[0].text }}</span>
+      <button class="link-btn" @click="appendPendingDraft">追加到输入框</button>
+      <button class="link-btn" @click="discussionDraft.pending.shift()">忽略此条</button>
+    </div>
+    <div v-if="!roleMode" class="assistant-modes">
+      <template v-if="reviewing">
+        <span class="discuss-only"><MessagesSquare :size="15" />本轮只讨论</span>
+        <span class="discussion-scope">不自动执行写作</span>
+        <button type="button" class="link-btn exit-discussion" @click="toggleDiscussion">退出讨论模式</button>
+      </template>
+      <div v-else class="mode-switch" role="group" aria-label="协作模式">
         <button
           v-for="option in MODE_OPTIONS"
           :key="option.key"
           type="button"
           class="mode-option"
+          :disabled="restoringConversation || sending || wizardBusy"
           :class="{ active: assistantMode === option.key }"
           :aria-pressed="assistantMode === option.key"
           :title="option.hint"
@@ -5010,27 +5273,37 @@ onMounted(async () => {
           {{ option.label }}
         </button>
       </div>
-      <span class="mode-hint">{{ ASSISTANT_MODE_META[assistantMode].hint }}</span>
-      <label
+
+      <label v-if="!reviewing"
         class="auto-pilot"
         :title="assistantMode === 'flow'
           ? '只问方向、题材、字数、段数，其余自动定'
-          : '自动执行生成 / 章纲 / 蒸馏等非破坏性卡片'"
+          : '仅自动执行单张安全续写或蒸馏卡，覆盖正文仍需确认'"
       >
         <input
           type="checkbox"
           :checked="autoPilot"
+          :disabled="restoringConversation || sending || wizardBusy"
           @change="onAutoPilotChange"
         />
         <span>AI 接管</span>
       </label>
       <button
+        v-if="!reviewing && !wizardActive"
+        type="button"
+        class="start-discussion"
+        :disabled="badId || wizardBusy || sending || restoringConversation"
+        title="只讨论这一轮，不自动执行写作"
+        @click="toggleDiscussion"
+      ><MessagesSquare :size="15" />只讨论</button>
+      <button
+        v-if="!reviewing"
         type="button"
         class="role-chat-btn"
-        :disabled="badId || wizardBusy || sending"
-        :title="roleMode ? '退出角色对话，回到普通问答' : '和书里的角色聊几句'"
-        @click="roleMode ? exitRole() : startRoleChat()"
-      >{{ roleMode ? "退出角色对话" : "角色对话" }}</button>
+        :disabled="badId || wizardBusy || sending || restoringConversation"
+        title="和书里的角色聊几句"
+        @click="startRoleChat"
+      >角色对话</button>
     </div>
     <AssistantComposer
       ref="composerRef"
@@ -5042,7 +5315,7 @@ onMounted(async () => {
       :role-mode="roleMode"
       :draft-items="draft.items"
       :preview-of="previewOf"
-      :quick-prompts="hasHistory ? QUICK_PROMPTS : []"
+      :quick-prompts="hasHistory && !reviewing ? QUICK_PROMPTS : []"
       :quote-items="quoteItems"
       :command-items="commandItems"
       @send="send"
@@ -5050,13 +5323,13 @@ onMounted(async () => {
       @retry-file="(key) => draft.retry(key)"
       @remove-file="(key) => draft.remove(key)"
       @toggle-preview="togglePreview"
-      @quick-prompt="(text) => { query = text; }"
+      @quick-prompt="useQuickPrompt"
       @insert-token="(token) => { query = (query ? query + ' ' : '') + token + ' '; }"
       @restart-wizard="startWizardFlow('重新开始，先定方向。', true)"
       @exit-role="exitRole"
     />
   </section>
-  <WritingProgressAside
+  <WritingProgressAside v-if="progressVisible"
     :progress="writingProgress"
     :loading="progressLoading"
     :generating="inline.busy"
@@ -5105,16 +5378,20 @@ onMounted(async () => {
     :project-id="projectId"
     :initial-segment-no="writingSegmentNo"
     :mode="writingMode"
+    :instruction="writingInstruction"
     :run-key="writingRunKey"
     @close="closeWritingPanel"
     @generated="onWritingGenerated"
     @failed="onWritingFailed"
     @progress="onWritingProgress"
     @updated="onWritingUpdated"
-  />
+  >
+    <template #feedback="{ segment }">
+      <CreativeFeedbackPanel :target="generationTarget(segment)" />
+    </template>
+  </WritingPanel>
 
-  <!-- 记忆抽屉：内容由助手自动抽取，这里只做「看见 / 删除」。
-       抽错了要能删掉，而不是让用户只能忍着。 -->
+  <!-- 本书反馈和自动记忆分开展示。 -->
   <AssistantMemoryDrawer
     :open="memoryOpen"
     :memories="memories"
@@ -5124,7 +5401,18 @@ onMounted(async () => {
     :busy="memoryBusy"
     @close="memoryOpen = false"
     @remove="removeMemory"
-  />
+  >
+    <section class="feedback-history">
+      <strong>作者反馈 · {{ feedbackHistory.length }}</strong>
+      <p>最近的意见供讨论参考。只有确认的偏好会交给写手，每本书最多启用 6 条。</p>
+      <div v-if="feedbackError" role="alert">读取失败，{{ feedbackError }}
+        <button type="button" class="link-btn" @click="feedbackStore.load()">重试</button>
+      </div>
+      <span v-else-if="feedbackLoading">正在读取反馈…</span>
+      <span v-else-if="!feedbackHistory.length">可以在助手回复、方案卡或已保存的正文下方评价。</span>
+      <CreativeFeedbackPanel v-for="item in feedbackHistory" :key="item.id" :target="item" history />
+    </section>
+  </AssistantMemoryDrawer>
 
   <!-- 角色卡编辑：居中模态卡片，保存成功后自动关闭。 -->
   <div v-if="cardEditName" class="card-edit-mask" @click.self="cancelCardEdit">
@@ -5232,13 +5520,13 @@ onMounted(async () => {
   flex-direction: column;
   border-right: 1px solid var(--border-strong);
   background: var(--bg-elev);
-  box-shadow: 12px 0 40px rgba(28, 22, 16, .18);
   overflow: hidden;
   transform: translateX(-100%);
   /* 关闭：加速离场，不给收抽屉拖泥带水的感觉 */
   transition: transform .2s cubic-bezier(.4, 0, 1, 1);
 }
 .desk-rail.open {
+  box-shadow: 12px 0 40px rgba(28, 22, 16, .18);
   transform: translateX(0);
   /* 打开：快起步、慢收尾，滑到位时有轻微「落定」感 */
   transition: transform .3s cubic-bezier(.16, 1, .3, 1);
@@ -5503,18 +5791,11 @@ onMounted(async () => {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  /* 新消息入场：轻微上浮 + 淡入，避免长对话里「突然多一块」 */
   animation: turn-in .3s cubic-bezier(.16, 1, .3, 1) both;
 }
 @keyframes turn-in {
-  from {
-    opacity: 0;
-    transform: translateY(7px);
-  }
-  to {
-    opacity: 1;
-    transform: none;
-  }
+  from { opacity: 0; transform: translateY(7px); }
+  to { opacity: 1; transform: none; }
 }
 .bubble {
   display: flex;
@@ -5711,6 +5992,22 @@ onMounted(async () => {
   gap: 10px;
   padding-top: 4px;
   border-top: 1px solid var(--border-strong);
+}
+.cards > .cards-hint {
+  animation: card-hint-in .28s ease both;
+}
+.cards > :is(.gen-card, .card-pending) {
+  animation: card-in .32s cubic-bezier(.16, 1, .3, 1) backwards;
+}
+.cards > :nth-child(2) { animation-delay: .04s; }
+.cards > :nth-child(3) { animation-delay: .08s; }
+@keyframes card-in {
+  from { opacity: 0; transform: translateY(6px) scale(.99); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+@keyframes card-hint-in {
+  from { opacity: 0; transform: translateX(-4px); }
+  to { opacity: 1; transform: translateX(0); }
 }
 .cards-hint {
   color: var(--fg-faint);
@@ -6344,27 +6641,6 @@ onMounted(async () => {
   background: transparent;
 }
 .chat-top-main { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.chat-live {
-  flex: none;
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--ok);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 16%, transparent);
-  transition: background .18s ease, box-shadow .18s ease;
-}
-/* 请求进行中：呼吸灯告诉作者「agent 还在工作」，而不是静态绿点 */
-.chat-live.busy {
-  animation: live-pulse 1.4s ease-in-out infinite;
-}
-@keyframes live-pulse {
-  0%, 100% {
-    box-shadow: 0 0 0 2px color-mix(in srgb, var(--ok) 18%, transparent);
-  }
-  50% {
-    box-shadow: 0 0 0 6px color-mix(in srgb, var(--ok) 6%, transparent);
-  }
-}
 .chat-book {
   font-family: var(--font-display);
   font-size: var(--fs-sm);
@@ -6375,22 +6651,13 @@ onMounted(async () => {
 }
 .chat-slash { color: var(--fg-faint); }
 .chat-mode {
-  flex: none;
-  padding: 0;
-  border-radius: 0;
-  background: transparent;
-  color: var(--fg-muted);
-  font-size: var(--fs-3xs);
+  min-width: 0;
   font-weight: 600;
-  letter-spacing: 0.02em;
-}
-.chat-session {
-  max-width: 240px;
-  color: var(--fg-faint);
-  font-size: var(--fs-3xs);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  color: var(--fg);
+  font-size: var(--fs-sm);
 }
 .model-chip {
   display: inline-flex;
@@ -6404,14 +6671,6 @@ onMounted(async () => {
   font-size: var(--fs-3xs);
   white-space: nowrap;
 }
-.model-chip i {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--ok);
-}
-.model-chip.fallback i { background: var(--warn); }
-/* 徽标即设置入口：保留原有胶囊外观，只补可点击的手感。 */
 .model-chip-btn {
   font: inherit;
   font-size: var(--fs-3xs);
@@ -6521,7 +6780,15 @@ button.chat-more-item.on { color: var(--accent-ink); }
   margin: 0;
   padding: 0;
 }
+.discussion-body {
+  position: relative;
+  flex: 1;
+  display: flex;
+  min-height: 0;
+  min-width: 0;
+}
 .chat-card .stream {
+  min-width: 0;
   flex: 1;
   min-height: 0;
   max-height: none;
@@ -6535,7 +6802,7 @@ button.chat-more-item.on { color: var(--accent-ink); }
 .chat-card .stream > .turn,
 .stream-empty {
   width: 100%;
-  max-width: 1040px;
+  max-width: 808px;
   margin-left: auto;
   margin-right: auto;
 }
@@ -6548,18 +6815,6 @@ button.chat-more-item.on { color: var(--accent-ink); }
   align-items: center;
   gap: 9px;
   text-align: center;
-}
-.stream-empty-mark {
-  width: 46px;
-  height: 46px;
-  border-radius: 13px;
-  display: grid;
-  place-items: center;
-  font-family: var(--font-display);
-  font-size: var(--fs-2xl);
-  color: var(--accent-fg);
-  background: linear-gradient(145deg, var(--accent), var(--accent-hover));
-  box-shadow: var(--shadow-sm);
 }
 .stream-empty h2 {
   margin: 4px 0 0;
@@ -6577,6 +6832,8 @@ button.chat-more-item.on { color: var(--accent-ink); }
   text-align: left;
 }
 .prompt-card {
+  position: relative;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
   gap: 3px;
@@ -6586,11 +6843,44 @@ button.chat-more-item.on { color: var(--accent-ink); }
   background: var(--bg-elev);
   cursor: pointer;
   text-align: left;
-  transition: border-color 0.14s ease, background 0.14s ease;
+  box-shadow: var(--shadow-sm);
+  transform: translateZ(0);
+  transition:
+    border-color 0.18s ease,
+    background 0.18s ease,
+    box-shadow 0.18s ease,
+    transform 0.18s ease;
+}
+.prompt-card::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  border-radius: var(--radius-full);
+  background: linear-gradient(90deg, var(--accent), transparent 78%);
+  opacity: 0;
+  transform: scaleX(0.35);
+  transform-origin: left;
+  transition: opacity 0.18s ease, transform 0.24s var(--ease-out-quart);
 }
 .prompt-card:hover {
   border-color: var(--accent-line);
   background: var(--accent-soft);
+  box-shadow: var(--shadow-md);
+  transform: translateY(-2px);
+}
+.prompt-card:hover::after,
+.prompt-card:focus-visible::after { opacity: 0.8; transform: scaleX(1); }
+.prompt-card:active { transform: translateY(0) scale(0.99); }
+.stream-prompts .prompt-card { animation: prompt-in 0.44s var(--ease-out-quart) backwards; }
+.stream-prompts .prompt-card:nth-child(2) { animation-delay: 0.05s; }
+.stream-prompts .prompt-card:nth-child(3) { animation-delay: 0.1s; }
+.stream-prompts .prompt-card:nth-child(4) { animation-delay: 0.15s; }
+@keyframes prompt-in {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
 }
 .prompt-card b { font-size: var(--fs-xs); color: var(--fg); }
 .prompt-card span { font-size: var(--fs-3xs); line-height: 1.55; color: var(--fg-faint); }
@@ -6629,32 +6919,12 @@ button.chat-more-item.on { color: var(--accent-ink); }
   gap: 7px;
   margin-bottom: 4px;
 }
-.spark-dot {
-  flex: none;
-  width: 14px;
-  height: 14px;
-  border-radius: 4px;
-  background: linear-gradient(145deg, var(--accent), var(--accent-hover));
-  box-shadow: 0 0 10px var(--accent-soft);
-}
 .msg-name { font-size: var(--fs-2xs); letter-spacing: 0.04em; color: var(--fg-muted); }
 .bubble-meta { margin-left: auto; gap: 6px; margin-bottom: 0; }
 .bubble .msg-avatar { width: 18px; height: 18px; font-size: var(--fs-3xs); }
 
 /* ---------- 本轮数据 chip：一行收纳，明细进小窗口 ---------- */
 /* chip 与明细窗口已拆到 AssistantDataChips / AssistantDataDetail 组件 */
-
-/* ---------- 推理留痕：如实标出「思考了 N 秒」 ---------- */
-.think-line {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  margin: 8px 0 2px;
-  color: var(--fg-faint);
-  font-size: var(--fs-3xs);
-}
-.think-chevron { font-size: var(--fs-sm); line-height: 1; opacity: 0.7; }
-.think-chars { opacity: 0.65; }
 
 /* ---------- 本次推进计划（工序链只读卡） ---------- */
 .plan-card {
@@ -6871,8 +7141,7 @@ button.chat-more-item.on { color: var(--accent-ink); }
 /* 超宽屏：会话栏与上下文栏一起加宽，避免中间正文被拉成长条、两侧挤成细缝 */
 @media (min-width: 1800px) {
   .desk { --rail-left: 264px; --rail-right: 360px; }
-  .chat-card .stream > .turn,
-  .stream-empty { max-width: 1200px; }
+
 }
 @media (min-width: 2400px) {
   .desk { --rail-left: 300px; --rail-right: 420px; }
@@ -6981,9 +7250,6 @@ button.chat-more-item.on { color: var(--accent-ink); }
 .asst-root .chat-top { height: 50px; }
 .asst-root .md-body { font-size: var(--fs-lg); line-height: 1.92; }
 .asst-root .md-body p { margin: 9px 0; }
-.asst-root .stream-empty-mark {
-  box-shadow: 0 10px 30px rgba(224, 101, 74, 0.26);
-}
 .asst-root .chat-card .stream::-webkit-scrollbar,
 .asst-root .session-list::-webkit-scrollbar,
 .asst-root .ctx-panel::-webkit-scrollbar {
@@ -7017,12 +7283,14 @@ button.chat-more-item.on { color: var(--accent-ink); }
 }
 /* 协作模式：自由 / 流程 + AI 接管。 */
 .assistant-modes {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 10px;
   flex-wrap: wrap;
   padding: 8px 2px 6px;
   border-top: 1px solid var(--border);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--bg-elev) 55%, transparent), transparent);
 }
 .mode-switch {
   display: inline-flex;
@@ -7047,6 +7315,7 @@ button.chat-more-item.on { color: var(--accent-ink); }
   background: var(--accent-soft);
   color: var(--accent-ink);
   box-shadow: inset 0 0 0 1px var(--accent-line);
+  transform: translateY(-1px);
 }
 .mode-hint {
   flex: 1 1 auto;
@@ -7066,6 +7335,16 @@ button.chat-more-item.on { color: var(--accent-ink); }
   font-weight: 600;
   white-space: nowrap;
   cursor: pointer;
+  padding: 4px 7px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-full);
+  transition: color 0.16s ease, background 0.16s ease, border-color 0.16s ease;
+}
+.auto-pilot:hover,
+.auto-pilot:has(input:checked) {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--accent-ink);
 }
 .auto-pilot input { accent-color: var(--accent-ink); }
 .role-chat-btn {
@@ -7102,10 +7381,21 @@ button.chat-more-item.on { color: var(--accent-ink); }
   color: var(--warn);
   font-size: var(--fs-xs);
 }
+.feedback-history { font-size: var(--fs-sm); }
+.feedback-history p { color: var(--fg-muted); font-size: var(--fs-xs); line-height: 1.6; }
 @media (prefers-reduced-motion: reduce) {
   .turn,
-  .chat-live.busy {
+  .cards > .cards-hint,
+  .cards > :is(.gen-card, .card-pending),
+  .stream-prompts .prompt-card {
     animation: none;
+  }
+  .prompt-card,
+  .cards > .cards-hint,
+  .cards > :is(.gen-card, .card-pending),
+  .mode-option,
+  .auto-pilot {
+    transition: none;
   }
   .desk,
   .sessions-rail,
@@ -7114,5 +7404,123 @@ button.chat-more-item.on { color: var(--accent-ink); }
   .session-item::before {
     transition: none;
   }
+}
+.asst-root { height: calc(100dvh - 58px); min-height: 350px; }
+.asst-root .desk { overflow: clip; }
+.asst-root .desk { height: 100%; min-height: 0; background: var(--bg-elev); }
+.asst-root .sessions-rail { background: var(--bg); border-right: 1px solid var(--border); }
+.asst-root .chat-top { border-bottom: 1px solid var(--border); padding-inline: 20px; }
+.asst-root .new-chat { border-radius: 6px; box-shadow: none; }
+.asst-root .stream-empty { max-width: 600px; margin: auto; padding: clamp(12px, 6dvh, 88px) 16px 12px; }
+.asst-root .stream-empty h2 { font: bold 26px/1.5 var(--font-serif); letter-spacing: 0; }
+.asst-root .stream-prompts { display: flex; flex-wrap: wrap; gap: 8px; width: 100%; margin: 20px auto; justify-content: center; }
+.asst-root .chat-top .icon-btn { border: 0; cursor: pointer; background: transparent; color: var(--fg-muted); border-radius: 5px; padding: 7px; }
+.asst-root .chat-top .icon-btn:hover { background: var(--bg-sunken); }
+.asst-root .draft-choice { align-self: center; font-size: 13px; padding: 8px 12px; color: var(--fg-muted); }
+.asst-root .sessions-rail:not(.open), .asst-root .ctx-slot:not(.open) { box-shadow: none; }
+.asst-root .chat-row { position: relative; }
+.asst-root .chat-row > .writing-progress { align-content: start; }
+@media (max-width: 900px) {
+  .asst-root .chat-row > .writing-progress { position: absolute; display: grid; top: 0; right: 0; z-index: 4; box-shadow: var(--shadow-md); }
+}
+.asst-root .prompt-card { flex: 1 1 148px; flex-direction: row; display: flex; align-items: center; justify-content: space-between; min-height: 44px; padding: 12px; border-radius: 6px; background: transparent; box-shadow: none; color: var(--fg-muted); border: 1px solid var(--border); }
+.asst-root .prompt-card b { font-weight: 500; font-size: 14px; }
+.asst-root .prompt-card:hover { background: var(--bg); border-color: var(--accent-line); }
+.asst-root .assistant-modes { width: min(100%, 840px); padding: 8px 16px; margin: auto auto 0; background: none; border: 0; }
+.asst-root .mode-switch, .asst-root .mode-option, .asst-root .auto-pilot, .asst-root .role-chat-btn { border-radius: 5px; }
+.asst-root .mode-option, .asst-root .auto-pilot, .asst-root .role-chat-btn { font-size: 12px; }
+@media(max-width: 640px) {
+  .asst-root .chat-top { padding-inline: 8px; gap: 4px; }
+  .asst-root .stream-empty { padding: 4vh 0 20px; }
+  .asst-root .stream-empty h2 { font-size: 21px; }
+  .asst-root .stream-prompts { gap: 6px; margin: 15px auto; }
+  .asst-root .assistant-modes { gap: 5px; padding-inline: 10px; }
+}
+
+/* 会话、讨论和正文共用同一行宽，视线从回答自然落回输入框。 */
+.asst-root .chat-card { position: relative; }
+.asst-root .session-filter { display: flex; align-items: center; gap: 8px; margin: 8px 12px; background: var(--bg-elev); border: 1px solid var(--border); color: var(--fg-muted); padding: 7px 9px; border-radius: 6px; }
+.session-filter input { min-width: 0; width: 100%; background: none; border: 0; outline: none; color: var(--fg); }
+.session-filter:focus-within { border-color: var(--accent); }
+.asst-root .sr-group, .no-session { display: flex; align-items: center; gap: 6px; letter-spacing: 0; font-size: 12px; color: var(--fg-muted); margin: 8px 0; }
+.no-session { justify-content: center; }
+.asst-root .session-title { font-family: var(--font-sans); font-size: 13px; }
+.asst-root .session-preview { font-size: 12px; }
+.asst-root .session-time { font-size: 11px; }
+.asst-root .session-row, .asst-root .session-preview { width: 100%; }
+.asst-root .session-pick { overflow: hidden; }
+.asst-root .model-chip { padding: 5px 8px; border-radius: 5px; font-size: 12px; }
+.model-chip span { max-width: 190px; overflow: hidden; text-overflow: ellipsis; }
+.asst-root .opening-label { display: flex; align-items: center; gap: 8px; color: var(--accent); font-size: 14px; overflow-wrap: anywhere; }
+.asst-root .opening-excerpt { margin: 18px 0 0; padding: 0 0 0 18px; text-align: left; border-left: 2px solid var(--accent-line); color: var(--fg-muted); font: 16px/1.88 var(--font-serif); overflow-wrap: anywhere; }
+.opening-excerpt cite { margin-top: 6px; display: block; color: var(--fg-faint); font: 12px var(--font-sans); }
+.asst-root .opening-note { font-size: 14px; color: var(--fg-muted); }
+.asst-root .chat-card .stream > .turn + .turn { margin-top: 16px; }
+.asst-root .chat-card .stream > .assistant + .user { margin-top: 32px; }
+.asst-root .bubble.user { color: var(--fg); background: var(--accent-soft); border-radius: 8px 8px 2px 8px; padding: 10px 15px; font-size: 15px; overflow-wrap: anywhere; }
+.asst-root .msg-head { color: var(--accent); }
+.asst-root .msg-name { color: var(--fg); font-weight: 600; font-size: 14px; letter-spacing: 0; }
+.restored, .message-actions, .message-actions button, .reply-details summary, .discuss-only { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; }
+.restored, .message-actions, .reply-details, .discussion-scope { color: var(--fg-muted); }
+.message-actions button, .jump-latest { cursor: pointer; color: inherit; border: none; background: transparent; border-radius: 5px; padding: 6px; font: inherit; }
+.message-actions { flex-wrap: wrap; }
+.message-actions button:hover, .message-actions button:focus-visible { color: var(--accent); background: var(--bg-sunken); }
+.transfer, .transfer label { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.transfer { margin: 8px 0; padding: 14px; border: 1px solid var(--accent-line); border-radius: 8px; background: var(--bg-elev); font-size: 13px; }
+.transfer .input { width: 100%; min-width: 0; font-size: 14px; line-height: 1.6; }
+.transfer > div { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.transfer span { font-size: 12px; margin-right: auto; color: var(--fg-muted); }
+.transfer span[role="alert"] { color: var(--danger); }
+.asst-root .md-body { margin: 0; line-height: 1.88; overflow-wrap: anywhere; font-family: var(--font-sans); font-size: 15px; }
+.asst-root .md-body :deep(p:first-child) { margin-top: 0; }
+.asst-root .md-body :deep(blockquote) { font: 16px/1.9 var(--font-serif); overflow-wrap: anywhere; }
+.reply-details { font-size: 12px; }
+.reply-details summary { cursor: pointer; }
+.reply-details[open] summary svg { transform: rotate(90deg); }
+.autonomy-note { display: flex; align-items: center; gap: 8px; margin: 8px 0 12px; padding: 9px 12px; border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--border)); border-radius: 10px; color: var(--fg-muted); font-size: 12px; background: color-mix(in srgb, var(--accent-soft) 42%, transparent); }
+.autonomy-dot { width: 7px; height: 7px; flex: 0 0 auto; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 14%, transparent); }
+.reply-meta { display: flex; flex-wrap: wrap; gap: 10px; padding-top: 6px; }
+.asst-root .plan-card { background: transparent; margin: 6px 0; padding: 8px 0; border: 0; border-top: 1px solid var(--border); border-radius: 0; }
+.plan-card summary { cursor: pointer; }
+.asst-root .plan-card[open] .plan-title { color: var(--accent); }
+.asst-root .discuss-only { color: var(--accent); font-size: 13px; font-weight: 600; }
+.discussion-scope { font-size: 12px; }
+.start-discussion { cursor: pointer; border: 0; background: transparent; color: var(--fg-muted); display: inline-flex; align-items: center; gap: 4px; font-size: 12px; padding: 6px; }
+.start-discussion:hover { color: var(--accent); }
+.pending-title { flex: 1 1 120px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.exit-discussion, .asst-root .role-chat-btn { margin-left: auto; }
+@media(max-width: 380px) {
+  .transfer > div { justify-content: flex-end; }
+  .transfer span { width: 100%; }
+  .asst-root .mode-option, .asst-root .role-chat-btn { padding-inline: 6px; }
+  .asst-root .auto-pilot, .start-discussion { padding-inline: 2px; }
+  .asst-root .auto-pilot input { margin: 0; }
+  .start-discussion svg { display: none; }
+}
+.asst-root .draft-choice { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; width: min(808px, 96%); background: var(--accent-soft); border-radius: 6px; }
+.jump-latest { position: absolute; right: 18px; bottom: 10px; display: grid; place-items: center; min-width: 36px; min-height: 36px; color: var(--fg); background: var(--bg-elev); border: 1px solid var(--border); box-shadow: var(--shadow-sm); z-index: 2; }
+@media(hover:hover) {
+  .msg-entry.user:not(:hover,:focus-within) .message-actions { opacity: 0; }
+}
+@media(prefers-reduced-motion:no-preference) {
+  .message-actions, .message-actions button { transition: opacity .14s, color .14s, background .14s; }
+  .responding { animation: spin-reply .9s linear infinite; }
+}
+@keyframes spin-reply { to { transform: rotate(360deg); } }
+@media(max-width: 900px) {
+  .asst-root .chat-top .chat-mode, .asst-root .chat-top .chat-slash { display: none; }
+  .asst-root .chat-top .chat-book { font-size: 15px; }
+}
+@media(max-width: 640px) {
+  .asst-root .model-chip span { display: none; }
+  .asst-root .model-chip { padding: 8px; border: 0; }
+  .asst-root .bubble.user { max-width: 93%; }
+  .asst-root .opening-excerpt { font-size: 15px; }
+  .asst-root .chat-card .stream { scrollbar-gutter: auto; }
+  .asst-root .stream-prompts .prompt-card { flex-basis: 100%; }
+  .message-actions button { min-height: 32px; }
+  .jump-latest { right: 10px; }
+  .asst-root .session-title { font-size: 14px; }
+  .asst-root .discussion-scope { display: none; }
 }
 </style>

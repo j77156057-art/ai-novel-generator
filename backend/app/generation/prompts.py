@@ -1714,6 +1714,7 @@ def build_user_prompt(
     *,
     directive_suffix: str | None = None,
     instruction_suffix: str | None = None,
+    continuation_instruction: str | None = None,
     node_prompt: str | None = None,
     kg_slice: str | None = None,
     dynamic_rule_block: str | None = None,
@@ -1724,6 +1725,7 @@ def build_user_prompt(
     min_chars: int | None = None,
     advance_block: str | None = None,
     story_cards_block: str | None = None,
+    author_preferences: str = "",
     foreshadow_block: str | None = None,
     replay_guard_block: str | None = None,
     chapter_opening_block: str | None = None,
@@ -1993,6 +1995,8 @@ def build_user_prompt(
     # 设定卡（人物 / 场景 / 道具）：作者亲手写下的意图，与【世界背景】同区——
     # 先恒定设定、后剧情走向。空块（项目没建卡）不追加任何字符，
     # 保证与旧版提示逐字节一致。
+    if author_preferences:
+        blocks += [author_preferences, ""]
     if story_cards_block:
         blocks += [
             "【设定卡（作者亲手维护；本段出现的人物 / 势力 / 场景 / 道具 / 规则须与之一致）】",
@@ -2145,6 +2149,10 @@ def build_user_prompt(
         ]
     elif outline_text:
         blocks += ["", "【大纲】", outline_text]
+    if chapter_outline and "【回收第" in chapter_outline:
+        blocks.append("将标注的旧悬念在本章兑现，通过角色的行动与代价展示因果，不照抄大纲标记。")
+    if chapter_outline and "【章末钩子】" in chapter_outline:
+        blocks.append("章末钩子只在本章收尾处落地。用人物当场能感知的细节引出悬念，不提前揭晓答案，不照抄标记。")
     if chapter_opening_block:
         # 章前作者选择/确认的开场方式：只约束「怎么进入本章」，不改本章大纲
         # 要写的事件；缺省时提示词与旧版逐字节一致。
@@ -2205,6 +2213,12 @@ def build_user_prompt(
     )
     if instruction_block:
         blocks += ["", instruction_block.rstrip("\n")]
+    continuation_block = _override_section(
+        "本次续写要求（作者确认的方向与限制，遵守已有事实）",
+        continuation_instruction,
+    )
+    if continuation_block:
+        blocks += ["", continuation_block.rstrip("\n")]
     directive_extra = _override_section(_OVERRIDE_DIRECTIVE_HEADER, directive_suffix)
     if directive_extra:
         blocks += ["", directive_extra.rstrip("\n")]

@@ -301,6 +301,25 @@ def test_assistant_fails_on_empty_body():
     assert "EMPTY_BODY" in {item["code"] for item in review["issues"]}
 
 
+def test_assistant_uses_narrative_runtime_findings():
+    review = run_assistant_agent(
+        None, None,
+        outline={"status": "ok"},
+        writer={
+            "text": "正文",
+            "quality": {
+                "passed": True,
+                "narrative_runtime_status": "repair",
+                "narrative_runtime_repairs": 1,
+                "narrative_runtime_reasons": ["发现重复对白"],
+            },
+        },
+    )
+    issue = next(item for item in review["issues"] if item["code"] == "NARRATIVE_RUNTIME")
+    assert issue["severity"] == "error"
+    assert "重复对白" in issue["message"]
+
+
 def test_author_includes_assistant_review_without_body(monkeypatch):
     import app.agents.author as author
 

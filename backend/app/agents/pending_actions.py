@@ -445,11 +445,15 @@ _REWRITE_MARKERS: tuple[str, ...] = (
 _CONTINUE_MARKERS: tuple[str, ...] = (
     "续写",
     "接着写",
+    "往下写",
+    "接着往下写",
     "继续写",
     "继续生成",
     "写下一段",
     "生成下一段",
     "下一段",
+    "后面追加",
+    "追加到后面",
 )
 
 #: 阿拉伯数字段号：`第 3 段` / `第3段` / `segment 3` / `seg=3`。
@@ -672,7 +676,8 @@ def propose_invoke_generation(
         卡片 dict，或 None（不该提卡）。
     """
     text = (query or "").strip()
-    if not text:
+    from app.agents.creative_intent import discussion_only
+    if not text or discussion_only(text):
         return None
 
     segment_no = extract_segment_no(text)

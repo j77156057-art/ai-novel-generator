@@ -128,7 +128,7 @@ const foreignReport = computed<ForeignBlocksReport | null>(() => {
 </script>
 
 <template>
-  <div class="card-pending">
+  <div class="card-pending" :class="props.card.state">
     <div class="row tight" style="align-items: center">
       <span class="tag accent">{{ pendingActionKindLabel(props.card.action.kind) }}</span>
       <span class="tag" :class="riskMetaOf(props.card).tag">
@@ -268,6 +268,8 @@ const foreignReport = computed<ForeignBlocksReport | null>(() => {
 
 <style scoped>
 .card-pending {
+  position: relative;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
   gap: var(--gap-sm);
@@ -277,7 +279,25 @@ const foreignReport = computed<ForeignBlocksReport | null>(() => {
   border-left: 3px solid var(--border-strong);
   border-radius: var(--radius-md);
   background: var(--bg);
+  box-shadow: var(--shadow-sm);
+  transition: transform 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
 }
+.card-pending::after {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto;
+  height: 1px;
+  background: linear-gradient(90deg, var(--accent-line), transparent 72%);
+  opacity: 0.55;
+}
+.card-pending:hover {
+  border-color: var(--accent-line);
+  box-shadow: var(--shadow-md);
+  transform: translateY(-2px);
+}
+.card-pending.running { border-left-color: var(--info); }
+.card-pending.confirmed { border-left-color: var(--ok); }
+.card-pending.failed { border-left-color: var(--danger); }
 .card-title {
   font-weight: 700;
   font-size: var(--fs-md);
@@ -387,5 +407,8 @@ const foreignReport = computed<ForeignBlocksReport | null>(() => {
   padding: 10px 12px;
   margin: 0;
   color: var(--fg);
+}
+@media (prefers-reduced-motion: reduce) {
+  .card-pending { transition: none; }
 }
 </style>

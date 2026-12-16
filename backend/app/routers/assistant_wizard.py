@@ -863,6 +863,10 @@ def append_message(
     _require_project(db, project_id)
     if body.role not in ("user", "assistant"):
         raise HTTPException(status_code=422, detail="消息角色只接受「用户」或「助手」")
+    if (body.dedupe_key or "").startswith("creative-feedback:") or (
+        body.payload and ("agent_run_id" in body.payload or "card_titles" in body.payload)
+    ):
+        raise HTTPException(422, "助手轮次及反馈只能由专用接口记录")
     if body.kind not in ("plain", "chapter", "notice"):
         raise HTTPException(
             status_code=422, detail="消息类型不认识"

@@ -122,6 +122,11 @@ def run_author_job(
             max_rework_rounds=int(max_rework_rounds),
             outline_provider=outline_provider,
         )
+        # 作者编排的统一交接信息已在 run_author_agent 生成。这里再落一个
+        # 稳定的顶层 agent 标记，方便助理/前端按任务类型消费，而不必理解
+        # 作者内部的 outline/writer/assistant 字典结构。
+        result.setdefault("agent", "author")
+        result.setdefault("next_action", "acceptance" if result.get("status") == "pass" else "review_or_rework")
         run.result_json = json.dumps(result, ensure_ascii=False)
         run.status = STATUS_SUCCESS
         run.stage = "已完成"
@@ -144,11 +149,18 @@ def run_author_job(
 
 
 def author_run_to_dict(run: AuthorRun) -> dict:
-    """轮询回执：给前端最少但够用的字段。"""
+    """轮询回执：只给前端用户可理解的作者结果。
+
+    ``result_json`` 内部可以保留任务图和交接审计，但这些字段属于 Agent
+    控制面，不能随着作者任务接口暴露给浏览器。这里使用显式白名单，避免
+    后续在作者 Agent 里新增内部字段时意外变成公共 API。
+    """
     result = None
     if run.result_json:
         try:
-            result = json.loads(run.result_json)
+            raw = json.loads(run.result_json)
+            if isinstance(raw, dict):
+                result = _public_author_result(raw)
         except (TypeError, ValueError):
             result = None
     return {
@@ -164,3 +176,33 @@ def author_run_to_dict(run: AuthorRun) -> dict:
         "started_at": run.started_at.isoformat() if run.started_at else None,
         "finished_at": run.finished_at.isoformat() if run.finished_at else None,
     }
+
+
+def _public_author_result(raw: dict) -> dict:
+    """从作者内部回执提取稳定的用户结果。
+
+    任务图、契约文本、Agent 交接对象和模型编排细节只留在后台审计数据中。
+    正文本身也不应出现在作者任务回执里，正文由章节阅读接口提供。
+    """
+
+    allowed = {
+        "role", "status", "chapter_range", "rework_rounds",
+        "manual_required", "body_repair", "outline", "writer", "assistant",
+        "review_history",
+    }
+    result = {key: raw[key] for key in allowed if key in raw}
+    if isinstance(result.get("outline"), dict):
+        outline = result["outline"]
+        result["outline"] = {
+            key: outline[key]
+            for key in ("role", "status", "chapters", "chapter", "reason")
+            if key in outline
+        }
+    if isinstance(result.get("writer"), dict):
+        writer = result["writer"]
+        result["writer"] = {
+            key: writer[key]
+            for key in ("role", "status", "segment_no", "chapter_range", "chars", "quality")
+            if key in writer
+        }
+    return result

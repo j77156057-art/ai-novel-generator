@@ -40,7 +40,7 @@ def check(label, got, want):
 # ────────────────────────────────────────────────────────────────────
 
 def install_mock_provider():
-    """把全局 LLM provider 换成 mock（_PROVIDER 单例）。
+    """把 Writer 和 KG 抽取的独立 provider 单例都换成 mock。
 
     mock 输出固定中文段（足够 length 触发 3000 字样本量下限可缩到 800
     ——回归测试不需要真 3000 字耗时，只验「KG 回流 + 字段链路」）
@@ -80,7 +80,11 @@ def install_mock_provider():
             for ch in text:
                 yield ch
 
-    p_mod._PROVIDER = MockProvider()
+    mock_provider = MockProvider()
+    p_mod._PROVIDER = mock_provider
+    # KG 抽取自 2026-11 起有独立缓存。只替换 Writer 会在 flush_project
+    # 时重新按 .env 构造真实 provider，违反本脚本“不依赖网络”的契约。
+    p_mod._KG_EXTRACT_PROVIDER = mock_provider
     # 也清掉缓存（get_llm_provider 可能返回旧的）
     if hasattr(p_mod, "get_llm_provider"):
         try:

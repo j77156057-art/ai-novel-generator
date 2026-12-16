@@ -47,6 +47,35 @@ def normalize_text(text: str | None) -> str:
     return _WS_RE.sub(" ", str(text or "")).strip()
 
 
+def tags_of(value: Any) -> list[str]:
+    """Read legacy tag lists and the extended evidence-aware JSON envelope."""
+    raw = value.tags if isinstance(value, ProjectMaterial) else value
+    if isinstance(raw, dict):
+        raw = raw.get("items") or []
+    if not isinstance(raw, list):
+        return []
+    return [str(item)[:24] for item in raw if str(item or "").strip()][:6]
+
+
+def source_evidence_of(value: Any) -> dict[str, Any] | None:
+    raw = value.tags if isinstance(value, ProjectMaterial) else value
+    evidence = raw.get("source_evidence") if isinstance(raw, dict) else None
+    if not isinstance(evidence, dict):
+        return None
+    from app.materials.evidence import validate_evidence_metadata
+
+    return validate_evidence_metadata(evidence)
+
+
+def with_source_evidence(tags: Any, evidence: dict[str, Any] | None) -> Any:
+    """Preserve the existing list shape unless a fetched page needs provenance."""
+    items = tags_of(tags)
+    safe_evidence = source_evidence_of({"source_evidence": evidence}) if evidence else None
+    if safe_evidence is None:
+        return items or None
+    return {"items": items, "source_evidence": safe_evidence}
+
+
 def title_key(title: str | None) -> str:
     """标题去重键：去空白、去站点后缀、小写；太短的通用标题返回空串。
 
@@ -91,7 +120,8 @@ def to_dict(row: ProjectMaterial) -> dict[str, Any]:
         "published_at": row.published_at or "",
         "provider": row.provider or "",
         "query": row.query or "",
-        "tags": row.tags or [],
+        "tags": tags_of(row),
+        "source_evidence": source_evidence_of(row),
         "status": row.status,
         "consolidated_by": row.consolidated_by or "",
         "use_count": int(row.use_count or 0),
@@ -231,6 +261,11 @@ def update_material(db: Session, project_id: int, material_id: int, fields: dict
             value = _as_year_or_none(value)
         if key == "status" and value not in ("raw", "usable", "hidden"):
             continue
+        if key == "tags":
+            row.tags = with_source_evidence(value, source_evidence_of(row))
+            continue
+        if key in {"url", "snippet"} and value != getattr(row, key):
+            row.tags = with_source_evidence(tags_of(row), None)
         setattr(row, key, value)
     row.updated_at = _now()
     db.commit()
@@ -383,17 +418,32 @@ def get_by_ids(db: Session, project_id: int, ids: Iterable[int]) -> list[Project
 
 
 def footnote_rows(db: Session, project_id: int, ids: Iterable[int]) -> list[dict[str, Any]]:
-    """把素材 id 转成章节脚注快照（标题 / 年份 / 来源链接 / 摘要）。
+    """把素材 id 转成章节脚注快照（标题 / 年份 / 来源链接 / 摘要 / 短证据）。
 
-    摘要只留够「就地核对这条素材说了什么」的长度（`FOOTNOTE_SUMMARY_CHARS`），
-    不复制原文摘录：脚注是给作者追溯用的，不是第二份素材库。素材之后被改标题
-    或删除，历史章节的脚注仍是当时那份。
+    摘要只留够「就地核对这条素材说了什么」的长度（`FOOTNOTE_SUMMARY_CHARS`）。
+    另外保留一段有界网页证据，确保作者能回看当章实际引用的原文依据。素材之后被
+    改标题或删除，历史章节的脚注仍是当时那份。
     """
     out: list[dict[str, Any]] = []
     for row in get_by_ids(db, project_id, ids):
         summary = " ".join(str(row.summary or row.snippet or "").split())
         if len(summary) > FOOTNOTE_SUMMARY_CHARS:
             summary = summary[: FOOTNOTE_SUMMARY_CHARS - 1] + "…"
+        evidence = source_evidence_of(row)
+        if evidence:
+            source_evidence = evidence
+            passage = (source_evidence.get("passages") or [{}])[0]
+            evidence = {
+                key: source_evidence[key]
+                for key in (
+                    "source_url", "fetched_at", "sha256", "chars", "truncated",
+                    "query", "evidence_status",
+                )
+            }
+            evidence["excerpt"] = str(
+                passage.get("text") or source_evidence.get("excerpt") or ""
+            )[:420]
+            evidence["passage_index"] = passage.get("index")
         out.append(
             {
                 "id": row.id,
@@ -403,6 +453,7 @@ def footnote_rows(db: Session, project_id: int, ids: Iterable[int]) -> list[dict
                 "provider": row.provider or "",
                 "category": row.category or "",
                 "summary": summary,
+                "source_evidence": evidence,
             }
         )
     return out

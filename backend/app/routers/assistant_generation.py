@@ -66,6 +66,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.agents import ai_flavor_memory
+from app.creative_feedback import text_version
 from app.agents.prompt_overrides import (
     MAX_OVERRIDE_LEN,
     PromptKey,
@@ -75,6 +76,7 @@ from app.agents.prompt_overrides import (
 from app.db import get_db
 from app.generation import chapter_labels
 from app.generation.continuity_guard import ContinuityBlocked
+from app.generation.narrative_runtime import NarrativeRuntimeBlocked
 from app.generation.engine import (
     _detect_ai_flavor,
     _should_rewrite,
@@ -796,7 +798,8 @@ def _run_clarification(
 
 def _generate_next_with_chapter(db: Session, project: Project,
                                 max_chars: int | None,
-                                chapter_opening: str | None = None) -> dict:
+                                chapter_opening: str | None = None,
+                                instruction: str | None = None) -> dict:
     """助手入口写下一段前先分配章号。
 
     只做「下一章 = 库内最大章号 + 1」的分配，**不做任何段号推断**：
@@ -806,12 +809,13 @@ def _generate_next_with_chapter(db: Session, project: Project,
     """
     from app.generation.engine import is_short_project
 
+    instruction_kw = {"instruction": instruction} if instruction else {}
     if is_short_project(project):
-        return generate_next_segment(db, project, max_chars=max_chars)
+        return generate_next_segment(db, project, max_chars=max_chars, **instruction_kw)
     plan = chapter_labels.resolve(db, project, None)
     return generate_next_segment(
         db, project, max_chars=max_chars, chapter_range=plan["label"],
-        chapter_opening=chapter_opening)
+        chapter_opening=chapter_opening, **instruction_kw)
 
 
 @router.post("/invoke-generation", response_model=None)
@@ -1027,7 +1031,8 @@ def _invoke_generation_body(
     try:
         if body.action == "generate_next":
             result = _generate_next_with_chapter(
-                db, project, body.max_chars, body.chapter_opening
+                db, project, body.max_chars, body.chapter_opening,
+                **({"instruction": body.instruction} if body.instruction else {}),
             )
             gen = db.scalars(
                 select(Generation)
@@ -1191,6 +1196,7 @@ def _invoke_generation_body(
             "repetition": done.get("repetition"),
             "length": done.get("length"),
             "summary_style": done.get("summary_style"),
+            "narrative_runtime": done.get("narrative_runtime"),
             "warnings": done.get("warnings") or [],
             # 撤销入口：这段正文现在可以退回到 snapshot 的 before_text。
             "snapshot_id": snapshot.id if snapshot is not None else None,
@@ -1235,7 +1241,10 @@ def _invoke_generation_body(
         # 可以写多、不能写少）。
         from app.generation.length_guard import LengthBlocked, LengthShrunk
 
-        if isinstance(exc, (LengthBlocked, LengthShrunk, ContinuityBlocked)):
+        if isinstance(exc, (
+            LengthBlocked, LengthShrunk, ContinuityBlocked,
+            NarrativeRuntimeBlocked,
+        )):
             raise HTTPException(
                 status_code=422, detail=exc.to_dict()) from exc
         # 时间线规划闸门：引擎已给出可解释的 409（needs_planning / needs_review），
@@ -1255,6 +1264,7 @@ def _segment_out(gen: Generation) -> dict:
         "segment_no": gen.segment_no,
         "chapter_range": gen.chapter_range,
         "text": gen.text,
+        "text_version": text_version(gen.text or ""),
         "summary": gen.summary,
         # 与 GET /api/generations/{pid} 同形：NULL → verdict="undetected"。
         "quality": parse_quality(gen.quality_json),

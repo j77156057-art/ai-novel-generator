@@ -26,14 +26,16 @@ const emit = defineEmits<{
   <aside v-if="props.open" class="memory-drawer" aria-label="助手记忆">
     <div class="memory-head">
       <div>
-        <div class="memory-title">助手记忆</div>
+        <div class="memory-title">记忆与反馈</div>
         <div class="memory-sub">
-          {{ props.memories.length }} / {{ props.limit }} 条 · 自动记住，每次问答都会带上
+          {{ props.memories.length }} / {{ props.limit }} 条自动记忆 · 用于辅助讨论
         </div>
       </div>
       <button class="link-btn" @click="emit('close')">关闭</button>
     </div>
 
+    <slot />
+    <strong>自动提取的记忆</strong>
     <div v-if="props.error" class="notice err">{{ props.error }}</div>
     <div v-else-if="props.loading" class="faint">读取记忆…</div>
     <ol v-else-if="props.memories.length" class="memory-list">
@@ -56,7 +58,7 @@ const emit = defineEmits<{
   position: fixed;
   top: 76px;
   right: 24px;
-  width: 340px;
+  width: 390px;
   max-height: calc(100vh - 108px);
   overflow: auto;
   display: flex;
@@ -68,6 +70,13 @@ const emit = defineEmits<{
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-md);
   z-index: 40;
+  animation: drawer-open .22s ease-out;
+}
+@keyframes drawer-open {
+  from { opacity: 0; transform: translateX(10px); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .memory-drawer { animation: none; }
 }
 .memory-head {
   display: flex;

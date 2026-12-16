@@ -29,7 +29,7 @@ from app.agents.dialog.snapshot import (
     text_hash,
     utcnow,
 )
-from app.models import Generation, GenerationSnapshot, KgBibleRevision, Project
+from app.models import AssistantMessage, Generation, GenerationSnapshot, KgBibleRevision, Project
 
 log = logging.getLogger(__name__)
 
@@ -100,6 +100,18 @@ def _find_bible_revision(db, project_id: int, target_hash: str | None):
     return None
 
 
+_REVISION_FIELDS = ("quality_json", "review_json", "source", "draft_id", "prompt_json", "authority_json")
+
+
+def save_revision_metadata(db, snap, gen):
+    """元数据随采纳与撤销一同提交，避免将旧稿的检测结果显示在新稿上。"""
+    db.add(AssistantMessage(
+        project_id=snap.project_id, role="assistant", kind="revision_metadata",
+        dedupe_key=f"revision-metadata:{snap.id}", text="",
+        payload={key: getattr(gen, key) for key in _REVISION_FIELDS},
+    ))
+
+
 def _restore_one(
     db,
     *,
@@ -113,6 +125,11 @@ def _restore_one(
     """单段恢复（调用方负责 commit）。CAS 失败抛 :class:`TextDrifted`。"""
     current_summary = gen.summary
     current_materials = gen.materials_json
+    metadata = db.scalar(select(AssistantMessage.payload).where(
+        AssistantMessage.project_id == snap.project_id,
+        AssistantMessage.kind == "revision_metadata",
+        AssistantMessage.dedupe_key == f"revision-metadata:{snap.id}",
+    ))
     res = db.execute(
         update(Generation)
         .where(
@@ -125,7 +142,9 @@ def _restore_one(
             # 脚注与正文同一条 UPDATE：正文退回去了，脚注必须跟着退，
             # 否则界面会显示「这段参考了重写版那批素材」。
             materials_json=snap.before_materials_json,
+            **({key: metadata[key] for key in _REVISION_FIELDS} if metadata else {}),
         )
+        .execution_options(synchronize_session=False)
     )
     if res.rowcount != 1:
         raise TextDrifted(
@@ -173,6 +192,9 @@ def _restore_one(
     )
     db.add(new_snap)
     db.flush()
+    if metadata:
+        save_revision_metadata(db, new_snap, gen)
+    db.expire(gen)
     db.execute(
         update(GenerationSnapshot)
         .where(GenerationSnapshot.id == snap.id)
@@ -185,9 +207,10 @@ def _restore_one(
     return new_snap
 
 
-def _rebuild_derived(db, project: Project, provider=None) -> dict:
+def _rebuild_derived(db, project: Project, provider=None,
+                     generations: list[Generation] | None = None) -> dict:
     """回滚提交后重建摘要树 + 全量 replay KG（一次，不逐段）。"""
-    from app.generation.engine import rebuild_summary_tree
+    from app.generation.engine import attach_narrative_runtime_review, rebuild_summary_tree
     from app.kg.build import rebuild_generated_kg
 
     if provider is None:
@@ -212,10 +235,27 @@ def _rebuild_derived(db, project: Project, provider=None) -> dict:
         log.warning("回滚后 KG replay 失败（正文与摘要已回滚）：%s", exc)
         kg_stats = {"rebuilt": False, "reason": str(exc)[:200], "failed": []}
         kg_complete = False
+    runtime_reports: list[dict] = []
+    runtime_errors: list[str] = []
+    for generation in generations or []:
+        try:
+            report = attach_narrative_runtime_review(db, project, generation)
+            if report is not None:
+                runtime_reports.append({
+                    "segment_no": generation.segment_no,
+                    "report": report,
+                })
+        except Exception as exc:  # noqa: BLE001 —— 正文已回滚，复核失败不反转回滚
+            log.warning("回滚后叙事复核失败（正文已回滚）：%s", exc)
+            runtime_errors.append(
+                f"第 {generation.segment_no} 段复核失败：{str(exc)[:160]}"
+            )
     return {
         "summary_tree": tree_stats,
         "kg": kg_stats,
         "kg_complete": kg_complete,
+        "narrative_runtime": runtime_reports,
+        "narrative_runtime_errors": runtime_errors,
     }
 
 
@@ -317,7 +357,7 @@ def rollback_snapshot(
         raise
 
     db.refresh(gen)
-    derived = _rebuild_derived(db, project, provider)
+    derived = _rebuild_derived(db, project, provider, [gen])
     db.refresh(project)
     return {
         "ok": True,
@@ -460,7 +500,7 @@ def rollback_batch(
 
     for gen in gens.values():
         db.refresh(gen)
-    derived = _rebuild_derived(db, project, provider)
+    derived = _rebuild_derived(db, project, provider, list(gens.values()))
     return {
         "ok": True,
         "batch_id": batch_id,

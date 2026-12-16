@@ -76,18 +76,18 @@ function mountApp() {
   });
 }
 
-describe("全局导航：三页形态", () => {
+describe("全局导航：四页形态", () => {
   beforeEach(() => {
     routeState.params = {};
     routeState.path = "/projects";
     apiMock.listProjects.mockResolvedValue([]);
   });
 
-  it("侧栏只有「书架 / 写作 / 助手」三个入口", async () => {
+  it("侧栏保留「书架 / 写作 / 文游 / 助手」四个入口", async () => {
     const wrapper = mountApp();
     await flushPromises();
     const links = wrapper.findAll("nav.nav a");
-    expect(links.map((a) => a.text())).toEqual(["书架", "写作", "助手"]);
+    expect(links.map((a) => a.text())).toEqual(["书架", "写作", "文游", "助手"]);
     wrapper.unmount();
   });
 
@@ -139,16 +139,17 @@ describe("返回上一页", () => {
   });
 });
 
-describe("项目导航：两项", () => {
-  it("助手在前、写在后，不再有章纲/图谱/素材/资产", () => {
+describe("项目导航：创作三项", () => {
+  it("助手、写作和文游是唯一常驻入口", () => {
     const wrapper = mount(ProjectNav, {
       props: { projectId: 8 },
       global: { stubs: { RouterLink: RouterLinkStub } },
     });
     const links = wrapper.findAll("a");
-    expect(links.map((a) => a.text())).toEqual(["助手", "写作"]);
+    expect(links.map((a) => a.text())).toEqual(["助手", "写作", "文游"]);
     expect(links[0].attributes("href")).toBe("/projects/8/assistant");
     expect(links[1].attributes("href")).toBe("/projects/8");
+    expect(links[2].attributes("href")).toBe("/projects/8/play");
     wrapper.unmount();
   });
 });

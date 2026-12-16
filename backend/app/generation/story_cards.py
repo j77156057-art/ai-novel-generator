@@ -13,7 +13,10 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 from datetime import datetime, timezone
+import re
 from typing import Any, Iterable
 
 from sqlalchemy import func
@@ -317,6 +320,130 @@ def render_for_project(db, project_id: int) -> str:
         .all()
     )
     return render_block(cards)
+
+
+_RUNTIME_STATE_KEYS = {
+    "active", "alias", "appearance", "attributes", "category", "characters",
+    "cost", "counters", "current_goal", "effect", "experience", "experience_points",
+    "first_appearance", "function", "goal", "identity", "inventory", "level",
+    "level_name", "limits", "location", "motivation", "owner", "personality",
+    "points", "rank", "relationship", "relations", "resources", "rules", "scope",
+    "skills", "speech", "state", "status", "stats", "taboo", "tier", "tiers", "time",
+    "traits", "upgrades", "users", "value", "affinity", "heart", "knowledge",
+    "known_facts", "forbidden_knowledge", "must_include", "must_not", "required",
+    "forbidden", "strict", "hard",
+}
+_RUNTIME_PRIVATE_KEYS = {
+    "secret", "secrets", "private", "hidden", "director_note", "主持人信息",
+    "幕后计划", "私密记忆", "未选选项",
+}
+_RUNTIME_TRUTHY = {"1", "true", "yes", "on", "是", "启用", "强制"}
+
+
+def _runtime_value(value: Any, limit: int = 260) -> str:
+    if isinstance(value, (list, tuple, set)):
+        text = "、".join(str(item).strip() for item in value if str(item).strip())
+    elif isinstance(value, dict):
+        text = "；".join(
+            f"{str(key)[:40]}={str(item)[:80]}"
+            for key, item in list(value.items())[:12]
+            if str(item or "").strip()
+        )
+    else:
+        text = str(value or "").strip()
+    return re.sub(r"\s+", " ", text)[:limit]
+
+
+def _runtime_enabled(value: Any) -> bool:
+    if isinstance(value, bool):
+        return value
+    return str(value or "").strip().lower() in _RUNTIME_TRUTHY
+
+
+def runtime_snapshot(cards: Iterable[StoryCard], *, chapter: int | None = None) -> dict[str, Any]:
+    """Project enabled author cards into the writer's compact, public story state.
+
+    The snapshot is read-only. Custom cards can carry simulator-style values such as
+    level, resources, inventory, affinity, or upgrades. Secret-bearing fields are
+    excluded before the state is hashed or passed to the generation pipeline.
+    """
+    characters: list[dict[str, Any]] = []
+    entities: list[dict[str, Any]] = []
+    constraints: list[dict[str, Any]] = []
+    for card in cards:
+        kind = str(getattr(card, "kind", "") or "")
+        name = str(getattr(card, "title", "") or "").strip()
+        if kind not in KINDS or not name or not bool(getattr(card, "enabled", True)):
+            continue
+        raw_fields = getattr(card, "fields", None)
+        fields = raw_fields if isinstance(raw_fields, dict) else {}
+        public_state: dict[str, str] = {}
+        for key, value in fields.items():
+            normalized = str(key or "").strip().lower()
+            if normalized in _RUNTIME_PRIVATE_KEYS or any(
+                marker in normalized for marker in ("secret", "private", "hidden", "私密", "秘密")
+            ):
+                continue
+            if normalized in _RUNTIME_STATE_KEYS:
+                text = _runtime_value(value)
+                if text:
+                    public_state[normalized] = text
+
+        entity = {"id": int(getattr(card, "id", 0) or 0), "kind": kind,
+                  "name": name[:80], "state": public_state}
+        entities.append(entity)
+        if kind == "character":
+            characters.append({
+                "name": name[:80],
+                "motivation": _runtime_value(fields.get("motivation")),
+                "current_goal": _runtime_value(fields.get("current_goal") or fields.get("goal")),
+                "boundary": _runtime_value(fields.get("taboo")),
+                "voice": {"style": _runtime_value(fields.get("speech"))},
+                "state": {key: value for key, value in public_state.items()
+                          if key in {"status", "attributes", "stats", "traits", "inventory", "resources", "level", "rank", "tier"}},
+                "relationships": _runtime_value(fields.get("relations")),
+            })
+        explicit = {
+            key: public_state[key]
+            for key in ("must_not", "forbidden", "must_include", "required")
+            if public_state.get(key)
+        }
+        if explicit:
+            constraints.append({
+                "id": entity["id"], "name": name[:80], "kind": kind,
+                "active": _runtime_enabled(fields.get("active")),
+                "strict": _runtime_enabled(fields.get("strict") or fields.get("hard")),
+                **explicit,
+            })
+
+    entities = entities[:60]
+    characters = characters[:24]
+    constraints = constraints[:40]
+    state = {"version": "story-state-v1", "chapter": chapter, "entities": entities}
+    digest = hashlib.sha256(
+        json.dumps(state, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    return {
+        "version": state["version"],
+        "chapter": chapter,
+        "entities": entities,
+        "characters": characters,
+        "constraints": constraints,
+        "content_hash": digest,
+        "card_ids": [entity["id"] for entity in entities if entity["id"]],
+    }
+
+
+def runtime_snapshot_for_project(db, project_id: int, *, chapter: int | None = None) -> dict[str, Any]:
+    """Load the same enabled author cards used by prompt rendering."""
+    if db is None:
+        return runtime_snapshot([], chapter=chapter)
+    cards = (
+        db.query(StoryCard)
+        .filter(StoryCard.project_id == project_id)
+        .all()
+    )
+    return runtime_snapshot(cards, chapter=chapter)
 
 
 # ---------------------------------------------------------------------------

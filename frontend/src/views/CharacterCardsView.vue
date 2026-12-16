@@ -432,6 +432,7 @@ onMounted(load);
         </p>
       </div>
       <div class="head-actions">
+        <router-link class="btn" :to="'/projects/'+projectId+'/theatre'">角色剧场</router-link>
         <button class="btn" type="button" @click="batchOpen = !batchOpen">
           {{ batchOpen ? "收起批量新建" : "批量新建角色" }}
         </button>
@@ -604,6 +605,7 @@ onMounted(load);
               <span v-if="c.card?.pov" class="tag pov-tag">视角人物</span>
             </div>
             <div class="tpl-card-actions">
+              <router-link class="link-btn" :to="{path:'/projects/'+projectId+'/theatre',query:{actor:c.name,source:'角色卡'}}">邀入剧场</router-link>
               <button class="link-btn" type="button" @click="openEditor(c)">编辑</button>
             </div>
           </div>

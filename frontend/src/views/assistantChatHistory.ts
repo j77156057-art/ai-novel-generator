@@ -57,6 +57,7 @@ export interface StoredTurn {
    * 这一件事，正文本身仍在 generations 表里。
    */
   cards?: StoredCard[];
+  chapter?: { generationId: number; segmentNo: number; chapterRange: string | null; chars: number };
 }
 
 /** 刷新后仍保留的写作卡片（无执行轨迹、无实时进度）。 */
@@ -65,6 +66,9 @@ export interface StoredCard {
   state: "confirmed" | "failed";
   notice: string;
   segmentNo?: number | null;
+  generationId?: number | null;
+  textVersion?: string | null;
+  feedbackIndex?: number;
   preview?: string;
 }
 
@@ -167,6 +171,7 @@ export function trimEvidence(list: AssistantEvidence[]): AssistantEvidence[] {
 
 /** 对账用的文本指纹：同一角色 + 归一化后的正文。 */
 function storedKey(turn: StoredTurn): string {
+  if (turn.chapter) return `chapter:${turn.chapter.generationId}`;
   const body = turn.role === "user" ? turn.text : turn.answer || turn.text;
   return `${turn.role}\u0000${body.replace(/\s+/g, " ").trim()}`;
 }

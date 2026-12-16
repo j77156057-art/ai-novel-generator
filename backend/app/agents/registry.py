@@ -93,6 +93,8 @@ ALLOWED_READ_ONLY_TOOLS: tuple[str, ...] = (
     "get_kg_worldview",
     "get_kg_timeline",
     "get_story_context",
+    # 文游公开投影：正文与助手只读作者已选分支，不读取秘密/未选行动。
+    "get_experience_context",
     "get_style_distill_detail",
     # 蒸馏融合（2026-12-12）：增量续跑预演 + 镜头档案读取。
     # 两者都是纯只读：预演只算片级/补维/后台调用账，不启动任务；
@@ -860,6 +862,52 @@ def _impl_get_story_context(*, db: Any, project_id: int,
     return story_context(
         db, project_id, int(novel_id), int(up_to_chapter),
     )
+
+
+def _impl_get_experience_context(*, db: Any, project_id: int,
+                                 chapter: int | None = None,
+                                 limit: int = 3) -> dict:
+    """读取文游最近的公开投影，供 Agent 内部调用。"""
+    from sqlalchemy import select
+
+    from app.models import AssistantMessage
+    from app.generation.theatre import writer_snapshot
+
+    cap = max(1, min(int(limit or 3), 8))
+    stmt = select(AssistantMessage).where(
+        AssistantMessage.project_id == project_id,
+        AssistantMessage.kind == "theatre_turn",
+    ).order_by(AssistantMessage.id.desc()).limit(80)
+    rows = list(db.scalars(stmt).all())
+    snapshots = []
+    for row in rows:
+        payload = row.payload if isinstance(row.payload, dict) else {}
+        scene = payload.get("scene") if isinstance(payload.get("scene"), dict) else {}
+        current_chapter = scene.get("chapter") or payload.get("chapter")
+        if chapter is not None and type(current_chapter) is int and current_chapter > int(chapter):
+            continue
+        try:
+            snapshot = writer_snapshot(db, project_id, row.id)
+        except Exception:
+            continue
+        snapshots.append({
+            "source_id": row.id,
+            "chapter": current_chapter,
+            "mode": (snapshot.get("scene") or {}).get("mode"),
+            "scene": snapshot.get("scene"),
+            "characters": snapshot.get("characters"),
+            "events": snapshot.get("events", [])[-4:],
+            "current_state": snapshot.get("current_state"),
+            "content_hash": snapshot.get("content_hash"),
+        })
+        if len(snapshots) >= cap:
+            break
+    return {
+        "count": len(snapshots),
+        "items": snapshots,
+        "visibility": "public_projection_only",
+        "note": "不包含秘密、幕后计划或未选择的分支。",
+    }
 
 
 #: 提炼档案全文很大（几万字符）。**这是喂给模型的工具结果**，与前端展示分开算：
@@ -3601,6 +3649,17 @@ _MODEL_TOOL_PARAMETERS: dict[str, dict] = {
         },
         ["up_to_chapter"],
     ),
+    "get_experience_context": _obj(
+        {
+            "chapter": {
+                "type": "integer", "minimum": 1,
+                "description": "只读取不晚于该章的最近文游公开状态",
+            },
+            "limit": {
+                "type": "integer", "minimum": 1, "maximum": 8, "default": 3,
+            },
+        }
+    ),
     "get_style_distill_detail": _obj(
         {
             "distill_id": {
@@ -4260,6 +4319,16 @@ _DEFAULT_SPECS: tuple[ToolSpec, ...] = (
         read_only=True,
         callable=_impl_get_story_context,
         parameters=_MODEL_TOOL_PARAMETERS["get_story_context"],
+    ),
+    ToolSpec(
+        name="get_experience_context",
+        description=(
+            "读取文游最近已经公开的状态与事件，帮助写作 Agent 保持角色行为、"
+            "场景和后果连续。只返回作者可见的公开投影，不包含秘密、幕后计划或未选择分支。"
+        ),
+        read_only=True,
+        callable=_impl_get_experience_context,
+        parameters=_MODEL_TOOL_PARAMETERS["get_experience_context"],
     ),
     ToolSpec(
         name="get_style_distill_detail",

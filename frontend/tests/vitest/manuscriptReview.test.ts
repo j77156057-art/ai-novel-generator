@@ -1,0 +1,69 @@
+import { describe, expect, it } from "vitest";
+import type { CreativeFeedbackOut, GenerationQuality } from "@/api/types";
+import { manuscriptDiscussionHints, manuscriptReview } from "@/utils/manuscriptReview";
+
+const segment = { id: 10, segment_no: 2, text_version: "a".repeat(64) };
+const target = `generation:10:${segment.text_version}`;
+const decision: CreativeFeedbackOut = {
+  id: 5, project_id: 1, target_key: target, target_kind: "generation", feedback: "accepted",
+  instruction: "", target_excerpt: "", segment_no: 2, agent_run_id: null, chat_session_id: null,
+  created_at: null, revision: 1, preference: "", updated_at: null,
+};
+const report = (quality: GenerationQuality) => manuscriptReview({ ...segment, quality }, {});
+
+describe("稿本审阅", () => {
+  it("只关闭完全匹配的稿本，改稿和其他生成记录必须重新决定", () => {
+    const history = { [target]: decision };
+    expect(manuscriptReview(segment, history).pending).toBe(false);
+    expect(manuscriptReview({ ...segment, text_version: "b".repeat(64) }, history).pending).toBe(true);
+    expect(manuscriptReview({ ...segment, id: 11 }, history).pending).toBe(true);
+    expect(manuscriptReview(segment, { [target]: { ...decision, feedback: "revise" } }).pending).toBe(true);
+    expect(manuscriptReview(segment, { [target]: { ...decision, feedback: "rejected" } }).pending).toBe(false);
+    expect(manuscriptReview({ ...segment, text_version: undefined }, {}).target).toBeUndefined();
+  });
+  it("不存在报告、跳过和坏数据不能冒充通过", () => {
+    expect(report({}).status).toBe("未检测");
+    const result = report({ repetition: {verdict: "skipped_short"}, length: {verdict: "not_applicable"},
+      summary_style: {verdict: "unknown"}, coherence: {findings: "bad"} });
+    expect(result.results.every(c => c.state === "unknown")).toBe(true);
+    expect(report({ repetition: { verdict: "ok" } }).status).toBe("部分未检测");
+  });
+  it("过滤已确认的疑点，独立标记截断和文体问题", () => {
+    const result = report({ coherence: { acknowledged: ["t@1"], findings: [
+      {key: "t@1", message: "旧问题"}, {key: "p@2", message: "视角切换"},
+    ] }, truncated: true, summary_style: { verdict: "summary_style" } });
+    expect(result.issues.map(c => c.label)).toEqual(["文体", "一致性", "结尾"]);
+    expect(result.issues[1].detail).toBe("视角切换");
+  });
+  it("把角色运行时告警和逐条证据列入审阅清单", () => {
+    const result = report({ narrative_runtime: {
+      status: "warn",
+      checks: {
+        agency: {
+          status: "warn",
+          reasons: ["角色没有主动做决定"],
+          evidence: [{ character: "许岚", action: "等待他人决定" }],
+        },
+      },
+    } });
+    const runtime = result.issues.find(item => item.label === "角色与场景");
+    expect(runtime?.state).toBe("issue");
+    expect(runtime?.detail).toContain("角色主动性：角色没有主动做决定");
+    expect(runtime?.detail).toContain("证据：角色：许岚；行为：等待他人决定");
+  });
+  it("讨论提示优先保留角色与场景证据，再附其他审阅问题", () => {
+    const result = report({
+      repetition: { verdict: "degenerate" },
+      narrative_runtime: {
+        status: "warn",
+        checks: {
+          agency: { status: "warn", reasons: ["缺少主动选择"], evidence: [{ action: "停在门外" }] },
+        },
+      },
+    });
+    const hints = manuscriptDiscussionHints(result);
+    expect(hints.indexOf("角色与场景：")).toBeLessThan(hints.indexOf("重复："));
+    expect(hints).toContain("证据：行为：停在门外");
+    expect(hints).toContain("重复：相似句段过多，建议合并重复描写");
+  });
+});

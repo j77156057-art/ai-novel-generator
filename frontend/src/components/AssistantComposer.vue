@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { nextTick, ref, watch } from "vue";
+import { ArrowUp, Paperclip, AtSign, Slash, LoaderCircle } from "@lucide/vue";
+import { nextTick, onMounted, ref, watch } from "vue";
 import type { AttachmentCleaningPreview } from "@/api/types";
 import type { DraftAttachment } from "@/utils/assistantAttachments";
 
@@ -71,6 +72,7 @@ function autoGrowComposer(): void {
   el.style.height = Math.min(el.scrollHeight, 180) + "px";
 }
 
+onMounted(autoGrowComposer);
 watch(
   () => props.query,
   () => nextTick(autoGrowComposer),
@@ -81,14 +83,23 @@ function onInput(e: Event): void {
 }
 
 /** Enter 发送、Shift+Enter 换行（textarea 默认 Enter 是换行，这里反转）。 */
+function submitComposer() {
+  if (props.canSend && !props.sending && !props.badId) emit("send");
+}
+
 function onKeydown(e: KeyboardEvent): void {
+  if (e.key === "Escape" && quoteMenu.value) {
+    quoteMenu.value = "";
+    e.stopPropagation();
+    return;
+  }
   // 中文输入法里 Enter 是「选中候选词」，不是发送。少了这个判断，
   // 用户按 Enter 选词会把正在组合的半句话提前发出去，输入框还被清空 ——
   // 表现出来就是「问题没进对话」。
   if (e.isComposing || e.keyCode === 229) return;
   if (e.key === "Enter" && !e.shiftKey) {
     e.preventDefault();
-    emit("send");
+    submitComposer();
   }
 }
 
@@ -132,7 +143,7 @@ defineExpose({ focus });
   <div class="composer-wrap">
     <!-- 空态时快捷提示已经铺在对话区，这里不再重复一排同样的 chip -->
     <div
-      v-if="!props.wizardActive && !props.roleMode && props.quickPrompts.length"
+      v-if="!props.wizardActive && !props.roleMode && !props.query && !props.sending && props.quickPrompts.length"
       class="quick-row"
     >
       <button
@@ -140,22 +151,23 @@ defineExpose({ focus });
         :key="p.label"
         type="button"
         class="quick-chip"
+        :title="p.text"
         @click="useQuickPrompt(p.text)"
       >
         {{ p.label }}
       </button>
     </div>
 
-    <form class="composer" @submit.prevent="emit('send')">
+    <form class="composer" @submit.prevent="submitComposer" @keydown.esc="quoteMenu = ''">
       <div v-if="props.wizardActive" class="composer-hint">
-        引导进行中：直接打字回答，或问「为什么」我就地解释；缺参数就让我改（如「采样改成 200 章」「跳过风格」），改完可撤销。
+        正在回答创作引导
         <button type="button" class="link-btn" @click="emit('restart-wizard')">
           重新开始
         </button>
       </div>
       <div v-else-if="props.roleMode" class="composer-hint">
-        正在与「{{ props.roleMode.character }}」对话 · 情境：{{ props.roleMode.scene }}
-        <button type="button" class="link-btn" @click="emit('exit-role')">结束对话</button>
+        {{ props.roleMode.character }} · {{ props.roleMode.scene }}
+        <button type="button" class="link-btn" :disabled="props.sending" @click="emit('exit-role')">结束对话</button>
       </div>
 
       <!-- 附件草稿区：上传只进项目暂存区；投放必须由上方卡片确认后触发。 -->
@@ -244,13 +256,14 @@ defineExpose({ focus });
         :value="props.query"
         class="composer-input"
         rows="1"
+        aria-label="输入对话内容"
         :disabled="props.badId"
         :placeholder="
           props.roleMode
             ? `对${props.roleMode.character}说点什么…`
             : props.wizardActive
-              ? '直接回答这一步，或问我「为什么」；也可以让我改：采样改成 200 章 / 跳过风格'
-              : '描述你想推进的剧情，或问一个关于正文的问题…'
+              ? '回答当前问题，或聊聊这一步的选择…'
+              : '写下想法，或问问这段剧情…'
         "
         @input="onInput"
         @keydown="onKeydown"
@@ -267,24 +280,25 @@ defineExpose({ focus });
       />
 
       <div class="composer-bar">
-        <button type="button" class="tool-btn" @click.stop="toggleQuoteMenu('ref')">
-          @ 引用
+        <button type="button" class="tool-btn" :aria-expanded="quoteMenu === 'ref'" @click.stop="toggleQuoteMenu('ref')">
+          <AtSign :size="14" /> 引用
         </button>
-        <button type="button" class="tool-btn" @click.stop="toggleQuoteMenu('cmd')">
-          / 指令
+        <button v-if="!wizardActive && !roleMode" type="button" class="tool-btn" :aria-expanded="quoteMenu === 'cmd'" @click.stop="toggleQuoteMenu('cmd')">
+          <Slash :size="14" /> 指令
         </button>
         <button
           type="button"
+          v-if="!wizardActive && !roleMode"
           class="tool-btn"
-          title="支持 .txt / .md；点卡片确认后才投放"
+          title="支持 .txt 和 .md 附件，确认后才投放"
           :disabled="props.badId || props.sending"
           @click="fileInput?.click()"
         >
-          附件
+          <Paperclip :size="14" /> 附件
         </button>
         <span class="composer-hint-text">Enter 发送 · Shift+Enter 换行</span>
         <button class="send-btn" type="submit" :disabled="!props.canSend" aria-label="发送">
-          {{ props.sending ? "…" : "↑" }}
+          <component :is="props.sending ? LoaderCircle : ArrowUp" :size="18" />
         </button>
       </div>
 
@@ -306,87 +320,62 @@ defineExpose({ focus });
       </div>
     </form>
 
-    <div class="composer-meta">
-      <span v-if="props.wizardActive">引导进行中，第一处提到「写小说」也会进入引导</span>
-      <span v-else-if="props.roleMode">角色对话中，回答不会写入正文</span>
-      <span v-else>不会修改正文，写操作需你确认</span>
-    </div>
   </div>
 </template>
 
 <style scoped>
-/* 输入区：一条细分隔线 + 平铺输入，不做成独立聊天框 */
-.composer-wrap {
-  flex: none;
-  padding: 10px 16px 12px;
-  border-top: 1px solid var(--border);
-  background: transparent;
-}
+.composer-wrap { flex: none; padding: 2px 16px 20px; }
 .quick-row {
   display: flex;
-  flex-wrap: wrap;
   gap: 6px;
-  max-width: 1000px;
+  max-width: 808px;
+  overflow-x: auto;
   margin: 0 auto 7px;
 }
+.quick-chip { flex: none; white-space: nowrap; }
 .quick-chip {
-  padding: 3px 9px;
+  padding: 4px 9px;
   border: 1px solid var(--border);
-  border-radius: var(--radius-full);
+  border-radius: 6px;
   background: transparent;
-  color: var(--fg-faint);
-  font-size: var(--fs-3xs);
+  color: var(--fg-muted);
+  font-size: var(--fs-xs);
   cursor: pointer;
-  transition: 0.14s;
+  transition: color 0.16s ease, border-color 0.16s ease, background 0.16s ease, transform 0.16s ease;
 }
 .quick-chip:hover {
   color: var(--fg-muted);
   border-color: var(--accent-line);
   background: var(--accent-soft);
+  transform: translateY(-1px);
 }
 .composer {
   position: relative;
   display: block;
-  max-width: 1000px;
+  max-width: 808px;
   margin: 0 auto;
-  padding: 0;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  box-shadow: none;
+  padding: 8px 14px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--bg-elev);
+  box-shadow: var(--shadow-sm);
+  transition: border-color .18s ease, box-shadow .18s ease;
 }
-/* 焦点反馈落在一条底部细线上：不新增外框，又能看出「正在这里输入」 */
-.composer::after {
-  content: "";
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  height: 1px;
-  background: var(--border);
-  transition: background 0.18s ease, box-shadow 0.18s ease;
-}
-.composer:focus-within::after {
-  background: var(--accent-line);
-  box-shadow: 0 1px 0 var(--accent-line);
-}
-.composer:focus-within {
-  box-shadow: none;
-}
-.composer .file-list { padding: 0 0 8px; }
+.composer:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.composer .file-list { padding: 0 0 8px; max-height: 20dvh; overflow-y: auto; overflow-wrap: anywhere; }
 .composer .composer-input {
   display: block;
   width: 100%;
   min-height: 44px;
-  max-height: 180px;
-  padding: 9px 0 2px;
+  max-height: min(180px, 25dvh);
+  padding: 9px 2px 2px;
   border: 0;
   border-radius: 0;
   outline: none;
   background: transparent;
   color: var(--fg);
   font: inherit;
-  font-size: var(--fs-sm);
+  font-size: 15px;
   line-height: 1.7;
   resize: none;
 }
@@ -395,24 +384,27 @@ defineExpose({ focus });
   display: flex;
   align-items: center;
   gap: 4px;
-  padding: 4px 0 8px;
+  padding: 4px 0 0;
 }
 .tool-btn {
-  padding: 4px 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 8px;
   border: 1px solid transparent;
   border-radius: var(--radius-sm);
   background: transparent;
-  color: var(--fg-faint);
-  font-size: var(--fs-3xs);
+  color: var(--fg-muted);
+  font-size: var(--fs-xs);
   cursor: pointer;
 }
 .tool-btn:hover:not(:disabled) { background: var(--bg-sunken); color: var(--fg-muted); }
 .tool-btn:disabled { opacity: 0.5; cursor: not-allowed; }
-.composer-hint-text { margin-left: 2px; color: var(--fg-faint); font-size: var(--fs-3xs); }
+.composer-hint-text { margin-left: auto; color: var(--fg-faint); font-size: 11px; }
 .send-btn {
-  margin-left: auto;
-  width: 30px;
-  height: 30px;
+  margin-left: 8px;
+  width: 34px;
+  height: 34px;
   display: grid;
   place-items: center;
   border: 0;
@@ -432,15 +424,6 @@ defineExpose({ focus });
 }
 .send-btn:active:not(:disabled) { transform: translateY(0) scale(0.96); }
 .send-btn:disabled { opacity: 0.4; cursor: default; }
-.composer-meta {
-  max-width: 1000px;
-  margin: 5px auto 0;
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  color: var(--fg-faint);
-  font-size: var(--fs-3xs);
-}
 .composer-hint {
   display: flex;
   align-items: center;
@@ -459,8 +442,8 @@ defineExpose({ focus });
   left: 10px;
   bottom: 54px;
   z-index: 31;
-  width: 280px;
-  max-height: 260px;
+  width: min(280px, calc(100% - 20px));
+  max-height: min(260px, 40dvh);
   overflow: auto;
   padding: 5px;
   border: 1px solid var(--border);
@@ -535,4 +518,24 @@ defineExpose({ focus });
 :global(html[data-theme="ink"]) .send-btn {
   box-shadow: 0 6px 18px rgba(224, 101, 74, 0.3);
 }
+@media (prefers-reduced-motion: reduce) {
+  .composer,
+  .quick-chip,
+  .send-btn {
+    transition: none;
+  }
+}
+@media (max-width: 640px) {
+  .composer-wrap { padding: 2px 10px max(10px, env(safe-area-inset-bottom)); }
+  .composer { padding: 5px 9px; }
+  .composer-input { font-size: 16px; }
+  .composer-bar .tool-btn { padding-inline: 4px; min-height: 34px; }
+  .composer-hint-text { display: none; }
+  .send-btn { flex: none; margin-left: auto; }
+  .file-list { overflow-wrap: anywhere; }
+}
+@media (prefers-reduced-motion:no-preference) {
+  .send-btn .lucide-loader-circle { animation: busy 1.2s linear infinite; }
+}
+@keyframes busy { to { transform: rotate(360deg); } }
 </style>

@@ -1,15 +1,21 @@
 <script setup lang="ts">
 defineOptions({ name: "ProjectWorkspace" });
-import { computed, onActivated, onDeactivated, onMounted, onUnmounted, reactive, ref } from "vue";
+import {useStoryCheck} from "@/composables/useStoryCheck";
+import { coverName } from "@/utils/bookBindings";
+import { computed, nextTick, watch, onActivated, onDeactivated, onMounted, onUnmounted, provide, reactive, ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { api, ApiError, planGateStatus } from "@/api/client";
 import type { PlanGateStatus } from "@/api/client";
-import type { DimensionCandidate, VoiceCard, SceneType } from "@/api/types";
+import type { DimensionCandidate, VoiceCard, SceneType, GenerationQuality, NarrativeRuntimeReport } from "@/api/types";
 import { errorText } from "@/utils/errors";
 import { rewriteFeedbackLines } from "@/utils/assistantDisplay";
 import { actionRiskLabel, proposalTypeLabel, versionKindLabel } from "@/utils/workflowDisplay";
-import ProjectNav from "@/components/ProjectNav.vue";
+import { BookOpen, Gamepad2, CircleCheck, AlertCircle, PenLine, Settings2, MessagesSquare, List, Minus, Plus, Maximize2, Minimize2, ClipboardCheck } from "@lucide/vue";
+import { manuscriptDiscussionHints, manuscriptReview } from "@/utils/manuscriptReview";
+import RevisionStudio from "@/components/RevisionStudio.vue";
 import WritingPanel from "@/components/WritingPanel.vue";
+import CreativeFeedbackPanel from "@/components/CreativeFeedbackPanel.vue";
+import { creativeFeedbackKey, useCreativeFeedback } from "@/composables/useCreativeFeedback";
 import type {
   AlertsResponse,
   AssistantApplyResult,
@@ -68,6 +74,7 @@ import type { StructureNotice } from "@/utils/structureStatus.js";
 const route = useRoute();
 const router = useRouter();
 const projectId = Number(route.params.id);
+const {status:storyCheckStatus,afterChapter}=useStoryCheck(projectId);
 
 const project = ref<ProjectOut | null>(null);
 const projectLoading = ref(true);
@@ -137,6 +144,24 @@ function askAssistant(text: string): void {
   });
 }
 
+function reviewInAssistant(draft: string) {
+  void router.push({ path: `/projects/${projectId}/assistant`, state: { manuscriptDraft: draft } });
+}
+
+// 写作台也要保留“验收 → 讨论 → 决定”的作者信号。反馈仍写入同一个账本，
+// 这样作者从正文页做的决定会和助手页看到的历史保持一致。
+const feedbackStore = useCreativeFeedback(
+  projectId,
+  () => String(readingSegment.value?.id ?? '') + ':' + (readingSegment.value?.text_version ?? ''),
+  (draft) => {
+    const notes = activeReview.value?.issues.map(c => c.detail).join(" / ");
+    reviewInAssistant(notes ? draft + "\n待核对：" + notes.slice(0, 350) : draft);
+    return "已带到助手，先讨论方案，确认后再改正文。";
+  },
+  () => null,
+);
+provide(creativeFeedbackKey, feedbackStore);
+
 // 当前生效的 LLM 渠道（工作台徽标，点击去模型设置）
 const llmConfig = ref<LlmConfig | null>(null);
 
@@ -190,6 +215,8 @@ const writingOpen = ref(false);
 const writingMode = ref<"view" | "continue" | "regenerate">("view");
 const writingSegmentNo = ref<number | null>(null);
 const writingRunKey = ref(0);
+const writingInstruction = ref("");
+const writingExpectedChapter = ref<number | null>(null);
 
 /**
  * 设定抽屉是否打开。
@@ -215,9 +242,11 @@ function openSettings(target: number): void {
 }
 
 /** 主按钮：先开面板，由作者确认参数后再生成（不直接烧 token）。 */
-function openWritingPanel(mode: "view" | "continue" = "view"): void {
+function openWritingPanel(mode: "view" | "continue" = "view", instruction = "", expectedChapter: number | null = null): void {
   writingMode.value = mode;
-  writingSegmentNo.value = null;
+  writingSegmentNo.value = mode === "view" ? readingSegment.value?.segment_no ?? null : null;
+  writingInstruction.value = instruction;
+  writingExpectedChapter.value = expectedChapter;
   writingRunKey.value += 1;
   writingOpen.value = true;
 }
@@ -611,8 +640,12 @@ async function loadReviewHistory() {
 const generations = ref<
   {
     id: number;
+    chapter_range?: string | null;
     segment_no: number;
     text: string | null;
+    text_version?: string;
+    chars?: number;
+    quality?: GenerationQuality | null;
     /** 本章素材脚注（真正拼进提示词的具体素材）；空数组 = 本章没用素材。 */
     materials: GenerationMaterialFootnote[];
   }[]
@@ -653,6 +686,99 @@ const readingSegment = computed(() => {
 });
 function selectReadingSegment(segmentNo: number): void {
   readingSegmentNo.value = segmentNo;
+}
+
+const reviews = computed(() => readingList.value.map(g => manuscriptReview(g, feedbackStore.byTarget.value)));
+const activeReview = computed(() => reviews.value.find(r => r.segment.id === readingSegment.value?.id));
+const pendingReviews = computed(() => reviews.value.filter(r => r.pending));
+const nextReview = computed(() => pendingReviews.value.find(r => r.segment.segment_no > (readingSegment.value?.segment_no ?? 0))
+  ?? pendingReviews.value.find(r => r.segment.id !== readingSegment.value?.id));
+const readerSize = ref(18);
+const studio = ref<InstanceType<typeof RevisionStudio>>();
+async function resumeDiscussion() {
+  const pending = window.history.state?.revisionDraft;
+  if (!pending || pending.projectId !== projectId || generationsError.value ||
+      route.path !== `/projects/${projectId}` || typeof pending.instruction !== "string") return;
+  const { revisionDraft, ...rest } = window.history.state;
+  window.history.replaceState(rest, "");
+  const target = readingList.value.find(g => g.id === pending.id);
+  if (!target?.text_version || target.text_version !== pending.version || streaming.value) {
+    actionNotice.value = {kind: "err", text: "正文已变化或正在写作，请返回讨论重新选择段落。"};
+    return;
+  }
+  settingsOpen.value = roleplayOpen.value = focusReading.value = false;
+  selectReadingSegment(target.segment_no);
+  await nextTick();
+  if (readingSegment.value?.id === target.id && readingSegment.value.text_version === target.text_version) {
+    studio.value?.fromDiscussion(pending.instruction);
+  }
+}
+const cover = ref("");
+const manuscript = ref<HTMLElement>();
+const excerpt = ref("");
+const reviewSummary = computed(() => activeReview.value?.results.filter(c => c.state !== "issue") ?? []);
+function readPreferences() {
+  if (project.value) cover.value = coverName(project.value);
+  try {
+    const size = Number(localStorage.getItem("reader:font"));
+    if (Number.isInteger(size) && size >= 14 && size <= 26) readerSize.value = size;
+  } catch { /* 浏览器禁用本地存储 */ }
+}
+watch(project, readPreferences);
+onMounted(readPreferences);
+onActivated(readPreferences);
+watch(readerSize, size => {
+  try { localStorage.setItem("reader:font", String(size)); } catch { /* 本次阅读生效 */ }
+});
+
+function captureExcerpt() {
+  const selection = window.getSelection();
+  const el = manuscript.value;
+  excerpt.value = !streaming.value && el && selection && !selection.isCollapsed
+    && el.contains(selection.anchorNode) && el.contains(selection.focusNode)
+    ? selection.toString().trim() : "";
+}
+function discussExcerpt() {
+  if (!readingSegment.value || !excerpt.value || streaming.value) return;
+  const quote = Array.from(excerpt.value);
+  const label = quote.length > 1200 ? "选段前 1200 字" : "选段";
+  reviewInAssistant(`只讨论第 ${readingSegment.value.segment_no} 段，先别改正文。请针对这处文字，给出两种写法并说明各自的取舍。\n${label}：\n${quote.slice(0, 1200).join("")}`);
+  excerpt.value = "";
+}
+function stopSelection() {
+  document.removeEventListener("selectionchange", captureExcerpt);
+  excerpt.value = "";
+}
+onMounted(() => document.addEventListener("selectionchange", captureExcerpt));
+onActivated(() => document.addEventListener("selectionchange", captureExcerpt));
+onDeactivated(stopSelection);
+onUnmounted(stopSelection);
+watch([readingSegment, streaming, manuscript], () => { excerpt.value = ""; });
+const undoableRevision = computed(() => snapshotList.value.find(s =>
+  s.undoable && s.generation_id === readingSegment.value?.id && s.after_hash === readingSegment.value?.text_version,
+));
+async function afterRevision(errors: string[]) {
+  actionNotice.value = errors.length
+    ? {kind: "err", text: "正文已保存，配套更新未完成：" + errors.join(" / ")}
+    : {kind: "ok", text: "已采纳候选稿，可在审阅栏撤销本次修改。"};
+  await Promise.all([loadGenerations(), loadSnapshots(), loadPlan(), feedbackStore.load()]);
+}
+function revealActive(el: unknown) {
+  if (!(el instanceof HTMLElement) || !el.classList.contains("on")) return;
+  const list = el.parentElement;
+  if (!list) return;
+  const item = el.getBoundingClientRect(), box = list.getBoundingClientRect();
+  if (item.left < box.left || item.right > box.right) list.scrollLeft += item.left - box.left;
+  if (item.top < box.top || item.bottom > box.bottom) list.scrollTop += item.top - box.top;
+}
+const focusReading = ref(false);
+const { error: feedbackError, loading: feedbackLoading } = feedbackStore;
+
+function discussSegment() {
+  const item = activeReview.value;
+  if (!item) return;
+  const hints = manuscriptDiscussionHints(item);
+  reviewInAssistant(`只讨论第 ${item.segment.segment_no} 段，先别改正文。请结合原文给出两个修改方向，说明各自的取舍。${hints ? "\n待核对：\n" + hints : ""}`);
 }
 
 // 阅读区展开/收起（默认给足高度，长文可一键全展开，不再被小框憋住）
@@ -787,8 +913,12 @@ async function loadGenerations() {
     const gens = await api.listGenerations(projectId);
     generations.value = gens.map((g) => ({
       id: g.id,
+      chapter_range:g.chapter_range,
       segment_no: g.segment_no,
       text: g.text,
+      text_version: g.text_version,
+      chars: g.chars,
+      quality: g.quality,
       materials: g.materials ?? [],
     }));
     if (page.value > totalPages.value) page.value = totalPages.value;
@@ -892,12 +1022,18 @@ async function saveStoryCardDraft() {
       title: storyCardDraft.title,
       fields: storyCardDraftFields(),
       enabled: storyCardDraft.enabled,
+      expected_version: card.version,
     });
     Object.assign(card, normalizeStoryCard(updated));
     storyCardsNotice.value = "已保存，下一次生成将使用最新设定。";
     closeStoryCardEditor();
   } catch (err) {
-    storyCardEditError.value = errorText(err);
+    if (err instanceof ApiError && err.status === 409) {
+      storyCardEditError.value = "这条约定已在别处更新，当前编辑未保存。请关闭编辑框并重新打开最新版本，再合并修改。";
+      await loadStoryCards();
+    } else {
+      storyCardEditError.value = errorText(err);
+    }
   } finally {
     storyCardEditBusy.value = false;
   }
@@ -909,11 +1045,17 @@ async function toggleStoryCard(card: StoryCardOut) {
   try {
     const updated = await api.patchStoryCard(projectId, card.id, {
       enabled: card.enabled,
+      expected_version: card.version,
     });
     Object.assign(card, normalizeStoryCard(updated));
   } catch (err) {
     card.enabled = previous;
-    showActionError("切换设定卡启用状态", err);
+    if (err instanceof ApiError && err.status === 409) {
+      await loadStoryCards();
+      storyCardsNotice.value = "这张卡片已在别处更新，切换未生效。已刷新列表，请确认最新状态。";
+    } else {
+      showActionError("切换设定卡启用状态", err);
+    }
   }
 }
 
@@ -1742,7 +1884,7 @@ async function submitRollback(mode: AssistantRollbackMode = "auto") {
     }
     rollbackTarget.value = null;
     rollbackDrift.value = null;
-    await Promise.all([loadGenerations(), loadSnapshots()]);
+    await Promise.all([loadGenerations(), loadSnapshots(), feedbackStore.load()]);
   } catch (err) {
     const detail =
       err instanceof ApiError && err.detail && typeof err.detail === "object"
@@ -3108,9 +3250,11 @@ async function runGenerate() {
           );
           applyGenerationWarnings(meta.warnings, meta.segment_no);
           applyCoherenceReport(meta.coherence, meta.segment_no, meta.id);
+          applyNarrativeRuntimeReport(meta.narrative_runtime, meta.segment_no);
           applyOutlineNotice(meta.outline);
           applyStructureCheck(meta.structure_check, meta.segment_no);
           await loadGenerations();
+          void afterChapter(generations.value.find(g=>g.id===meta.id)?.chapter_range);
           refreshPriorIfOpen(); // 每段生成完前情都变了，面板开着就同步刷新
         },
         undefined,
@@ -3176,6 +3320,7 @@ async function runAuthorAgent() {
       };
     }
     await loadGenerations();
+    await resumeTheatreDraft();
     refreshPriorIfOpen();
     await loadReviewHistory();
   } catch (err) {
@@ -3184,6 +3329,17 @@ async function runAuthorAgent() {
     authorRunning.value = false;
     authorStage.value = "";
   }
+}
+
+async function resumeTheatreDraft(): Promise<void> {
+  const state = window.history.state;
+  const draft = state?.theatreDraft;
+  if (route.path !== "/projects/" + projectId || typeof draft !== "string" || !draft.trim()) return;
+  const {theatreDraft, theatreChapter, ...rest} = state;
+  window.history.replaceState(rest, "");
+  const chapter = Number.isInteger(theatreChapter) ? Number(theatreChapter) : null;
+  await nextTick();
+  openWritingPanel("continue", draft, project.value?.work_type === "short" ? null : chapter);
 }
 
 async function runRegenerate(g: { id: number; segment_no: number }) {  actionNotice.value = null;
@@ -3214,10 +3370,12 @@ async function runRegenerate(g: { id: number; segment_no: number }) {  actionNot
         );
         applyGenerationWarnings(meta.warnings, meta.segment_no);
         applyCoherenceReport(meta.coherence, meta.segment_no, meta.id);
+        applyNarrativeRuntimeReport(meta.narrative_runtime, meta.segment_no);
         applyOutlineNotice(meta.outline);
         // 重生成不重算结构检查（后端 regen 路径不发射 structure_check），
         // 这里不塞旧值、也不编造一行「跳过」。
         await loadGenerations();
+        void afterChapter(generations.value.find(g=>g.id===meta.id)?.chapter_range);
         refreshPriorIfOpen(); // 重生成会重算受影响的卷摘要与主线，前情报告同步刷新
       },
       undefined,
@@ -3285,7 +3443,7 @@ type SegmentRef = { id: number; segment_no: number };
 // ===== 手动改正文 =====
 // 不走模型、不走提案：用户自己改字，保存到 generations.text。
 // 只改 text；复读/文风结论由后端清成「未检测」，摘要与图谱仍是旧的。
-type SegmentTextRef = SegmentRef & { text: string | null };
+type SegmentTextRef = SegmentRef & { text: string | null; text_version?: string };
 type SegmentEditState = {
   text: string;
   busy: boolean;
@@ -3335,8 +3493,9 @@ async function saveSegmentEdit(g: SegmentTextRef): Promise<void> {
   s.busy = true;
   s.error = null;
   try {
-    const res = await api.updateGenerationText(projectId, g.id, text);
+    const res = await api.updateGenerationText(projectId, g.id, text, g.text_version);
     g.text = res.text ?? text;
+    g.text_version = res.text_version;
     delete segmentEdits[g.id];
     segmentSaved[g.id] = cascadeNote(res.cascade);
     // 预览区若正显示这一段，让它从 generations 重新取新正文。
@@ -4524,6 +4683,46 @@ function applyGenerationWarnings(warnings: unknown, segmentNo: number): void {
   });
 }
 
+/** 正文叙事运行时回执。它是写作 Agent 的内部验收结果，按维度显示证据。 */
+function applyNarrativeRuntimeReport(
+  report: NarrativeRuntimeReport | null | undefined,
+  segmentNo: number,
+): void {
+  if (!report || !report.status || report.status === "pass") return;
+  const checks = report.checks ?? {};
+  const labels: Record<string, string> = {
+    ooc: "角色 OOC",
+    scene_continuity: "场景连续性",
+    dialogue_repetition: "对白重复",
+    personality_collision: "声纹撞车",
+    knowledge_boundary: "知识越界",
+    agency: "人物自主性",
+    cards: "剧情卡一致性",
+  };
+  const details: string[] = [];
+  for (const [key, check] of Object.entries(checks)) {
+    if (!check || !["repair", "warn", "block"].includes(String(check.status))) continue;
+    const reasons = Array.isArray(check.reasons)
+      ? check.reasons.filter((x): x is string => typeof x === "string")
+      : [];
+    details.push(`${labels[key] ?? key}：${reasons.join("；") || "需要复核"}`);
+  }
+  const reasons = (report.repair_reasons ?? []).filter((x): x is string => typeof x === "string");
+  pushQuality({
+    key: `runtime-${segmentNo}`,
+    level: report.status === "block" || report.blocked ? "err" : "warn",
+    title: "叙事运行时验收",
+    body: report.status === "unavailable"
+      ? report.warning || "叙事运行时复核未完成，请人工核对角色与场景连续性。"
+      : report.blocked
+      ? "正文触发了阻断级叙事问题，当前稿件需要处理后再继续。"
+      : "正文 Agent 已自动检查角色、场景、对白和剧情卡，下面是需要复核的维度。",
+    facts: [`第 ${segmentNo} 段`, `${report.status}`],
+    detailLabel: "问题证据",
+    details: [...details, report.warning || "", ...reasons].filter((x, i, all) => x && all.indexOf(x) === i).slice(0, 12),
+  });
+}
+
 /**
  * 一致性层（coherence-v1）：说话人归属 / 时间线 / 指代 / 伏笔 / 视角越界。
  *
@@ -4702,6 +4901,7 @@ async function initialize() {
   projectLoading.value = true;
   loadError.value = null;
   try {
+    void feedbackStore.load();
     await Promise.all([loadProject(), loadNovels(), loadTiers()]);
     if (!project.value) return;
     kgSourceOptions.value = buildSourceOptions();
@@ -4714,6 +4914,7 @@ async function initialize() {
     void loadBackground();
     void loadForeshadows();
     restoreStep();
+    await resumeDiscussion();
     if (generations.value.length) void loadPlan();
     void loadAlerts();
     void loadReviewHistory();
@@ -4738,7 +4939,8 @@ onActivated(() => {
     workspaceActivated = true;
     return;
   }
-  void loadGenerations();
+  void loadGenerations().then(resumeDiscussion);
+  void feedbackStore.load();
   void loadReviewHistory();
   void resumeDistillJob();
   // 提案 / 快照 / 版本 / 告警是只读列表，助手那边可能刚改过状态；一起轻量刷新。
@@ -4770,9 +4972,10 @@ onUnmounted(() => {
 
 <template>
   <div class="workspace-page">
-  <ProjectNav :project-id="projectId" />
+
   <header class="page-head workspace-head">
     <div class="title-block">
+      <img v-if="cover" class="book-spine" :src="`/bindings/${cover}.webp`" alt="" />
       <template v-if="editingTitle">
         <input
           class="input title-input"
@@ -4787,26 +4990,17 @@ onUnmounted(() => {
         <h1 class="title-click" @click="startEditTitle">
           {{ project?.title ?? (projectLoading ? "正在加载项目" : "未命名作品") }}
         </h1>
-        <button v-if="project" class="link-btn" @click="startEditTitle">重命名</button>
+        <button v-if="project" class="link-btn rename" title="重命名" aria-label="重命名" @click="startEditTitle"><PenLine :size="14" /></button>
       </template>
       <template v-if="project">
         <span v-if="completed" class="tag ok">已完成</span>
         <span v-else class="tag">创作中</span>
       </template>
-      <button
-        v-if="llmConfig"
-        type="button"
-        class="tag model-badge"
-        :class="llmConfig.effective.is_fallback ? 'warn' : 'info'"
-        title="当前生效的生成模型，点击去设置"
-        @click="router.push('/settings')"
-      >
-        {{ llmConfig.effective.is_fallback ? "本地模板" : llmConfig.effective.label }}
-      </button>
-      <!-- 助手 / 项目资产已在 ProjectNav 里，这里不再重复；只留「标记完成」这个
-           工作台独有的状态操作。 -->
-      <button v-if="project" class="link-btn" @click="toggleComplete">
-        {{ completed ? "重新开启创作" : "标记完成" }}
+      <span class="book-info">{{ generations.length }} 段 · {{ totalChars.toLocaleString() }} 字</span>
+      <router-link v-if="project && !settingsOpen" class="btn ghost" :to="`/projects/${projectId}/play`"><Gamepad2 :size="16" />进入文游</router-link>
+      <button class="btn ghost" @click="openSettings(1)"><Settings2 :size="16" />项目设置</button>
+      <button v-if="project && !settingsOpen" class="btn primary" @click="openWritingPanel('continue')">
+        <PenLine :size="16" />{{ generations.length ? "继续写下一段" : "开始写第一段" }}
       </button>
       <!-- 二级入口：优先「交给助手」，其次才是「打开页面」。
            这些能力 agent 已经能查 / 能提卡，作者不需要记住它们原来在哪个页面；
@@ -4885,6 +5079,11 @@ onUnmounted(() => {
             class="more-pages-item"
             @click="askAssistant('帮我研究一下这个流派的方法包：')"
           >研究流派</button>
+          <div class="more-pages-group">作品管理</div>
+          <button v-if="project" class="more-pages-item" @click="toggleComplete">{{ completed ? "重新开启创作" : "标记完成" }}</button>
+          <button v-if="llmConfig" class="more-pages-item" @click="router.push('/settings')">
+            模型 · {{ llmConfig.effective.is_fallback ? "本地模板" : llmConfig.effective.label }}
+          </button>
           <div class="more-pages-group">打开页面</div>
           <router-link
             v-for="page in morePages"
@@ -4926,26 +5125,76 @@ onUnmounted(() => {
        现在默认只回答三件事：我在写哪本、写到哪了、下一步做什么。
        设定 / 章纲 / 图谱收进「设定与素材」抽屉，随时可进。 -->
   <section v-if="!settingsOpen && !roleplayOpen" class="desk" aria-label="写作台">
-    <!-- 书名已在页头，这里只回答「写到哪了 / 下一步做什么」 -->
-    <div class="desk-head">
-      <div class="desk-book">
-        <p class="desk-meta">
-          <strong>{{ generations.length }} 段</strong> · {{ totalChars.toLocaleString() }} 字
-          <template v-if="project?.genre"> · {{ project.genre }}</template>
-          <template v-if="project?.style"> · {{ project.style }}</template>
-        </p>
-        <p class="desk-next">{{ writingNextStep }}</p>
-      </div>
-      <div class="desk-actions">
-        <button class="btn primary" @click="openWritingPanel('continue')">
-          {{ generations.length ? "继续写下一段" : "开始写第一段" }}
-        </button>
-        <button class="btn" @click="openWritingPanel('view')">打开写作面板</button>
-        <button class="btn ghost" @click="openSettings(1)">项目设置</button>
-      </div>
+    <div v-if="storyCheckStatus" role="status" class="notice">{{ storyCheckStatus }}
+      <router-link :to="'/projects/'+projectId+'/story-plan?view=threads'">查看伏笔</router-link>
     </div>
-
-    <!-- 待处理：只列需要作者决策的，文案已是人话（writingRisks 复用前情预检的同一批事实） -->
+    <div v-if="generationsError" role="alert">{{ generationsError }} <button class="btn" @click="loadGenerations">重试</button></div>
+    <div class="reader" :class="{ focused: focusReading }">
+      <nav v-show="!focusReading" class="reader-toc" aria-label="正文章节目录">
+        <div class="reader-toc-head"><List :size="16" />正文目录</div>
+        <span v-if="!readingList.length" class="faint reader-empty">暂无段落</span>
+        <button v-for="(g, index) in readingList" :key="g.id" type="button" class="reader-toc-item"
+          :title="reviews[index].status" :aria-label="`第 ${g.segment_no} 段，${reviews[index].status}`" :ref="revealActive"
+          :class="{ on: readingSegment?.id === g.id }" :aria-current="readingSegment?.id === g.id"
+          @click="selectReadingSegment(g.segment_no)">第 {{ g.segment_no }} 段
+          <CircleCheck v-if="reviews[index].saved?.feedback === 'accepted'" class="approved" :size="14" />
+          <i v-else-if="reviews[index].issues.length || reviews[index].saved?.feedback === 'revise'" class="flag"></i>
+        </button>
+      </nav>
+      <article :key="readingSegment?.id" class="reader-body">
+        <div class="reader-body-head">
+          <strong>{{ streaming ? "正在生成" : readingSegment ? "第 " + readingSegment.segment_no + " 段" : previewTitle }}</strong>
+          <span v-if="readingSegment" class="faint">{{ readingSegment.chars ?? readingSegment.text?.length }} 字</span>
+          <button title="缩小字号" aria-label="缩小字号" :disabled="readerSize <= 14" @click="readerSize--"><Minus :size="15" /></button>
+          {{ readerSize }}
+          <button title="放大字号" aria-label="放大字号" :disabled="readerSize >= 26" @click="readerSize++"><Plus :size="15" /></button>
+          <button :aria-label="focusReading ? '退出专注阅读' : '专注阅读'" :title="focusReading ? '退出专注阅读' : '专注阅读'" @click="focusReading = !focusReading">
+            <component :is="focusReading ? Minimize2 : Maximize2" :size="15" />
+          </button>
+          <button @click="openWritingPanel('view')"><PenLine :size="15" />编辑</button>
+        </div>
+        <p v-if="streaming || readingSegment?.text" ref="manuscript" class="reader-text" :style="{fontSize: readerSize + 'px'}">{{ streaming ? streamedText : readingSegment?.text }}</p>
+        <div v-else-if="!generationsError" class="blank">
+          <BookOpen :size="34" />
+          <h2>{{ project?.title }}</h2>
+          <p v-if="project?.premise">{{ project.premise }}</p>
+          <button class="btn" @click="askAssistant('只讨论这本书的开篇。先问我想要的氛围和人物，再一起想几个开场。')"><MessagesSquare :size="16" />和助手构思开篇</button>
+        </div>
+        <div v-if="readingSegment && !streaming" class="read-foot">
+          <button v-if="excerpt" class="btn primary" @mousedown.prevent @click="discussExcerpt">
+            <MessagesSquare :size="16" />讨论选段{{ Array.from(excerpt).length > 1200 ? '（前 1200 字）' : '' }}
+          </button>
+          <span v-else>选中文字，可与助手讨论</span>
+        </div>
+      </article>
+      <aside v-show="!focusReading" class="review-rail">
+        <section v-if="activeReview && !streaming" class="review-queue">
+          <div class="rail-heading"><ClipboardCheck :size="17" />审阅
+            <span v-if="!feedbackError && !feedbackLoading">待审 {{ pendingReviews.length }} 段</span>
+          </div>
+          <p v-if="feedbackLoading">读取审阅记录…</p>
+          <p v-else-if="feedbackError" role="alert">审阅记录加载失败 <button class="link-btn" @click="feedbackStore.load()">重试</button></p>
+          <div v-else class="review-line">
+            <strong>{{ activeReview.status }}</strong>
+            <button v-if="nextReview" class="link-btn" @click="selectReadingSegment(nextReview.segment.segment_no)">下一待审段 →</button>
+          </div>
+          <div v-for="check in activeReview.issues" :key="check.label" class="finding">
+            <b><AlertCircle :size="15" />{{ check.label }}</b><p>{{ check.detail }}</p>
+          </div>
+          <details v-if="reviewSummary.length" class="routine">
+            <summary>常规检查 · {{ reviewSummary.filter(c => c.state === 'ok').length }} 项通过<span v-if="reviewSummary.some(c => c.state === 'unknown')"> · 部分未检测</span></summary>
+            <div v-for="check in reviewSummary" :key="check.label" class="check" :class="check.state">
+              <b>{{ check.label }}</b><span>{{ check.detail }}</span>
+            </div>
+          </details>
+          <button class="btn discuss" @click="discussSegment"><MessagesSquare :size="15" />和助手讨论本段</button>
+          <RevisionStudio v-if="readingSegment?.text_version" ref="studio" :key="readingSegment.id" :project-id="projectId"
+            :segment="readingSegment" :manuscript="readingList" :suggestion="activeReview.saved?.feedback === 'revise' ? activeReview.saved.instruction : ''"
+            @applied="afterRevision" @refresh="loadGenerations" @discuss="reviewInAssistant" />
+          <CreativeFeedbackPanel v-if="!feedbackLoading && !feedbackError" :key="activeReview.target?.target_key" :target="activeReview.target" />
+          <p v-if="activeReview.saved?.instruction" class="opinion">{{ activeReview.saved.instruction }}</p>
+          <button v-if="undoableRevision" class="link-btn undo-last" @click="openRollbackSnapshot(undoableRevision)">{{ undoableRevision.operation === 'rollback' ? '恢复撤销前的版本' : '撤销上次修改' }}</button>
+        </section>
     <div v-if="writingRisks.length" class="desk-todo">
       <div class="desk-todo-head">
         <span>待处理</span>
@@ -4969,45 +5218,8 @@ onUnmounted(() => {
       </ul>
     </div>
 
-    <!-- 阅读区：左目录 + 右正文（像阅读器，而不是一张「最近 400 字」摘要卡）。
-         只读展示：改字仍走写作面板 / 选中段落的操作，不在阅读态里直接改。 -->
-    <div class="reader">
-      <nav class="reader-toc" aria-label="正文章节目录">
-        <div class="reader-toc-head">
-          正文 <span class="faint">{{ generations.length }} 段</span>
-        </div>
-        <div v-if="!readingList.length" class="faint reader-empty">还没写正文</div>
-        <button
-          v-for="g in readingList"
-          :key="g.id"
-          type="button"
-          class="reader-toc-item"
-          :class="{ on: readingSegment?.id === g.id }"
-          @click="selectReadingSegment(g.segment_no)"
-        >第 {{ g.segment_no }} 段</button>
-      </nav>
-      <article class="reader-body">
-        <div class="reader-body-head">
-          <span v-if="streaming">正在生成</span>
-          <span v-else-if="readingSegment">第 {{ readingSegment.segment_no }} 段</span>
-          <span v-else>{{ previewTitle }}</span>
-          <span v-if="readingSegment?.text" class="faint mono">
-            {{ readingSegment.text.length }} 字
-          </span>
-          <button
-            class="link-btn"
-            style="margin-left: auto"
-            @click="openWritingPanel('view')"
-          >在面板里读 / 改 →</button>
-        </div>
-        <p v-if="streaming" class="reader-text">{{ streamedText }}</p>
-        <p v-else-if="readingSegment?.text" class="reader-text">{{ readingSegment.text }}</p>
-        <p v-else class="faint">还没有正文。点上面的「开始写第一段」。</p>
-      </article>
+      </aside>
     </div>
-
-    <!-- 设定与素材已收进「项目设置」：写作台只留正文、阅读与待处理，
-         不再把 6 个设定 chip 平铺在首屏。 -->
   </section>
 
   <!-- ============ 设定与素材（抽屉） ============ -->
@@ -5035,6 +5247,7 @@ onUnmounted(() => {
 
   <!-- 角色对话：与「写正文」并列的一件事，单独开关切换。 -->
   <div v-if="roleplayOpen" class="row" style="margin-bottom: var(--gap)">
+    <router-link class="btn" :to="'/projects/'+projectId+'/play'">进入文游 · 角色自己行动</router-link>
     <button class="btn" :class="{ primary: roleplayOpen }" @click="roleplayOpen = false">
       ← 返回写作台
     </button>
@@ -6404,6 +6617,8 @@ onUnmounted(() => {
               </p>
               <p v-else class="faint">还没有填写字段。</p>
               <div class="story-card-actions">
+                <router-link v-if="card.kind==='character' && card.enabled" class="btn sm"
+                  :to="{path:'/projects/'+projectId+'/theatre',query:{card:'card:'+card.id}}">邀入剧场</router-link>
                 <button class="btn sm" @click="openStoryCardEditor(card)">编辑这张卡</button>
                 <button class="btn sm ghost" @click="removeStoryCard(card)">删除这张卡</button>
               </div>
@@ -7934,6 +8149,8 @@ onUnmounted(() => {
     :initial-segment-no="writingSegmentNo"
     :mode="writingMode"
     :run-key="writingRunKey"
+    :instruction="writingInstruction"
+    :expected-chapter="writingExpectedChapter"
     @close="closeWritingPanel"
     @updated="onWritingUpdated"
   />
@@ -8181,124 +8398,76 @@ button.more-pages-item {
 /* ===== 写作台（默认视图） =====
    改造前这里是 7 步向导；现在默认只回答「我在写哪本 / 写到哪了 / 下一步做什么」。
    设定与素材收进抽屉，不再挡在正文前面。 */
-.desk { display: flex; flex-direction: column; gap: var(--gap); }
-.desk-head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: var(--gap);
-  flex-wrap: wrap;
-  padding-bottom: 18px;
-  border-bottom: 1px solid var(--border-strong);
+.workspace-head.page-head { padding: 0; margin-bottom: 22px; border: none; }
+.workspace-head .title-block { gap: 12px; }
+.workspace-head .title-block .title-click { font-size: 24px; letter-spacing: 0; }
+.book-info { color: var(--fg-muted); font-size: 13px; margin-right: auto; }
+.more-pages .more-pages-menu { right: 0; left: auto; max-height: 65dvh; overflow: auto; }
+.reader { display: grid; grid-template-columns: 156px minmax(0,1fr) 280px; gap: 24px; height: max(470px, calc(100dvh - 176px)); }
+.reader.focused { grid-template-columns: minmax(0, 900px); justify-content: center; }
+.reader-toc, .review-rail, .reader-body { overflow-y: auto; min-width: 0; }
+.reader-toc { padding: 16px 0; }
+.reader-toc-head, .rail-heading, .desk-todo-head { display: flex; align-items: center; gap: 8px; font-weight: 650; margin-bottom: 16px; }
+.reader-toc-head { padding-left: 12px; }
+.reader-toc-item, .reader-body button:not(.btn) { display: flex; align-items: center; gap: 6px; cursor: pointer; border: 0; background: transparent; color: var(--fg-muted); font: inherit; padding: 7px; border-radius: 5px; white-space: nowrap; }
+.reader-toc-item { width: 100%; padding: 9px 14px; font-size: 13px; }
+.reader-toc-item.on, .reader-toc-item:hover, .reader-body button:hover { background: var(--accent-soft); color: var(--accent-ink); }
+.reader-toc-item.on { font-weight: bold; box-shadow: inset 3px 0 var(--accent); }
+.reader-toc-item .flag { margin-left: auto; width: 7px; height: 7px; border-radius: 50%; background: var(--warn); }
+.reader-toc-item .approved { color: var(--ok); margin-left: auto; }
+.book-spine { width: 32px; height: 44px; border-radius: 2px 4px 4px 2px; object-fit: cover; box-shadow: var(--shadow-sm); }
+.workspace-head .rename { color: var(--fg-muted); padding: 6px; }
+.read-foot { position: sticky; bottom: 0; display: flex; justify-content: center; align-items: center; height: 45px; color: var(--fg-faint); font-size: 12px; pointer-events: none; }
+.read-foot span { display: flex; align-items: center; gap: 12px; }
+.read-foot span::before, .read-foot span::after { content: ""; width: 36px; border-top: 1px solid var(--border-strong); }
+.read-foot .btn { pointer-events: auto; box-shadow: var(--shadow-lg); border-radius: 40px; padding: 9px 20px; }
+.reader-text::selection { background: var(--accent-line); color: var(--fg); }
+.finding { padding: 14px 16px; margin: 12px 0; background: var(--warn-soft); border-radius: 6px; }
+.finding b { display: flex; align-items: center; gap: 7px; color: var(--warn); }
+.finding p { margin: 6px 0 0; line-height: 1.75; }
+.routine { font-size: 12px; color: var(--fg-muted); }
+.routine summary { cursor: pointer; padding: 6px 0; }
+.review-line strong { color: var(--accent-ink); }
+.review-queue .discuss { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
+.review-queue .discuss:hover { background: var(--accent-hover); }
+.reader-body { padding: 0 clamp(20px, 3.6vw, 60px) 40px; background: var(--bg-elev); border: 1px solid var(--border); border-radius: 8px; }
+.reader-body-head { z-index: 1; position: sticky; top: 0; background: var(--bg-elev); border-bottom: 1px solid var(--border); display: flex; align-items: center; gap: 5px; padding: 14px 0; font-size: 13px; }
+.reader-body-head strong { margin-right: auto; font-size: 16px; }
+.reader-body-head span { margin-right: 10px; }
+.reader-text { margin: 26px auto; max-width: 38em; font-family: var(--font-serif); line-height: 2.05; white-space: pre-wrap; overflow-wrap: anywhere; }
+.blank { text-align: center; margin: 12vh auto; display: grid; gap: 20px; justify-items: center; color: var(--fg-muted); overflow-wrap: anywhere; }
+.review-rail { padding: 16px 8px 20px 0; font-size: 13px; overflow-wrap: anywhere; }
+.rail-heading, .desk-todo-head { font-size: 14px; }
+.rail-heading span { margin-left: auto; font-size: 12px; font-weight: 400; color: var(--fg-muted); }
+.review-line { display: flex; justify-content: space-between; margin-bottom: 10px; }
+.check { display: grid; grid-template-columns: 50px 1fr; gap: 6px; padding: 7px 0; color: var(--fg-muted); }
+.check b { font-weight: 500; }
+.check.issue, .desk-todo li.err { color: var(--danger); }
+.check.unknown { color: var(--fg-faint); }
+.undo-last { margin-top: 10px; }
+.discuss { margin: 16px 0 8px; width: 100%; }
+.review-queue { padding-bottom: 22px; border-bottom: 1px solid var(--border); margin-bottom: 20px; }
+.opinion { white-space: pre-wrap; max-height: 10em; overflow: auto; }
+.desk-todo ul { padding: 0; list-style: none; color: var(--fg-muted); }
+.desk-todo li { margin-bottom: 12px; }
+@media(prefers-reduced-motion:no-preference) {
+  .reader-text { animation: page-in .2s ease-out; }
 }
-.desk-book { min-width: 0; }
-.desk-meta { margin: 0 0 6px; color: var(--fg-muted); font-size: var(--fs-sm); }
-.desk-meta strong { color: var(--fg); font-weight: 650; }
-.desk-actions { display: flex; gap: 8px; flex-wrap: wrap; }
-
-.desk-todo {
-  padding: 16px 18px;
-  border: 1px solid var(--border);
-  border-left: 3px solid var(--accent);
-  border-radius: var(--radius-md);
-  background: var(--bg-elev);
-}
-.desk-todo-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: var(--fs-sm);
-  font-weight: 600;
-  margin-bottom: 8px;
-}
-.desk-todo ul { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 6px; font-size: var(--fs-sm); line-height: 1.6; }
-.desk-todo li { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
-.desk-todo .risk-fix { flex: none; font-size: var(--fs-2xs); }
-.desk-todo li.err { color: var(--danger, #b42318); }
-.desk-todo li.warn { color: var(--fg-muted); }
-.desk-next { margin: 0; font-size: var(--fs-xs); color: var(--fg-muted); }
-
-/* ===== 阅读区：左目录 + 右正文 ===== */
-.reader {
-  display: grid;
-  grid-template-columns: 176px minmax(0, 1fr);
-  min-height: 340px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  background: var(--bg-elev);
-  overflow: hidden;
-}
-.reader-toc {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 10px 6px;
-  border-right: 1px solid var(--border);
-  background: var(--bg-sunken);
-  overflow-y: auto;
-  max-height: 560px;
-}
-.reader-toc-head {
-  padding: 2px 8px 8px;
-  color: var(--fg-muted);
-  font-size: var(--fs-xs);
-  font-weight: 700;
-}
-.reader-empty { padding: 4px 8px; font-size: var(--fs-xs); }
-.reader-toc-item {
-  width: 100%;
-  padding: 7px 9px;
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--fg-muted);
-  font: inherit;
-  font-size: var(--fs-sm);
-  text-align: left;
-  white-space: nowrap;
-  cursor: pointer;
-}
-.reader-toc-item:hover { background: var(--bg); color: var(--fg); }
-.reader-toc-item.on {
-  background: var(--accent-soft);
-  color: var(--accent-ink);
-  font-weight: 600;
-}
-.reader-body {
-  padding: 20px 24px;
-  overflow-y: auto;
-  max-height: 560px;
-}
-.reader-body-head {
-  display: flex;
-  align-items: baseline;
-  gap: 10px;
-  margin-bottom: 14px;
-  font-size: var(--fs-sm);
-  font-weight: 600;
-}
-.reader-text {
-  margin: 0;
-  color: var(--fg);
-  font-size: var(--fs-md);
-  line-height: 2;
-  white-space: pre-wrap;
-  word-break: break-word;
-}
-@media (max-width: 880px) {
-  .reader { grid-template-columns: 1fr; }
-  .reader-toc {
-    flex-direction: row;
-    max-height: none;
-    border-right: 0;
-    border-bottom: 1px solid var(--border);
-    overflow-x: auto;
-  }
-  .reader-toc-head { display: none; }
+@keyframes page-in { from { opacity: .1; transform: translateY(4px); } }
+@media(max-width: 1100px) { .reader { grid-template-columns: 110px minmax(0,1fr) 230px; gap: 14px; } }
+@media(max-width: 880px) {
+  .reader { grid-template-columns: minmax(0,1fr); height: auto; }
+  .reader-toc { display: flex; padding: 0; overflow-x: auto; }
+  .reader-toc-head, .reader-body-head span { display: none; }
   .reader-toc-item { width: auto; }
-  .reader-body { max-height: none; }
+  .reader-body { max-height: 68dvh; padding: 0 14px 20px; }
+  .reader.focused .reader-body { max-height: 82dvh; }
+  .reader-body-head { gap: 1px; }
+  .reader-body-head strong { font-size: 14px; }
+  .workspace-head .title-block { gap: 8px; }
+  .book-info, .book-spine { display: none; }
+  .more-pages { margin-left: auto; }
 }
-
 /* 高级工具：回滚 / 提案 / 版本，默认折叠，不占常驻版面。 */
 .advanced-tools {
   margin-top: var(--gap);

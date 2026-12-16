@@ -15,6 +15,8 @@
     "test:structure-status": "node --test tests/structureStatus.test.mjs"
   },
   "dependencies": {
+    "@lucide/vue": "^1.91.0",
+    "diff": "^8.0.4",
     "vue": "^3.5.13",
     "vue-router": "^4.5.0"
   },

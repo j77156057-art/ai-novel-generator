@@ -8,6 +8,7 @@ interface GenerationCard {
   notice: string;
   restored?: boolean;
   segmentNo?: number | null;
+  generationId?: number | null;
   preview?: string;
   progressChars?: number;
   progressSeconds?: number;
@@ -18,7 +19,9 @@ interface GenerationCard {
 }
 
 const props = defineProps<{ card: GenerationCard }>();
-const emit = defineEmits<{ (e: "open"): void }>();
+const emit = defineEmits<{
+  (e: "open"): void;
+}>();
 
 /** 写作卡片的状态文案 / 色标（文字与颜色双编码）。 */
 function genStateText(card: GenerationCard): string {
@@ -85,6 +88,11 @@ function genPercent(card: GenerationCard): number {
       <span class="tag" :class="genStateTag(props.card)">{{ genStateText(props.card) }}</span>
     </div>
     <div class="gen-card-title">{{ props.card.action.title }}</div>
+    <p v-if="props.card.action.body?.action === 'regenerate_segment'" class="tag err">将覆盖已有正文，执行前需要确认</p>
+    <details v-if="props.card.action.body?.instruction" @click.stop @keydown.stop>
+      <summary>查看本次写作要求</summary>
+      <p class="gen-instruction">{{ props.card.action.body.instruction }}</p>
+    </details>
     <p class="gen-card-preview">{{ genPreview(props.card) }}</p>
     <div v-if="props.card.state === 'running'" class="gen-progress">
       <div class="gen-progress-head">
@@ -128,6 +136,7 @@ function genPercent(card: GenerationCard): number {
 </template>
 
 <style scoped>
+.gen-instruction { white-space: pre-wrap; max-height: 16rem; overflow: auto; }
 .gen-card {
   width: 100%;
   align-self: stretch;
@@ -140,11 +149,18 @@ function genPercent(card: GenerationCard): number {
   border-radius: var(--radius-md);
   background: var(--bg);
   cursor: pointer;
-  transition: border-color 0.15s ease;
+  box-shadow: var(--shadow-sm);
+  transition: transform 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
 }
-.gen-card:hover { border-color: var(--accent-line); }
+.gen-card:hover {
+  border-color: var(--accent-line);
+  box-shadow: var(--shadow-md);
+  transform: translateY(-2px);
+}
+.gen-card:active { transform: translateY(0) scale(0.995); }
 .gen-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .gen-card.running { border-left-color: var(--info); }
+.gen-card.confirmed { border-left-color: var(--ok); }
 .gen-card.failed { border-left-color: var(--err, #c0392b); }
 .gen-card-head {
   display: flex;
@@ -219,5 +235,9 @@ function genPercent(card: GenerationCard): number {
 .gen-card-open {
   color: var(--accent-ink);
   font-weight: 600;
+}
+@media (prefers-reduced-motion: reduce) {
+  .gen-card { transition: none; }
+  .gen-progress-fill.waiting { animation: none; }
 }
 </style>

@@ -14,6 +14,7 @@ import type {
   MaterialToc,
   ProjectMaterial,
 } from "@/api/types";
+import { materialEvidenceStatusView } from "@/utils/materialEvidence";
 
 defineOptions({ name: "MaterialPackView" });
 
@@ -500,6 +501,47 @@ onUnmounted(() => {
                 >{{ row.provider || "来源" }}</a>
                 <span v-else class="source-text">{{ row.provider }}</span>
               </div>
+              <details v-if="row.source_evidence" class="source-evidence">
+                <summary>原文证据 · {{ row.source_evidence.sha256.slice(0, 12) }}</summary>
+                <div
+                  class="source-evidence-status"
+                  :class="`is-${materialEvidenceStatusView(row.source_evidence).status}`"
+                >
+                  <strong>{{ materialEvidenceStatusView(row.source_evidence).label }}</strong>
+                  <span>{{ materialEvidenceStatusView(row.source_evidence).detail }}</span>
+                </div>
+                <p v-if="row.source_evidence.query" class="source-evidence-query">
+                  <b>调研问题</b>{{ row.source_evidence.query }}
+                </p>
+                <p v-if="row.source_evidence.passages.length" class="source-evidence-hit">
+                  定位到第 {{ row.source_evidence.passages[0].index }} 段 ·
+                  匹配度 {{ Math.round(row.source_evidence.passages[0].score * 100) }}%
+                </p>
+                <p v-else-if="row.source_evidence.excerpt" class="source-evidence-excerpt-label">
+                  {{ row.source_evidence.evidence_status === "no_relevant_passage"
+                    ? "页面摘录（未定位到相关段落）"
+                    : row.source_evidence.evidence_status === "query_unavailable"
+                      ? "页面摘录（未按调研问题定位）"
+                      : "页面摘录" }}
+                </p>
+                <blockquote>
+                  {{ row.source_evidence.passages[0]?.text
+                    || row.source_evidence.excerpt
+                    || (row.source_evidence.evidence_status === "no_page_text"
+                      ? "没有提取到网页正文。"
+                      : row.snippet || "页面没有可提取的正文片段") }}
+                </blockquote>
+                <div class="source-evidence-meta">
+                  <span>{{ row.source_evidence.chars.toLocaleString() }} 字 · 抓取于 {{ row.source_evidence.fetched_at }}</span>
+                  <a
+                    v-if="row.source_evidence.source_url"
+                    :href="row.source_evidence.source_url"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >打开实际来源</a>
+                </div>
+                <code :title="row.source_evidence.sha256">SHA-256 {{ row.source_evidence.sha256 }}</code>
+              </details>
             </td>
             <td class="nowrap">
               <span
@@ -818,6 +860,58 @@ onUnmounted(() => {
 .source-text {
   color: var(--fg-faint);
 }
+.source-evidence {
+  margin-top: 7px;
+  max-width: 52ch;
+  padding: 7px 9px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elev);
+  font-size: var(--fs-3xs);
+}
+.source-evidence summary { color: var(--accent-ink); cursor: pointer; }
+.source-evidence-status {
+  display: grid;
+  gap: 2px;
+  margin-top: 7px;
+  padding: 7px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+  color: var(--fg-muted);
+  line-height: 1.45;
+}
+.source-evidence-status strong { color: var(--fg); font-size: var(--fs-xs); }
+.source-evidence-status.is-matched_passages { background: var(--ok-soft); }
+.source-evidence-status.is-matched_passages strong { color: var(--ok); }
+.source-evidence-status.is-no_relevant_passage,
+.source-evidence-status.is-query_unavailable { background: var(--warn-soft); }
+.source-evidence-status.is-no_relevant_passage strong,
+.source-evidence-status.is-query_unavailable strong { color: var(--warn); }
+.source-evidence-status.is-no_page_text { background: var(--danger-soft); }
+.source-evidence-status.is-no_page_text strong { color: var(--danger); }
+.source-evidence-query,
+.source-evidence-excerpt-label {
+  margin: 7px 0 0;
+  color: var(--fg-muted);
+  line-height: 1.5;
+}
+.source-evidence-query b { color: var(--fg); margin-right: 5px; }
+.source-evidence-excerpt-label { color: var(--fg-faint); }
+.source-evidence blockquote {
+  margin: 7px 0;
+  padding-left: 9px;
+  border-left: 2px solid var(--accent-line);
+  color: var(--fg-muted);
+  line-height: 1.6;
+}
+.source-evidence-hit {
+  margin: 8px 0 0;
+  color: var(--fg-muted);
+  font-size: var(--fs-xs);
+}
+.source-evidence-meta { display: flex; flex-wrap: wrap; gap: 8px; color: var(--fg-faint); }
+.source-evidence-meta a { color: var(--accent-ink); }
+.source-evidence code { display: block; margin-top: 5px; overflow-wrap: anywhere; color: var(--fg-faint); }
 .nowrap {
   white-space: nowrap;
 }

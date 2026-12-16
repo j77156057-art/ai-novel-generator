@@ -5,7 +5,7 @@
  * 正文按后端 `sentences` 的区间渲染：句子之外的空白（段落分隔）原样保留，
  * 因此和写作面板里的排版一致。点选或长按一句，可以：
  * - 直接改这一句（本地拼接后交给父组件 PATCH 整段）；
- * - 指出问题，让助手只重写这一句（走现有局部 patch）。
+ * - 指出问题，把选句和要求带入比稿。
  */
 import { computed, ref, watch } from "vue";
 import type { GenerationSentence } from "@/api/types";
@@ -106,7 +106,7 @@ function saveEdit(): void {
 function submitProblem(): void {
   const target = selected.value;
   const problem = problemText.value.trim();
-  if (!target || !problem) return;
+  if (!target || !problem || problem.length > 3000) return;
   emit("rewrite", { index: target.index, problem });
   mode.value = "view";
 }
@@ -150,7 +150,7 @@ function submitProblem(): void {
       <template v-if="mode === 'view'">
         <div class="row tight">
           <button class="btn sm" @click="beginEdit">直接改这句</button>
-          <button class="btn sm" @click="mode = 'problem'">指出问题让 AI 重写</button>
+          <button class="btn sm" @click="mode = 'problem'">指出问题</button>
           <button class="btn ghost sm" @click="close">取消</button>
         </div>
       </template>
@@ -168,6 +168,7 @@ function submitProblem(): void {
       <template v-else>
         <textarea
           v-model="problemText"
+          maxlength="3000"
           class="input sentence-input"
           rows="3"
           placeholder="例如：这句太解释，改成动作；或者说话人不像钱多多…"
@@ -178,7 +179,7 @@ function submitProblem(): void {
             :disabled="busy || !problemText.trim()"
             @click="submitProblem"
           >
-            只重写这一句
+            带这句去试改
           </button>
           <button class="btn ghost sm" @click="mode = 'view'">返回</button>
         </div>

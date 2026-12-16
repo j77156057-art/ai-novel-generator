@@ -137,3 +137,32 @@ def test_generate_response_carries_outline_notice(db, monkeypatch):
     assert result["outline"]["chapters"][0]["chapter"] == 44
     assert result["outline"]["chapters"][0]["status"] == "beyond_end"
     assert result["outline"]["blocking"] is False
+
+
+def test_generate_forwards_selected_theatre_snapshot(db, monkeypatch):
+    project = _seed(db)
+    selected = {
+        "source_id": 8, "root_id": 7, "round_ids": [7, 8],
+        "content_hash": "a" * 64, "scene": {"chapter": 44},
+    }
+    captured = {}
+    monkeypatch.setattr(
+        "app.routers.generation._require_workflow_ready", lambda *a, **k: None,
+    )
+    monkeypatch.setattr(
+        "app.routers.generation._selected_theatre_context",
+        lambda db, project, round_id, chapter: selected,
+    )
+    monkeypatch.setattr(
+        "app.routers.generation.generate_next_segment",
+        lambda *a, **kwargs: captured.update(kwargs) or {
+            "system_prompt": "s", "user_prompt": "u", "constraints": {},
+            "rag_context": "", "warnings": [], "repetition": None, "length": {},
+        },
+    )
+
+    from app.routers.generation import GenerateBody, generate
+
+    generate(GenerateBody(project_id=project.id, theatre_round_id=8), db=db)
+
+    assert captured["theatre_context"] is selected

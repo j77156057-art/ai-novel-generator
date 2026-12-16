@@ -72,7 +72,13 @@ def test_authority_snapshot_captures_hashes_and_names():
         reference_novel_ids=[11, 12],
     )
     snap = json.loads(
-        _authority_snapshot(proj, {"constraints": {"characters": ["甲"]}}, "第1章")
+        _authority_snapshot(proj, {
+            "constraints": {"characters": ["甲"]},
+            "theatre_source": {
+                "source_id": 9, "root_id": 8, "round_ids": [8, 9],
+                "content_hash": "f" * 64,
+            },
+        }, "第1章")
     )
 
     assert snap["chapter_range"] == "第1章"
@@ -84,6 +90,8 @@ def test_authority_snapshot_captures_hashes_and_names():
     assert snap["style_source_ids"] == [11, 12]
     assert snap["characters_in_context"] == ["甲"]
     assert snap["constraint_keys"] == ["characters"]
+    assert snap["theatre_source"]["source_id"] == 9
+    assert snap["theatre_source"]["content_hash"] == "f" * 64
 
 
 def test_commit_segment_persists_snapshots(db):

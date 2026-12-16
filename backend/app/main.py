@@ -16,6 +16,11 @@ from app.routers import generation
 from app.routers import wizard
 from app.routers import settings as settings_router
 from app.routers import assistant as assistant_router
+from app.routers import assistant_feedback as assistant_feedback_router
+from app.routers import revision_studio
+from app.routers import outline_room
+from app.routers import story_plan
+from app.routers import theatre
 from app.routers import assistant_proposals as assistant_proposals_router
 from app.routers import assistant_audit as assistant_audit_router
 from app.routers import assistant_generation as assistant_generation_router
@@ -161,9 +166,12 @@ async def lifespan(app: FastAPI):
     except Exception as exc:  # noqa: BLE001 —— 恢复失败不影响服务启动
         logging.getLogger(__name__).warning("素材调研 worker 启动失败（已忽略）：%s", exc)
 
+    from app.generation.story_work import start as start_reviews
+    stop_reviews = start_reviews(SessionLocal)
     try:
         yield
     finally:
+        stop_reviews()
         # —— 停掉 KG 批抽线程 ——
         # 这三条线程（worker / 扫描 / 心跳）常驻，以前只起不停：同一进程里每进出
         # 一次 lifespan（服务重启、测试里的 `with TestClient(app)`）就多留一组
@@ -196,6 +204,11 @@ app.include_router(kg_v3_router.router)
 app.include_router(wizard.router)
 app.include_router(settings_router.router)
 app.include_router(assistant_router.router)
+app.include_router(assistant_feedback_router.router)
+app.include_router(revision_studio.router)
+app.include_router(outline_room.router)
+app.include_router(story_plan.router)
+app.include_router(theatre.router)
 # 第4 步：提案审批 / 应用 / 回滚。与 assistant_router 共用 /api/assistant 前缀，
 # 两者路径无重叠（qa|diagnose vs proposals|versions|prompts）。
 app.include_router(assistant_proposals_router.router)

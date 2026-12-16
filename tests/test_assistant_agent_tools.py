@@ -66,8 +66,10 @@ from app.models import (  # noqa: E402
     NovelChunk,
     Project,
     RawNovel,
+    AssistantMessage,
 )
 from app.routers import assistant as assistant_router  # noqa: E402
+from app.generation.theatre import KIND as THEATRE_KIND  # noqa: E402
 from sqlalchemy import func, select  # noqa: E402
 
 
@@ -225,6 +227,77 @@ def test_four_new_tools_registered_and_read_only():
 def test_registry_names_match_whitelist_exactly():
     """注册表名字集合 == 白名单（不多不少，避免后门工具混入）。"""
     assert set(get_tool_registry().names()) == set(ALLOWED_READ_ONLY_TOOLS)
+
+
+def test_experience_context_returns_only_public_selected_branch(db_session, project_id):
+    """文游工具只能给 Agent 作者已选分支的公开投影。"""
+    root = AssistantMessage(
+        project_id=project_id, role="assistant", kind=THEATRE_KIND, text="码头",
+        payload={
+            "path": [], "mode": "tavern",
+            "scene": {
+                "chapter": 2, "place": "北岸码头", "conflict": "等信使",
+                "cast": [{
+                    "name": "林砚", "goal": "取回密信", "secret": "不可公开的身份",
+                    "boundary": "不伤及无辜",
+                    "profile": {"speech": "短句", "notes": "后台备注"},
+                }],
+            },
+            "round": {
+                "event": "潮声逼近", "moves": [{
+                    "name": "林砚", "action": "挡住出口", "speech": "站住。", "leave": False,
+                }], "consequence": "信使停步", "hook": "幕后钩子",
+                "end": False, "choices": ["未选择路线"],
+            },
+        },
+    )
+    db_session.add(root)
+    db_session.flush()
+    child = AssistantMessage(
+        project_id=project_id, role="assistant", kind=THEATRE_KIND, text="码头",
+        payload={
+            "path": [root.id], "mode": "tavern",
+            "round": {
+                "event": "信封落地", "moves": [], "consequence": "林砚拾起信封",
+                "hook": "下一步", "end": False, "state": "信封在手",
+            },
+        },
+    )
+    db_session.add(child)
+    db_session.commit()
+
+    result = invoke_tool(
+        "get_experience_context", db=db_session, project_id=project_id,
+        chapter=2, limit=3,
+    )
+    assert result["visibility"] == "public_projection_only"
+    assert result["count"] == 2
+    item = result["items"][0]
+    assert item["source_id"] == child.id
+    assert item["scene"]["place"] == "北岸码头"
+    serialized = __import__("json").dumps(result, ensure_ascii=False)
+    for private in ("不可公开的身份", "后台备注", "幕后钩子", "未选择路线"):
+        assert private not in serialized
+    assert all("choices" not in event for event in item["events"])
+
+
+def test_experience_context_filters_future_chapters(db_session, project_id):
+    """按章读取时不能把未来文游状态泄露给正文 Agent。"""
+    db_session.add(AssistantMessage(
+        project_id=project_id, role="assistant", kind=THEATRE_KIND, text="未来",
+        payload={
+            "path": [], "mode": "scene",
+            "scene": {"chapter": 8, "place": "未来地点", "conflict": "未来冲突", "cast": []},
+            "round": {"event": "未来事件", "moves": [], "consequence": "", "hook": "", "end": False},
+        },
+    ))
+    db_session.commit()
+    result = invoke_tool(
+        "get_experience_context", db=db_session, project_id=project_id,
+        chapter=7, limit=3,
+    )
+    assert result["count"] == 0
+    assert result["items"] == []
 
 
 def test_audit_corpus_tool_detects_short_chunks(db_session, project_id):

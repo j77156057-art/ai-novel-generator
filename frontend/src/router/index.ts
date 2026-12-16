@@ -1,4 +1,4 @@
-import { createRouter, createWebHistory } from "vue-router";
+import { createRouter, createWebHistory, type RouteLocationGeneric } from "vue-router";
 
 const routes = [
   // 打开应用直接进入助手对话：/assistant 会自动挑一个项目落到它的助手页，
@@ -38,6 +38,30 @@ const routes = [
     name: "kg-workspace",
     component: () => import("@/views/KgWorkspace.vue"),
     meta: { title: "知识图谱", idx: "02" },
+  },
+  {
+    path: "/projects/:id/play",
+    name: "play",
+    component: () => import("@/views/TheatreView.vue"),
+    meta: { title: "文游", idx: "02" },
+  },
+  {
+    path: "/projects/:id/theatre",
+    name: "theatre",
+    redirect: (to: RouteLocationGeneric) => ({ name: "play", params: to.params, query: to.query }),
+    meta: { title: "角色剧场", idx: "02" },
+  },
+  {
+    path: "/projects/:id/story-plan",
+    name: "story-plan",
+    component: () => import("@/views/StoryPlanView.vue"),
+    meta: { title: "全书总纲", idx: "02" },
+  },
+  {
+    path: "/projects/:id/outline-room",
+    name: "outline-room",
+    component: () => import("@/views/OutlineRoomView.vue"),
+    meta: { title: "大纲共创", idx: "02" },
   },
   {
     // 章纲写入/编辑：逐章状态（已确认/缺失/超出末章）、校验回执、AI 起草。

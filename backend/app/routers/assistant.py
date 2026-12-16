@@ -80,6 +80,7 @@ from app.assistant_memory import (
     row_to_dict as memory_row_to_dict,
 )
 from app.assistant_store import record_message
+from app.creative_feedback import reply_metadata
 from app.agents.chat_cards import (
     ActionMarkerFilter,
     build_bible_edit_card,
@@ -106,6 +107,23 @@ from app.schemas import StrictRequest
 logger = logging.getLogger("router.assistant")
 
 router = APIRouter(prefix="/api/assistant", tags=["assistant"])
+
+
+def _reject_duplicate_running_request(db: Session, project_id: int, request_hash: str) -> None:
+    """同一项目同一请求只允许一轮助手执行同时存在。
+
+    浏览器重试或网络层重复投递时，复用同一个 request hash。拦住仍在执行的
+    轮次可以避免两个模型同时提出不同的方案卡，已结束的轮次仍允许作者主动
+    重新提问。
+    """
+    running = db.scalar(select(AgentRun.id).where(
+        AgentRun.project_id == project_id,
+        AgentRun.role == "assistant",
+        AgentRun.status == "running",
+        AgentRun.request_hash == request_hash,
+    ).limit(1))
+    if running is not None:
+        raise HTTPException(status_code=409, detail="相同的助手请求正在处理中，请等待这一轮完成")
 
 
 # ====================================================================
@@ -1064,6 +1082,15 @@ def _qa_mode_block(mode: str, auto_pilot: bool) -> str:
     return "\n".join(lines)
 
 
+def _qa_mission_block(query: str, mode: str, auto_pilot: bool) -> str:
+    """把一次问答的隐藏多 Agent 任务图交给主 Agent。"""
+    from app.agents.mission import plan_mission, render_mission
+
+    return render_mission(
+        plan_mission(query, mode=mode, auto_pilot=auto_pilot)
+    )
+
+
 def _qa_answer_with_tools(
     *,
     db: Session,
@@ -1159,7 +1186,8 @@ def _qa_answer_with_tools_iter(
     if action_block:
         user = f"{user}\n\n{action_block}"
     mode_block = _qa_mode_block(mode, auto_pilot)
-    system_content = _QA_TOOL_SYSTEM + (f"\n\n{mode_block}" if mode_block else "")
+    mission_block = _qa_mission_block(query, mode, auto_pilot)
+    system_content = _QA_TOOL_SYSTEM + "\n\n" + mission_block + (f"\n\n{mode_block}" if mode_block else "")
     messages: list[dict[str, Any]] = [
         {"role": "system", "content": system_content},
         {"role": "user", "content": user},
@@ -1289,6 +1317,12 @@ def _qa_answer_with_tools_iter(
             item: dict[str, Any] = {
                 "entry": entry, "call": call, "kwargs": {}, "key": None, "payload": None,
             }
+            from app.agents.creative_intent import discussion_only
+            if name.startswith("propose_") and discussion_only(query):
+                entry["status"] = "denied"
+                item["payload"] = {"error": "本轮仅讨论，不提出或执行写操作"}
+                prepared.append(item)
+                continue
             if name not in allowed:
                 # 未知 / 档 2 / 档 3 工具名：**不执行**，回一条工具错误让模型改道。
                 entry["status"] = "denied"
@@ -1414,7 +1448,10 @@ def _qa_answer_with_tools_iter(
             payload = it["payload"]
             if entry["status"] == "ok":
                 tool_cache[it["key"]] = payload
-                tool_results[name] = payload
+                result_key = name
+                if name.startswith("propose_") and result_key in tool_results:
+                    result_key = f"{name}:{entry['seq']}"
+                tool_results[result_key] = payload
                 # 素材包工具只读；使用次数在编排层用独立会话回填，
                 # 避免把当前问答事务里尚未提交的证据行一起提交。
                 if (isinstance(payload, dict) and payload.get("used_ids")
@@ -1657,6 +1694,7 @@ def assistant_qa(body: AssistantQARequest, db: Session = Depends(get_db)) -> dic
     project = _require_project(db, body.project_id)
     started_at = _now_utc()
     request_hash = _request_hash(body)
+    _reject_duplicate_running_request(db, project.id, request_hash)
 
     # 1) 起 AgentRun（status=running；后续要么 success 要么 failed）
     run = AgentRun(
@@ -1860,9 +1898,15 @@ def assistant_qa(body: AssistantQARequest, db: Session = Depends(get_db)) -> dic
         run.note = "问答：模型返回空正文"
     db.commit()
 
-    # 5) 待确认卡片：用户话里带明确生成指令时提出一张，**不执行**
-    #    （执行由用户点确认后前端调既有端点，见 app.agents.pending_actions）
+    # 5) 动作卡片。普通模式只提出，接管模式交给统一协调器判断哪些动作
+    # 可以自动完成。协调器只允许安全动作，危险动作继续停在确认闸门后。
     pending_actions = _collect_pending_actions(db=db, project=project, query=body.query)
+    autonomy: dict[str, Any] = {
+        "enabled": bool(body.auto_pilot),
+        "executed": [],
+        "deferred": [],
+        "decisions": [],
+    }
     # 模型路径：`propose_operation` 在工具循环里提出的写操作卡（批次二）。
     # 与关键词路径的卡同口径：只提不执行；按 kind + body 去重，避免模型
     # 重复调工具时同一张卡出现两次。
@@ -1885,6 +1929,31 @@ def assistant_qa(body: AssistantQARequest, db: Session = Depends(get_db)) -> dic
             existing.add(fingerprint)
     except Exception as exc:  # noqa: BLE001 - 收卡失败不该拖垮问答
         logger.warning("assistant/qa 收集操作卡异常：%s", exc)
+
+    if body.auto_pilot and pending_actions:
+        from app.agents.coordinator import AgentCoordinator
+
+        coordination = AgentCoordinator(
+            db=db, project=project, enabled=True,
+        ).execute(pending_actions)
+        autonomy = coordination.to_dict()
+        # 只有协调器明确标为 executed 的卡才从对话里移除。失败和延后的卡
+        # 必须继续显示，让用户知道还有动作等待处理。
+        executed_kinds = [item.kind for item in coordination.executed]
+        if executed_kinds:
+            pending_actions = [
+                card for card in pending_actions
+                if not (
+                    str(card.get("kind") or "") in executed_kinds
+                    and str((card.get("body") or {}).get("action") or "")
+                    == "generate_next"
+                )
+            ]
+            answer += "\n\n已由接管 Agent 自动完成：" + "、".join(executed_kinds)
+            empty_answer = False
+        if coordination.executed:
+            run.note = (run.note or "") + "；接管协调器已自动执行安全动作"
+            db.commit()
     # 回答里主动邀请落笔时补一张生成确认卡（与原话关键词卡片同一口径：只提不执行）。
     if not pending_actions and not empty_answer:
         generation_card = build_generation_card(
@@ -1928,6 +1997,13 @@ def assistant_qa(body: AssistantQARequest, db: Session = Depends(get_db)) -> dic
             [item.get("kind") for item in unsupported],
         )
 
+    creative_notices = []
+    pending_actions = _prepare_creative_cards(
+        db, project.id, body.query, body.chat_session_id, pending_actions, creative_notices
+    )
+    if creative_notices:
+        answer += "\n\n" + "\n".join(creative_notices)
+
     # 6) 对话记录落库（跨退出存活）：用户问题 + 助手回答。
     #    只存文本最小集：evidence / 工具结果体量大且会随时间失效，
     #    历史只需要回答「当时说过什么」。
@@ -1945,7 +2021,7 @@ def assistant_qa(body: AssistantQARequest, db: Session = Depends(get_db)) -> dic
         role="assistant",
         kind="plain",
         text=answer,
-        payload={"agent_run_id": run_id},
+        payload=reply_metadata(run_id, pending_actions, autonomy),
         chat_session_id=body.chat_session_id,
     )
 
@@ -1974,6 +2050,8 @@ def assistant_qa(body: AssistantQARequest, db: Session = Depends(get_db)) -> dic
         "tool_results": tool_results,
         "version_id": body.version_id,
         "pending_actions": pending_actions,
+        # Agent 接管轨迹：前端可选择只显示一句结果，高级审计页可以展开完整决策。
+        "autonomy": autonomy,
         # 本次问题命中的操作目录项（含档 3 的 frontend_only，标了需确认/入口）。
         # 前端当前可忽略；留给后续「能力面板」直接复用同一份数据。
         "available_actions": available_actions,
@@ -2495,6 +2573,7 @@ def assistant_chat_stream(
     query = (body.query or "").strip()
     if not query:
         raise HTTPException(status_code=400, detail="问题不能为空")
+    _reject_duplicate_running_request(db, project_id, _request_hash(body))
 
     def event_stream():
         from app.db import SessionLocal
@@ -2769,6 +2848,21 @@ def assistant_chat_stream(
             mode_block = _qa_mode_block(body.mode, body.auto_pilot)
             if mode_block:
                 stream_system = f"{stream_system}\n\n{mode_block}"
+            # 流式聊天与 /qa 共用同一份隐藏任务图。这样用户从讨论切换到
+            # 写作时，助理仍会按作者/体验/审校的职责交接，不会退化成单一
+            # 模型包办所有事情。协议只进 system prompt，不暴露在回答里。
+            mission_block = _qa_mission_block(query, body.mode, body.auto_pilot)
+            if mission_block:
+                stream_system = f"{stream_system}\n\n{mission_block}"
+            try:
+                from app.agents.contracts import render_contracts
+
+                stream_system = (
+                    f"{stream_system}\n\n"
+                    f"{render_contracts(('assistant', 'author', 'experience', 'audit'))}"
+                )
+            except Exception:  # noqa: BLE001 —— 协议摘要失败不阻断旧聊天链路
+                logger.warning("assistant/chat 注入 Agent 契约失败", exc_info=True)
             for chunk in provider.stream_chat(stream_system, user):
                 text = chunk if isinstance(chunk, str) else str(chunk or "")
                 if not text:
@@ -2811,24 +2905,6 @@ def assistant_chat_stream(
             if empty_answer:
                 run.note = "剧情讨论：模型返回空正文"
             sdb.commit()
-
-            record_message(
-                sdb,
-                project_id,
-                role="user",
-                kind="plain",
-                text=query,
-                chat_session_id=body.chat_session_id,
-            )
-            record_message(
-                sdb,
-                project_id,
-                role="assistant",
-                kind="plain",
-                text=answer,
-                payload={"agent_run_id": run.id},
-                chat_session_id=body.chat_session_id,
-            )
 
             pending_actions = _collect_pending_actions(
                 db=sdb, project=project_row, query=query
@@ -2884,6 +2960,33 @@ def assistant_chat_stream(
             # 卡片在空回答判定前已经校验过，这里只负责挂进结果。
             if bible_card is not None:
                 pending_actions.append(bible_card)
+
+            creative_notices = []
+            pending_actions = _prepare_creative_cards(
+                sdb, project_id, query, body.chat_session_id, pending_actions, creative_notices
+            )
+            if creative_notices:
+                notice = "\n\n" + "\n".join(creative_notices)
+                answer += notice
+                yield _sse_event({"type": "delta", "text": notice})
+
+            record_message(
+                sdb,
+                project_id,
+                role="user",
+                kind="plain",
+                text=query,
+                chat_session_id=body.chat_session_id,
+            )
+            record_message(
+                sdb,
+                project_id,
+                role="assistant",
+                kind="plain",
+                text=answer,
+                payload=reply_metadata(run.id, pending_actions),
+                chat_session_id=body.chat_session_id,
+            )
 
             auto_memories = []
             if not empty_answer:
@@ -2964,6 +3067,42 @@ def assistant_chat_stream(
             "Connection": "keep-alive",
         },
     )
+
+
+def _prepare_creative_cards(db, project_id, query, chat_session_id, cards, notices=None):
+    from app.agents.creative_intent import (
+        discussion_only, execution_instruction, creative_decision_card,
+        requests_creative_agreement, UnresolvedCreativeReference,
+    )
+
+    if discussion_only(query):
+        return []
+    try:
+        decision = creative_decision_card(project_id, query)
+    except UnresolvedCreativeReference as exc:
+        if notices is not None:
+            notices.append(str(exc))
+        return []
+    if decision is not None:
+        # 显式约定正文只生成一张保存卡，避免模型重复提卡或误提续写。
+        return [decision]
+    if requests_creative_agreement(query):
+        if notices is not None:
+            notices.append("请明确贴出要保存的创作约定原文，再确认保存。")
+        return []
+    generation_cards = [c for c in cards if c.get("kind") == "invoke_generation"]
+    if generation_cards:
+        try:
+            instruction = execution_instruction(db, project_id, query, chat_session_id)
+        except UnresolvedCreativeReference as exc:
+            logger.warning("创作方案引用未解析，不下发生成卡片：%s", exc)
+            if notices is not None:
+                notices.append(str(exc))
+            return [c for c in cards if c.get("kind") != "invoke_generation"]
+        for card in generation_cards:
+            card.setdefault("body", {})["instruction"] = instruction
+            card.setdefault("detail", {})["instruction"] = instruction
+    return cards
 
 
 def _collect_pending_actions(

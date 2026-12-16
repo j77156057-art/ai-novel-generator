@@ -167,6 +167,9 @@ def build_generation_card(
     *, project_id: int, query: str, answer: str
 ) -> dict[str, Any] | None:
     """回答里明确邀请落笔时，提出一张「生成下一段」确认卡。"""
+    from app.agents.creative_intent import discussion_only
+    if discussion_only(query):
+        return None
     tail = (answer or "")[-600:]
     if not _GENERATION_INVITE.search(tail):
         return None

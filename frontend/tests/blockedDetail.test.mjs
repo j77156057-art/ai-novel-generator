@@ -77,6 +77,22 @@ test("章号认不出来：带原因", () => {
   assert.ok(text.includes("不能用段号顶替"));
 });
 
+test("强制设定卡冲突：带规则和旧正文保护说明", () => {
+  const text = blockedDetailText({
+    status: "blocked",
+    blocked_by: "narrative_runtime",
+    segment_no: 9,
+    chapter_label: "第9章",
+    narrative_runtime: {
+      hard_violation_count: 1,
+      blocking_evidence: [{ card: "信封", rule: "毁掉信" }],
+    },
+  });
+  assert.ok(text.includes("第 9 段"));
+  assert.ok(text.includes("信封：毁掉信"));
+  assert.ok(text.includes("原正文保持不变"));
+});
+
 test("非阻断结构返回 null，交给通用兜底", () => {
   assert.equal(blockedDetailText({ error: "stale", message: "前提变了" }), null);
   assert.equal(blockedDetailText({ status: "blocked", blocked_by: "unknown_kind" }), null);

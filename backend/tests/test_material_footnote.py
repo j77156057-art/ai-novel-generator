@@ -187,7 +187,7 @@ def test_footnote_rows_snapshot_fields(db):
     assert first["url"] == "https://example.com/a"
     assert first["provider"] == "tavily"
     assert first["category"] == "制度流程"
-    # 摘要只留够就地核对，不复制原文摘录（脚注不是第二份素材库）。
+    # 摘要只留够就地核对，不复制整份素材正文。
     assert first["summary"] == "评估、公示、签约。"
     assert "snippet" not in first
 

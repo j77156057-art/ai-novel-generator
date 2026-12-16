@@ -767,6 +767,21 @@ def _run_investigation(db: Session, run: DistillRun, project: Project) -> None:
         run.stage = "蒸馏前调查：统计语料特征"
         db.commit()
         result = run_investigation(db, project.id)
+        # 蒸馏 Agent 的长期输入包含作者验收摘要。只存统计和问题类型，
+        # 不把正文原文或秘密状态送进蒸馏产物。
+        try:
+            from app.agents.distiller import build_distiller_inputs
+
+            result = {
+                **(result if isinstance(result, dict) else {}),
+                "feedback_memory": build_distiller_inputs(
+                    db, project.id, limit=20
+                )["feedback_memory"],
+            }
+        except Exception:  # noqa: BLE001 — 反馈缺失不阻断蒸馏调查
+            logger.warning(
+                "蒸馏调查读取作者反馈失败 project=%s", project.id, exc_info=True
+            )
         run.investigation_json = result
         db.commit()
         logger.info(

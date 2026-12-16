@@ -73,14 +73,9 @@ defineExpose({ reloadWorkflow });
     </div>
 
     <!-- 子 Agent：把每轮模型调用过的工具摊开，能看到每个子 Agent 的输入/输出。 -->
-    <section class="ctx-agents">
-      <div class="ctx-agents-title">
-        <span>子 Agent</span>
-        <span class="mini">{{ props.subAgents.length }}</span>
-      </div>
-      <p v-if="!props.subAgents.length" class="ctx-agents-empty">
-        还没有启动子 Agent；助手调用工具后，这里会显示每个子 Agent 的对话与输出。
-      </p>
+    <details class="ctx-agents">
+      <summary class="ctx-agents-title" style="cursor:pointer">子 Agent · 工具调用 {{ props.subAgents.length }}</summary>
+      <p v-if="!props.subAgents.length" class="ctx-agents-empty">还没有启动子 Agent</p>
       <div
         v-for="agent in props.subAgents"
         :key="agent.key"
@@ -97,7 +92,7 @@ defineExpose({ reloadWorkflow });
         <pre v-if="agent.result" class="agent-bubble-result">{{ agent.result }}</pre>
         <p v-if="agent.answer" class="agent-bubble-answer">{{ agent.answer }}</p>
       </div>
-    </section>
+    </details>
 
     <!-- 工序链：全流程走到哪一步、卡在哪、哪条改动等你批（服务端每次重新评估）。
          WorkflowStrip 是多根组件（进度 + 提案 + 动作 + 历史），class 无法自动继承，
@@ -237,7 +232,9 @@ defineExpose({ reloadWorkflow });
   border: 0;
   border-radius: 0;
   background: transparent;
+  transition: background-color 0.18s ease, color 0.18s ease;
 }
+.ctx-card:hover { background-color: var(--bg-sunken); }
 .ctx-card + .ctx-card {
   border-top: 1px solid var(--border);
 }
@@ -453,5 +450,8 @@ defineExpose({ reloadWorkflow });
     box-shadow: var(--shadow-md);
   }
   .ctx-panel.open { transform: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ctx-card { transition: none; }
 }
 </style>

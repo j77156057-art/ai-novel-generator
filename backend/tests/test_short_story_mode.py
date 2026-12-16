@@ -112,7 +112,7 @@ def test_short_generate_loops_parts_in_order(monkeypatch):
         db, project, novel_ids=None, provider=None, max_chars=None,
         chapter_range=None, fresh_start=False, fast_mode=False,
         chapter_opening=None, foreshadow_mode="manual",
-        short_part=None, is_final=False,
+        short_part=None, is_final=False, theatre_context=None,
     ):
         idx, total = short_part
         calls.append((idx, total, is_final, max_chars))

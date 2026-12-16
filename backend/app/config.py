@@ -133,6 +133,10 @@ class Settings(BaseSettings):
     coherence_guard_enabled: bool = True
     coherence_guard_mode: str = "report"  # report | rewrite | off
 
+    # 正文叙事运行时：角色剧场/声纹/场景状态的内部写作约束与写后验收。
+    # 默认只报告，不额外触发模型重写，避免把局部修复误报成完整自动修复。
+    narrative_runtime_mode: str = "report"  # report | rewrite | block
+
     # ------------------------------------------------------------------
     # 权威越界检查 K1–K5（第三刀）：默认只报告，不改正文。
     #

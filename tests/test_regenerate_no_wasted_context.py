@@ -148,7 +148,9 @@ PLOT_BIBLE = {
 #:      cf9574a_additions 同源）。重生成路径其余口径未动。
 #:   以上全部是**提示词口径的有意变更**，与本次「重生成不再白跑 RAG」的改动无关
 #:   （后者只搬移 constraints 的组装位置，不产生字符）。
-PROMPT_SHA256 = "31500b26f63b08fe8cdb9b4a3e41ddd66af0ff29a01a0606115fb8330dfc7acb"
+# Runtime continuity guidance is now part of regeneration prompts whenever the
+# project has author-owned characters, story cards, or scene state.
+PROMPT_SHA256 = "078871373a6688fdcf91588a9b33b1fcdc2836afb49bf66688bce345659be10d"
 
 
 class RecordingProvider:
@@ -798,10 +800,10 @@ def test_reminders_loaded_once_and_shared_with_system_prompt(db_session, monkeyp
 
 
 def test_regenerate_prompt_bytes_unchanged(db_session, monkeypatch):
-    """重生成的 `(system, user)` sha256 必须等于金标准常量（父子同值）。
+    """重生成的 `(system, user)` sha256 必须等于包含叙事运行时的新金标准。
 
-    **恒真型断言（修复前后都成立）**：本次改动只搬移 constraints 的组装位置，
-    不该动提示词一个字节。有效性同样靠变异取证：把 `_build_generation_prompts`
+    本次更新把作者卡片中的角色、场景与道具状态加入正文提示，故金标准随之更新。
+    有效性同样靠变异取证：把 `_build_generation_prompts`
     里的 `[],` 换成 `["x"]`（或让 reminders 少一个字段）→ 本条必红。
     """
     _isolate_archives(monkeypatch)

@@ -31,6 +31,10 @@ import { api, planGateStatus } from "@/api/client";
 import type { PlanGateStatus } from "@/api/client";
 import { errorText as textOf } from "@/utils/errors";
 import { kgNodeLabel as kgNodeLabelOf } from "@/utils/kgNode";
+import {
+  narrativeRuntimeRepairInstruction,
+  narrativeRuntimeReview,
+} from "@/utils/narrativeRuntimeReview";
 import type {
   GeneratePlan,
   GenerationMaterialFootnote,
@@ -41,6 +45,7 @@ import type {
   PlotTimelineState,
   ProjectOut,
 } from "@/api/types";
+import type { TheatreRecord } from "@/api/theatre";
 
 const props = withDefaults(
   defineProps<{
@@ -53,12 +58,16 @@ const props = withDefaults(
     mode?: "view" | "continue" | "regenerate";
     /** 单调递增：同一面板再次从卡片打开时用它触发新一轮生成。 */
     runKey?: number;
+    instruction?: string;
+    expectedChapter?: number | null;
   }>(),
   {
     open: true,
     initialSegmentNo: null,
     mode: "view",
     runKey: 0,
+    instruction: "",
+    expectedChapter: null,
   },
 );
 
@@ -66,7 +75,7 @@ const emit = defineEmits<{
   (e: "close"): void;
   /** 正文 / 摘要 / 图谱可能已变化，调用方应刷新段数与工序链。 */
   (e: "updated"): void;
-  (e: "generated", payload: { segment_no: number; chars: number }): void;
+  (e: "generated", payload: { id: number; text_version?: string; segment_no: number; chars: number }): void;
   (e: "failed", message: string): void;
   /** 生成进度（聊天卡片画进度条用）：已收到字数 / 已等待秒数 / 目标字数 / 思考字数。 */
   (e: "progress", payload: {
@@ -137,6 +146,47 @@ function saveForeshadowMode(): void {
 const fastMode = ref(localStorage.getItem(FAST_MODE_KEY) === "1");
 function saveFastMode(): void {
   localStorage.setItem(FAST_MODE_KEY, fastMode.value ? "1" : "0");
+}
+const theatrePickerOpen = ref(false);
+const theatreLoading = ref(false);
+const theatreLoaded = ref(false);
+const theatreBefore = ref<number | null>(null);
+const theatreError = ref("");
+const theatreRecords = ref<TheatreRecord[]>([]);
+const theatreRoundId = ref("");
+const selectedTheatreRound = computed(() =>
+  theatreRecords.value.find((record) => record.id === Number(theatreRoundId.value)) ?? null,
+);
+async function toggleTheatrePicker(): Promise<void> {
+  theatrePickerOpen.value = !theatrePickerOpen.value;
+  if (!theatrePickerOpen.value || theatreLoaded.value || theatreLoading.value) return;
+  theatreLoading.value = true;
+  theatreError.value = "";
+  try {
+    const lobby = await api.theatre(props.projectId);
+    theatreRecords.value = lobby.history;
+    theatreBefore.value = lobby.before;
+    theatreLoaded.value = true;
+  } catch (err) {
+    theatreError.value = textOf(err);
+  } finally {
+    theatreLoading.value = false;
+  }
+}
+async function loadEarlierTheatre(): Promise<void> {
+  if (!theatreBefore.value || theatreLoading.value) return;
+  theatreLoading.value = true;
+  theatreError.value = "";
+  try {
+    const lobby = await api.theatre(props.projectId, theatreBefore.value);
+    const known = new Set(theatreRecords.value.map((record) => record.id));
+    theatreRecords.value.push(...lobby.history.filter((record) => !known.has(record.id)));
+    theatreBefore.value = lobby.before;
+  } catch (err) {
+    theatreError.value = textOf(err);
+  } finally {
+    theatreLoading.value = false;
+  }
 }
 const streamText = ref("");
 /** 模型思考增量：chars 用于解释「为什么还没出字」，text 供作者查看内容。 */
@@ -266,6 +316,8 @@ const genFixBusy = ref(false);
 /** 记住失败的是「续写」还是「重生成」，重规划成功后重试同一个动作。 */
 const lastGenAction = ref<"continue" | "regenerate">("continue");
 const confirmRegen = ref(false);
+const lastRunInstruction = ref("");
+const runtimeRepairInstruction = ref("");
 /** 本次生成开始时刻 / 每秒刷新，用于「已等待 N 秒」而不是看起来卡死。 */
 const genStartedAt = ref<number | null>(null);
 const genNow = ref(Date.now());
@@ -390,6 +442,9 @@ const kgSource = ref<"generated" | "all">("generated");
 const currentSegment = computed(
   () => segments.value.find((s) => s.segment_no === currentSegmentNo.value) ?? null,
 );
+const currentRuntimeReview = computed(() =>
+  narrativeRuntimeReview(currentSegment.value?.quality?.narrative_runtime),
+);
 /** 草稿默认写「当前段」；还没有正文时写第 1 段，有正文时续下一段。 */
 const draftSegmentNo = computed(() => {
   if (currentSegmentNo.value !== null) return currentSegmentNo.value;
@@ -469,6 +524,7 @@ function selectSegment(no: number | null): void {
   saveNote.value = "";
   saveError.value = "";
   confirmRegen.value = false;
+  runtimeRepairInstruction.value = "";
   // 换段就收起脚注：上一段的展开状态套到新段上会让人以为「这段也展开了」。
   footnoteOpen.value = false;
   footnoteItemOpen.value = {};
@@ -621,8 +677,8 @@ async function runGenFix(): Promise<void> {
     }
     genError.value = "";
     genFix.value = null;
-    if (lastGenAction.value === "regenerate") await runRegenerate();
-    else await runContinue();
+    if (lastGenAction.value === "regenerate") await runRegenerate(lastRunInstruction.value);
+    else await runContinue(lastRunInstruction.value);
   } finally {
     genFixBusy.value = false;
   }
@@ -1062,6 +1118,7 @@ async function save(): Promise<void> {
       props.projectId,
       seg.id,
       draftText.value,
+      seg.text_version,
     );
     savedText.value = draftText.value;
     saveNote.value = cascadeText(res.cascade);
@@ -1081,8 +1138,9 @@ async function save(): Promise<void> {
 // 生成（流式；正文只进本面板）
 // ==================================================================
 
-async function runContinue(): Promise<void> {
+async function runContinue(instruction = ""): Promise<void> {
   if (generating.value) return;
+  lastRunInstruction.value = instruction;
   tab.value = "text";
   generating.value = true;
   genMode.value = "continue";
@@ -1094,7 +1152,7 @@ async function runContinue(): Promise<void> {
   genFix.value = null;
   resetAgentSteps();
   serverPercent.value = 0;
-  const landedRef = ref<{ segment_no: number; chars: number } | null>(null);
+  const landedRef = ref<{ id: number; text_version?: string; segment_no: number; chars: number } | null>(null);
   const controller = new AbortController();
   genController = controller;
   startGenClock();
@@ -1106,7 +1164,7 @@ async function runContinue(): Promise<void> {
         streamText.value += text;
       },
       (meta) => {
-        landedRef.value = { segment_no: meta.segment_no, chars: meta.chars };
+        landedRef.value = { id: meta.id, text_version: meta.text_version, segment_no: meta.segment_no, chars: meta.chars };
         genNote.value = `第 ${meta.segment_no} 段已保存 · ${meta.chars} 字。`;
       },
       controller.signal,
@@ -1122,6 +1180,9 @@ async function runContinue(): Promise<void> {
       null,
       foreshadowMode.value,
       fastMode.value,
+      instruction,
+      props.expectedChapter,
+      theatreRoundId.value ? Number(theatreRoundId.value) : null,
     );
     finishAgentSteps(false, genNote.value || "生成完成");
     const landed = landedRef.value;
@@ -1156,12 +1217,13 @@ async function runContinue(): Promise<void> {
   }
 }
 
-async function runRegenerate(): Promise<void> {
+async function runRegenerate(instruction = ""): Promise<void> {
   const seg = currentSegment.value;
   if (!seg || generating.value) {
     if (!seg) genError.value = "没有可重生成的段。";
     return;
   }
+  lastRunInstruction.value = instruction;
   tab.value = "text";
   generating.value = true;
   genMode.value = "regenerate";
@@ -1172,7 +1234,7 @@ async function runRegenerate(): Promise<void> {
   genError.value = "";
   resetAgentSteps();
   serverPercent.value = 0;
-  const landedRef = ref<{ segment_no: number; chars: number } | null>(null);
+  const landedRef = ref<{ id: number; text_version?: string; segment_no: number; chars: number } | null>(null);
   const controller = new AbortController();
   genController = controller;
   startGenClock();
@@ -1185,7 +1247,7 @@ async function runRegenerate(): Promise<void> {
         streamText.value += text;
       },
       (meta) => {
-        landedRef.value = { segment_no: meta.segment_no, chars: meta.chars };
+        landedRef.value = { id: meta.id, text_version: meta.text_version, segment_no: meta.segment_no, chars: meta.chars };
         genNote.value = `第 ${meta.segment_no} 段已重生成并保存 · ${meta.chars} 字。`;
       },
       controller.signal,
@@ -1198,6 +1260,8 @@ async function runRegenerate(): Promise<void> {
       },
       foreshadowMode.value,
       fastMode.value,
+      instruction,
+      theatreRoundId.value ? Number(theatreRoundId.value) : null,
     );
     finishAgentSteps(false, genNote.value || "重生成完成");
     const landed = landedRef.value;
@@ -1240,7 +1304,21 @@ function onRegenerateClick(): void {
     confirmRegen.value = true;
     return;
   }
-  void runRegenerate();
+  const instruction = runtimeRepairInstruction.value;
+  runtimeRepairInstruction.value = "";
+  void runRegenerate(instruction);
+}
+
+function prepareRuntimeRepair(): void {
+  const instruction = narrativeRuntimeRepairInstruction(currentRuntimeReview.value);
+  if (!instruction || generating.value) return;
+  runtimeRepairInstruction.value = instruction;
+  confirmRegen.value = true;
+}
+
+function cancelRuntimeRepair(): void {
+  runtimeRepairInstruction.value = "";
+  confirmRegen.value = false;
 }
 
 // ==================================================================
@@ -1377,8 +1455,8 @@ function autoRun(): void {
     emit("failed", genError.value);
     return;
   }
-  if (props.mode === "continue") void runContinue();
-  else if (props.mode === "regenerate") void runRegenerate();
+  if (props.mode === "continue") void runContinue(props.instruction);
+  else if (props.mode === "regenerate") void runRegenerate(props.instruction);
 }
 
 onMounted(async () => {
@@ -1396,6 +1474,18 @@ watch(
   () => props.open,
   (open) => {
     if (open) void autoCheckGaps();
+  },
+);
+
+watch(
+  () => props.projectId,
+  () => {
+    theatreRoundId.value = "";
+    theatreRecords.value = [];
+    theatreBefore.value = null;
+    theatreLoaded.value = false;
+    theatrePickerOpen.value = false;
+    void bootstrap();
   },
 );
 
@@ -1501,10 +1591,12 @@ watch(
               class="btn sm"
               type="button"
               :class="{ danger: confirmRegen }"
-              :disabled="!currentSegment || generating"
+              :disabled="!currentSegment || generating || dirty"
               @click="onRegenerateClick"
             >
-              {{ confirmRegen ? `确认覆盖第 ${currentSegmentNo} 段` : "重新生成本段" }}
+              {{ confirmRegen
+                ? runtimeRepairInstruction ? `确认按建议改写第 ${currentSegmentNo} 段` : `确认覆盖第 ${currentSegmentNo} 段`
+                : "重新生成本段" }}
             </button>
             <label class="faint wp-foreshadow-mode">
               伏笔
@@ -1519,6 +1611,55 @@ watch(
                 <option value="off">不需要</option>
               </select>
             </label>
+            <div class="wp-theatre-picker">
+              <button
+                class="btn sm"
+                type="button"
+                :aria-expanded="theatrePickerOpen"
+                :disabled="generating"
+                @click="toggleTheatrePicker"
+              >
+                {{ selectedTheatreRound ? `引用第 ${selectedTheatreRound.number} 回` : "排演参照" }}
+                <span class="wp-theatre-chevron" :class="{ open: theatrePickerOpen }" aria-hidden="true">⌄</span>
+              </button>
+              <Transition name="wp-expand">
+                <div v-if="theatrePickerOpen" class="wp-theatre-popover">
+                  <div class="wp-theatre-head">
+                    <strong>正文状态参照</strong>
+                    <button class="link-btn" type="button" @click="theatreRoundId = ''">清除</button>
+                  </div>
+                  <label class="wp-theatre-label" for="wp-theatre-round">选择一条排演分支</label>
+                  <select
+                    id="wp-theatre-round"
+                    v-model="theatreRoundId"
+                    class="input wp-theatre-select"
+                    :disabled="theatreLoading || !theatreRecords.length || generating"
+                  >
+                    <option value="">不引用排演状态</option>
+                    <option v-for="record in theatreRecords" :key="record.id" :value="String(record.id)">
+                      {{ record.chapter ? `第 ${record.chapter} 章 · ` : "" }}
+                      {{ record.mode === "simulation" ? "模拟" : record.mode === "tabletop" ? "跑团" : record.mode === "tavern" ? "酒馆" : record.mode === "adventure" ? "冒险" : "场景" }}
+                      · 第 {{ record.number }} 回 · {{ record.place }}
+                    </option>
+                  </select>
+                  <p v-if="theatreLoading" class="faint wp-theatre-note">正在读取排演记录…</p>
+                  <p v-else-if="theatreError" class="wp-theatre-error">{{ theatreError }}</p>
+                  <p v-else-if="theatreLoaded && !theatreRecords.length" class="faint wp-theatre-note">这部作品还没有排演记录。</p>
+                  <p v-else-if="selectedTheatreRound" class="faint wp-theatre-note">
+                    {{ selectedTheatreRound.hook }}
+                    <span>续写或重写正文时，只引用此分支已经发生的公开状态；私密记忆、幕后计划和未选行动不会进入正文。</span>
+                  </p>
+                  <p v-else class="faint wp-theatre-note">用于续写或重写正文的状态参照。排演私密记忆、幕后计划和未选行动不会进入正文上下文。</p>
+                  <button
+                    v-if="theatreBefore"
+                    class="link-btn wp-theatre-more"
+                    type="button"
+                    :disabled="theatreLoading"
+                    @click="loadEarlierTheatre"
+                  >{{ theatreLoading ? "读取中…" : "加载更早的排演" }}</button>
+                </div>
+              </Transition>
+            </div>
             <label
               class="faint wp-foreshadow-mode"
               :title="fastMode
@@ -1537,7 +1678,7 @@ watch(
               class="btn sm"
               type="button"
               :disabled="generating"
-              @click="runContinue"
+              @click="runContinue()"
             >
               {{ generating && genMode === "continue" ? "生成中…" : "续写下一段" }}
             </button>
@@ -1610,6 +1751,47 @@ watch(
                   spellcheck="false"
                   aria-label="正文编辑区"
                 />
+                <section
+                  v-if="currentRuntimeReview"
+                  class="wp-runtime-review"
+                  :class="{ issue: currentRuntimeReview.findings.length || currentRuntimeReview.unavailable, blocked: currentRuntimeReview.blocked }"
+                  aria-label="正文叙事预检"
+                >
+                  <header class="wp-runtime-head">
+                    <div>
+                      <span class="tag" :class="currentRuntimeReview.findings.length || currentRuntimeReview.unavailable ? 'warn' : 'ok'">写后预检</span>
+                      <strong>{{ currentRuntimeReview.summary }}</strong>
+                    </div>
+                    <span v-if="currentRuntimeReview.checkedCharacters !== null" class="faint wp-runtime-count">
+                      检查 {{ currentRuntimeReview.checkedCharacters }} 位角色
+                    </span>
+                  </header>
+                  <p class="wp-runtime-note">{{ currentRuntimeReview.unavailable ? "本次复核未完成，请人工核对角色与场景连续性。" : "规则预检用于定位疑点，人物动机与场景含义仍需结合上下文确认。" }}</p>
+                  <ul v-if="currentRuntimeReview.findings.length" class="wp-runtime-list">
+                    <li v-for="finding in currentRuntimeReview.findings" :key="finding.key">
+                      <b>{{ finding.label }}</b>
+                      <span>{{ finding.reasons.join("；") || "建议结合上下文复核" }}</span>
+                      <small v-for="(evidence, index) in finding.evidence" :key="`${finding.key}-${index}`">{{ evidence }}</small>
+                    </li>
+                  </ul>
+                  <div v-if="currentRuntimeReview.findings.length" class="wp-runtime-actions">
+                    <button
+                      class="btn sm"
+                      type="button"
+                      :disabled="generating || dirty"
+                      @click="prepareRuntimeRepair"
+                    >带着建议重写本段</button>
+                    <span v-if="dirty" class="faint">先保存手动修改，再运行重写</span>
+                    <button
+                      v-if="runtimeRepairInstruction"
+                      class="link-btn"
+                      type="button"
+                      @click="cancelRuntimeRepair"
+                    >取消</button>
+                    <span v-if="runtimeRepairInstruction" class="faint">请再点上方确认按钮，正文才会被覆盖。</span>
+                  </div>
+                </section>
+                <slot v-if="!dirty && !generating && !saving" name="feedback" :segment="currentSegment" />
                 <!-- 章节素材脚注：这段正文参考了哪些素材。默认收起，不抢正文版面。 -->
                 <div v-if="currentSegment.materials?.length" class="wp-footnote">
                   <button
@@ -1651,6 +1833,10 @@ watch(
                       </div>
                       <p v-if="footnoteItemOpen[m.id]" class="wp-footnote-summary">
                         {{ m.summary || "这条素材没有摘要。" }}
+                      </p>
+                      <p v-if="footnoteItemOpen[m.id] && m.source_evidence" class="wp-footnote-evidence">
+                        网页证据已快照 · {{ m.source_evidence.fetched_at }} · SHA-256
+                        <code :title="m.source_evidence.sha256">{{ m.source_evidence.sha256 }}</code>
                       </p>
                     </li>
                   </ul>
@@ -2160,6 +2346,36 @@ watch(
 .wp-gen-timer { font-size: var(--fs-2xs); }
 .wp-foreshadow-mode { display: inline-flex; align-items: center; gap: 4px; font-size: var(--fs-2xs); }
 .wp-foreshadow-mode select { padding: 2px 6px; font-size: var(--fs-2xs); }
+.wp-theatre-picker { position: relative; }
+.wp-theatre-chevron { display: inline-block; margin-left: 3px; transition: transform 0.16s ease; }
+.wp-theatre-chevron.open { transform: rotate(180deg); }
+.wp-theatre-popover {
+  position: absolute;
+  z-index: 5;
+  top: calc(100% + 7px);
+  left: 0;
+  display: grid;
+  gap: 7px;
+  width: min(360px, calc(100vw - 48px));
+  padding: 12px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elev);
+  box-shadow: 0 12px 30px rgba(28, 22, 16, 0.18);
+}
+.wp-theatre-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.wp-theatre-head strong { font-size: var(--fs-xs); color: var(--fg); }
+.wp-theatre-label { color: var(--fg-faint); font-size: var(--fs-2xs); }
+.wp-theatre-select { width: 100%; min-width: 0; }
+.wp-theatre-note,
+.wp-theatre-error { margin: 0; font-size: var(--fs-2xs); line-height: 1.5; }
+.wp-theatre-note span { display: block; margin-top: 3px; }
+.wp-theatre-error { color: var(--danger, var(--accent-ink)); }
+.wp-theatre-more { justify-self: start; font-size: var(--fs-3xs); }
+.wp-expand-enter-active,
+.wp-expand-leave-active { transition: opacity 0.14s ease, transform 0.14s ease; }
+.wp-expand-enter-from,
+.wp-expand-leave-to { opacity: 0; transform: translateY(-4px); }
 
 .wp-tabs {
   display: flex;
@@ -2214,6 +2430,39 @@ watch(
   line-height: 1.85;
 }
 
+.wp-runtime-review {
+  display: grid;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-elev);
+}
+.wp-runtime-review.issue {
+  border-color: var(--accent-line);
+  background: color-mix(in srgb, var(--accent-soft) 38%, var(--bg-elev));
+}
+.wp-runtime-review.blocked {
+  border-color: var(--danger-line, var(--accent-line));
+}
+.wp-runtime-head,
+.wp-runtime-head > div {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.wp-runtime-head { justify-content: space-between; }
+.wp-runtime-head strong { font-size: var(--fs-xs); font-weight: 600; }
+.wp-runtime-count { font-size: var(--fs-3xs); }
+.wp-runtime-note { margin: 0; color: var(--fg-faint); font-size: var(--fs-3xs); line-height: 1.5; }
+.wp-runtime-list { display: grid; gap: 7px; margin: 0; padding: 0; list-style: none; }
+.wp-runtime-list li { display: grid; gap: 2px; font-size: var(--fs-xs); line-height: 1.6; }
+.wp-runtime-list li b { font-size: var(--fs-2xs); }
+.wp-runtime-list li small { color: var(--fg-faint); overflow-wrap: anywhere; }
+.wp-runtime-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding-top: 7px; border-top: 1px dashed var(--border); }
+.wp-runtime-actions > span { font-size: var(--fs-3xs); }
+
 .wp-stream {
   margin-top: 8px;
   padding: 10px 12px;
@@ -2255,6 +2504,8 @@ watch(
   font-size: var(--fs-xs);
   line-height: 1.6;
 }
+.wp-footnote-evidence { margin: 0; color: var(--fg-faint); font-size: var(--fs-3xs); }
+.wp-footnote-evidence code { display: block; margin-top: 3px; overflow-wrap: anywhere; }
 .wp-footnote-row {
   display: flex;
   flex-wrap: wrap;
