@@ -66,6 +66,19 @@ def summary(row, chapter=None):
                 previous_id=data.get("scene", {}).get("previous", {}).get("id"))
 
 
+def engine_status() -> dict[str, object]:
+    """Expose the actual theatre provider without ever exposing credentials."""
+    provider = get_assistant_provider()
+    fallback = isinstance(provider, LocalFallbackLLMProvider)
+    return {
+        "label": "本地模板" if fallback else str(getattr(provider, "label", "未知模型")),
+        "model": "local-template" if fallback else str(getattr(provider, "model", "") or "未标注模型"),
+        "provider": "local" if fallback else str(getattr(provider, "provider_name", "") or getattr(provider, "label", "")),
+        "is_fallback": fallback,
+        "ready": not fallback,
+    }
+
+
 @router.get("")
 def lobby(pid: int, before: int | None = None, db: Session = Depends(get_db)):
     book = project(db, pid)
@@ -87,6 +100,7 @@ def lobby(pid: int, before: int | None = None, db: Session = Depends(get_db)):
     }
     return dict(title=book.title, short=book.work_type == "short", cards=cards, places=places,
                 card_inventory=stage.card_inventory(db, book),
+                engine=engine_status(),
                 limit=stage.LIMIT, history=[
                     summary(r, chapters.get((r.payload.get("path") or [r.id])[0]))
                     for r in recent[:30]

@@ -73,6 +73,7 @@ export interface Lobby {
   before: number | null;
   limit: number;
   card_inventory?: {kind: string; label: string; total: number; enabled: number}[];
+  engine?: {label: string; model: string; provider: string; is_fallback: boolean; ready: boolean};
 }
 export interface Move {
   action: string;
