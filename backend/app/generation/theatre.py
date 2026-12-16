@@ -19,6 +19,14 @@ from app.schemas import StrictRequest
 
 KIND = "theatre_turn"
 LIMIT = 20
+CARD_KIND_LABELS = {
+    "character": "角色",
+    "faction": "势力",
+    "scene": "场景",
+    "item": "道具",
+    "rule": "规则",
+    "custom": "自定义",
+}
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=300)]
 OptionalText = Annotated[str, StringConstraints(strip_whitespace=True, max_length=300)]
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
@@ -325,6 +333,28 @@ def roster(db, project):
         add(f"plan:{i}", "全书总纲", c["name"],
             dict(motivation=c["desire"], motive=c["motive"], flaw=c["flaw"]))
     return cards, places
+
+
+def card_inventory(db, project) -> list[dict]:
+    """返回文游引擎可见的卡片目录统计。
+
+    文游运行时仍只把角色与场景卡送进开场快照。其余卡片作为规则、道具和
+    世界素材的库存显示，让用户知道引擎有哪些可调用素材，同时避免把整套
+    设定在每次开场时重复传输给模型。
+    """
+    rows = db.scalars(select(StoryCard).where(StoryCard.project_id == project.id)).all()
+    counts: dict[str, dict[str, int | str]] = {
+        kind: {"kind": kind, "label": label, "total": 0, "enabled": 0}
+        for kind, label in CARD_KIND_LABELS.items()
+    }
+    for row in rows:
+        item = counts.get(row.kind)
+        if item is None:
+            item = counts.setdefault(row.kind, {"kind": row.kind, "label": row.kind, "total": 0, "enabled": 0})
+        item["total"] = int(item["total"]) + 1
+        if row.enabled:
+            item["enabled"] = int(item["enabled"]) + 1
+    return [item for item in counts.values() if int(item["total"]) > 0]
 
 
 def freeze(db, project, opening):

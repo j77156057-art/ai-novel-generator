@@ -72,6 +72,7 @@ export interface Lobby {
   history: TheatreRecord[];
   before: number | null;
   limit: number;
+  card_inventory?: {kind: string; label: string; total: number; enabled: number}[];
 }
 export interface Move {
   action: string;

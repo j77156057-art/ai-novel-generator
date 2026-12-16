@@ -86,6 +86,7 @@ def lobby(pid: int, before: int | None = None, db: Session = Depends(get_db)):
         if isinstance(row.payload, dict)
     }
     return dict(title=book.title, short=book.work_type == "short", cards=cards, places=places,
+                card_inventory=stage.card_inventory(db, book),
                 limit=stage.LIMIT, history=[
                     summary(r, chapters.get((r.payload.get("path") or [r.id])[0]))
                     for r in recent[:30]

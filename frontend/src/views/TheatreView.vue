@@ -70,6 +70,11 @@ let planRetry: typeof retry;
 function requestId(){
   return Array.from(crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,"0")).join("");
 }
+function applyTemplate(template: typeof openingTemplates[number]) {
+  mode.value=template.mode;
+  place.value=template.place;
+  conflict.value=template.conflict;
+}
 let disposed = false;
 onUnmounted(()=>{disposed=true; running.value=false;});
 
@@ -81,6 +86,13 @@ const engineStatus = computed(()=>!current.value ? "待启动" : last.value?.end
 const engineTone = computed(()=>busy.value ? "running" : last.value?.end ? "sealed" : current.value ? "ready" : "idle");
 const cardCount = computed(()=>room.value?.cards.length || 0);
 const stateHint = computed(()=>last.value?.state || (current.value ? "角色、场景和规则已锁定，下一次行动将由世界引擎裁决。" : "先准备一组卡片，世界引擎会在开场时建立可恢复的运行状态。"));
+const inventory = computed(()=>room.value?.card_inventory || []);
+const openingTemplates = [
+  {key:"pressure", label:"限时抉择", mode:"adventure" as const, place:"暴雨中的边境车站", conflict:"最后一班车即将离站，桌上的信只能交给一个人。两个人都知道，错过今晚就再也没有机会。"},
+  {key:"secret", label:"秘密交锋", mode:"tavern" as const, place:"打烊前的旧酒馆", conflict:"一件失而复得的物品回到桌上。它证明在场的人里，有人一直隐瞒着真相。"},
+  {key:"resource", label:"资源危机", mode:"simulation" as const, place:"断粮后的临时营地", conflict:"补给只够撑过一个时段。每个人都有自己的优先级，但公开资源只能投向一个方向。"},
+  {key:"check", label:"风险行动", mode:"tabletop" as const, place:"封锁线外的旧档案室", conflict:"门锁会在下一次巡逻前失效。有人必须进去取回证据，也有人认为那是陷阱。"},
+];
 const members = computed(()=>current.value?.scene.cast || cast.value);
 const absent = computed(()=>new Set(current.value?.rounds.flatMap(r=>r.moves.filter(m=>m.leave).map(m=>m.name))));
 const present = computed(()=>members.value.filter(c=>!absent.value.has(c.name)));
@@ -371,6 +383,11 @@ const ideas=[
     <div class="runtime-item"><span class="runtime-icon">▣</span><div><small>可用卡片</small><b>{{cardCount}} 张</b></div></div>
     <div class="runtime-state"><small>引擎状态</small><span>{{stateHint}}</span></div>
   </section>
+  <section class="engine-protocol" aria-label="引擎运行协议">
+    <div class="protocol-lead"><span class="protocol-mark">✦</span><div><b>幕后运行协议</b><small>你看到的是结果，复杂工作由引擎自动完成</small></div></div>
+    <div class="protocol-track"><span><i>01</i>读取卡片</span><em>→</em><span><i>02</i>推理行动</span><em>→</em><span><i>03</i>裁决后果</span><em>→</em><span><i>04</i>记账与续接</span></div>
+    <div v-if="inventory.length" class="inventory"><span v-for="item in inventory" :key="item.kind" class="inventory-chip"><b>{{item.enabled}}</b> {{item.label}}</span></div>
+  </section>
   <div v-if="!room">
     <p v-if="error" role="alert">{{error}} <button class="btn" @click="load">重新加载</button></p>
     <p v-else role="status">正在读取作品中的角色…</p>
@@ -432,6 +449,7 @@ const ideas=[
             <div class="section-kicker">第二步 · 设定初始状态</div>
             <h2>{{continuing?'再相遇时，局面有何不同？':'把规则交给世界引擎'}}</h2>
             <p>只需提供公开条件和少量约束。人物目标、反应顺序、关系变化和后果会在每回合自动推理并留下可追溯记录。</p>
+            <div class="template-row" aria-label="快速开局模板"><small>快速开局</small><button v-for="template in openingTemplates" :key="template.key" type="button" class="template-chip" @click="applyTemplate(template)">{{template.label}}</button></div>
           </div>
           <div class="place">
             <label>故事章节<input type="number" v-model.number="chapter" min="1" max="9999" class="input"/></label>
@@ -855,4 +873,7 @@ dialog::backdrop{background:#091b1b76;backdrop-filter:blur(3px)}
   .outcome{padding:14px}
   .buttons{margin-left:auto}
 }
+/* engine protocol and opening templates */
+.engine-protocol{display:grid;grid-template-columns:minmax(190px,1fr) minmax(330px,2fr) auto;gap:18px;align-items:center;margin:0 0 22px;padding:13px 16px;border:1px solid var(--border);border-radius:12px;background:var(--bg-elev);box-shadow:var(--shadow-sm)}.protocol-lead{display:flex;align-items:center;gap:10px}.protocol-mark{display:grid;place-items:center;width:28px;height:28px;border-radius:9px;color:var(--accent-ink);background:var(--accent-soft)}.protocol-lead b,.protocol-lead small{display:block}.protocol-lead b{font-size:12px}.protocol-lead small{font-size:10px;color:var(--fg-muted);margin-top:2px}.protocol-track{display:flex;align-items:center;justify-content:center;gap:9px;color:var(--fg-muted);font-size:11px}.protocol-track span{display:inline-flex;align-items:center;gap:5px;white-space:nowrap}.protocol-track i{font-style:normal;color:var(--accent-ink);font-size:9px;font-weight:700}.protocol-track em{font-style:normal;color:var(--border-strong)}.inventory{display:flex;gap:5px;justify-content:flex-end;flex-wrap:wrap}.inventory-chip{padding:4px 7px;border-radius:5px;background:var(--bg-sunken);color:var(--fg-muted);font-size:10px;white-space:nowrap}.inventory-chip b{color:var(--accent-ink)}.template-row{display:flex;align-items:center;gap:7px;flex-wrap:wrap;margin-top:15px}.template-row>small{font-size:11px;color:var(--fg-faint);margin-right:2px}.template-chip{border:1px solid var(--border);border-radius:20px;padding:5px 10px;color:var(--fg-muted);background:var(--bg-sunken);font:inherit;font-size:11px;cursor:pointer;transition:border-color .16s ease,color .16s ease,background .16s ease}.template-chip:hover{border-color:var(--accent-line);color:var(--accent-ink);background:var(--accent-soft)}
+@media(max-width:760px){.engine-protocol{grid-template-columns:1fr;gap:10px}.protocol-track{justify-content:flex-start;overflow:auto;padding-bottom:2px}.inventory{justify-content:flex-start}}
 </style>
