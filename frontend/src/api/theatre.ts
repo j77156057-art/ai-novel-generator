@@ -98,6 +98,13 @@ interface Setting {
   place: string;
   conflict: string;
   mode?: "scene"|"adventure"|"tavern"|"tabletop"|"simulation";
+  engine_cards?: EngineCard[];
+}
+export interface EngineCard {
+  id: number;
+  kind: string;
+  title: string;
+  fields: Record<string, string>;
 }
 export interface Performance {
   summary: TheatreRecord;

@@ -428,7 +428,9 @@ const ideas=[
             <span class="bio"><b>{{c.name}}</b><small>{{c.source}}</small></span>
             <small>{{absent.has(c.name)?'已离场':c.name===player?'你扮演':'在场'}}</small>
           </div>
-          <div class="side-state"><small>公开冲突</small><p class="premise">{{current.scene.conflict}}</p></div>
+          <div class="side-state"><small>公开冲突</small><p class="premise">{{current.scene.conflict}}</p>
+            <div v-if="current.scene.engine_cards?.length" class="loaded-cards"><small>本场已加载卡片</small><span v-for="card in current.scene.engine_cards" :key="card.id" class="loaded-card" :title="card.title">{{card.title}}</span></div>
+          </div>
           <small>沿用开场时的角色卡。每人只读自己的档案、记忆和台前经过。</small>
           <button class="btn" :disabled="!!busy" @click="restage">调整开场再演</button>
         </div>
@@ -874,6 +876,7 @@ dialog::backdrop{background:#091b1b76;backdrop-filter:blur(3px)}
   .buttons{margin-left:auto}
 }
 /* engine protocol and opening templates */
+.loaded-cards{display:grid;gap:6px;margin-top:13px;padding-top:11px;border-top:1px dashed var(--border)}.loaded-cards>small{font-size:10px;color:var(--fg-faint);letter-spacing:.1em;text-transform:uppercase}.loaded-card{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:5px 8px;border-radius:6px;color:var(--accent-ink);background:var(--accent-soft);font-size:11px}
 .engine-protocol{display:grid;grid-template-columns:minmax(190px,1fr) minmax(330px,2fr) auto;gap:18px;align-items:center;margin:0 0 22px;padding:13px 16px;border:1px solid var(--border);border-radius:12px;background:var(--bg-elev);box-shadow:var(--shadow-sm)}.protocol-lead{display:flex;align-items:center;gap:10px}.protocol-mark{display:grid;place-items:center;width:28px;height:28px;border-radius:9px;color:var(--accent-ink);background:var(--accent-soft)}.protocol-lead b,.protocol-lead small{display:block}.protocol-lead b{font-size:12px}.protocol-lead small{font-size:10px;color:var(--fg-muted);margin-top:2px}.protocol-track{display:flex;align-items:center;justify-content:center;gap:9px;color:var(--fg-muted);font-size:11px}.protocol-track span{display:inline-flex;align-items:center;gap:5px;white-space:nowrap}.protocol-track i{font-style:normal;color:var(--accent-ink);font-size:9px;font-weight:700}.protocol-track em{font-style:normal;color:var(--border-strong)}.inventory{display:flex;gap:5px;justify-content:flex-end;flex-wrap:wrap}.inventory-chip{padding:4px 7px;border-radius:5px;background:var(--bg-sunken);color:var(--fg-muted);font-size:10px;white-space:nowrap}.inventory-chip b{color:var(--accent-ink)}.template-row{display:flex;align-items:center;gap:7px;flex-wrap:wrap;margin-top:15px}.template-row>small{font-size:11px;color:var(--fg-faint);margin-right:2px}.template-chip{border:1px solid var(--border);border-radius:20px;padding:5px 10px;color:var(--fg-muted);background:var(--bg-sunken);font:inherit;font-size:11px;cursor:pointer;transition:border-color .16s ease,color .16s ease,background .16s ease}.template-chip:hover{border-color:var(--accent-line);color:var(--accent-ink);background:var(--accent-soft)}
 @media(max-width:760px){.engine-protocol{grid-template-columns:1fr;gap:10px}.protocol-track{justify-content:flex-start;overflow:auto;padding-bottom:2px}.inventory{justify-content:flex-start}}
 </style>
