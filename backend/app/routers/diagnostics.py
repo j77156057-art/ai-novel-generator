@@ -24,7 +24,7 @@ from app.db import engine
 from app.db import get_db
 from app.llm.registry import ASSISTANT_ROLE, DISTILLER_ROLE, WRITER_ROLE
 from app.models import AgentRun, Evidence
-from app.agent_run_meta import STALE_SECONDS, request_cancel, take_over
+from app.agent_run_meta import STALE_SECONDS, payload as run_payload, request_cancel, take_over
 from app.routers.settings import _role_block
 from app.web_search import service as web_search_service
 
@@ -126,6 +126,7 @@ def _run_status(db: Session) -> dict[str, Any]:
         "success": counts.get("success", 0),
         "failed": counts.get("failed", 0),
         "stale_running": len(stale),
+        "stale_runs": [brief(run) for run in stale[:8]],
         "recent_failures": [brief(run) for run in recent_failures],
         "available": True,
     }
@@ -175,6 +176,7 @@ def build_report(db: Session) -> dict[str, Any]:
             "base_url": search.base_url,
             "max_results": search.max_results,
             "timeout": search.timeout,
+            "writer_enabled": search.writer_enabled,
         },
         "agent_runs": runs,
         "recovery": {
@@ -287,6 +289,17 @@ def diagnostic_run_detail(run_id: int, db: Session = Depends(get_db)) -> dict[st
     evidence_count = db.scalar(select(func.count(Evidence.id)).where(Evidence.run_id == run.id)) or 0
     started = run.started_at.timestamp() if run.started_at else None
     stale = bool(run.status == "running" and started and started < time.time() - STALE_SECONDS)
+    task_payload = run_payload(run)
+    # 任务 payload 只返回可重放所需的非敏感摘要。query 可能包含作者未发表的
+    # 内容，因此仅返回长度与字段名，不把正文/附件内容回显到诊断页。
+    payload_summary = {
+        "fields": sorted(task_payload.keys()),
+        "query_chars": len(str(task_payload.get("query") or "")),
+        "scope": str(task_payload.get("scope") or "")[:80] or None,
+        "status": str(task_payload.get("status") or "")[:32] or None,
+        "limit": task_payload.get("limit"),
+    }
+    replayable = run.task_type in {"assistant.qa", "assistant.analyze_logs"} and run.status == "failed"
     return {
         "id": run.id,
         "project_id": run.project_id,
@@ -305,10 +318,17 @@ def diagnostic_run_detail(run_id: int, db: Session = Depends(get_db)) -> dict[st
         "duration_ms": run.duration_ms,
         "error_code": run.error_code,
         "error_message": (run.error_message or "")[:2000] or None,
+        "task_type": run.task_type,
+        "idempotency_key": run.idempotency_key,
+        "payload_summary": payload_summary,
         "recovery": {
-            "available": False,
-            "action": "重新发起",
-            "reason": "该任务没有统一可重放参数，需从原业务入口重新发起。",
+            "available": replayable or stale,
+            "action": "重试" if replayable else ("接管" if stale else "重新发起"),
+            "reason": (
+                "该任务会复用已保存的只读请求参数重新执行。"
+                if replayable else
+                "任务没有安全的统一重放执行器，请从原业务入口重新发起。"
+            ),
         },
     }
 
@@ -332,3 +352,44 @@ def takeover_run(run_id: int, db: Session = Depends(get_db)) -> dict[str, Any]:
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     return {"ok": True, "id": run.id, "lease_owner": run.lease_owner, "lease_at": run.lease_at.isoformat() if run.lease_at else None}
+
+
+@router.post("/runs/{run_id}/retry")
+def retry_run(run_id: int, db: Session = Depends(get_db)) -> dict[str, Any]:
+    """安全重放少数已登记的只读 Assistant 任务。
+
+    目前只允许 QA 与日志分析。正文写入、提案审批和流式会话没有统一的
+    重放语义，继续要求回到原业务入口，避免诊断中心绕过确认与幂等保护。
+    """
+    run = db.get(AgentRun, run_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail="任务不存在或已被清理")
+    if run.status != "failed":
+        raise HTTPException(status_code=409, detail="只有失败任务可以重试")
+    if run.task_type not in {"assistant.qa", "assistant.analyze_logs"}:
+        raise HTTPException(status_code=409, detail="该任务没有安全的统一重放执行器，请回到原业务入口")
+    data = run_payload(run)
+    if not data or int(data.get("project_id") or 0) != int(run.project_id):
+        raise HTTPException(status_code=409, detail="任务缺少可验证的重放参数，请回到原业务入口")
+    try:
+        if run.task_type == "assistant.qa":
+            from app.routers.assistant import AssistantQARequest, assistant_qa
+
+            result = assistant_qa(AssistantQARequest.model_validate(data), db)
+        else:
+            from app.routers.assistant import AssistantAnalyzeLogsRequest, assistant_analyze_logs
+
+            result = assistant_analyze_logs(AssistantAnalyzeLogsRequest.model_validate(data), db)
+    except HTTPException:
+        raise
+    except Exception as exc:  # noqa: BLE001 - 重放失败只返回安全错误，不泄露堆栈
+        raise HTTPException(status_code=500, detail="任务重试失败，请回到原业务入口重试") from exc
+    child_id = result.get("agent_run_id") if isinstance(result, dict) else None
+    if child_id:
+        child = db.get(AgentRun, int(child_id))
+        if child is not None:
+            child.note = ((child.note or "") + f" · 重试自任务#{run.id}")[:4000]
+            child.attempt = int(run.attempt or 1) + 1
+            child.max_attempts = max(int(run.max_attempts or 1), child.attempt)
+            db.commit()
+    return {"ok": True, "retried_from": run.id, "agent_run_id": child_id, "result": result}

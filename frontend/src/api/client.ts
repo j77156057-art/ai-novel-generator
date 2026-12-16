@@ -193,6 +193,7 @@ import type {
   DiagnosticsBackup,
   DiagnosticsBackupList,
   DiagnosticsRunDetail,
+  DiagnosticsRunActionResult,
   VoiceCard,
   SceneType,
 } from "./types";
@@ -1310,6 +1311,9 @@ export const api = {
   createDiagnosticsBackup: () => request<DiagnosticsBackup>("/diagnostics/backup", jsonInit("POST")),
   listDiagnosticsBackups: () => request<DiagnosticsBackupList>("/diagnostics/backups"),
   getDiagnosticsRun: (runId: number) => request<DiagnosticsRunDetail>(`/diagnostics/runs/${runId}`),
+  cancelDiagnosticsRun: (runId: number) => request<DiagnosticsRunActionResult>(`/diagnostics/runs/${runId}/cancel`, jsonInit("POST")),
+  takeoverDiagnosticsRun: (runId: number) => request<DiagnosticsRunActionResult>(`/diagnostics/runs/${runId}/takeover`, jsonInit("POST")),
+  retryDiagnosticsRun: (runId: number) => request<DiagnosticsRunActionResult>(`/diagnostics/runs/${runId}/retry`, jsonInit("POST")),
   downloadDiagnosticsBackup: () => {
     const a = document.createElement("a");
     a.href = `${BASE}/diagnostics/backup/download`;

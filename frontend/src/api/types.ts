@@ -930,6 +930,20 @@ export interface DiagnosticsReport {
     success: number;
     failed: number;
     stale_running: number;
+    stale_runs?: Array<{
+      id: number;
+      project_id: number;
+      role: string;
+      model: string | null;
+      note: string;
+      task_type?: string | null;
+      attempt?: number;
+      max_attempts?: number;
+      duration_ms?: number | null;
+      error_code?: string | null;
+      started_at: string | null;
+      finished_at: string | null;
+    }>;
     recent_failures: Array<{
       id: number;
       project_id: number;
@@ -974,6 +988,19 @@ export interface DiagnosticsRunDetail {
   duration_ms?: number | null;
   error_code?: string | null;
   error_message?: string | null;
+  task_type?: string | null;
+  idempotency_key?: string | null;
+  payload_summary?: { fields: string[]; query_chars: number; scope: string | null; status: string | null; limit?: number | null };
+}
+
+export interface DiagnosticsRunActionResult {
+  ok: boolean;
+  id: number;
+  status?: string;
+  cancel_requested?: boolean;
+  retried_from?: number;
+  agent_run_id?: number | null;
+  result?: unknown;
 }
 
 /**

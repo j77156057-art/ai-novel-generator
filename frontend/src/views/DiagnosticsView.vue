@@ -12,6 +12,7 @@ const notice = ref("");
 const backups = ref<DiagnosticsBackupList>({ backups: [] });
 const selectedRun = ref<DiagnosticsRunDetail | null>(null);
 const detailBusy = ref(false);
+const actionBusy = ref(false);
 
 const modelRows = computed(() => report.value ? Object.entries(report.value.models).map(([key, value]) => ({ key, ...value })) : []);
 const formatBytes = (value: number | null) => {
@@ -34,6 +35,28 @@ async function showRun(runId: number): Promise<void> {
   try { selectedRun.value = await api.getDiagnosticsRun(runId); }
   catch (err) { notice.value = err instanceof Error ? err.message : String(err); }
   finally { detailBusy.value = false; }
+}
+async function runAction(action: "cancel" | "takeover" | "retry"): Promise<void> {
+  const run = selectedRun.value;
+  if (!run || actionBusy.value) return;
+  actionBusy.value = true;
+  notice.value = "";
+  try {
+    const result = action === "cancel"
+      ? await api.cancelDiagnosticsRun(run.id)
+      : action === "takeover"
+        ? await api.takeoverDiagnosticsRun(run.id)
+        : await api.retryDiagnosticsRun(run.id);
+    notice.value = action === "retry"
+      ? `任务已重新发起${result.agent_run_id ? ` · 新任务 #${result.agent_run_id}` : ""}`
+      : action === "cancel" ? "已请求取消任务。" : "已接管任务租约。";
+    await showRun(run.id);
+    await load();
+  } catch (err) {
+    notice.value = err instanceof Error ? err.message : String(err);
+  } finally {
+    actionBusy.value = false;
+  }
 }
 async function backup(download = false): Promise<void> {
   backupBusy.value = true; notice.value = "";
@@ -83,7 +106,8 @@ onMounted(load);
           <div class="metrics"><div><b>{{ report.agent_runs.pending }}</b><span>排队</span></div><div><b>{{ report.agent_runs.success }}</b><span>成功</span></div><div><b>{{ report.agent_runs.failed }}</b><span>失败</span></div><div :class="{ danger: report.agent_runs.stale_running }"><b>{{ report.agent_runs.stale_running }}</b><span>疑似卡住</span></div></div>
           <p v-if="!report.agent_runs.recent_failures.length" class="muted">最近没有失败任务。</p>
           <ul v-else class="failure-list"><li v-for="run in report.agent_runs.recent_failures" :key="run.id"><button class="run-link" :disabled="detailBusy" @click="showRun(run.id)">#{{ run.id }} · {{ run.note || run.role }}</button><small>{{ run.model || "未记录模型" }}</small></li></ul>
-          <p v-if="report.agent_runs.stale_running" class="hint">有 {{ report.agent_runs.stale_running }} 条任务超过 30 分钟未结束。查看失败记录可定位问题，运行中的任务需要回到原业务入口重新发起。</p>
+          <ul v-if="report.agent_runs.stale_runs?.length" class="failure-list stale-list"><li v-for="run in report.agent_runs.stale_runs" :key="`stale-${run.id}`"><button class="run-link" :disabled="detailBusy" @click="showRun(run.id)">#{{ run.id }} · {{ run.note || run.task_type || run.role }}</button><small>超过 {{ report.recovery.stale_after_minutes }} 分钟</small></li></ul>
+          <p v-if="report.agent_runs.stale_running" class="hint">有 {{ report.agent_runs.stale_running }} 条任务超过 30 分钟未结束。可打开任务详情接管租约。</p>
         </article>
         <article class="panel wide">
           <div class="panel-title"><Activity :size="17" /><h2>模型实际生效</h2></div>
@@ -94,7 +118,7 @@ onMounted(load);
           <dl><dt>状态</dt><dd>{{ report.web_search.enabled ? (report.web_search.configured ? "已启用" : "已开但未配置") : "未启用" }}</dd><dt>渠道</dt><dd>{{ report.web_search.provider }}</dd><dt>密钥</dt><dd>{{ report.web_search.has_key ? "已配置（已隐藏）" : "未配置" }}</dd></dl>
         </article>
       </div>
-      <div v-if="selectedRun" class="modal-backdrop" @click.self="selectedRun = null"><section class="run-modal panel"><div class="panel-title"><Activity :size="17" /><h2>任务 #{{ selectedRun.id }}</h2><button class="close" @click="selectedRun = null">关闭</button></div><dl><dt>状态</dt><dd>{{ selectedRun.status }}<span v-if="selectedRun.stale" class="bad"> · 疑似卡住</span></dd><dt>模型</dt><dd>{{ selectedRun.model || '未记录' }}</dd><dt>证据</dt><dd>{{ selectedRun.evidence_count }} 条</dd><dt>耗时</dt><dd>{{ selectedRun.duration_ms == null ? '仍在运行' : `${selectedRun.duration_ms} ms` }}</dd><dt>尝试</dt><dd>{{ selectedRun.attempt || 1 }} / {{ selectedRun.max_attempts || 1 }}</dd><dt>请求指纹</dt><dd class="mono">{{ selectedRun.request_hash }}</dd></dl><p v-if="selectedRun.error_message" class="hint bad">{{ selectedRun.error_code || '失败' }} · {{ selectedRun.error_message }}</p><p class="hint">{{ selectedRun.recovery.reason }}</p></section></div>
+      <div v-if="selectedRun" class="modal-backdrop" @click.self="selectedRun = null"><section class="run-modal panel"><div class="panel-title"><Activity :size="17" /><h2>任务 #{{ selectedRun.id }}</h2><button class="close" @click="selectedRun = null">关闭</button></div><dl><dt>状态</dt><dd>{{ selectedRun.status }}<span v-if="selectedRun.stale" class="bad"> · 疑似卡住</span></dd><dt>类型</dt><dd>{{ selectedRun.task_type || selectedRun.role }}</dd><dt>模型</dt><dd>{{ selectedRun.model || '未记录' }}</dd><dt>证据</dt><dd>{{ selectedRun.evidence_count }} 条</dd><dt>耗时</dt><dd>{{ selectedRun.duration_ms == null ? '仍在运行' : `${selectedRun.duration_ms} ms` }}</dd><dt>尝试</dt><dd>{{ selectedRun.attempt || 1 }} / {{ selectedRun.max_attempts || 1 }}</dd><dt>请求指纹</dt><dd class="mono">{{ selectedRun.request_hash }}</dd></dl><p v-if="selectedRun.error_message" class="hint bad">{{ selectedRun.error_code || '失败' }} · {{ selectedRun.error_message }}</p><p class="hint">{{ selectedRun.recovery.reason }}</p><div class="run-actions"><button v-if="selectedRun.status === 'failed' && selectedRun.recovery.available" class="btn primary" :disabled="actionBusy" @click="runAction('retry')">重试任务</button><button v-if="selectedRun.status === 'running' && selectedRun.stale" class="btn" :disabled="actionBusy" @click="runAction('takeover')">接管租约</button><button v-if="['running','pending','queued'].includes(selectedRun.status) && !selectedRun.cancel_requested" class="btn" :disabled="actionBusy" @click="runAction('cancel')">请求取消</button></div></section></div>
     </template>
   </section>
 </template>
@@ -103,5 +127,6 @@ onMounted(load);
 .diagnostics-page{max-width:1120px;margin:0 auto;padding:clamp(22px,4vw,54px) 3%;color:var(--fg)}
 .diagnostics-hero{display:flex;justify-content:space-between;gap:24px;align-items:end;margin-bottom:28px}.eyebrow{color:var(--accent);font-size:12px;letter-spacing:.12em;text-transform:uppercase;margin:0 0 8px}.diagnostics-hero h1{font:700 clamp(30px,5vw,48px) var(--font-serif);margin:0 0 10px}.lede{max-width:600px;color:var(--fg-muted);line-height:1.7;margin:0}.hero-actions{display:flex;gap:8px;flex-wrap:wrap}.status-banner{display:flex;gap:12px;align-items:center;padding:16px 18px;border:1px solid var(--border);border-radius:var(--radius-md);margin-bottom:16px}.status-banner.good{background:color-mix(in srgb,#247b5a 10%,var(--bg-elev));color:#237354}.status-banner.warn{background:color-mix(in srgb,#b36b16 12%,var(--bg-elev));color:#9a5b12}.status-banner strong,.status-banner span{display:block}.status-banner span{font-size:12px;color:var(--fg-muted);margin-top:3px}.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}.panel{border:1px solid var(--border);border-radius:var(--radius-md);background:var(--bg-elev);padding:18px;min-width:0}.panel.wide{grid-column:span 2}.panel-title{display:flex;align-items:center;gap:8px;margin-bottom:16px;color:var(--accent-ink)}.panel-title h2{font-size:15px;margin:0}.panel-meta{margin-left:auto;color:var(--fg-muted);font-size:12px}.panel dl{display:grid;grid-template-columns:62px 1fr;gap:10px 12px;margin:0;font-size:13px}.panel dt{color:var(--fg-muted)}.panel dd{margin:0;overflow:hidden;text-overflow:ellipsis}.mono{font-family:ui-monospace,monospace}.ok{color:#237354}.bad,.danger{color:#b04b3f}.metrics{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}.metrics div{background:var(--bg-sunken);border-radius:10px;padding:13px}.metrics b,.metrics span{display:block}.metrics b{font-size:23px}.metrics span{color:var(--fg-muted);font-size:12px;margin-top:3px}.failure-list{list-style:none;padding:0;margin:15px 0 0;border-top:1px solid var(--border)}.failure-list li{display:flex;justify-content:space-between;gap:10px;padding:9px 0;border-bottom:1px solid var(--border);font-size:12px}.failure-list small{color:var(--fg-muted)}.model-list{display:grid;gap:8px}.model-row{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:10px 12px;background:var(--bg-sunken);border-radius:9px}.model-row strong,.model-row span{display:block}.model-row span{font-size:12px;color:var(--fg-muted);margin-top:3px}.pill{padding:4px 8px;border-radius:99px;font-size:11px!important;white-space:nowrap}.pill.live{background:#d9eee4;color:#237354}.pill.fallback{background:#f8e8d2;color:#9a5b12}.text-action{border:0;background:none;color:var(--accent);padding:14px 0 0;cursor:pointer;font-size:12px}.muted{font-size:12px;color:var(--fg-muted)}.notice{display:flex;align-items:center;gap:7px;color:#237354;font-size:13px}.notice.error{color:#b04b3f}.spin{animation:spin .8s linear infinite}@keyframes spin{to{transform:rotate(360deg)}}
 .run-link{border:0;background:none;color:var(--fg);padding:0;cursor:pointer;text-align:left}.run-link:hover{color:var(--accent)}.backup-list{list-style:none;padding:0;margin:12px 0 0;border-top:1px solid var(--border)}.backup-list li{display:flex;justify-content:space-between;gap:8px;padding:7px 0;border-bottom:1px solid var(--border);font-size:11px}.backup-list small{display:block;margin-top:3px;color:var(--fg-muted)}.hint{font-size:12px;color:var(--fg-muted);line-height:1.5}.close{margin-left:auto;border:0;background:none;color:var(--fg-muted);cursor:pointer}.modal-backdrop{position:fixed;inset:0;z-index:40;background:rgba(20,25,24,.35);display:grid;place-items:center;padding:20px}.run-modal{width:min(560px,100%);box-shadow:0 18px 55px rgba(0,0,0,.2)}
+.run-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:18px}
 @media(max-width:720px){.diagnostics-hero{display:block}.hero-actions{margin-top:18px}.grid{grid-template-columns:1fr}.panel.wide{grid-column:auto}.metrics{grid-template-columns:repeat(2,1fr)}}
 </style>
