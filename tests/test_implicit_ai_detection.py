@@ -77,10 +77,12 @@ def test_engine_does_not_treat_two_reference_books_as_stable_z_score_baseline():
 
 def test_corpus_report_preserves_book_mapping_and_reference_selection():
     report = build_corpus_report([
-        {"id": 1, "title": "参考言情", "genre": "言情", "reference": True, "text": "他递给她一杯水。" * 20},
-        {"id": 2, "title": "生成样本", "genre": "实验", "reference": False, "text": "显然，命运仿佛被重新书写。" * 20},
+        {"id": 1, "title": "参考言情", "genre": "言情", "reference": True, "reference_group": "romance", "text": "他递给她一杯水。" * 20},
+        {"id": 2, "title": "参考龙族", "genre": "奇幻", "reference": True, "reference_group": "dragon", "text": "显然，命运仿佛被重新书写。" * 20},
+        {"id": 3, "title": "生成样本", "genre": "实验", "reference": False, "text": "显然，命运仿佛被重新书写。" * 20},
     ])
-    assert report["book_count"] == 2
-    assert report["reference_selection"] == ["参考言情"]
-    assert {book["title"] for book in report["books"]} == {"参考言情", "生成样本"}
+    assert report["book_count"] == 3
+    assert report["reference_selection"] == ["参考言情", "参考龙族"]
+    assert set(report["reference_group_baselines"]) == {"romance", "dragon"}
+    assert {book["title"] for book in report["books"]} == {"参考言情", "参考龙族", "生成样本"}
     json.dumps(report, ensure_ascii=False)

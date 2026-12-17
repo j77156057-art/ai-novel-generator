@@ -17,12 +17,24 @@ def build_corpus_report(books: list[dict]) -> dict:
             "title": book.get("title") or "",
             "genre": book.get("genre"),
             "reference": bool(book.get("reference")),
+            "reference_group": book.get("reference_group") or "unassigned",
             "features": features,
         })
     baseline = build_baseline(
         [row["features"] for row in rows],
         labels=[row["title"] for row in rows],
     )
+    grouped: dict[str, list[dict]] = {}
+    for row in rows:
+        if row["reference"]:
+            grouped.setdefault(row["reference_group"], []).append(row)
+    group_baselines = {
+        group: build_baseline(
+            [row["features"] for row in group_rows],
+            labels=[row["title"] for row in group_rows],
+        )
+        for group, group_rows in grouped.items()
+    }
     return {
         "engine": "implicit-ai-flavor-v1",
         "book_count": len(rows),
@@ -32,6 +44,7 @@ def build_corpus_report(books: list[dict]) -> dict:
                 "title": row["title"],
                 "genre": row["genre"],
                 "reference": row["reference"],
+                "reference_group": row["reference_group"],
                 "stats": {
                     key: value for key, value in row["features"].items()
                     if key not in ("template_hits", "simile_examples", "outline")
@@ -40,6 +53,7 @@ def build_corpus_report(books: list[dict]) -> dict:
             for row in rows
         ],
         "baseline": baseline,
+        "reference_group_baselines": group_baselines,
         "reference_selection": [row["title"] for row in rows if row["reference"]],
         "limitations": [
             "书名映射缺失的参考书不会被假定为已读取",
