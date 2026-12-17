@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { mount } from "@vue/test-utils";
 import PlotEvidence from "@/components/PlotEvidence.vue";
+import WorldEvidence from "@/components/WorldEvidence.vue";
 import PlanEvidence from "@/components/PlanEvidence.vue";
 import type { CreativeFeedbackOut, GenerationQuality } from "@/api/types";
 import { manuscriptDiscussionHints, manuscriptReview } from "@/utils/manuscriptReview";
@@ -15,6 +16,25 @@ const decision: CreativeFeedbackOut = {
 const report = (quality: GenerationQuality) => manuscriptReview({ ...segment, quality }, {});
 
 describe("稿本审阅", () => {
+  it("场记支持对照原文和试改，旧证据不会进入讨论", async () => {
+    const before = { chapter: 2, quote: "她只带上两根竹竿。", start: 2 };
+    const after = { chapter: 2, quote: "她插下七八根竹竿。", start: 32 };
+    const conflict = { kind: "quantity", subject: "竹竿", before, after, reason: "数量增加" };
+    const world = { status: "reviewed", rejected: 1, conflicts: [conflict], facts: [] };
+    const result = report({ world_state: world });
+    expect(result.issues[0].detail).toContain("1 项未核实");
+    expect(manuscriptDiscussionHints(result)).toContain(before.quote);
+    const wrapper = mount(WorldEvidence, { props: { report: world } });
+    expect(wrapper.findAll("blockquote").map(el => el.text())).toEqual(["第2章" + before.quote, "第2章" + after.quote]);
+    await wrapper.get("button").trigger("click");
+    expect(wrapper.emitted("revise")![0][0]).toEqual(conflict);
+    wrapper.unmount();
+    for (const patch of [{ status: "stale" }, { conflicts: [] }]) {
+      const skipped = report({ world_state: { ...world, ...patch } });
+      expect(skipped.results.find(c => c.label === "场记")?.state).toBe("unknown");
+      expect(manuscriptDiscussionHints(skipped)).toBe("");
+    }
+  });
   it("总纲对照将阻碍排在前面，讨论时保留正文证据并排除不确定项", () => {
     const plan: NonNullable<GenerationQuality["plan_progress"]> = {
       status: "reviewed", start: 1, end: 10, omitted: 1,

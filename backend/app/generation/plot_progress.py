@@ -34,6 +34,7 @@ def index_rows(rows):
 
 def _prior(db, project_id, chapter, segment_no, count, *, current=None):
     # 用标签检查歧义，仅读取目标范围内、写在当前段之前的正文。
+    # 首章本来就没有前文，单独用 None 表示当前章的身份也无法确认。
     query = select(Generation.id, Generation.chapter_range, Generation.segment_no).where(
         Generation.project_id == project_id)
     if current is None:
@@ -41,6 +42,8 @@ def _prior(db, project_id, chapter, segment_no, count, *, current=None):
     labels = db.execute(query).all()
     index = index_rows(labels)
     if current is not None and getattr(index.get(chapter), "id", None) != current.id:
+        return [] if count else None
+    if not count:
         return []
     previous = [index.get(n) for n in range(chapter - count, chapter)]
     if any(row is None or row.segment_no >= segment_no for row in previous):

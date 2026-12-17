@@ -15,6 +15,8 @@ import { manuscriptDiscussionHints, manuscriptReview } from "@/utils/manuscriptR
 import RevisionStudio from "@/components/RevisionStudio.vue";
 import PlotEvidence from "@/components/PlotEvidence.vue";
 import PlanEvidence from "@/components/PlanEvidence.vue";
+import WorldEvidence from "@/components/WorldEvidence.vue";
+import type { WorldConflict } from "@/api/types";
 import WritingPanel from "@/components/WritingPanel.vue";
 import CreativeFeedbackPanel from "@/components/CreativeFeedbackPanel.vue";
 import { creativeFeedbackKey, useCreativeFeedback } from "@/composables/useCreativeFeedback";
@@ -697,6 +699,22 @@ const nextReview = computed(() => pendingReviews.value.find(r => r.segment.segme
   ?? pendingReviews.value.find(r => r.segment.id !== readingSegment.value?.id));
 const readerSize = ref(18);
 const studio = ref<InstanceType<typeof RevisionStudio>>();
+async function tryWorldRevision(issue: WorldConflict) {
+  const previous = readingSegment.value;
+  const signature = previous?.quality?.world_state?.signature;
+  if (!signature || !previous?.text_version || streaming.value) return;
+  await loadGenerations();
+  const current = readingSegment.value;
+  if (generationsError.value || streaming.value || current?.id !== previous.id) return;
+  const report = current.quality?.world_state;
+  if (current.text_version !== previous.text_version || report?.signature !== signature
+    || !report.conflicts?.some(c => c.before.start === issue.before.start && c.before.chapter === issue.before.chapter
+      && c.after.start === issue.after.start && c.after.quote === issue.after.quote)) {
+    actionNotice.value = {kind: "err", text: "场记或正文已更新，请重新核对原文。"};
+    return;
+  }
+  studio.value?.fromDiscussion(`仅试改本章「${issue.after.quote}」附近的连续性疑点。对照第${issue.before.chapter}章「${issue.before.quote}」。先核实有无合理过渡，保留其余情节，不凭空添加前史。`);
+}
 async function tryPlanRevision(item: PlanProgressItem) {
   const current = readingSegment.value?.id;
   if (!item.source_id || !item.proposal || streaming.value) return;
@@ -5201,6 +5219,7 @@ onUnmounted(() => {
           <div v-for="check in activeReview.issues" :key="check.label" class="finding">
             <b><AlertCircle :size="15" />{{ check.label }}</b><p>{{ check.detail }}</p>
             <PlotEvidence v-if="check.evidence" :items="check.evidence" />
+            <WorldEvidence v-if="check.world" :report="check.world" @revise="tryWorldRevision" />
             <PlanEvidence v-if="check.targets" :items="check.targets" :project-id="projectId"
               :generation-id="activeReview.segment.id" :latest="activeReview.segment.id === latestGeneration?.id"
               @refresh="loadGenerations" @discuss="reviewInAssistant" @revise="tryPlanRevision" />
@@ -5210,6 +5229,7 @@ onUnmounted(() => {
             <div v-for="check in reviewSummary" :key="check.label" class="check" :class="check.state">
               <b>{{ check.label }}</b><div>{{ check.detail }}
                 <PlotEvidence v-if="check.evidence" :items="check.evidence" />
+                <WorldEvidence v-if="check.world" :report="check.world" />
                 <PlanEvidence v-if="check.targets" :items="check.targets" />
               </div>
             </div>

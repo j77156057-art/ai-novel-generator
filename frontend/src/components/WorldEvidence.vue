@@ -1,0 +1,37 @@
+<script setup lang="ts">
+import type { WorldConflict, WorldReport } from "@/api/types";
+defineProps<{ report: WorldReport }>();
+defineEmits<{ revise: [issue: WorldConflict] }>();
+const labels: Record<string, string> = {
+  spec: "规格", quantity: "数量", location: "位置", time: "时间", knowledge: "知情范围", consequence: "行为后果",
+};
+</script>
+
+<template>
+  <section class="world-evidence" aria-label="场记原文">
+    <article v-for="(c, i) in report.conflicts" :key="i">
+      <header>{{ labels[c.kind] }} · {{ c.subject }}</header>
+      <blockquote v-for="side in [c.before, c.after]" :key="side.chapter + '-' + side.start">
+        <small>第{{ side.chapter }}章</small>{{ side.quote }}
+      </blockquote>
+      <p>{{ c.reason }}</p>
+      <button class="link-btn" type="button" @click="$emit('revise', c)">试改本章</button>
+    </article>
+    <details v-if="report.facts?.length">
+      <summary>查看场记原文</summary>
+      <blockquote v-for="(f, i) in report.facts" :key="i">
+        <small>第{{ f.source.chapter }}章 · {{ labels[f.kind] }}</small>{{ f.source.quote }}
+      </blockquote>
+    </details>
+  </section>
+</template>
+
+<style scoped>
+.world-evidence { font-size: 13px; line-height: 1.65; overflow-wrap: anywhere; }
+article { padding: 12px; margin: 10px 0; border-radius: 8px; background: var(--bg-elev); }
+header { color: var(--accent-ink); font-weight: 600; }
+blockquote { margin: 10px 0; padding-left: 10px; border-left: 2px solid var(--accent-line); color: var(--fg); font-family: var(--font-serif); }
+small { display: block; font: 12px/1.6 system-ui; color: var(--fg-muted); }
+p { margin: 6px 0; }
+summary { color: var(--accent-ink); cursor: pointer; }
+</style>

@@ -1,13 +1,33 @@
 import type { CreativeFeedbackOut, GenerationOut, GenerationQuality, PlanProgressItem, PlotEvidenceItem } from "@/api/types";
 import { generationTarget } from "@/composables/useCreativeFeedback";
 import { narrativeRuntimeReview } from "@/utils/narrativeRuntimeReview";
+import type { WorldReport } from "@/api/types";
 
 type Segment = Pick<GenerationOut, "id" | "segment_no" | "text_version" | "quality">;
 export type Check = {
   label: string; state: "ok" | "issue" | "unknown"; detail: string;
   evidence?: PlotEvidenceItem[];
   targets?: PlanProgressItem[];
+  world?: WorldReport;
 };
+
+function worldCheck(world: WorldReport): Check {
+  const label = "场记";
+  if (world.status !== "reviewed" || !Array.isArray(world.conflicts) || !Array.isArray(world.facts)
+    || !world.conflicts.every(c => c?.before?.quote && c.after?.quote && c.reason)
+    || !world.facts.every(f => f?.source?.quote)) {
+    const messages: Record<string, string> = {
+      stale: "正文已更新，旧场记已停用", insufficient_history: "没有连续且唯一的前章正文",
+      too_long: "正文合计超过 6 万字符，已跳过", unavailable: "场记暂不可用",
+    };
+    return { label, state: "unknown", detail: Object.hasOwn(messages, world.status)
+      ? messages[world.status] : "场记证据未通过核验" };
+  }
+  const count = world.conflicts.length;
+  const detail = [count ? `${count} 处疑点` : "未发现明确冲突", `${world.facts.length} 条原文记录`,
+    world.rejected && `${world.rejected} 项未核实`].filter(Boolean).join(" · ");
+  return { label, detail, world, state: count ? "issue" : world.rejected ? "unknown" : "ok" };
+}
 
 function planCheck(plan: NonNullable<GenerationQuality["plan_progress"]>): Check {
   const label = "总纲对照";
@@ -49,6 +69,7 @@ function checks(q?: GenerationQuality | null): Check[] {
   verdict("重复", q?.repetition, { degenerate: "相似句段过多，建议合并重复描写" });
   verdict("篇幅", q?.length, { short: "篇幅偏短，可补充关键场景", long: "篇幅偏长，可精简过渡" });
   verdict("文体", q?.summary_style, { summary_style: "叙述接近梗概，可改成具体动作与对白" });
+  if (q?.world_state) results.push(worldCheck(q.world_state));
   if (q?.plan_progress) results.push(planCheck(q.plan_progress));
   const plot = q?.plot_progress;
   if (plot) {
@@ -129,6 +150,8 @@ export function manuscriptDiscussionHints(
   const remaining = review.issues.filter(item => item.label !== "角色与场景");
   return [...runtime, ...remaining]
     .map(item => [`${item.label}：${item.detail}`,
+      ...(item.world?.conflicts ?? []).slice(0, 2).map(c =>
+        `第${c.before.chapter}章「${c.before.quote}」与第${c.after.chapter}章「${c.after.quote}」。${c.reason}`),
       ...(item.targets ?? []).filter(t => t.status === "blocked").slice(0, 3)
         .map(t => `原定第${t.due}章${t.kind}「${t.goal.slice(0, 120)}」，第${t.chapter}章仍有阻碍「${t.quote}」。`),
       ...(item.evidence ?? []).map(e => `第${e.chapter}章「${e.quote}」`)].join("\n"))

@@ -518,6 +518,18 @@ export interface PlotEvidenceItem {
   state: string;
 }
 
+export interface WorldSource { chapter: number; quote: string; start: number }
+export interface WorldConflict {
+  subject: string; kind: string; before: WorldSource; after: WorldSource; reason: string;
+}
+export interface WorldReport {
+  status: string;
+  signature?: string;
+  conflicts?: WorldConflict[];
+  facts?: { kind: string; subject: string; source: WorldSource }[];
+  rejected?: number;
+}
+
 export type PlanStrategy = "revise" | "bridge" | "keep";
 export type PlanChoice = PlanStrategy | "auto" | "pause";
 export type PlanProposal = Record<PlanStrategy, { action: string; cost: string; tactic: string }> & {
@@ -543,6 +555,7 @@ export interface PlanProgressItem {
 
 /** `GET /generations/{id}` 的 `quality` 字段（与后端 `parse_quality` 同形）。 */
 export interface GenerationQuality {
+  world_state?: WorldReport;
   plan_progress?: {
     status: string;
     start?: number;

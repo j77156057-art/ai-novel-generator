@@ -25,7 +25,7 @@ from app.generation.chapter_labels import require_label as _require_chapter_labe
 from app.generation.char_set import strip_archaic_selfref as _strip_archaic_selfref
 from app.generation.char_set import strip_embedded_latin as _strip_embedded_latin
 from app.generation.char_set import strip_scene_separators as _strip_scene_separators
-from app.generation import plan_progress, plot_progress
+from app.generation import plan_progress, plot_progress, world_state
 from app.generation.char_set import to_simplified as _to_simplified
 from app.generation.compression import (
     _compression_round,
@@ -8573,6 +8573,8 @@ def _prepare_generation(
             if not fresh_start and plot_progress.single_chapter(chapter_range) == chapter else "",
             plan_progress.next_hint(db, project, chapter, written + 1)
             if not fresh_start and plot_progress.single_chapter(chapter_range) == chapter else "",
+            world_state.next_hint(db, project, chapter, written + 1)
+            if not fresh_start and plot_progress.single_chapter(chapter_range) == chapter else "",
         ))),
         story_cards_block=_render_story_cards(db, project.id),
         author_preferences=feedback_context(db, project.id)[0] + (
@@ -9517,6 +9519,8 @@ def _assemble_quality(
                              written + 1, fast_mode=fast_mode)
         plan_progress.attach(db, project, provider, text, quality, chapter_label,
                              written + 1, fast_mode=fast_mode)
+        world_state.attach(db, project, provider, text, quality, chapter_label,
+                           written + 1, fast_mode=fast_mode)
     return quality, warnings, repetition
 
 
@@ -10590,6 +10594,7 @@ def _build_generation_prompts(
     foreshadow_mode: str = "manual",
     runtime_context_out: dict | None = None,
     theatre_context: dict | None = None,
+    world_chapter: int | None = None,
 ):
     """组装提示词；`before_segment` 给定时的前情**只取该段之前**（重生成用）。
 
@@ -10711,6 +10716,8 @@ def _build_generation_prompts(
         ) or None,
         continuity_block=continuity_block or None,
         instruction_suffix=instruction,
+        advance_block=world_state.next_hint(db, project, world_chapter, before_segment)
+        if not short and before_segment and world_chapter else None,
         # 重写：用原文长度替换续写预算（80%–120%），避免「续写 ≥max_chars*0.8」
         # 与「重写要贴近原文篇幅」两条预算互相打架。
         rewrite_before_chars=rewrite_before_chars,
@@ -10905,6 +10912,7 @@ def regenerate_segment_stream(
         foreshadow_mode=foreshadow_mode,
         runtime_context_out=runtime_context_out,
         theatre_context=theatre_context,
+        world_chapter=plot_progress.single_chapter(label),
     )
     # 指令是否**真的**出现在发出的 user prompt 里（只看渲染后的文本，不看入参）。
     # 空/纯空白指令一律 False，与改动前「不注入」行为一致。
@@ -11412,6 +11420,8 @@ def regenerate_segment_stream(
                              segment_no, fast_mode=fast_mode)
         plan_progress.attach(db, project, provider, text, quality, label,
                              segment_no, fast_mode=fast_mode)
+        world_state.attach(db, project, provider, text, quality, label,
+                           segment_no, fast_mode=fast_mode)
     _attach_narrative_runtime_report(
         db, project, text, runtime_ctx, quality, warnings)
     quality["style_gate"] = generation_gate(
