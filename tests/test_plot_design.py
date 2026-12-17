@@ -196,6 +196,7 @@ def test_modified_source_while_judging(scene, monkeypatch):
 
 def test_forward_prompt_order_and_opt_out(scene, monkeypatch):
     db, p, model, _ = scene
+    monkeypatch.setattr(settings, "plot_fulfillment_enabled", True)
 
     def prepare(label, fast=False):
         return engine._prepare_generation(db, p, provider=model, instruction=GOAL,
@@ -205,6 +206,9 @@ def test_forward_prompt_order_and_opt_out(scene, monkeypatch):
     assert prep.user.index("【本章构思】") < prep.user.index("【本次续写要求")
     assert CHOICES[1] in prep.user and CHOICES[2] not in prep.user
     assert prep.ctx["plot_design"]["selected"] == "cause"
+    assert prep.ctx["_plot_handoff"]["proposal"]["choice"] == CHOICES[1]
+    monkeypatch.setattr(settings, "plot_fulfillment_enabled", False)
+    assert "_plot_handoff" not in prepare("第3章").ctx
     before = len(model.calls)
     assert "【本章构思】" not in prepare("第3章", True).user
     assert "【本章构思】" not in prepare("第3–4章").user

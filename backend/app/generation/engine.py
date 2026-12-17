@@ -25,7 +25,7 @@ from app.generation.chapter_labels import require_label as _require_chapter_labe
 from app.generation.char_set import strip_archaic_selfref as _strip_archaic_selfref
 from app.generation.char_set import strip_embedded_latin as _strip_embedded_latin
 from app.generation.char_set import strip_scene_separators as _strip_scene_separators
-from app.generation import plan_progress, plot_design, plot_progress, recall_revision, world_memory, world_state
+from app.generation import plan_progress, plot_design, plot_fulfillment, plot_progress, recall_revision, world_memory, world_state
 from app.generation.char_set import to_simplified as _to_simplified
 from app.generation.compression import (
     _compression_round,
@@ -8561,12 +8561,15 @@ def _prepare_generation(
                                     instruction=instruction, trace=ctx),
             ))
         if not fast_mode and (not fresh_start or chapter == 1):
+            handoff = {}
             advance.append(plot_design.prompt(
                 db, project, provider, chapter, written + 1, ctx,
                 goal=instruction, outline=chapter_context, opening=chapter_opening, plan=plan,
                 continuity=continuity_block, runtime=narrative_runtime_block,
-                hints=list(filter(None, advance)), final=is_final,
+                hints=list(filter(None, advance)), final=is_final, handoff=handoff,
             ))
+            if handoff:
+                ctx["_plot_handoff"] = handoff
     user = build_user_prompt(
         ctx["prior_summaries"],
         ctx["rag_context"],
@@ -8978,6 +8981,18 @@ def _refine_draft(
     text, punct_info = normalize_semicolons(
         text, names=list(appeared_names or []))
 
+    handoff = ctx.pop("_plot_handoff", None)
+    if handoff and not fast_mode:
+        revised = plot_fulfillment.review(
+            db, project, provider, text, handoff, ctx, max_chars, gate_limits_meta.get("chapter_limits"))
+        if revised != text:
+            try:
+                summary = provider.summarize(revised)
+                text = revised
+            except Exception:
+                # 可选返修不能因为摘要渠道失败而丢掉原稿。finish 会按原文版本重新核验。
+                logging.getLogger(__name__).warning("剧情返修摘要未生成，保留原稿")
+
     # 连续性守卫（写后、落库前）：report 只留痕；rewrite 先定向改写，
     # 仍有 high 才抛 `ContinuityBlocked`；block 不改写直接拦。
     continuity_info = None
@@ -9001,6 +9016,9 @@ def _refine_draft(
     ctx["narrative_runtime_repair"] = narrative_runtime_repair
     if narrative_runtime_repair and narrative_runtime_repair.get("accepted"):
         summary = provider.summarize(text)
+
+    if handoff and not fast_mode:
+        summary = plot_fulfillment.finish(db, project, provider, text, summary, handoff, ctx)
 
     return _RefinedDraft(
         text=text,
@@ -9530,6 +9548,7 @@ def _assemble_quality(
     _attach_narrative_runtime_report(db, project, text, ctx, quality, warnings)
     if ctx.get("plot_design"):
         quality["plot_design"] = ctx["plot_design"]
+        plot_fulfillment.attach(quality, ctx, text, warnings)
     if ctx.get("world_recall"):
         quality["world_recall"] = ctx["world_recall"]
         recall_revision.attach(quality, ctx, text)
