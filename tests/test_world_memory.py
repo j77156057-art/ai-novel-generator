@@ -100,6 +100,17 @@ def test_chronology_and_repeated_report(book):
     assert not prompt(book)  # 已由紧邻前章提示提供
 
 
+def test_short_name_is_anchored_in_quote(book):
+    db, _, rows = book
+    quote = "叶清在事故中失去了右手的拇指和食指。"
+    rows[10].text = quote
+    record(rows, 10, facts=[dict(subject="叶清右手伤势", kind="spec",
+                                 source=dict(chapter=10, start=0, quote=quote))])
+    db.commit()
+    assert quote in prompt(book, query="叶清填写登记表")
+    assert not prompt(book, query="有人举起右手")
+
+
 @pytest.mark.parametrize("change", ["window", "edit", "duplicate", "merged", "conflict"])
 def test_invalid_transfer_does_not_resurrect_old_holder(book, change):
     db, _, rows = book
