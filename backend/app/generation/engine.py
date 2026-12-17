@@ -25,7 +25,7 @@ from app.generation.chapter_labels import require_label as _require_chapter_labe
 from app.generation.char_set import strip_archaic_selfref as _strip_archaic_selfref
 from app.generation.char_set import strip_embedded_latin as _strip_embedded_latin
 from app.generation.char_set import strip_scene_separators as _strip_scene_separators
-from app.generation import plot_progress
+from app.generation import plan_progress, plot_progress
 from app.generation.char_set import to_simplified as _to_simplified
 from app.generation.compression import (
     _compression_round,
@@ -8571,6 +8571,8 @@ def _prepare_generation(
             _advance_block(db, project, chapter),
             plot_progress.next_hint(db, project, chapter, written + 1)
             if not fresh_start and plot_progress.single_chapter(chapter_range) == chapter else "",
+            plan_progress.next_hint(db, project, chapter, written + 1)
+            if not fresh_start and plot_progress.single_chapter(chapter_range) == chapter else "",
         ))),
         story_cards_block=_render_story_cards(db, project.id),
         author_preferences=feedback_context(db, project.id)[0] + (
@@ -9512,6 +9514,8 @@ def _assemble_quality(
     _attach_narrative_runtime_report(db, project, text, ctx, quality, warnings)
     if chapter is not None:
         plot_progress.attach(db, project, provider, text, quality, chapter_label,
+                             written + 1, fast_mode=fast_mode)
+        plan_progress.attach(db, project, provider, text, quality, chapter_label,
                              written + 1, fast_mode=fast_mode)
     return quality, warnings, repetition
 
@@ -11405,6 +11409,8 @@ def regenerate_segment_stream(
     _attach_ai_flavor_report(db, project, text, quality, warnings)
     if not is_short_project(project):
         plot_progress.attach(db, project, provider, text, quality, label,
+                             segment_no, fast_mode=fast_mode)
+        plan_progress.attach(db, project, provider, text, quality, label,
                              segment_no, fast_mode=fast_mode)
     _attach_narrative_runtime_report(
         db, project, text, runtime_ctx, quality, warnings)

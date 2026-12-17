@@ -1,4 +1,4 @@
-import type { CreativeFeedbackOut, GenerationOut, GenerationQuality, PlotEvidenceItem } from "@/api/types";
+import type { CreativeFeedbackOut, GenerationOut, GenerationQuality, PlanProgressItem, PlotEvidenceItem } from "@/api/types";
 import { generationTarget } from "@/composables/useCreativeFeedback";
 import { narrativeRuntimeReview } from "@/utils/narrativeRuntimeReview";
 
@@ -6,7 +6,34 @@ type Segment = Pick<GenerationOut, "id" | "segment_no" | "text_version" | "quali
 export type Check = {
   label: string; state: "ok" | "issue" | "unknown"; detail: string;
   evidence?: PlotEvidenceItem[];
+  targets?: PlanProgressItem[];
 };
+
+function planCheck(plan: NonNullable<GenerationQuality["plan_progress"]>): Check {
+  const label = "总纲对照";
+  const messages: Record<string, string> = {
+    stale: "总纲或正文有改动，旧结论已停用",
+    insufficient_history: "缺少可唯一定位的连续单章",
+    too_long: "本次正文超过 6 万字符，已跳过",
+    unavailable: "审校模型暂不可用",
+  };
+  const items = plan.items;
+  if (plan.status !== "reviewed" || !Array.isArray(items) || !items.length
+    || !items.every(item => item?.goal && item.reason && Number.isInteger(item.due)
+      && (item.status === "uncertain" || (["met", "blocked"].includes(item.status)
+        && Number.isInteger(item.chapter) && item.quote?.trim())))) {
+    return { label, state: "unknown", detail: Object.hasOwn(messages, plan.status)
+      ? messages[plan.status] : "总纲判断或引文未通过核验" };
+  }
+  const blocked = items.filter(i => i.status === "blocked");
+  const met = items.filter(i => i.status === "met");
+  const uncertain = items.filter(i => i.status === "uncertain");
+  const detail = [`第${plan.start}–${plan.end}章`, `${met.length} 项已兑现`,
+    blocked.length && `${blocked.length} 项受阻`, uncertain.length && `${uncertain.length} 项待核对`,
+    plan.omitted && `${plan.omitted} 项未检查`].filter(Boolean).join(" · ");
+  return { label, targets: [...blocked, ...uncertain, ...met], detail,
+    state: blocked.length ? "issue" : uncertain.length || plan.omitted ? "unknown" : "ok" };
+}
 
 function checks(q?: GenerationQuality | null): Check[] {
   const results: Check[] = [];
@@ -22,6 +49,7 @@ function checks(q?: GenerationQuality | null): Check[] {
   verdict("重复", q?.repetition, { degenerate: "相似句段过多，建议合并重复描写" });
   verdict("篇幅", q?.length, { short: "篇幅偏短，可补充关键场景", long: "篇幅偏长，可精简过渡" });
   verdict("文体", q?.summary_style, { summary_style: "叙述接近梗概，可改成具体动作与对白" });
+  if (q?.plan_progress) results.push(planCheck(q.plan_progress));
   const plot = q?.plot_progress;
   if (plot) {
     const label = "三章推进";
@@ -101,6 +129,8 @@ export function manuscriptDiscussionHints(
   const remaining = review.issues.filter(item => item.label !== "角色与场景");
   return [...runtime, ...remaining]
     .map(item => [`${item.label}：${item.detail}`,
+      ...(item.targets ?? []).filter(t => t.status === "blocked").slice(0, 3)
+        .map(t => `原定第${t.due}章${t.kind}「${t.goal.slice(0, 120)}」，第${t.chapter}章仍有阻碍「${t.quote}」。`),
       ...(item.evidence ?? []).map(e => `第${e.chapter}章「${e.quote}」`)].join("\n"))
     .join("\n")
     .slice(0, 1600);

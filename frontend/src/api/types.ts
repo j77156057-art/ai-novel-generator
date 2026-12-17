@@ -518,8 +518,26 @@ export interface PlotEvidenceItem {
   state: string;
 }
 
+export interface PlanProgressItem {
+  id: number;
+  due: number;
+  kind: string;
+  goal: string;
+  status: "met" | "blocked" | "uncertain";
+  reason: string;
+  chapter?: number;
+  quote?: string;
+}
+
 /** `GET /generations/{id}` 的 `quality` 字段（与后端 `parse_quality` 同形）。 */
 export interface GenerationQuality {
+  plan_progress?: {
+    status: string;
+    start?: number;
+    end?: number;
+    omitted?: number;
+    items?: PlanProgressItem[];
+  };
   plot_progress?: {
     status: string;
     thread?: string;

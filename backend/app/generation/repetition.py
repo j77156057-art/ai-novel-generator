@@ -1050,4 +1050,6 @@ def parse_quality(raw: str | None) -> dict:
         "narrative_repetition": data.get("narrative_repetition"),
         **({"plot_progress": data["plot_progress"]}
            if isinstance(data.get("plot_progress"), dict) else {}),
+        **({"plan_progress": data["plan_progress"]}
+           if isinstance(data.get("plan_progress"), dict) else {}),
     }

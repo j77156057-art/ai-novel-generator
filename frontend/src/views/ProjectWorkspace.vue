@@ -14,6 +14,7 @@ import { BookOpen, Gamepad2, CircleCheck, AlertCircle, PenLine, Settings2, Messa
 import { manuscriptDiscussionHints, manuscriptReview } from "@/utils/manuscriptReview";
 import RevisionStudio from "@/components/RevisionStudio.vue";
 import PlotEvidence from "@/components/PlotEvidence.vue";
+import PlanEvidence from "@/components/PlanEvidence.vue";
 import WritingPanel from "@/components/WritingPanel.vue";
 import CreativeFeedbackPanel from "@/components/CreativeFeedbackPanel.vue";
 import { creativeFeedbackKey, useCreativeFeedback } from "@/composables/useCreativeFeedback";
@@ -5182,12 +5183,14 @@ onUnmounted(() => {
           <div v-for="check in activeReview.issues" :key="check.label" class="finding">
             <b><AlertCircle :size="15" />{{ check.label }}</b><p>{{ check.detail }}</p>
             <PlotEvidence v-if="check.evidence" :items="check.evidence" />
+            <PlanEvidence v-if="check.targets" :items="check.targets" />
           </div>
           <details v-if="reviewSummary.length" class="routine">
             <summary>常规检查 · {{ reviewSummary.filter(c => c.state === 'ok').length }} 项通过<span v-if="reviewSummary.some(c => c.state === 'unknown')"> · 部分未检测</span></summary>
             <div v-for="check in reviewSummary" :key="check.label" class="check" :class="check.state">
               <b>{{ check.label }}</b><div>{{ check.detail }}
                 <PlotEvidence v-if="check.evidence" :items="check.evidence" />
+                <PlanEvidence v-if="check.targets" :items="check.targets" />
               </div>
             </div>
           </details>

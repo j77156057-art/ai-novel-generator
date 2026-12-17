@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { mount } from "@vue/test-utils";
 import PlotEvidence from "@/components/PlotEvidence.vue";
+import PlanEvidence from "@/components/PlanEvidence.vue";
 import type { CreativeFeedbackOut, GenerationQuality } from "@/api/types";
 import { manuscriptDiscussionHints, manuscriptReview } from "@/utils/manuscriptReview";
 
@@ -14,6 +15,33 @@ const decision: CreativeFeedbackOut = {
 const report = (quality: GenerationQuality) => manuscriptReview({ ...segment, quality }, {});
 
 describe("稿本审阅", () => {
+  it("总纲对照将阻碍排在前面，讨论时保留正文证据并排除不确定项", () => {
+    const plan: NonNullable<GenerationQuality["plan_progress"]> = {
+      status: "reviewed", start: 1, end: 10, omitted: 1,
+      items: [
+        { id: 1, due: 4, kind: "时间线", goal: "取信", status: "met", chapter: 6,
+          quote: "邮差亲手把信给她", reason: "已经拿到" },
+        { id: 2, due: 8, kind: "强化", goal: "辨认印记", status: "met", chapter: 7,
+          quote: "认出父亲的旧印记", reason: "提早认出" },
+        { id: 3, due: 3, kind: "时间线", goal: "同窗相遇", status: "uncertain", reason: "缺少证据" },
+        { id: 4, due: 10, kind: "卷末转折", goal: "带信离港", status: "blocked", chapter: 10,
+          quote: "她仍被拦在岸上", reason: "没赶上船" },
+      ],
+    };
+    const review = report({ plan_progress: plan });
+    const check = review.issues[0];
+    expect(check.detail).toContain("1 项未检查");
+    const wrapper = mount(PlanEvidence, { props: { items: check.targets! } });
+    expect(wrapper.findAll("strong").map(el => el.text())).toEqual(["仍受阻", "证据不足", "晚 2 章", "早 1 章"]);
+    expect(manuscriptDiscussionHints(review)).toContain("她仍被拦在岸上");
+    expect(manuscriptDiscussionHints(review)).not.toContain("同窗相遇");
+    wrapper.unmount();
+    for (const patch of [{ status: "stale" }, { items: plan.items!.slice(0, 2) }, { items: [] }]) {
+      const changed = report({ plan_progress: { ...plan, ...patch } });
+      expect(changed.results.find(c => c.label === "总纲对照")?.state).toBe("unknown");
+      expect(manuscriptDiscussionHints(changed)).toBe("");
+    }
+  });
   it("读者独知的进展可逐章核对，不把章中动作埋在结尾对白里", () => {
     const evidence = ["林照第一次走到渡口", "渡工依旧没有回来", "有人把缆绳悄悄割断"].map(
       (quote, i) => ({ quote, chapter: i + 1, state: i === 2 ? "读者知道有人破坏渡船" : "仍在等人" }));
