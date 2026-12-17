@@ -33,11 +33,16 @@ class Reviewer(OpenAICompatibleChatProvider):
 
     def chat(self, system, user, **kwargs):
         self.calls.append(json.loads(user))
-        return json.dumps(self.data if system == audit.SYSTEM else {"keep": self.keep})
+        if system == audit.SYSTEM:
+            return json.dumps(self.data)
+        if any(type(i) is not int for i in self.keep):
+            return '{"checks": []}'
+        return json.dumps({"checks": [dict(id=p["id"], basis="核对过渡", conflict=p["id"] in self.keep)
+                                      for p in self.calls[-1]["pairs"]]})
 
 
 @pytest.mark.parametrize("key,bad", [
-    ("before", 5), ("before", 2), ("after", 99), ("after", 1),
+    ("before", 5), ("before", 4), ("after", 99), ("after", 1),
     ("before", True), ("after", {"quote": "虚构原文"}), ("kind", "unknown"),
 ])
 def test_bad_local_pair_never_becomes_evidence(key, bad):
@@ -64,6 +69,13 @@ def test_exact_sources_and_independent_confirmation():
     p.keep = ["1"]
     report = audit.review(TEXTS, p)
     assert not report["conflicts"] and report["rejected"] == 2
+
+
+def test_real_source_location_wins_over_model_group():
+    p = Reviewer()
+    p.data = {"local": [CROSS], "cross": [LOCAL], "facts": []}
+    checked = audit.review(TEXTS, p)
+    assert [(c["before"]["chapter"], c["after"]["chapter"]) for c in checked["conflicts"]] == [(1, 2), (2, 2)]
 
 
 def test_bad_responses_and_no_candidates():
