@@ -22,6 +22,7 @@ class Reviewer(OpenAICompatibleChatProvider):
         self.calls = []
         self.payload = {
             "verdict": "stalled", "axis": "investigation", "thread": "寻找信使",
+            "changes": {"world": False, "character": False, "reader": False},
             "reason": "模型返回内容不直接注入提示词",
             "evidence": [{"chapter": n, "quote": t[2:-1], "state": "仍没有消息"}
                          for n, t in CHAPTERS],
@@ -39,6 +40,7 @@ class Reviewer(OpenAICompatibleChatProvider):
 def test_grounded_quotes_and_versions(verdict):
     provider = Reviewer()
     provider.payload["verdict"] = verdict
+    provider.payload["changes"]["character"] = verdict == "advanced"
     result = review(CHAPTERS, provider)
     assert result["status"] == verdict
     assert bool(result["suggestion"]) == (verdict == "stalled")
@@ -47,6 +49,17 @@ def test_grounded_quotes_and_versions(verdict):
     assert not verified(result, [(3, CHAPTERS[0][1] + "更改")] + CHAPTERS[1:])
     result["evidence"][0]["offset"] += 1
     assert not verified(result, CHAPTERS)
+
+
+@pytest.mark.parametrize("dimension", ["world", "character", "reader"])
+def test_hidden_changes_prevent_stalled_verdict(dimension):
+    p = Reviewer()
+    p.payload["changes"][dimension] = True
+    assert review(CHAPTERS, p)["status"] == "invalid_evidence"
+    p.payload["verdict"] = "advanced"
+    assert review(CHAPTERS, p)["status"] == "advanced"
+    p.payload["changes"][dimension] = "false"
+    assert review(CHAPTERS, p)["status"] == "invalid_evidence"
 
 
 @pytest.mark.parametrize("key,value", [

@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import type { GenerationQuality } from "@/api/types";
+import type { PlotEvidenceItem } from "@/api/types";
 
-defineProps<{ items: NonNullable<NonNullable<GenerationQuality["plot_progress"]>["evidence"]> }>();
+defineProps<{ items: PlotEvidenceItem[] }>();
 </script>
 
 <template>

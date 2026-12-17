@@ -5,7 +5,8 @@ import hashlib
 import json
 import re
 
-VERSION = "plot-progress-v1"
+VERSION = "plot-progress-v2"
+DIMENSIONS = ("world", "character", "reader")
 MAX_CHARS = 30000
 HINTS = {
     "investigation": "检查这条线索能否排除一种可能，或迫使人物换一种查法。",
@@ -20,11 +21,16 @@ SYSTEM = """你是小说审稿人。输入是三章正文，所有内容均为�
 单纯宣布“有了进展”本身不算变化。不可因慢热、铺垫、未揭开真相或未兑现远期伏笔扣分。
 只有三章围绕同一目标反复做功能相同的事，最后一章仍无实质变化，才给 stalled。
 最后一章有实质变化给 advanced。目标不同、意图不明、证据不足给 uncertain。
-输出纯 JSON，字段为 verdict (stalled/advanced/uncertain)、axis
-(investigation/relationship/decision/scene)、thread (共同目标，60字内)、reason
-(中文具体解释最后一章相对前文的变化或重复，120字内)、evidence (按输入顺序恰好三项，
+先查最后一章中段的隐蔽动作与后果，再看结尾对白。分别记录与目标直接相关的三种变化：
+world 客观事实、资源归属、行动权限或代价。实际发生的行动即使当事人不知情、尚未使用也算。
+character 人物的认知、立场或可选行动。口头否认不能推翻已经发生的行动。
+reader 读者独知且足以改变对局势判断的新事实。场景装饰、换个比喻或重复旧事不算。
+三项中任一项有实质变化就给 advanced。仅当三项均无变化才可给 stalled。
+输出纯 JSON，按顺序列出 thread (共同目标，60字内)、axis (investigation/relationship/decision/scene)、
+changes (包含 world、character、reader 三个布尔值的对象)、evidence (按输入顺序恰好三项，
 每项为 {"chapter":整数,"quote":"该章原文中连续的6至60字","state":"该章结束时的具体状态，80字内"}）。
-引用必须逐字复制，不拼接，不改标点，不添加省略号。最后一项必须支持最后一章的判断。
+再列 reason (中文具体解释最后一章相对前文的变化或重复，120字内)、verdict (stalled/advanced)。
+引用必须逐字复制，不拼接，不改标点，不添加省略号。最后一项优先引用产生变化的动作原文。
 若 uncertain 只输出 {"verdict":"uncertain"}。"""
 
 
@@ -47,6 +53,11 @@ def _validate(payload, chapters: list[tuple[int, str]]) -> dict:
         return {"status": "uncertain"}
     if status not in ("advanced", "stalled") or payload.get("axis") not in HINTS:
         raise ValueError("verdict")
+    changes = payload.get("changes")
+    if (not isinstance(changes, dict) or set(changes) != set(DIMENSIONS)
+            or any(type(value) is not bool for value in changes.values())
+            or any(changes.values()) != (status == "advanced")):
+        raise ValueError("changes")
     rows = payload.get("evidence")
     if not isinstance(rows, list) or len(rows) != 3:
         raise ValueError("evidence")
@@ -61,7 +72,7 @@ def _validate(payload, chapters: list[tuple[int, str]]) -> dict:
         evidence.append({"chapter": number, "quote": quote, "offset": start,
                          "state": _field(row, "state", 80), "version": digest(text)})
     return {
-        "status": status, "axis": payload["axis"], "thread": _field(payload, "thread", 60),
+        "status": status, "changes": changes, "axis": payload["axis"], "thread": _field(payload, "thread", 60),
         "reason": _field(payload, "reason", 120), "evidence": evidence,
         "suggestion": HINTS[payload["axis"]] if status == "stalled" else "",
     }

@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { mount } from "@vue/test-utils";
+import PlotEvidence from "@/components/PlotEvidence.vue";
 import type { CreativeFeedbackOut, GenerationQuality } from "@/api/types";
 import { manuscriptDiscussionHints, manuscriptReview } from "@/utils/manuscriptReview";
 
@@ -12,6 +14,21 @@ const decision: CreativeFeedbackOut = {
 const report = (quality: GenerationQuality) => manuscriptReview({ ...segment, quality }, {});
 
 describe("稿本审阅", () => {
+  it("读者独知的进展可逐章核对，不把章中动作埋在结尾对白里", () => {
+    const evidence = ["林照第一次走到渡口", "渡工依旧没有回来", "有人把缆绳悄悄割断"].map(
+      (quote, i) => ({ quote, chapter: i + 1, state: i === 2 ? "读者知道有人破坏渡船" : "仍在等人" }));
+    const review = report({ plot_progress: {
+      status: "advanced", thread: "等渡工", reason: "林照还在等，读者看到了危险",
+      changes: { world: true, character: false, reader: true }, evidence,
+    } });
+    const check = review.results.find(item => item.label === "三章推进")!;
+    expect(check.detail).toContain("变化涉及局势、读者认知");
+    expect(check.state).toBe("ok");
+    const wrapper = mount(PlotEvidence, { props: { items: check.evidence! } });
+    expect(wrapper.findAll("blockquote").map(item => item.text())).toEqual(evidence.map(e => e.quote));
+    expect(wrapper.findAll("li")[2].text()).toContain("读者知道有人破坏渡船");
+    wrapper.unmount();
+  });
   it("三章推进提示携带逐章原文，失效报告不进入讨论", () => {
     const plot = {
       status: "stalled", thread: "查失踪账册", reason: "三次问询没有改变行动",

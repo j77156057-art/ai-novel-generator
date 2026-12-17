@@ -1,11 +1,11 @@
-import type { CreativeFeedbackOut, GenerationOut, GenerationQuality } from "@/api/types";
+import type { CreativeFeedbackOut, GenerationOut, GenerationQuality, PlotEvidenceItem } from "@/api/types";
 import { generationTarget } from "@/composables/useCreativeFeedback";
 import { narrativeRuntimeReview } from "@/utils/narrativeRuntimeReview";
 
 type Segment = Pick<GenerationOut, "id" | "segment_no" | "text_version" | "quality">;
 export type Check = {
   label: string; state: "ok" | "issue" | "unknown"; detail: string;
-  evidence?: NonNullable<GenerationQuality["plot_progress"]>["evidence"];
+  evidence?: PlotEvidenceItem[];
 };
 
 function checks(q?: GenerationQuality | null): Check[] {
@@ -31,12 +31,18 @@ function checks(q?: GenerationQuality | null): Check[] {
       && evidence.every((e, i) => Number.isInteger(e?.chapter) && e.chapter === evidence[0].chapter + i
         && typeof e.quote === "string" && e.quote.trim() && typeof e.state === "string" && e.state.trim())) {
       const stalled = plot.status === "stalled";
+      const changes = [
+        plot.changes?.world && "局势",
+        plot.changes?.character && "人物",
+        plot.changes?.reader && "读者认知",
+      ].filter(Boolean);
+      const progress = !stalled && changes.length ? `变化涉及${changes.join("、")}` : "";
       results.push({ label, state: stalled ? "issue" : "ok", evidence,
-        detail: [plot.thread, plot.reason, plot.suggestion].filter(Boolean).join(" · ") });
+        detail: [plot.thread, progress, plot.reason, plot.suggestion].filter(Boolean).join(" · ") });
     } else {
       const messages: Record<string, string> = {
         stale: "正文版本已变化，旧判断已停用", too_long: "三章合计超过 3 万字符，已跳过",
-        insufficient_history: "缺少连续的单章正文", invalid_evidence: "模型引文未通过核验",
+        insufficient_history: "缺少连续的单章正文", invalid_evidence: "审校结论或引文未通过核验",
         unavailable: "模型复核暂不可用",
       };
       results.push({ label, state: "unknown",
