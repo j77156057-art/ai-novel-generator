@@ -211,3 +211,23 @@ def test_numbered_items_do_not_share_state(book):
     for n in (10, 11, 100):
         result = prompt(book, query=f"修理古钟{n}")
         assert json.loads(result.splitlines()[-1]) == [[n, rows[n].text]]
+
+
+def test_handover_mislabeled_as_spec_and_two_sentence_detail(book):
+    db, _, rows = book
+    a, b = "渡牌有九个缺口。", "第六个嵌着绿松石。"
+    rows[1].text = a + b
+    record(rows, 1, facts=[
+        dict(subject="渡牌", kind="spec", source=dict(chapter=1, start=0, quote=a)),
+        dict(subject="渡牌绿松石", kind="spec", source=dict(chapter=1, start=len(a), quote=b)),
+    ])
+    rows[5].text = "陆遥把渡牌交给苏琴保管。"
+    record(rows, 5, facts=[dict(subject="渡牌", kind="spec",
+                                source=dict(chapter=5, start=0, quote=rows[5].text))])
+    db.commit()
+    assert json.loads(prompt(book, query="渡牌").splitlines()[-1]) == [[1, a], [1, b], [5, rows[5].text]]
+    rows[80].text = "苏琴把渡牌转交给方陶。"
+    record(rows, 80, facts=[dict(subject="渡牌", kind="location",
+                                 source=dict(chapter=80, start=0, quote=rows[80].text))])
+    db.commit()
+    assert json.loads(prompt(book, query="渡牌").splitlines()[-1]) == [[1, a], [1, b], [80, rows[80].text]]
