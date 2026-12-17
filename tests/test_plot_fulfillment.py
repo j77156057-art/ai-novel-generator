@@ -251,6 +251,24 @@ def test_shared_required_paragraphs_cannot_override_or_escape_body(run, shared, 
     assert (result[0]["targets"] if result else None) == expected
 
 
+@pytest.mark.parametrize("recover", [True, False])
+def test_comparison_format_retry_and_incomplete_guard(run, recover, monkeypatch):
+    db, project, model, handoff, trace = run
+    monkeypatch.setattr(settings, "character_memory_enabled", True)
+    handoff["context"]["intentions"] = [dict(actor=dict(name="场外人物"))]
+    bad = dict(conflict=dict(prior="字"*61, chapter=1, paragraph=1, quote="留下真名", basis="证据太长"))
+    model.replies = [audit(), bad, dict(conflict=None) if recover else bad]
+    assert review(run) == DRAFT and not model.replies
+    report = trace["plot_fulfillment"]
+    if recover:
+        assert report["status"] == "passed" and "comparison_incomplete" not in report
+        return
+    assert report["comparison_incomplete"] and report["status"] == "invalid"
+    with pytest.raises(pf.ComparisonIncomplete) as exc:
+        pf.enforce(db, project, report, DRAFT, 2, "第2章")
+    assert exc.value.to_dict()["high"] == 0 and exc.value.to_dict()["retryable"]
+
+
 @pytest.mark.parametrize("case", [
     "accept", "retry", "stale", "changed", "disputed", "invalid_order", "no_route", "timeout",
     "block", "report", "keep", "disabled", "reaudit_timeout", "missing_link",

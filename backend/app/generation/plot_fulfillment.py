@@ -6,7 +6,7 @@ import logging
 import re
 from typing import Annotated
 
-from pydantic import Field
+from pydantic import Field, ValidationError
 
 from app.ai_detection.plot_progress import digest
 from app.config import settings
@@ -107,7 +107,11 @@ class Defense(plot_design.Record):
 
 def _compare(provider, previous, text, body):
     request = dict(previous=[dict(chapter=n, text=t) for n, t in previous], body=body)
-    conflict = _ask(provider, COMPARE, request, Comparison).conflict
+    try:
+        conflict = _ask(provider, COMPARE, request, Comparison).conflict
+    except ValidationError:
+        conflict = _ask(provider, COMPARE + "\n上次格式错误。prior 和 quote 各只摘原句内连续6至12字，"
+                        "不要整段复制。basis 限60字以内。", request, Comparison).conflict
     if not conflict:
         return dict(ok=True), None
     prior = dict(previous).get(conflict.chapter, "")
@@ -268,7 +272,7 @@ def _current(db, project, handoff):
             ctx["previous"] == plot_design._recent(db, project.id, ctx["chapter"], handoff["segment"]))
 
 
-def _audit(provider, handoff, text, original=None, conflict=None):
+def _audit(provider, handoff, text, original=None, conflict=None, report=None):
     body = _body(text)
     data = dict(context=handoff["context"], proposal=handoff["proposal"], body=body)
     if original:
@@ -321,7 +325,12 @@ def _audit(provider, handoff, text, original=None, conflict=None):
             issues["disclosure"] = row.model_dump()
     previous = handoff["context"].get("previous")
     if settings.character_memory_enabled and previous and handoff["context"].get("intentions"):
-        evidence["continuity"], conflict = _compare(provider, previous, text, body)
+        try:
+            evidence["continuity"], conflict = _compare(provider, previous, text, body)
+        except Exception:
+            if report is not None:
+                report["comparison_incomplete"] = True
+            raise
         if conflict:
             issues["continuity"] = conflict
     return evidence, issues
@@ -450,11 +459,24 @@ def _resolved(report):
             and report.get("evidence", {}).get("continuity") == {"ok": True})
 
 
+class ComparisonIncomplete(ContinuityBlocked):
+    """核对服务未给出可验证的结果，不标为已确认的事实冲突。"""
+
+    def __init__(self, segment, label):
+        super().__init__(segment_no=segment, label=label, check={"high": 0, "conflicts": []})
+        self.args = (f"{self.label}跨章审校未完成，未保存，请重试。",)
+
+    def to_dict(self):
+        return dict(super().to_dict(), blocked_by="plot_comparison_incomplete", retryable=True)
+
+
 def enforce(db, project, report, text, segment, label):
     """已确认的跨章冲突必须在同一前文版本上修复，才能提交。"""
     if not (report and settings.continuity_guard_enabled
             and settings.continuity_guard_mode.strip().lower() in ("block", "rewrite")):
         return
+    if report.get("comparison_incomplete"):
+        raise ComparisonIncomplete(segment, label)
     recovery = report.get("recovery")
     if not recovery:
         return
@@ -480,7 +502,7 @@ def review(db, project, provider, text, handoff, trace, budget, limits):
         if not _current(db, project, handoff):
             report["status"] = "stale"
             return text
-        evidence, issues = _audit(provider, handoff, text)
+        evidence, issues = _audit(provider, handoff, text, report=report)
         report.update(status="reported" if issues else "passed", evidence=evidence, failed=list(issues))
         _remember_conflict(report, handoff)
         if (not issues or not settings.continuity_guard_enabled
@@ -553,16 +575,21 @@ def finish(db, project, provider, text, summary, handoff, trace):
     report = trace["plot_fulfillment"]
     if report["version"] != digest(text):
         recovery = report.get("recovery")
+        incomplete = report.get("comparison_incomplete")
         report = trace["plot_fulfillment"] = dict(status="unavailable", version=digest(text))
         if recovery:
             report["recovery"] = recovery
         if len(text) <= MAX_TEXT:
             try:
-                evidence, issues = _audit(provider, handoff, text)
+                evidence, issues = _audit(provider, handoff, text, report=report)
                 report.update(status="reported" if issues else "passed", evidence=evidence, failed=list(issues))
                 _remember_conflict(report, handoff)
             except Exception:
+                if incomplete:
+                    report["comparison_incomplete"] = True
                 log.warning("终稿复核未完成 project=%s", project.id)
+        elif incomplete:
+            report["comparison_incomplete"] = True
     if len(text) > MAX_TEXT:
         report.update(status="too_long", memory="unconfirmed")
         return MISSING_L1
@@ -602,7 +629,7 @@ def attach(quality, trace, text, warnings):
     if not report:
         return
     if report["version"] != digest(text):
-        report = dict(status="stale", recovery=report["recovery"]) if report.get("recovery") else {"status": "stale"}
+        report = dict(status="stale", **{k: report[k] for k in ("recovery", "comparison_incomplete") if k in report})
     quality["plot_fulfillment"] = report
     if report["status"] not in ("passed", "repaired"):
         warnings.append("本章剧情兑现尚未确认，请核对人物行动、代价与结论依据。")
