@@ -99,3 +99,22 @@ def test_actor_knowledge_cannot_be_masked_by_global_pass(monkeypatch):
     monkeypatch.setattr(pf, "_ask", retry)
     _, issues = pf._audit(None, handoff, text)
     assert len(calls) == 2 and list(issues) == ["knowledge:杜平"]
+
+
+def test_disclosure_rejects_invented_hearsay_despite_general_pass(monkeypatch):
+    text = "邻居告诉叶岚，余舟的母亲认不清人。"
+    context = dict(author="不许写出母亲的病情", intentions=[dict(actor=dict(name="叶岚"))])
+    handoff = dict(context=context, proposal={"plan": "拟议情节"})
+    finding = dict(ok=True, paragraph=1, quote="邻居告诉叶岚", basis="只看到旁白")
+    result = {k: finding for k in pf.AXES}
+    result["actors"] = [dict(name="叶岚", choice=finding, knowledge=finding)]
+
+    def ask(provider, system, data, schema):
+        if system == pf.DISCLOSURE:
+            assert set(data) == {"body", "author"}
+            return schema.model_validate(dict(finding, ok=False, basis="虚构传闻泄露病情"))
+        return schema.model_validate(result)
+
+    monkeypatch.setattr(pf, "_ask", ask)
+    evidence, issues = pf._audit(None, handoff, text)
+    assert list(issues) == ["disclosure"] and not evidence["disclosure"]["ok"]
