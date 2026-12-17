@@ -27,6 +27,7 @@
 import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import DraftEditor from "@/components/DraftEditor.vue";
+import DecisionTrace from "@/components/DecisionTrace.vue";
 import { api, planGateStatus } from "@/api/client";
 import type { PlanGateStatus } from "@/api/client";
 import { errorText as textOf } from "@/utils/errors";
@@ -582,17 +583,31 @@ async function loadKg(): Promise<void> {
   }
 }
 
+function openDecisionSegment(segment: number): void {
+  if (dirty.value || generating.value || saving.value) return;
+  if (!segments.value.some(s => s.segment_no === segment)) {
+    storyGraphError.value = "正文列表已变化，请重新打开写作面板。";
+    return;
+  }
+  selectSegment(segment);
+  switchTab("text");
+}
+
 async function loadStoryGraph(): Promise<void> {
   if (storyGraphLoading.value) return;
+  const projectId = props.projectId;
   storyGraphLoading.value = true;
   storyGraphError.value = "";
   try {
-    storyGraph.value = await api.getStoryGraph(props.projectId, { limit: 240 });
+    const graph = await api.getStoryGraph(projectId, { limit: 240 });
+    if (projectId !== props.projectId) return;
+    storyGraph.value = graph;
     storyGraphFocus.value = null;
   } catch (err) {
-    storyGraphError.value = `故事图读取失败：${textOf(err)}`;
+    if (projectId === props.projectId) storyGraphError.value = `故事图读取失败：${textOf(err)}`;
   } finally {
     storyGraphLoading.value = false;
+    if (projectId !== props.projectId && tab.value === "story-graph") void loadStoryGraph();
   }
 }
 
@@ -626,7 +641,7 @@ function switchTab(key: TabKey): void {
   tab.value = key;
   if (key === "timeline" && timeline.value === null) void loadTimeline();
   if (key === "kg" && kg.value === null) void loadKg();
-  if (key === "story-graph" && storyGraph.value === null) void loadStoryGraph();
+  if (key === "story-graph") void loadStoryGraph();
   if (key === "context") void loadContext();
 }
 
@@ -1545,6 +1560,10 @@ watch(
 watch(
   () => props.projectId,
   () => {
+    storyGraph.value = null;
+    storyGraphFocus.value = null;
+    storyGraphError.value = "";
+    if (tab.value === "story-graph") void loadStoryGraph();
     theatreRoundId.value = "";
     theatreRecords.value = [];
     theatreBefore.value = null;
@@ -2059,6 +2078,10 @@ watch(
               <div v-if="storyGraphError" class="notice err">{{ storyGraphError }}</div>
               <div v-if="storyGraphLoading && !storyGraph" class="wp-loading faint">正在整理版本与因果…</div>
               <template v-else-if="storyGraph">
+                <p v-if="storyGraph.meta.generation_truncated" class="faint">当前仅展示前 240 段的正文关联。</p>
+                <DecisionTrace v-if="storyGraph.decision_chains?.length" :key="projectId"
+                  :chains="storyGraph.decision_chains" :locked="dirty || generating || saving"
+                  @open="openDecisionSegment" />
                 <div class="story-graph-summary">
                   <span class="mono">{{ storyGraphNodes.length }} 个节点</span>
                   <span class="mono">{{ storyGraphEdges.length }} 条连接</span>
@@ -2093,8 +2116,8 @@ watch(
                   </div>
                   <div v-if="storyGraphFocus" class="story-graph-links">
                     <div class="story-graph-column-title">当前节点的连接</div>
-                    <span v-for="edge in storyGraphEdges.filter((item) => item.source === storyGraphFocus || item.target === storyGraphFocus).slice(0, 12)" :key="`${edge.source}-${edge.target}-${edge.type}`" class="story-graph-link">
-                      {{ edge.type }} · {{ edge.source === storyGraphFocus ? edge.target : edge.source }}
+                    <span v-for="edge in storyGraphEdges.filter((item) => item.source === storyGraphFocus || item.target === storyGraphFocus).slice(0, 12)" :key="`${edge.source}-${edge.target}-${edge.type}-${edge.meta?.ref ?? ''}`" class="story-graph-link">
+                      {{ edge.type === "character_transition" ? edge.meta?.owner + " · 状态变化" : edge.type }} · {{ edge.source === storyGraphFocus ? edge.target : edge.source }}
                     </span>
                     <span v-if="!storyGraphEdges.some((item) => item.source === storyGraphFocus || item.target === storyGraphFocus)" class="faint">暂无相邻连接</span>
                   </div>

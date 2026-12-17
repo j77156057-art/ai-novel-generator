@@ -241,13 +241,33 @@ def test_changed_ship_number_rejected(run):
     assert review(run, draft) == draft and len(model.calls) == 2
 
 
+@pytest.mark.parametrize("replacement", ["说再想想办法", "要叶岚自掏腰包买药水", "不再答应自掏腰包买药水"])
+def test_repair_cannot_change_who_pays(run, replacement):
+    _, _, model, handoff, _ = run
+    cost = "余舟答应自掏腰包买药水。"
+    text = "余舟为没打电话道歉。" + cost
+    issues = dict(continuity=dict(paragraph=1, quote="没打电话道歉"))
+    model.replies = [dict(edits=[dict(paragraph=1, quote="没打电话道歉",
+                                      replacement="余舟说昨夜打过电话。余舟" + replacement + "。")])]
+    with pytest.raises(pf.PatchRejected, match="人物选择"):
+        pf._candidate(model, handoff, text, issues, 200, None, route=dict(targets=[1]))
+    assert model.calls[0][1]["protected"] == {"1": [cost]}
+
+
+def test_choice_that_is_the_conflict_is_editable():
+    text = "余舟答应在午后还书。余舟拒绝让叶岚垫付车费。"
+    protected = pf._commitments(pf._body(text), dict(continuity=dict(paragraph=1, quote="午后还书")))
+    assert protected == {1: ["余舟拒绝让叶岚垫付车费。"]}
+    assert pf._preserved(text, text.replace("午后", "早晨"), protected[1])
+
+
 @pytest.mark.parametrize("shared,expected", [([2], [1, 2]), ([3], None)])
 def test_shared_required_paragraphs_cannot_override_or_escape_body(run, shared, expected):
     _, _, model, handoff, _ = run
     routes = [dict(action=action, consequence="核对船只名称", targets=[1])
               for action in ("提出新的疑问", "检查旧的笔录")]
     model.replies = [dict(routes=routes, targets=shared), dict(order=[2], basis="对照原始记录")]
-    result = pf._routes(model, handoff["context"], DRAFT, {}, {})
+    result = pf._routes(model, handoff["context"], DRAFT, dict(paragraph=2, quote=LAST), {})
     assert (result[0]["targets"] if result else None) == expected
 
 

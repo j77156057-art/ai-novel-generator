@@ -426,11 +426,27 @@ export interface StoryGraphEdge {
 }
 
 /** GET /api/projects/{id}/story-graph。只读的跨正文/总纲/伏笔版本因果图。 */
+export interface DecisionChain {
+  owner: string;
+  kind: "promise" | "belief" | "relationship";
+  steps: Array<{
+    ref: string;
+    chapter: number;
+    segment: number;
+    generation_id: number;
+    state: string;
+    quote: string;
+    start: number;
+  }>;
+}
+
 export interface StoryGraphResponse {
+  decision_chains?: DecisionChain[];
   nodes: StoryGraphNode[];
   edges: StoryGraphEdge[];
   meta: {
     timeline_revision?: string | null;
+    generation_truncated?: boolean;
     current_generation?: number | null;
     open_foreshadows?: number;
     [key: string]: unknown;

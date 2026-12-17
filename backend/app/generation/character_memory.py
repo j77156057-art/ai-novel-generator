@@ -151,7 +151,7 @@ def _read(row, chapter, names):
             if type(start) is not int or type(end) is not int or not 0 <= start < end <= len(row.text):
                 continue
             entry = Entry(owner=item["owner"], kind=item["kind"], quote=row.text[start:end])
-            if entry.owner in names and entry.quote.startswith(entry.owner):
+            if (names is None or entry.owner in names) and entry.quote.startswith(entry.owner):
                 event = dict(chapter=chapter, kind=entry.kind, quote=entry.quote)
                 if "state" in item:
                     if not isinstance(item["state"], str):
@@ -162,6 +162,43 @@ def _read(row, chapter, names):
         return sorted(items, key=lambda x: x[0])
     except (AttributeError, KeyError, TypeError, ValueError, RecursionError):
         return []
+
+
+def _apply_event(bucket, key, event, parent):
+    kind = event["kind"]
+    if parent is not None:
+        old = bucket.get(parent) if isinstance(parent, str) else None
+        if (not old or old["kind"] != kind or old["chapter"] >= event["chapter"]
+                or event.get("state") not in STATES[kind].get(old.get("state"), set())):
+            return False
+        event["previous"] = dict(chapter=old["chapter"], quote=old["quote"])
+        del bucket[parent]
+    elif "state" in event and event["state"] not in STATES[kind]:
+        return False
+    bucket[key] = event
+    return True
+
+
+def decision_chains(generations, index):
+    """只连接能在当前版本回放的状态变化。不凭同名、相邻或主题相似推断因果。"""
+    chapters = {row.id: n for n, row in index.items() if row}
+    active, paths = {}, {}
+    for row in sorted((g for g in generations if g.id in chapters), key=lambda g: chapters[g.id]):
+        for start, name, event, parent in _read(row, chapters[row.id], None):
+            if event["kind"] == "experience" or "ref" not in event:
+                continue
+            ref = event["ref"]
+            if isinstance(parent, str) and (parent not in paths
+                    or paths[parent]["steps"][-1]["segment"] >= row.segment_no):
+                continue
+            if not _apply_event(active.setdefault(name, {}), ref, event, parent):
+                continue
+            chain = paths.pop(parent) if parent else dict(owner=name, kind=event["kind"], steps=[])
+            chain["steps"].append(dict(chapter=event["chapter"], generation_id=row.id,
+                                       segment=row.segment_no, start=start, quote=event["quote"],
+                                       state=event["state"], ref=ref))
+            paths[ref] = chain
+    return sorted(paths.values(), key=lambda c: c["steps"][-1]["chapter"], reverse=True)
 
 
 def recall(db, project_id, chapter, segment, names):
@@ -182,17 +219,7 @@ def recall(db, project_id, chapter, segment, names):
         for row in sorted(rows, key=lambda r: ids[r.id]):
             for start, name, event, parent in _read(row, ids[row.id], names):
                 bucket = found.setdefault(name, {})
-                kind = event["kind"]
-                if parent is not None:
-                    old = bucket.get(parent) if isinstance(parent, str) else None
-                    if (not old or old["kind"] != kind or old["chapter"] >= event["chapter"]
-                            or event.get("state") not in STATES[kind].get(old.get("state"), set())):
-                        continue
-                    event["previous"] = dict(chapter=old["chapter"], quote=old["quote"])
-                    del bucket[parent]
-                elif "state" in event and event["state"] not in STATES[kind]:
-                    continue
-                bucket[event.get("ref", (row.id, start))] = event
+                _apply_event(bucket, event.get("ref", (row.id, start)), event, parent)
     return {name: _window(list(events.values())) for name, events in found.items() if events}
 
 

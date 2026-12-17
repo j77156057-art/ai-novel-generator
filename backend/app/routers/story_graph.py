@@ -13,6 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.db import get_db
+from app.generation import character_memory, plot_progress
 from app.models import (
     ForeshadowLedger,
     Generation,
@@ -72,6 +73,13 @@ def get_story_graph(
         .limit(generation_limit)
     ).all()
     generation_by_segment = {int(row.segment_no): row for row in generations if row.segment_no is not None}
+    labels = db.execute(select(Generation.id, Generation.chapter_range).where(Generation.project_id == project_id)).all()
+    chains = character_memory.decision_chains(generations, plot_progress.index_rows(labels))
+    for chain in chains:
+        for before, after in zip(chain["steps"], chain["steps"][1:]):
+            edges.append(dict(source=f"generation:{before['generation_id']}",
+                              target=f"generation:{after['generation_id']}", type="character_transition",
+                              meta=dict(owner=chain["owner"], state=after["state"], ref=after["ref"])))
     for row in generations:
         add_node(
             f"generation:{row.id}", "generation", f"第 {row.segment_no} 段",
@@ -186,10 +194,12 @@ def get_story_graph(
                 edges.append({"source": f"version:{row.id}", "target": target, "type": "revises"})
 
     return {
+        "decision_chains": chains,
         "nodes": nodes,
         "edges": edges,
         "meta": {
             "project_id": project_id,
+            "generation_truncated": len(labels) > len(generations),
             "timeline_revision": timeline.get("version") if isinstance(timeline, dict) else None,
             "current_generation": generations[-1].segment_no if generations else 0,
             "open_foreshadows": sum(1 for row in ledger if row.status == "open"),

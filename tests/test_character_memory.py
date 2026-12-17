@@ -171,6 +171,30 @@ def test_unresolved_promise_outlasts_recent_closed_promises(db):
     assert [e["chapter"] for e in result] == [1, 5, 7]
 
 
+def test_graph_follows_only_valid_links_across_revisions(db):
+    from app.models import Project
+    from app.routers.story_graph import get_story_graph
+
+    db.add(Project(id=1, title="旧书店", reference_novel_ids=[]))
+    db.commit()
+    first = event(db, 1, "relationship", "distant", "叶岚不再信任余舟。")
+    middle = event(db, 3, "relationship", "closer", "叶岚重新把钥匙给了余舟。", prior=1)
+    event(db, 5, "relationship", "distant", "叶岚收回了钥匙。", prior=1)
+    def graph(limit=20):
+        return get_story_graph(1, event_limit=10, generation_limit=limit, db=db)
+    result = graph()
+    chain, = result["decision_chains"]
+    assert [s["chapter"] for s in chain["steps"]] == [1, 3, 5]
+    assert chain["steps"][1]["quote"] == middle.text
+    assert len([e for e in result["edges"] if e["type"] == "character_transition"]) == 2
+    assert graph(1)["meta"]["generation_truncated"]
+    middle.text += "她改变了主意。"
+    db.commit()
+    assert len(graph()["decision_chains"][0]["steps"]) == 1
+    save(db, 1, 6)
+    assert graph(1)["decision_chains"] == []
+
+
 def test_invalid_state_cannot_bypass_verification_or_break_recall(db):
     event(db, 1, "promise", None, PROMISE)
     row = event(db, 2, "promise", "pending", PROMISE)
