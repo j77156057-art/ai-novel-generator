@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from sqlalchemy import select
 
 from app.config import settings
-from app.generation import plot_progress
+from app.generation import character_agency, plot_progress
 from app.generation.model_batch import run_batch
 from app.llm.provider import OpenAICompatibleChatProvider
 from app.models import Generation
@@ -80,7 +80,7 @@ class Review(Record):
 
 def _chat(provider, system, data):
     raw = provider.variant(thinking_off=True, max_tokens=2048).chat(
-        system, json.dumps(data, ensure_ascii=False), temperature=0 if system == JUDGE else 0.8,
+        system, json.dumps(data, ensure_ascii=False), temperature=0 if system.startswith(JUDGE) else 0.8,
         budget_seconds=40)
     return unwrap_json(raw)
 
@@ -147,7 +147,7 @@ def _hint(selected):
 
 
 def prompt(db, project, provider, chapter, segment_no, trace, *, goal, outline, opening, plan,
-           continuity, runtime, hints, final, handoff=None):
+           continuity, runtime, hints, final, handoff=None, cast=None, allowed=None):
     if not settings.plot_design_enabled or not isinstance(provider, OpenAICompatibleChatProvider):
         return ""
     report = {"status": "unavailable", "attempted": 0, "valid": 0}
@@ -170,7 +170,12 @@ def prompt(db, project, provider, chapter, segment_no, trace, *, goal, outline, 
                        premise=premise, author=goal, outline=outline, opening=opening,
                        plan=plan, continuity=(continuity or "")[:3000],
                        characters=(runtime or "")[:3000], hints=hints)
-        jobs = [(DESIGN + "\n本次侧重：" + lens, context) for lens in ROLES.values()]
+        intentions = character_agency.propose(provider, _chat, cast, context, allowed, report)
+        guide = ""
+        if intentions:
+            context["intentions"] = intentions
+            guide = "\n" + character_agency.GUIDE
+        jobs = [(DESIGN + guide + "\n本次侧重：" + lens, context) for lens in ROLES.values()]
         report["attempted"] = len(jobs)
         replies = run_batch(_chat, provider, jobs)
         options, seen = [], set()
@@ -193,7 +198,7 @@ def prompt(db, project, provider, chapter, segment_no, trace, *, goal, outline, 
             report["status"] = "invalid" if any(replies) else "unavailable"
             return ""
         request = dict(context, options=[dict(id=i, **p.model_dump()) for i, (_, p) in enumerate(options, 1)])
-        raw = run_batch(_chat, provider, [(JUDGE, request)])[0]
+        raw = run_batch(_chat, provider, [(JUDGE + guide, request)])[0]
         if raw is None:
             return ""
         try:
@@ -209,7 +214,10 @@ def prompt(db, project, provider, chapter, segment_no, trace, *, goal, outline, 
             return ""
         if handoff is not None and settings.plot_fulfillment_enabled:
             handoff.update(context=context, proposal=selected, segment=segment_no, project=project.id)
-        return _hint(selected)
+        return _hint(selected) + ("\n各人只能依据本人已知作决定，个人猜测须保留不确定性。"
+                                  "不在场者不得因构思需要突然登场。其他人不能说出或暗示只有对方心里才有的怀疑，"
+                                  "不要让人物说出作者指令。个人底线只约束对应姓名，不能挪给他人。"
+                                  "通过当事人的动作呈现底线，避免直接念出卡片内容。" if intentions else "")
     except Exception:
         report.pop("selected", None)
         report["status"] = "unavailable"

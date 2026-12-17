@@ -67,6 +67,12 @@ FIELD_SCHEMA: dict[str, list[dict[str, Any]]] = {
          "hint": "核心性格与矛盾点，避免只写形容词堆砌", "multiline": True, "max_chars": 600},
         {"key": "motivation", "label": "动机 / 目标",
          "hint": "他想要什么、怕失去什么、为什么", "multiline": True, "max_chars": 600},
+        {"key": "current_goal", "label": "眼下打算",
+         "hint": "例如，赶在交班前要回寄存单", "multiline": True, "max_chars": 400},
+        {"key": "known_facts", "label": "本人已知",
+         "hint": "只填这个角色亲历或已经获知的事", "multiline": True, "max_chars": 600},
+        {"key": "belief", "label": "个人猜测",
+         "hint": "例如，她以为船已经离港。猜测可以是错的", "multiline": True, "max_chars": 400},
         {"key": "speech", "label": "说话方式",
          "hint": "口头禅、语气、称呼习惯、句长偏好", "multiline": True, "max_chars": 600},
         {"key": "status", "label": "当前状态",
@@ -395,9 +401,11 @@ def runtime_snapshot(cards: Iterable[StoryCard], *, chapter: int | None = None) 
         if kind == "character":
             characters.append({
                 "name": name[:80],
-                "motivation": _runtime_value(fields.get("motivation")),
-                "current_goal": _runtime_value(fields.get("current_goal") or fields.get("goal")),
-                "boundary": _runtime_value(fields.get("taboo")),
+                "motivation": _runtime_value(fields.get("motivation"), limit=600),
+                "current_goal": _runtime_value(fields.get("current_goal") or fields.get("goal"), limit=400),
+                "known_facts": _runtime_value(fields.get("known_facts"), limit=600),
+                "belief": _runtime_value(fields.get("belief"), limit=400),
+                "boundary": _runtime_value(fields.get("taboo"), limit=600),
                 "voice": {"style": _runtime_value(fields.get("speech"))},
                 "state": {key: value for key, value in public_state.items()
                           if key in {"status", "attributes", "stats", "traits", "inventory", "resources", "level", "rank", "tier"}},

@@ -91,6 +91,7 @@ def _public_character(card: Any) -> dict[str, Any]:
         "recent_actions": _items(_first(card, "recent_actions", "recent", "近期行动")),
         "state": deepcopy(_first(card, "state", "状态") or {}),
         "known_facts": _items(_first(card, "known_facts", "knowledge", "已知信息")),
+        "belief": _text(_first(card, "belief", "个人猜测", "误判")),
         "forbidden_knowledge": _items(_first(card, "forbidden_knowledge", "未知信息", "不可知")),
     }
 

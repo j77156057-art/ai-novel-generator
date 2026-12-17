@@ -60,6 +60,16 @@ class Audit(plot_design.Record):
     author: Finding
 
 
+class ActorReview(plot_design.Record):
+    name: str
+    choice: Finding
+    knowledge: Finding
+
+
+class CastAudit(Audit):
+    actors: list[ActorReview]
+
+
 class Patch(plot_design.Record):
     replacement: Annotated[str, Field(min_length=4, max_length=900, pattern=r"^[^\r\n]+$")]
 
@@ -73,7 +83,7 @@ class Memory(plot_design.Record):
 
 
 def _ask(provider, system, data, schema):
-    reply = provider.variant(thinking_off=True, max_tokens=2048).chat(
+    reply = provider.variant(thinking_off=True, max_tokens=4096 if schema is CastAudit else 2048).chat(
         system, json.dumps(data, ensure_ascii=False), temperature=0, budget_seconds=40)
     if not isinstance(reply, str) or not reply.strip():
         raise RuntimeError("empty response")
@@ -123,10 +133,41 @@ def _audit(provider, handoff, text, original=None):
     data = dict(context=handoff["context"], proposal=handoff["proposal"], body=body)
     if original:
         data["original"] = original
-    result = _ask(provider, CHECK, data, Audit)
+    system = CHECK
+    actors = [entry["actor"]["name"] for entry in handoff["context"].get("intentions", [])
+              if entry["actor"]["name"] in text]
+    if actors:
+        data["check_names"] = actors
+        system += ('\n另加顶层 actors 数组，check_names 每人恰好一项，格式为 '
+                   '{"name":"姓名","choice":同上四字段对象,"knowledge":同上四字段对象}。'
+                   'choice 引用其选择，核对动机、底线。逐句核对说话人，若把另一角色独有的底线套给自己，'
+                   '或把自己的选择转给他人代做，引用错置处判失败。意向可以落空，仅被提及可引用提及处并通过。'
+                   'knowledge 查到末句，引用本人获取信息的原文或暴露越界的原话。核对信息获得的先后，'
+                   '旁人的内心、猜测、计划不共享。无来源却精准说中旁人隐情或把猜测当真相时必须判失败。'
+                   '每个对象都要包含 ok、paragraph、quote、basis，不能只给结论。'
+                   '所有 quote 只复制对应段内的连续短语，建议6到15字，不含引号，逐一核对段号。')
+    try:
+        return _checked_findings(_ask(provider, system, data, CastAudit if actors else Audit),
+                                 actors, text, body)
+    except ValueError:
+        if not actors:
+            raise
+    # 只重试格式或定位错误，已核实的否决不重投。
+    system += ("\n重新按原文核对。上次有缺项或引文无法定位。每个 quote 必须连续逐字出自"
+               "对应 id 的 text，禁止拼接。actors 每个姓名只出现一项，每项均有 choice 和 knowledge。")
+    return _checked_findings(_ask(provider, system, data, CastAudit), actors, text, body)
+
+
+def _checked_findings(result, actors, text, body):
     evidence, issues = {}, {}
-    for axis in AXES:
-        row = getattr(result, axis)
+    checks = {axis: getattr(result, axis) for axis in AXES}
+    if actors:
+        if sorted(row.name for row in result.actors) != sorted(actors):
+            raise ValueError("missing actor")
+        for actor in result.actors:
+            checks["choice:" + actor.name] = actor.choice
+            checks["knowledge:" + actor.name] = actor.knowledge
+    for axis, row in checks.items():
         start = _locate(text, body, row)
         evidence[axis] = dict(start=start, end=start + len(row.quote), ok=row.ok)
         if not row.ok:
@@ -187,7 +228,8 @@ def review(db, project, provider, text, handoff, trace, budget, limits):
         candidate, number = trial
         checked, remaining = _audit(provider, handoff, candidate, original=text)
         span = list(re.finditer(r"[^\r\n]+", candidate))[number - 1]
-        if remaining or not any(span.start() <= checked[k]["start"] < span.end() for k in issues):
+        if (remaining or set(checked) != set(evidence)
+                or not any(span.start() <= checked[k]["start"] < span.end() for k in issues)):
             return text
         if not _current(db, project, handoff):
             report["status"] = "stale"

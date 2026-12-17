@@ -8567,6 +8567,10 @@ def _prepare_generation(
                 goal=instruction, outline=chapter_context, opening=chapter_opening, plan=plan,
                 continuity=continuity_block, runtime=narrative_runtime_block,
                 hints=list(filter(None, advance)), final=is_final, handoff=handoff,
+                cast=narrative_runtime,
+                allowed=(set(ctx["constraints"]["characters"])
+                         if eligible_chars or (isinstance(project.plot_bible, dict)
+                                               and "characters" in project.plot_bible) else None),
             ))
             if handoff:
                 ctx["_plot_handoff"] = handoff
