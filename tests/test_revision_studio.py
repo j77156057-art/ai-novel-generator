@@ -18,6 +18,9 @@ from app.assistant_store import list_messages
 from app.db import Base, get_db
 from app.models import AssistantMessage, Generation, GenerationSnapshot, Project
 from app.routers import assistant_feedback, assistant_snapshot, revision_studio
+from app.routers import generation
+from app.generation import edit_review
+from app.models import ForeshadowLedger
 
 
 ORIGINAL = "林秋拆开了信。"
@@ -70,6 +73,7 @@ def resync(monkeypatch):
 def client(sessions, propose, resync):
     app = FastAPI()
     app.include_router(revision_studio.router)
+    app.include_router(generation.router)
     app.include_router(assistant_snapshot.router)
     app.include_router(assistant_feedback.router)
 
@@ -99,6 +103,75 @@ def _assert_no_publication(sessions, expected=ORIGINAL):
     with sessions() as db:
         assert db.get(Generation, 11).text == expected
         assert db.scalar(select(GenerationSnapshot.id)) is None
+
+
+@pytest.fixture
+def linked(client, sessions, monkeypatch):
+    with sessions.begin() as db:
+        db.get(Generation, 11).chapter_range = "第1章"
+        db.get(Generation, 12).chapter_range = "第2章"
+        db.add(Generation(project_id=1, id=13, segment_no=3, chapter_range="第3章", text=ORIGINAL))
+        db.add(ForeshadowLedger(project_id=1, title="邮戳", planted_chapter=1, planned_chapter=3))
+    monkeypatch.setattr(generation, "_resync_after_manual_edit", lambda *a: {"errors": []})
+    monkeypatch.setattr(revision_studio, "get_llm_provider", lambda: object())
+    changed = client.patch("/api/generations/1/11", json={"text": "林秋把唯一的信烧掉了。"})
+    assert changed.is_success, changed.text
+    target, = changed.json()["review_targets"]
+    assert target["id"] == 13 and target["topics"] == ["伏笔 · 邮戳"]
+    return dict(source_version=changed.json()["text_version"], target_id=13)
+
+
+@pytest.mark.parametrize("outcome", ["apply", "discard", "stale", "clear", "timeout", "changed_during"])
+def test_review_linked_edit(client, sessions, linked, monkeypatch, outcome):
+    def inspect(*args):
+        if outcome == "changed_during":
+            with sessions.begin() as db:
+                db.get(Generation, 11).text = "另一份前稿。"
+        if outcome == "timeout":
+            raise TimeoutError()
+        if outcome == "clear":
+            return "clear", None, None
+        return "pending", REVISED, dict(basis="原信已经烧毁")
+    model = Mock(side_effect=inspect)
+    monkeypatch.setattr(edit_review, "inspect", model)
+    url = URL + "/review-edit"
+    assert client.post(url, json={**linked, "target_id": 21}).status_code == 404
+    assert client.post(url, json={**linked, "source_version": VERSION}).status_code == 409
+    response = client.post(url, json=linked)
+    if outcome in ("timeout", "changed_during"):
+        assert response.status_code == (502 if outcome == "timeout" else 409)
+        if outcome == "timeout":
+            model.side_effect = None
+            model.return_value = ("clear", None, None)
+            assert _item(client.post(url, json=linked))["status"] == "clear"
+        return
+    item = _item(response)
+    assert _item(client.post(url, json=linked))["id"] == item["id"]
+    assert model.call_count == 1
+    target_url = URL.replace("/11/", "/13/")
+    with sessions() as db:
+        assert db.get(Generation, 13).text == ORIGINAL
+        assert len(list_messages(db, 1)) == 1
+    if outcome == "clear":
+        assert not client.get(target_url).json()["items"]
+        return
+    assert item["status"] == "pending"
+    if outcome == "stale":
+        with sessions.begin() as db:
+            db.get(Generation, 11).text = "前章又有变化。"
+        assert client.get(target_url).json()["items"][0]["context_changed"]
+        assert _decide(client, item, "apply", target_url).status_code == 409
+        return
+    _item(_decide(client, item, outcome, target_url))
+    with sessions() as db:
+        assert db.get(Generation, 13).text == (REVISED if outcome == "apply" else ORIGINAL)
+        assert (db.scalar(select(GenerationSnapshot.id)) is not None) == (outcome == "apply")
+
+
+def test_repeat_guard_counts_only_added_repetition():
+    line = "叶岚看着窗外的天色，说早点来也别赶在开门前。"
+    assert edit_review._new_repeat(line, line + line.replace("，", "。"))
+    assert not edit_review._new_repeat(line * 2, line * 2 + "她走了。")
 
 
 def test_indent_and_zone_survive_refresh_and_publication(client, sessions):

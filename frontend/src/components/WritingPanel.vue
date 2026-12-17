@@ -29,6 +29,7 @@ import { useRouter } from "vue-router";
 import DraftEditor from "@/components/DraftEditor.vue";
 import DecisionTrace from "@/components/DecisionTrace.vue";
 import EditImpact from "@/components/EditImpact.vue";
+import EditReview from "@/components/EditReview.vue";
 import { api, planGateStatus } from "@/api/client";
 import type { PlanGateStatus } from "@/api/client";
 import { errorText as textOf } from "@/utils/errors";
@@ -516,8 +517,25 @@ async function loadProject(): Promise<void> {
 }
 
 async function loadSegments(): Promise<void> {
-  const list = await api.listGenerations(props.projectId);
+  const pid = props.projectId;
+  const list = await api.listGenerations(pid);
+  if (props.projectId !== pid) return;
   segments.value = [...list].sort((a, b) => a.segment_no - b.segment_no);
+}
+
+async function onLinkedApplied(errors: string[]): Promise<void> {
+  const pid = props.projectId;
+  invalidateKg();
+  storyGraph.value = null;
+  emit("updated");
+  try {
+    await loadSegments();
+    if (props.projectId !== pid) return;
+    saveNote.value = "已采纳后文修订，原稿已留存。";
+    if (errors.length) saveError.value = errors.join("；");
+  } catch (err) {
+    if (props.projectId === pid) saveError.value = `修订已保存，重新读取失败：${textOf(err)}`;
+  }
 }
 
 function selectSegment(no: number | null): void {
@@ -1160,10 +1178,10 @@ async function save(): Promise<void> {
       seg.text_version,
     );
     savedText.value = draftText.value;
-    saveNote.value = cascadeText(res.cascade);
     await loadSegments();
     // 摘要 / 段列表可能刚变：定位保持在同一段。
     selectSegment(seg.segment_no);
+    saveNote.value = cascadeText(res.cascade);
     invalidateKg();
     emit("updated");
   } catch (err) {
@@ -1833,6 +1851,11 @@ watch(
                 <EditImpact v-if="dirty && !saving && !generating && currentSegment.project_id === projectId"
                   :project-id="projectId" :generation-id="currentSegment.id"
                   :version="currentSegment.text_version" :text="draftText" />
+                <EditReview v-if="!dirty && !saving && !generating && currentSegment.project_id === projectId
+                    && currentSegment.text_version && currentSegment.review_targets?.length"
+                  :key="`${projectId}-${currentSegment.id}-${currentSegment.text_version}`"
+                  :project-id="projectId" :source-id="currentSegment.id" :version="currentSegment.text_version"
+                  :targets="currentSegment.review_targets" :segments="segments" @applied="onLinkedApplied" />
                 <textarea
                   v-model="draftText"
                   :readonly="saving"

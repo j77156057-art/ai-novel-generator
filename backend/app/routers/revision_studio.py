@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from datetime import timedelta
 from uuid import uuid4
 from typing import Literal
 
@@ -13,7 +14,7 @@ from sqlalchemy.orm import Session
 
 from app.agents.dialog.snapshot import aware, bible_hash, text_hash
 from app.agents.dialog.rollback import save_revision_metadata
-from app.generation import inflight
+from app.generation import edit_review, inflight
 from app.creative_feedback import confirmed_preferences
 from app.db import get_db
 from app.generation.engine import (
@@ -47,6 +48,11 @@ class Decide(StrictRequest):
     decision: Literal["apply", "discard"]
 
 
+class ReviewEdit(StrictRequest):
+    source_version: str = Field(pattern=r"^[a-f0-9]{64}$")
+    target_id: int = Field(gt=0)
+
+
 def _segment(db, pid, gid):
     project = db.get(Project, pid)
     gen = db.get(Generation, gid)
@@ -69,7 +75,7 @@ def _out(row):
         "id": row.id, "text": row.text, "created_at": aware(row.created_at).isoformat(),
         **{k: data.get(k) for k in (
             "generation_id", "base_version", "instruction", "status", "source", "snapshot_id",
-            "version", "warnings", "decided_at", "neighbors",
+            "version", "warnings", "decided_at", "neighbors", "impact", "conflict",
         )},
     }
 
@@ -158,6 +164,11 @@ def _current(project, gen, data, neighbors, authority_fingerprint, current_rules
         raise HTTPException(409, "作者确认的写作偏好已经变化，请以当前偏好重新拟稿。")
 
 
+def _impact_current(db, pid, data):
+    impact = data.get("impact")
+    return not impact or edit_review.valid_pair(db, pid, impact["source"], impact["target"])
+
+
 def _context_change_reasons(
     project, gen, row, neighbors, authority_fingerprint, current_rules, authority_unavailable=False,
 ):
@@ -198,7 +209,7 @@ def history(pid: int, gid: int, before_id: int | None = Query(None, ge=1), db: S
             "context_change_reason": "；".join(reasons) if (reasons := _context_change_reasons(
                 project, gen, row, neighbors, authority_fingerprint, current_rules,
                 authority_unavailable,
-            )) else None,
+            ) + ([] if _impact_current(db, pid, row.payload) else ["关联章节已变化"])) else None,
             "context_changed": bool(reasons),
         } for row in rows[:12]],
         "before_id": rows[11].id if len(rows) > 12 else None,
@@ -300,6 +311,90 @@ def propose(pid: int, gid: int, body: Propose, db: Session = Depends(get_db)):
     return {"item": _out(row)}
 
 
+@router.post("/review-edit")
+def review_edit(pid: int, gid: int, body: ReviewEdit, db: Session = Depends(get_db)):
+    """复核保存时记录的一个关联目标。候选复用工作台的版本检查和撤销机制。"""
+    project, source = _segment(db, pid, gid)
+    if text_hash(source.text) != body.source_version:
+        raise HTTPException(409, "前章已更新，请重新打开正文。")
+    item = next((t for t in edit_review.pending(source) if t["id"] == body.target_id), None)
+    if not item:
+        raise HTTPException(404, "该段不在本次改稿的关联范围内。")
+    _, target = _segment(db, pid, body.target_id)
+    impact = dict(source=edit_review.fingerprint(source),
+                  target={k: item[k] for k in ("id", "chapter", "segment", "version")})
+    if not _impact_current(db, pid, {"impact": impact}):
+        raise HTTPException(409, "关联章节已变动或存在多稿，请重新核对。")
+    earlier, later = source.text, target.text
+    if max(len(earlier), len(later)) > 12000:
+        raise HTTPException(422, "单段超过 12000 字，请分段核对。")
+    neighbors = _neighbors(db, target)
+    authority = _authoritative_context(db, project, target)
+    preferences, rules = confirmed_preferences(db, pid)
+    data = dict(impact=impact, generation_id=target.id, segment_no=target.segment_no,
+                base_version=item["version"], source="model", rules=rules,
+                neighbors=_fingerprints(neighbors), bible_hash=bible_hash(project),
+                authority_fingerprint=authority["fingerprint"],
+                instruction=f"复核第{impact['source']['chapter']}章改稿对本章的影响，保留无关人物选择。")
+    signature = text_hash(json.dumps(dict(data, topics=item["topics"]), ensure_ascii=False, sort_keys=True))
+    key = "impact:" + signature
+    existing = select(AssistantMessage).where(AssistantMessage.project_id == pid,
+                                               AssistantMessage.dedupe_key == key)
+    old = db.scalar(existing)
+    if (old and old.payload.get("status") == "generating"
+            and aware(old.created_at) < aware(_now_utc()) - timedelta(minutes=20)):
+        expired = db.execute(update(AssistantMessage).where(
+            AssistantMessage.id == old.id, AssistantMessage.dedupe_key == key,
+            AssistantMessage.payload["status"].as_string() == "generating"
+        ).values(dedupe_key=None, payload={**old.payload, "status": "failed"}))
+        if not expired.rowcount:
+            raise HTTPException(409, "任务状态有变化，请重新读取。")
+    elif old:
+        return _replay(old, signature)
+    provider = get_llm_provider()
+    if isinstance(provider, LocalFallbackLLMProvider):
+        raise HTTPException(503, "请先配置写作模型。未使用本地模板代替语义复审。")
+    context = dict(topics=item["topics"], plan=authority["chapter_plan"], runtime=authority["runtime_prompt"],
+                   preferences=preferences, neighbors=neighbors)
+    data.update(signature=signature, status="generating")
+    row = AssistantMessage(project_id=pid, kind="edit_review", role="assistant", text="",
+                           payload=data, dedupe_key=key)
+    db.add(row)
+    try:
+        db.flush()
+        rid = row.id
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, "这组章节已在复核，请稍后重试。")
+    try:
+        status, draft, conflict = edit_review.inspect(provider, impact["source"]["chapter"], earlier, later, context)
+        db.expire_all()
+        if not _impact_current(db, pid, data):
+            raise HTTPException(409, "复审期间正文有变化，未生成候选。")
+        payload = dict(data, status=status, conflict=conflict, warnings=[],
+                       version=text_hash(draft) if draft else None)
+        written = db.execute(update(AssistantMessage).where(
+            AssistantMessage.id == rid, AssistantMessage.dedupe_key == key,
+            AssistantMessage.payload["status"].as_string() == "generating").values(
+            kind=KIND if draft else "edit_review", text=draft or "", payload=payload,
+            dedupe_key=None if status in ("disputed", "unresolved") else key))
+        if written.rowcount != 1:
+            raise HTTPException(409, "该复审已被新任务接管。")
+        db.commit()
+    except Exception as exc:
+        db.rollback()
+        db.execute(update(AssistantMessage).where(AssistantMessage.id == rid,
+            AssistantMessage.payload["status"].as_string() == "generating").values(
+                dedupe_key=None, payload=dict(data, status="failed")))
+        db.commit()
+        if isinstance(exc, HTTPException):
+            raise
+        raise HTTPException(502, "关联复审未完成，正文未改动，可重试。") from exc
+    db.refresh(row)
+    return {"item": _out(row)}
+
+
 @router.post("/{rid}/decide")
 def decide(pid: int, gid: int, rid: int, body: Decide, db: Session = Depends(get_db)):
     if body.decision == "discard":
@@ -329,6 +424,8 @@ def _decide(pid, gid, rid, body, db):
     updated = {**data, "status": status, "decided_at": now.isoformat()}
     if status == "applied":
         project, gen = _segment(db, pid, gid)
+        if not _impact_current(db, pid, data):
+            raise HTTPException(409, "关联章节已变动，未替换正文。")
         authority = _authoritative_context(db, project, gen)
         current_rules = confirmed_preferences(db, pid)[1] if data.get("source") == "model" else {}
         _current(
@@ -341,6 +438,10 @@ def _decide(pid, gid, rid, body, db):
         quality = quality_payload(analyze_repetition(text), length=analyze_length(text, None),
                                   summary_style=analyze_summary_style(text))
         quality["coherence"] = _coherence_report(db, project, text, gen.chapter_range)
+        if data.get("impact"):
+            metadata = edit_review.metadata(db, gen, text)
+            if metadata:
+                quality.update(json.loads(metadata))
         snapshot = GenerationSnapshot(
             project_id=pid, generation_id=gid, segment_no=gen.segment_no,
             batch_id=str(uuid4()), operation="rewrite", status="applied",
@@ -351,9 +452,21 @@ def _decide(pid, gid, rid, body, db):
             scope_mismatch=detect_scope_mismatch(data["instruction"], gen.text, text),
             length_drop=detect_length_drop(data["instruction"], gen.text, text),
         )
+        conditions = []
+        if data.get("impact"):
+            source = data["impact"]["source"]
+            prior = db.get(Generation, source["id"], populate_existing=True)
+            if not prior or edit_review.fingerprint(prior) != source:
+                raise HTTPException(409, "前章已更新，未替换正文。")
+            from sqlalchemy.orm import aliased
+            linked = aliased(Generation)
+            conditions.append(select(linked.id).where(
+                linked.id == prior.id, linked.project_id == pid, linked.segment_no == prior.segment_no,
+                linked.chapter_range == prior.chapter_range, linked.text == prior.text).exists())
         result = db.execute(update(Generation).where(
             Generation.id == gid, Generation.project_id == pid,
             Generation.segment_no == data["segment_no"], Generation.text == gen.text,
+            *conditions,
         ).values(text=text, quality_json=json.dumps(quality, ensure_ascii=False),
                  materials_json=None, review_json=None, prompt_json=None, authority_json=None,
                  source="user" if data["source"] == "author" else "ai", draft_id=None)

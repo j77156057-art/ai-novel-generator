@@ -478,6 +478,7 @@ export interface Reminders {
 }
 
 export interface GenerationOut {
+  review_targets?: EditReviewTarget[];
   id: number;
   project_id: number;
   segment_no: number;
@@ -1901,6 +1902,19 @@ export interface OutlineRoom {
   history: OutlineRound[];
   before: number | null;
 }
+
+export interface EditReviewTarget {
+  id: number;
+  chapter: number;
+  segment: number;
+  version: string;
+  topics: string[];
+}
+
+export type EditReviewResult = Omit<RevisionCandidate, "status"> & {
+  status: RevisionCandidate["status"] | "disputed" | "clear" | "unresolved";
+  conflict?: { prior: string; quote: string; basis: string } | null;
+};
 
 export interface RevisionCandidate {
   id: number;

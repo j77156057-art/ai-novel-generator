@@ -26,7 +26,7 @@ from app.ai_detection import replanning
 from app.db import get_db
 from app.generation import chapter_labels
 from app.generation import plan_progress, plot_progress, recall_revision, world_memory, world_state
-from app.generation import character_memory
+from app.generation import character_memory, edit_review
 from app.generation.summary_tree import summary_data
 from app.generation import (
     build_context,
@@ -267,6 +267,7 @@ def _to_generation_out(gen: Generation, preview: int | None = None, *, index=Non
         "chapter_range": gen.chapter_range,
         "text": shown_text,
         "text_version": text_version(raw_text),
+        "review_targets": edit_review.pending(gen) if preview is None else [],
         # 真实字符数：预览模式也能正确显示字数，不必依赖被截断的 text。
         "chars": len(raw_text),
         "summary": gen.summary,
@@ -1026,7 +1027,7 @@ def update_generation_text(
     语义边界：
     - 只改 `text`。段号 / 章身份都不动：改字不应改变「这是第几段、对应
       哪一章」的身份。
-    - `quality_json` 清空：复读、文风、结构结论都是对**旧正文**算的，
+    - 旧质检清空，仅保留新版本待查的关联段。复读、文风、结构结论都是对**旧正文**算的，
       改完必须回到「未检测」，不能把旧结论冒充成新正文的结论。
     - 正文落库后立即做配套重算（见 `_resync_after_manual_edit`）：
       剧情总结、L1/L2/L3 摘要树、v2.6 KG replay、v3 批抽重入队。
@@ -1052,11 +1053,12 @@ def update_generation_text(
                 "errors": [],
             },
         }
+    review_metadata = edit_review.metadata(db, gen, text)
     # 读后到提交前仍可能被别的窗口修改。条件更新同时使旧稿的质检、脚注失效。
     result = db.execute(update(Generation).where(
         Generation.id == generation_id, Generation.project_id == project_id,
         Generation.text == gen.text,
-    ).values(text=text, quality_json=None, materials_json=None, review_json=None)
+    ).values(text=text, quality_json=review_metadata, materials_json=None, review_json=None)
         .execution_options(synchronize_session=False))
     if result.rowcount != 1:
         db.rollback()

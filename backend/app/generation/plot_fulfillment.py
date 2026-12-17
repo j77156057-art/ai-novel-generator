@@ -105,12 +105,18 @@ class Defense(plot_design.Record):
     incompatible: bool
 
 
-def _compare(provider, previous, text, body):
+def _compare(provider, previous, text, body, *, topics=None):
     request = dict(previous=[dict(chapter=n, text=t) for n, t in previous], body=body)
+    system = COMPARE
+    if topics:
+        request["topics"] = topics
+        system += ("\n这是跨章改稿复核，previous 是改后的前章，body 可能隔了多章。只查与 topics 相关的直接事实冲突。"
+                   "中间可能发生新的行动。关系变化和后来履行承诺本身不构成矛盾。"
+                   "前章明确销毁的唯一物品，后章却直接使用，才属于物品冲突。每处引文限6至15字。")
     try:
-        conflict = _ask(provider, COMPARE, request, Comparison).conflict
+        conflict = _ask(provider, system, request, Comparison).conflict
     except ValidationError:
-        conflict = _ask(provider, COMPARE + "\n上次格式错误。prior 和 quote 各只摘原句内连续6至12字，"
+        conflict = _ask(provider, system + "\n上次格式错误。prior 和 quote 各只摘原句内连续6至12字，"
                         "不要整段复制。basis 限60字以内。", request, Comparison).conflict
     if not conflict:
         return dict(ok=True), None

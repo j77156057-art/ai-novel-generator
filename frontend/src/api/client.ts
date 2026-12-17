@@ -512,6 +512,10 @@ export const api = {
   }) => request<import("./types").OutlineDiscussion>(`/projects/${pid}/outline-room`, jsonInit("POST", body)),
   adoptOutline: (pid: number, id: number) =>
     request<import("./types").OutlineTurn>(`/projects/${pid}/outline-room/${id}/apply`, jsonInit("POST", {confirm:true})),
+  reviewEdit: (pid: number, gid: number, version: string, target: number) =>
+    request<{ item: import("./types").EditReviewResult }>(
+      `/projects/${pid}/generations/${gid}/revisions/review-edit`,
+      jsonInit("POST", { source_version: version, target_id: target })),
   listRevisions: (pid: number, gid: number, before?: number) =>
     request<{items: import("./types").RevisionCandidate[]; before_id: number | null}>(
       `/projects/${pid}/generations/${gid}/revisions${before ? '?before_id=' + before : ''}`),
