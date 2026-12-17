@@ -25,7 +25,7 @@ from app.config import settings
 from app.ai_detection import replanning
 from app.db import get_db
 from app.generation import chapter_labels
-from app.generation import plan_progress, plot_progress, world_memory, world_state
+from app.generation import plan_progress, plot_progress, recall_revision, world_memory, world_state
 from app.generation.summary_tree import summary_data
 from app.generation import (
     build_context,
@@ -235,6 +235,8 @@ def _to_generation_out(gen: Generation, preview: int | None = None, *, index=Non
         quality["world_state"] = world_state.public_report(gen, quality["world_state"], index)
     if "world_recall" in quality:
         quality["world_recall"] = world_memory.public_refs(gen, quality["world_recall"], index)
+    if "recall_revision" in quality:
+        quality["recall_revision"] = recall_revision.public_report(gen, quality, index)
     if preview is None:
         shown_text = gen.text
     else:

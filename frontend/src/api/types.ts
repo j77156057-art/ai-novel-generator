@@ -561,6 +561,12 @@ export interface PlanProgressItem {
 export interface GenerationQuality {
   world_state?: WorldReport;
   world_recall?: WorldRecall;
+  recall_revision?: {
+    status: "accepted" | "rejected" | "reported" | "format" | "invalid" | "repeated" | "stale" | "unavailable";
+    before?: number;
+    after?: number;
+    failed?: ("facts" | "transition" | "progress")[];
+  };
   plan_progress?: {
     status: string;
     start?: number;

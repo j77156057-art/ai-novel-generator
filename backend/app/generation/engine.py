@@ -25,7 +25,7 @@ from app.generation.chapter_labels import require_label as _require_chapter_labe
 from app.generation.char_set import strip_archaic_selfref as _strip_archaic_selfref
 from app.generation.char_set import strip_embedded_latin as _strip_embedded_latin
 from app.generation.char_set import strip_scene_separators as _strip_scene_separators
-from app.generation import plan_progress, plot_progress, world_memory, world_state
+from app.generation import plan_progress, plot_progress, recall_revision, world_memory, world_state
 from app.generation.char_set import to_simplified as _to_simplified
 from app.generation.compression import (
     _compression_round,
@@ -8926,6 +8926,11 @@ def _refine_draft(
             max_chars=max_chars,
             chapter=_chapter_ordinal(chapter_range))
 
+    revised = recall_revision.repair(db, project, provider, text, ctx, chapter_range,
+                                     written + 1, fast_mode=fast_mode)
+    if revised != text:
+        text, summary_dirty = revised, True
+
     # 摘要只在正文定稿前算一次：中间每一步都重算会串行多烧 5～10 次模型调用。
     if summary_dirty:
         summary = provider.summarize(text)
@@ -9519,6 +9524,7 @@ def _assemble_quality(
     _attach_narrative_runtime_report(db, project, text, ctx, quality, warnings)
     if ctx.get("world_recall"):
         quality["world_recall"] = ctx["world_recall"]
+        recall_revision.attach(quality, ctx, text)
     if chapter is not None:
         plot_progress.attach(db, project, provider, text, quality, chapter_label,
                              written + 1, fast_mode=fast_mode)
@@ -11321,6 +11327,13 @@ def regenerate_segment_stream(
             "mode": _rewrite_mode,
         }
 
+    if not local_patch:
+        revised = recall_revision.repair(db, project, provider, text, runtime_context_out,
+                                         label, segment_no, fast_mode=fast_mode)
+        if revised != text:
+            text = revised
+            summary = provider.summarize(text)
+
     # 段数下限兜底（局部补丁跳过，避免改动未修改的排版）。
     paragraph_info = None
     if not local_patch:
@@ -11424,6 +11437,7 @@ def regenerate_segment_stream(
     quality, repetition, warnings = _quality_check(text, is_rewrite=True)
     if not local_patch and runtime_context_out.get("world_recall"):
         quality["world_recall"] = runtime_context_out["world_recall"]
+        recall_revision.attach(quality, runtime_context_out, text)
     _attach_ai_flavor_report(db, project, text, quality, warnings)
     if not is_short_project(project):
         plot_progress.attach(db, project, provider, text, quality, label,

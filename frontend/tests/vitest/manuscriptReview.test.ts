@@ -17,6 +17,18 @@ const decision: CreativeFeedbackOut = {
 const report = (quality: GenerationQuality) => manuscriptReview({ ...segment, quality }, {});
 
 describe("稿本审阅", () => {
+  it("区分已采用的返修、被拒绝的候选和失效验收", () => {
+    const check = (recall_revision: NonNullable<GenerationQuality["recall_revision"]>) =>
+      report({ recall_revision }).results.find(c => c.label === "旧句复用")!;
+    expect(check({ status: "accepted", before: 33, after: 5 })).toMatchObject({
+      state: "ok", detail: expect.stringContaining("33 字降至 5 字"),
+    });
+    const rejected = check({ status: "rejected", failed: ["facts", "progress"], before: 33, after: 4 });
+    expect(rejected.state).toBe("issue");
+    expect(rejected.detail).toContain("事实、剧情推进未通过");
+    expect(rejected.detail).not.toContain("4 字");
+    expect(check({ status: "stale" }).state).toBe("unknown");
+  });
   it("写前引文折叠展示，按稿件 ID 回看，过期后隐藏正文", async () => {
     const source = { chapter: 10, start: 30, quote: "星轨仪交给了守塔人。" };
     const recall = { items: [{ kind: "location", source, source_id: 321 }], expired: 0 };

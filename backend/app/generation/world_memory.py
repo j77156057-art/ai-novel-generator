@@ -190,6 +190,7 @@ def prompt(db, project, chapter, segment_no, *, context, instruction, trace):
             return ""
         refs = [[e["fact"]["source"]["chapter"], e["fact"]["source"]["quote"]] for e in entries]
         if trace is not None:
+            trace["recall_goal"] = query[:2400]
             # 引用只存定位信息和指纹。改稿后不在其他章残留旧正文。
             trace["world_recall"] = [
                 dict(report_id=e["report_id"], report_chapter=e["report_chapter"],

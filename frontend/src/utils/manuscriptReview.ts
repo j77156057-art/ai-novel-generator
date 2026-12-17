@@ -55,6 +55,23 @@ function planCheck(plan: NonNullable<GenerationQuality["plan_progress"]>): Check
     state: blocked.length ? "issue" : uncertain.length || plan.omitted ? "unknown" : "ok" };
 }
 
+function recallCheck(r: NonNullable<GenerationQuality["recall_revision"]>): Check {
+  const label = "旧句复用";
+  if (r.status === "stale") return { label, state: "unknown", detail: "稿件或来源已更新，旧验收已失效" };
+  if (r.status === "accepted" && typeof r.before === "number" && typeof r.after === "number") {
+    return { label, state: "ok", detail: `已返修，连续重复从 ${r.before} 字降至 ${r.after} 字。事实、衔接与推进已复核` };
+  }
+  const axes = { facts: "事实", transition: "场景衔接", progress: "剧情推进" };
+  const failed = r.failed?.map(key => axes[key]).join("、");
+  const reasons: Record<string, string> = {
+    rejected: `${failed || "改稿"}未通过复核`, reported: "仅提示",
+    repeated: "改稿仍重复", format: "改稿篇幅或格式不符", invalid: "验收依据不足",
+    unavailable: "返修暂不可用",
+  };
+  if (!r.before) return { label, state: "unknown", detail: "未能完成旧句检查" };
+  return { label, state: "issue", detail: `与场记原文连续重复 ${r.before} 字。受影响的段落保留原稿，${reasons[r.status] || "待核对"}` };
+}
+
 function checks(q?: GenerationQuality | null): Check[] {
   const results: Check[] = [];
   function verdict(label: string, report: Record<string, unknown> | undefined, issues: Record<string, string>) {
@@ -70,6 +87,7 @@ function checks(q?: GenerationQuality | null): Check[] {
   verdict("篇幅", q?.length, { short: "篇幅偏短，可补充关键场景", long: "篇幅偏长，可精简过渡" });
   verdict("文体", q?.summary_style, { summary_style: "叙述接近梗概，可改成具体动作与对白" });
   if (q?.world_state) results.push(worldCheck(q.world_state));
+  if (q?.recall_revision) results.push(recallCheck(q.recall_revision));
   if (q?.plan_progress) results.push(planCheck(q.plan_progress));
   const plot = q?.plot_progress;
   if (plot) {

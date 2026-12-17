@@ -638,6 +638,7 @@ class Settings(BaseSettings):
     continuity_guard_enabled: bool = True
     world_state_enabled: bool = True
     world_memory_enabled: bool = True
+    recall_revision_enabled: bool = True
     continuity_guard_prompt_enabled: bool = True
     continuity_guard_mode: str = "rewrite"  # report | rewrite | block
     #: 去 AI 味定向改写（2026-12）：`report` 只记录标记句；`rewrite` 命中后
