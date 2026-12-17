@@ -25,7 +25,7 @@ from app.generation.chapter_labels import require_label as _require_chapter_labe
 from app.generation.char_set import strip_archaic_selfref as _strip_archaic_selfref
 from app.generation.char_set import strip_embedded_latin as _strip_embedded_latin
 from app.generation.char_set import strip_scene_separators as _strip_scene_separators
-from app.generation import plan_progress, plot_progress, recall_revision, world_memory, world_state
+from app.generation import plan_progress, plot_design, plot_progress, recall_revision, world_memory, world_state
 from app.generation.char_set import to_simplified as _to_simplified
 from app.generation.compression import (
     _compression_round,
@@ -8549,6 +8549,24 @@ def _prepare_generation(
         dynamic_rule_block = "\n\n".join(
             block for block in (dynamic_rule_block, narrative_runtime_block) if block
         )
+    plan = "" if is_short else writer_brief(db, project.id, chapter)
+    advance = [] if is_short else [_advance_block(db, project, chapter)]
+    if not is_short and chapter and plot_progress.single_chapter(chapter_range) == chapter:
+        if not fresh_start:
+            advance.extend((
+                plot_progress.next_hint(db, project, chapter, written + 1),
+                plan_progress.next_hint(db, project, chapter, written + 1),
+                world_state.next_hint(db, project, chapter, written + 1),
+                world_memory.prompt(db, project, chapter, written + 1, context=chapter_context,
+                                    instruction=instruction, trace=ctx),
+            ))
+        if not fast_mode and (not fresh_start or chapter == 1):
+            advance.append(plot_design.prompt(
+                db, project, provider, chapter, written + 1, ctx,
+                goal=instruction, outline=chapter_context, opening=chapter_opening, plan=plan,
+                continuity=continuity_block, runtime=narrative_runtime_block,
+                hints=list(filter(None, advance)), final=is_final,
+            ))
     user = build_user_prompt(
         ctx["prior_summaries"],
         ctx["rag_context"],
@@ -8567,21 +8585,9 @@ def _prepare_generation(
         continuity_block=continuity_block or None,
         chapter_outline=None if is_short else chapter_outline,
         min_chars=prompt_min_chars,
-        advance_block=None if is_short else "\n".join(filter(None, (
-            _advance_block(db, project, chapter),
-            plot_progress.next_hint(db, project, chapter, written + 1)
-            if not fresh_start and plot_progress.single_chapter(chapter_range) == chapter else "",
-            plan_progress.next_hint(db, project, chapter, written + 1)
-            if not fresh_start and plot_progress.single_chapter(chapter_range) == chapter else "",
-            world_state.next_hint(db, project, chapter, written + 1)
-            if not fresh_start and plot_progress.single_chapter(chapter_range) == chapter else "",
-            world_memory.prompt(db, project, chapter, written + 1, context=chapter_context,
-                                instruction=instruction, trace=ctx)
-            if not fresh_start and plot_progress.single_chapter(chapter_range) == chapter else "",
-        ))),
+        advance_block=None if is_short else "\n".join(filter(None, advance)),
         story_cards_block=_render_story_cards(db, project.id),
-        author_preferences=feedback_context(db, project.id)[0] + (
-            "" if is_short else writer_brief(db, project.id, chapter)),
+        author_preferences=feedback_context(db, project.id)[0] + plan,
         replay_guard_block=replay_block,
         foreshadow_block=ctx.get("foreshadow_block"),
         continuation_instruction=instruction,
@@ -9522,6 +9528,8 @@ def _assemble_quality(
 
     _attach_ai_flavor_report(db, project, text, quality, warnings)
     _attach_narrative_runtime_report(db, project, text, ctx, quality, warnings)
+    if ctx.get("plot_design"):
+        quality["plot_design"] = ctx["plot_design"]
     if ctx.get("world_recall"):
         quality["world_recall"] = ctx["world_recall"]
         recall_revision.attach(quality, ctx, text)

@@ -4,14 +4,13 @@ from __future__ import annotations
 import json
 import logging
 import re
-from concurrent.futures import ThreadPoolExecutor
-from contextvars import copy_context
 
 from sqlalchemy.orm import object_session
 
 from app.ai_detection.plot_progress import digest
 from app.config import settings
 from app.generation import plot_progress, world_memory
+from app.generation.model_batch import run_batch
 from app.llm.provider import OpenAICompatibleChatProvider
 from app.models import Generation
 
@@ -157,20 +156,7 @@ def _chat(provider, system, data):
 
 
 def _batch(provider, jobs):
-    """并行的仅是独立模型请求。数据库访问和结果合并留在调用线程。"""
-    def call(system, data):
-        try:
-            reply = _chat(provider, system, data)
-            return reply.strip() if isinstance(reply, str) else ""
-        except Exception:
-            log.warning("场记返修的一个模型请求未完成")
-            return None
-
-    if len(jobs) <= 1:
-        return [call(*job) for job in jobs]
-    with ThreadPoolExecutor(max_workers=len(jobs), thread_name_prefix="recall") as pool:
-        requests = [pool.submit(copy_context().run, call, *job) for job in jobs]
-        return [request.result() for request in requests]
+    return run_batch(_chat, provider, jobs)
 
 
 def _choose(provider, data, fragments, eligible):
