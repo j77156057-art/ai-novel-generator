@@ -219,7 +219,9 @@ def prompt(db, project, provider, chapter, segment_no, trace, *, goal, outline, 
         memory = ""
         if context.get("recalled"):
             memory = ("\n【人物记忆】以下原文只属于对应人物，依章节次序理解承诺与关系变化。"
-                      "belief 仅为当时想法，可能有误。核对承诺的时间、对象和条件，若迟到或失约应写明后果。"
+                      "state 标明进展，previous 只作前因。pending 尚待履行，fulfilled 已履行，broken 已失约。"
+                      "suspected 只是猜测，cleared 已澄清，confirmed 已证实。无新证据不要重演已解决的事。"
+                      "核对承诺的时间、对象和条件，若迟到或失约应写明后果。"
                       "不得照抄或直接泄露给旁人。\n"
                       + json.dumps(context["recalled"], ensure_ascii=False) + "\n")
         return memory + _hint(selected) + ("\n各人只能依据本人已知作决定，个人猜测须保留不确定性。"

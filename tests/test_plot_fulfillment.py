@@ -77,6 +77,47 @@ def finish(run, text=SAFE):
     return pf.finish(db, p, model, text, SUMMARY, handoff, trace)
 
 
+@pytest.mark.parametrize("outcome", ["conflict", "wrong_chapter", "wrong_quote", "timeout", "consistent", "disputed"])
+def test_independent_comparison_is_grounded_and_blocks_memory(run, monkeypatch, outcome):
+    monkeypatch.setattr(settings, "character_memory_enabled", True)
+    monkeypatch.setattr(settings, "continuity_guard_enabled", False)
+    db, _, model, handoff, trace = run
+    prior = "周四晚上，余舟拨通了电话。叶岚接了。"
+    text = "余舟推开店门。\n他说昨夜忘打电话了。"
+    db.get(Generation, 1).text = prior
+    db.commit()
+    handoff["context"].update(previous=[(1, prior)], author="余舟为失约道歉",
+                              intentions=[dict(actor=dict(name="余舟"))])
+    check = dict(paragraph=1, quote="余舟推开店门", basis="到店来道歉", ok=True)
+    conflict = dict(chapter=9 if outcome == "wrong_chapter" else 1, prior="余舟拨通了电话",
+                    paragraph=2, quote="早已打过电话" if outcome == "wrong_quote" else "昨夜忘打电话",
+                    basis="前章已经通话")
+    model.replies = [dict({axis: check for axis in pf.AXES},
+                          actors=[dict(name="余舟", choice=check, knowledge=check)]),
+                     None if outcome == "timeout" else dict(conflict=None if outcome == "consistent" else conflict),
+                     dict(basis="对照两个时间点", incompatible=outcome != "disputed")]
+    assert review(run, text) == text
+    assert set(model.calls[1][1]) == {"previous", "body"}
+    report = trace["plot_fulfillment"]
+    if outcome in ("conflict", "disputed"):
+        assert "basis" not in model.calls[2][1]["pair"]
+    if outcome in ("consistent", "disputed"):
+        assert report["status"] == "passed"
+        assert bool(report["evidence"]["continuity"].get("disputed")) == (outcome == "disputed")
+        return
+    if outcome == "conflict":
+        assert report["status"] == "reported" and report["failed"] == ["continuity"]
+        ev = report["evidence"]["continuity"]
+        assert text[ev["start"]:ev["end"]] == conflict["quote"]
+        assert prior[ev["tail_start"]:ev["tail_end"]] == conflict["prior"]
+        assert ev["tail_version"] == pf.digest(prior) and conflict["prior"] not in str(report)
+        assert pf._joint({"continuity": conflict})
+    else:
+        assert report["status"] == ("unavailable" if outcome == "timeout" else "invalid")
+    assert finish(run, text) == MISSING_L1
+    assert "personal" not in report and len(model.calls) == (3 if outcome == "conflict" else 2)
+
+
 def test_single_paragraph_and_summary(run):
     _, _, model, _, trace = run
     model.replies = [audit(True), dict(replacement=PATCH), audit(), memory()]

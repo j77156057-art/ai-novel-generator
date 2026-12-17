@@ -36,8 +36,19 @@ def save(db, chapter=1, segment=1, project=1, status="passed"):
         dict(owner="叶岚", kind="experience", quote="叶岚猜测余舟要卖"),
     ]
     handoff = dict(context=dict(intentions=[dict(actor=dict(name=n)) for n in ("余舟", "叶岚")]))
-    cm.capture(None, TEXT, handoff, report, lambda *args: cm.Entries.model_validate(dict(entries=entries)))
+    def extract(_, system, data, schema):
+        if system == cm.EXTRACT:
+            for item in entries:
+                item["state"] = next(iter(cm.STATES[item["kind"]]))
+            return schema.model_validate(dict(entries=entries))
+        return schema.model_validate(dict(checks=[
+            dict(id=p["id"], proof=p["after"]["quote"], ok=True) for p in data["pairs"]]))
+
+    cm.capture(None, TEXT, handoff, report, extract)
     assert len(report["personal"]["entries"]) == 2 and PROMISE not in str(report)
+    # 模拟旧版质量记录，读取时不能擅自推断历史状态。
+    for entry in report["personal"]["entries"]:
+        del entry["state"]
     gen = Generation(project_id=project, chapter_range=f"第{chapter}章", segment_no=segment,
                      text=TEXT, quality_json=json.dumps(dict(plot_fulfillment=report)))
     db.add(gen)
@@ -86,3 +97,102 @@ def test_only_own_memories_reach_actor_with_bounded_history(db):
     assert all(i["kind"] == "belief" for i in calls["叶岚"]["memory"])
     assert PROMISE not in str(calls["叶岚"]) and BELIEF not in str(calls["余舟"])
     assert report["recalled"] == 4 and "相册" not in str(report)
+
+
+def event(db, n, kind, state, text, *, prior=0, verdict="pass"):
+    history = cm.recall(db, 1, n, n, {"余舟", "叶岚"})
+    ctx = dict(recalled=history, intentions=[dict(actor=dict(name=name)) for name in ("余舟", "叶岚")])
+    report = dict(version=digest(text), status="passed")
+
+    def ask(_, system, data, schema):
+        if system == cm.EXTRACT:
+            return schema.model_validate(dict(entries=[dict(owner=text[:2], kind=kind, quote=text,
+                                                          state=state, prior=prior)]))
+        if verdict == "timeout":
+            raise TimeoutError
+        check = dict(id=1, proof="没有出现的证据" if verdict == "wrong" else text[:6], ok=verdict != "reject")
+        return schema.model_validate(dict(checks=[check, check] if verdict == "duplicate" else [check]))
+
+    cm.capture(None, text, dict(context=ctx), report, ask)
+    row = Generation(project_id=1, chapter_range=f"第{n}章", segment_no=n, text=text,
+                     quality_json=json.dumps(dict(plot_fulfillment=report)))
+    db.add(row)
+    db.commit()
+    return row
+
+
+@pytest.mark.parametrize("kind,start,end,quote", [
+    ("promise", "pending", "fulfilled", "余舟把相册还到柜台。"),
+    ("promise", "pending", "broken", "余舟错过了归还的日期。"),
+    ("belief", "suspected", "cleared", "余舟明白是自己错怪了叶岚。"),
+    ("belief", "suspected", "confirmed", "余舟亲眼证实了自己的猜测。"),
+    ("relationship", "distant", "closer", "余舟重新把钥匙交给叶岚保管。"),
+])
+def test_transition_replaces_only_its_source(db, kind, start, end, quote):
+    source = event(db, 1, kind, start, PROMISE)
+    result = event(db, 3, kind, end, quote, prior=1)
+    read = lambda: cm.recall(db, 1, 4, 4, {"余舟"})
+    assert len(read()["余舟"]) == 1
+    item = read()["余舟"][0]
+    assert item["state"] == end and item["previous"] == dict(chapter=1, quote=PROMISE)
+    result.text += "雨停了。"
+    db.commit()
+    assert read()["余舟"][0]["state"] == start
+    result.text = quote
+    source.text += "约定改期。"
+    db.commit()
+    assert read() == {}
+
+
+@pytest.mark.parametrize("verdict", ["reject", "timeout", "wrong", "duplicate"])
+def test_unverified_update_keeps_open_promise(db, verdict):
+    event(db, 1, "promise", "pending", PROMISE)
+    event(db, 2, "promise", "fulfilled", "余舟打算明天还书。", prior=1, verdict=verdict)
+    assert [e["state"] for e in cm.recall(db, 1, 3, 3, {"余舟"})["余舟"]] == ["pending"]
+
+
+def test_wrong_person_kind_and_reclosing_are_ignored(db):
+    event(db, 1, "promise", "pending", PROMISE)
+    event(db, 2, "promise", "fulfilled", "叶岚把相册还到柜台。", prior=1)
+    event(db, 3, "belief", "confirmed", "余舟证实了自己的猜测。", prior=1)
+    event(db, 4, "promise", "fulfilled", "余舟交还了相册。", prior=1)
+    event(db, 5, "promise", "broken", "余舟自认没有守约。", prior=1)
+    result = cm.recall(db, 1, 6, 6, {"余舟", "叶岚"})
+    assert list(result) == ["余舟"]
+    assert [e["state"] for e in result["余舟"]] == ["fulfilled"]
+
+
+def test_unresolved_promise_outlasts_recent_closed_promises(db):
+    event(db, 1, "promise", "pending", PROMISE)
+    for n in (2, 4, 6):
+        event(db, n, "promise", "pending", f"余舟答应归还第{n}本书。")
+        event(db, n+1, "promise", "fulfilled", f"余舟归还了第{n}本书。", prior=2)
+    result = cm.recall(db, 1, 8, 8, {"余舟"})["余舟"]
+    assert [e["chapter"] for e in result] == [1, 5, 7]
+
+
+def test_invalid_state_cannot_bypass_verification_or_break_recall(db):
+    event(db, 1, "promise", None, PROMISE)
+    row = event(db, 2, "promise", "pending", PROMISE)
+    data = json.loads(row.quality_json)
+    data["plot_fulfillment"]["personal"]["entries"][0]["state"] = []
+    row.quality_json = json.dumps(data)
+    db.commit()
+    assert cm.recall(db, 1, 3, 3, {"余舟"}) == {}
+
+
+def test_twenty_chapters_preserve_an_open_promise_and_invalidate_descendants(db):
+    event(db, 1, "promise", "pending", PROMISE)
+    origin = event(db, 2, "relationship", "distant", "叶岚不再信任余舟。")
+    for n in range(3, 18):
+        event(db, n, "experience", "observed", f"余舟数了第{n}次钟声。")
+    event(db, 18, "relationship", "closer", "叶岚重新信任余舟。", prior=2)
+    event(db, 19, "relationship", "distant", "叶岚又开始疏远余舟。", prior=2)
+    event(db, 20, "promise", "fulfilled", "余舟按时还了相册。", prior=1)
+    records = cm.recall(db, 1, 21, 21, {"余舟", "叶岚"})
+    assert records["叶岚"][0]["previous"]["chapter"] == 18
+    assert [e["chapter"] for e in records["余舟"]] == [16, 17, 20]
+    assert records["余舟"][-1]["previous"]["chapter"] == 1
+    origin.text += "次日又变了卦。"
+    db.commit()
+    assert cm.recall(db, 1, 21, 21, {"余舟", "叶岚"}) == {"余舟": records["余舟"]}
