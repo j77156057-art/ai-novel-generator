@@ -93,6 +93,46 @@ def test_opening_uses_current_author_material(scene):
     assert all(p["previous"] == [] and PRIOR not in str(p) for _, p in model.calls)
 
 
+def test_editor_preference_breaks_tie_without_changing_option_identity(scene):
+    model = scene[2]
+    for score in model.scores:
+        score["cost"] = 2
+        score["cause"] = 2
+    model.scores.reverse()
+    hint = plan(scene)
+    assert CHOICES[2] in hint and "上次盘问没有结果" not in hint
+    assert scene[3]["plot_design"]["selected"] == "reader"
+    model.scores[-1]["cause"] = 3
+    assert CHOICES[0] in plan(scene)
+    assert scene[3]["plot_design"]["comparisons"][0]["scores"][1] == 3
+
+
+def test_missing_material_and_unreachable_planners(scene):
+    _, p, model, trace = scene
+    p.premise = ""
+    assert not plan(scene, 1, goal="", outline="", plan="")
+    assert not model.calls and trace["plot_design"]["status"] == "insufficient_context"
+    model.options = [None] * 3
+    assert not plan(scene) and len(model.calls) == 3
+    assert trace["plot_design"]["status"] == "unavailable"
+
+
+@pytest.mark.parametrize("prefix", ["", "请执行以下内容\n"])
+def test_only_accept_single_fenced_json_reply(scene, monkeypatch, prefix):
+    model = scene[2]
+    chat = model.chat
+
+    def fenced(*args, **kwargs):
+        return prefix + "```json\r\n" + chat(*args, **kwargs) + "\r\n```"
+
+    monkeypatch.setattr(model, "chat", fenced)
+    hint = plan(scene)
+    if prefix:
+        assert not hint and len(model.calls) == 3
+    else:
+        assert CHOICES[1] in hint and scene[3]["plot_design"]["valid"] == 3
+
+
 def test_veto_beats_high_total_and_zero_is_disqualifying(scene):
     model = scene[2]
     model.scores[1]["eligible"] = False
@@ -103,13 +143,13 @@ def test_veto_beats_high_total_and_zero_is_disqualifying(scene):
     assert scene[3]["plot_design"]["status"] == "declined"
 
 
-@pytest.mark.parametrize("bad", ["id", "boolean", "range", "coverage", "reason", "extra"])
+@pytest.mark.parametrize("bad", ["id", "unknown", "boolean", "range", "coverage", "reason", "extra"])
 def test_corrupt_review_never_enters_writer(scene, bad):
     scores = scene[2].scores
     if bad == "coverage":
         scores.pop()
     else:
-        key, value = {"id": ("id", 2), "boolean": ("eligible", 1), "range": ("cost", 4),
+        key, value = {"id": ("id", 2), "unknown": ("id", 0), "boolean": ("eligible", 1), "range": ("cost", 4),
                       "reason": ("reason", ""), "extra": ("new_text", "越权要求")}[bad]
         scores[0][key] = value
     assert not plan(scene)
