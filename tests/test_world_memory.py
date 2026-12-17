@@ -186,7 +186,7 @@ def test_isolation_opt_out_and_recent_context(book, monkeypatch):
 @pytest.mark.parametrize("size,expected", [(10, 8), (140, 5)])
 def test_quote_limit_dedup_and_subject_is_data(book, size, expected):
     db, _, rows = book
-    names = [f"手表{i:02}" for i in range(10)]
+    names = [f"手表{ch}" for ch in "甲乙丙丁戊己庚辛壬癸"]
     quotes = [name + "铜" * (size - len(name)) for name in names]
     rows[55].text = "".join(quotes)
     facts = [dict(kind="spec", subject=name + "模型自拟标签",
@@ -198,3 +198,16 @@ def test_quote_limit_dedup_and_subject_is_data(book, size, expected):
     refs = json.loads(result.splitlines()[-1])
     assert len(set(q for _, q in refs)) == len(refs) == expected
     assert sum(len(q) for _, q in refs) <= 800
+
+
+def test_numbered_items_do_not_share_state(book):
+    db, _, rows = book
+    for n in (10, 11, 100):
+        name = f"古钟{n}"
+        rows[n].text = f"他把{name}收进柜子。"
+        record(rows, n, facts=[dict(subject=name, kind="location",
+                                    source=dict(chapter=n, start=0, quote=rows[n].text))])
+    db.commit()
+    for n in (10, 11, 100):
+        result = prompt(book, query=f"修理古钟{n}")
+        assert json.loads(result.splitlines()[-1]) == [[n, rows[n].text]]

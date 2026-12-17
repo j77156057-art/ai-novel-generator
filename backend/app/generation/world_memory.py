@@ -51,6 +51,15 @@ def _checked(row, n, index, report):
 
 def _match(subject, quote, focus, recent):
     # 模型给出的主题只用于匹配。必须同时在引文和本章语境中找到文字根据。
+    # 带编号的物件不能拆词匹配，否则同系列物件会互相串用状态。
+    numbered = re.search(r"[0-9０-９]", subject)
+    if numbered:
+        token = re.compile(r"(?<![0-9０-９])" + re.escape(subject) + r"(?![0-9０-９])")
+        if not token.search(quote):
+            return 0, ""
+        if token.search(focus):
+            return min(len(subject), 8) + 12, subject
+        return (min(len(subject), 8), subject) if token.search(recent) else (0, "")
     terms = [subject] if len(subject) >= 2 else []
     # 两字人名可能被扩写成“叶清右手伤势”。仅在主体和原句开头一致时
     # 允许短前缀，避免遍历所有二元词而误中常用短语。
