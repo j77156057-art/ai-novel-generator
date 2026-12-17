@@ -693,6 +693,7 @@ class Settings(BaseSettings):
     plot_progress_enabled: bool = True
     plot_design_enabled: bool = True
     character_agency_enabled: bool = True
+    character_memory_enabled: bool = True
     plot_fulfillment_enabled: bool = True
     plan_progress_enabled: bool = True
     plan_replanning_enabled: bool = True

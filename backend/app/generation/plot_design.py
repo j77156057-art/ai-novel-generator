@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from sqlalchemy import select
 
 from app.config import settings
-from app.generation import character_agency, plot_progress
+from app.generation import character_agency, character_memory, plot_progress
 from app.generation.model_batch import run_batch
 from app.llm.provider import OpenAICompatibleChatProvider
 from app.models import Generation
@@ -170,7 +170,8 @@ def prompt(db, project, provider, chapter, segment_no, trace, *, goal, outline, 
                        premise=premise, author=goal, outline=outline, opening=opening,
                        plan=plan, continuity=(continuity or "")[:3000],
                        characters=(runtime or "")[:3000], hints=hints)
-        intentions = character_agency.propose(provider, _chat, cast, context, allowed, report)
+        intentions = character_agency.propose(provider, _chat, cast, context, allowed, report,
+                                               source=(db, project.id, segment_no))
         guide = ""
         if intentions:
             context["intentions"] = intentions
@@ -208,13 +209,20 @@ def prompt(db, project, provider, chapter, segment_no, trace, *, goal, outline, 
             return ""
         if not selected:
             return ""
-        if previous != _recent(db, project.id, chapter, segment_no):
+        if (previous != _recent(db, project.id, chapter, segment_no)
+                or not character_memory.current(db, project.id, context, segment_no)):
             report.pop("selected", None)
             report["status"] = "stale"
             return ""
         if handoff is not None and settings.plot_fulfillment_enabled:
             handoff.update(context=context, proposal=selected, segment=segment_no, project=project.id)
-        return _hint(selected) + ("\n各人只能依据本人已知作决定，个人猜测须保留不确定性。"
+        memory = ""
+        if context.get("recalled"):
+            memory = ("\n【人物记忆】以下原文只属于对应人物，依章节次序理解承诺与关系变化。"
+                      "belief 仅为当时想法，可能有误。核对承诺的时间、对象和条件，若迟到或失约应写明后果。"
+                      "不得照抄或直接泄露给旁人。\n"
+                      + json.dumps(context["recalled"], ensure_ascii=False) + "\n")
+        return memory + _hint(selected) + ("\n各人只能依据本人已知作决定，个人猜测须保留不确定性。"
                                   "不在场者不得因构思需要突然登场。其他人不能说出或暗示只有对方心里才有的怀疑，"
                                   "不要让人物说出作者指令。个人底线只约束对应姓名，不能挪给他人。"
                                   "通过当事人的动作呈现底线，避免直接念出卡片内容。" if intentions else "")

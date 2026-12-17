@@ -198,3 +198,43 @@ def test_changed_ship_number_rejected(run):
     draft = DRAFT + "船号九一二。"
     model.replies = [audit(True), dict(replacement=PATCH + "船号九二一。")]
     assert review(run, draft) == draft and len(model.calls) == 2
+
+
+@pytest.mark.parametrize("case", ["accepted", "missing", "duplicate", "unrelated", "stale", "retry"])
+def test_joint_repair_is_atomic(run, case):
+    db, _, model, _, trace = run
+    initial = audit(True)
+    initial["action"].update(paragraph=1, quote="方陶留下真名", ok=False)
+    first = "方陶签了名字，转去货栈核对原单。"
+    changes = dict(edits=[dict(paragraph=2, quote="肯定就是白鹭", replacement=PATCH),
+                          dict(paragraph=1, quote="方陶留下真名", replacement=first)])
+    checks = dict(checks=[dict(paragraph=i, quote=q, basis="承接原有选择", ok=True)
+                          for i, q in enumerate(("方陶签了名字", "却未必是白鹭"), 1)])
+
+    def stale():
+        db.get(Generation, 1).text = "前一章已经改稿。"
+        db.commit()
+        return json.dumps(audit())
+
+    if case == "missing":
+        changes["edits"].pop()
+    if case == "duplicate":
+        changes["edits"].append(changes["edits"][0])
+    if case == "unrelated":
+        checks["checks"][0]["ok"] = False
+    failures = ["missing", "duplicate", "unrelated"]
+    trial = [changes, checks] if case not in ("missing", "duplicate") else [changes]
+    model.replies = [initial]
+    if case == "retry":
+        model.replies += [changes, checks, audit(True)]
+    model.replies += trial + (trial if case in failures else [stale if case == "stale" else audit()])
+    result = review(run)
+    report = trace["plot_fulfillment"]
+    if case in failures or case == "stale":
+        assert result == DRAFT and report["repair"] == "rejected"
+        assert report["status"] == ("stale" if case == "stale" else "reported")
+    else:
+        assert result == first + "\r\n\r\n" + PATCH
+        assert report["paragraphs"] == [1, 2] and report["status"] == "repaired"
+        assert report["attempts"] == (2 if case == "retry" else 1)
+    assert not model.replies
