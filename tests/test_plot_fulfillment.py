@@ -241,6 +241,85 @@ def test_changed_ship_number_rejected(run):
     assert review(run, draft) == draft and len(model.calls) == 2
 
 
+@pytest.mark.parametrize("case", [
+    "accept", "retry", "stale", "changed", "disputed", "invalid_order", "no_route", "timeout",
+    "block", "report", "keep", "disabled", "reaudit_timeout", "missing_link",
+])
+def test_conflict_recovery_and_commit_boundary(run, case, monkeypatch):
+    from app.generation import engine
+
+    db, project, model, handoff, trace = run
+    monkeypatch.setattr(settings, "character_memory_enabled", True)
+    if case in ("block", "report"):
+        monkeypatch.setattr(settings, "continuity_guard_mode", case)
+    if case == "disabled":
+        monkeypatch.setattr(settings, "continuity_guard_enabled", False)
+    prior = "昨夜方陶打通了电话。"
+    db.get(Generation, 1).text = prior
+    db.commit()
+    handoff["context"].update(previous=[(1, prior)], author="原样保留" if case == "keep" else "到店说明进展",
+                              intentions=[dict(actor=dict(name="方陶"))])
+    draft = "方陶说昨夜没打电话。\n方陶为失约道歉。"
+    fixed = "方陶说昨夜已打电话。\n方陶说明了进展。"
+    def judge(text):
+        check = dict(paragraph=1, quote=text.splitlines()[0], basis="逐句核实动作", ok=True)
+        return dict({axis: check for axis in pf.AXES},
+                    actors=[dict(name="方陶", choice=check, knowledge=check)])
+
+    conflict = dict(chapter=1, prior="方陶打通了电话", paragraph=1, quote="昨夜没打电话", basis="当晚已经通话")
+    model.replies = [judge(draft), dict(conflict=conflict), dict(basis="已经打通电话", incompatible=True)]
+    if case not in ("block", "report", "keep", "disabled"):
+        routes = [dict(action="确认昨晚通话", consequence="改为说明进展", targets=[1, 2]),
+                  dict(action="提到昨夜电话", consequence="补充通话内容", targets=[1, 2])]
+        order = {"no_route": [], "invalid_order": [2, 2], "disputed": [2], "missing_link": [2]}.get(case, [2, 1])
+        model.replies += [dict(routes=routes), None if case == "timeout" else dict(basis="保留到店动机", order=order)]
+        if case not in ("timeout", "invalid_order", "no_route"):
+            if case == "retry":
+                model.replies.append(dict(edits=[]))
+            if case == "missing_link":
+                model.replies.append(dict(edits=[dict(paragraph=1, quote="昨夜没打电话",
+                                                       replacement=fixed.splitlines()[0])]))
+            model.replies += [dict(edits=[dict(paragraph=i, quote=old, replacement=new)
+                                         for i, (old, new) in enumerate(zip(draft.splitlines(), fixed.splitlines()), 1)]),
+                              dict(checks=[dict(paragraph=i, quote=line, basis="因果连贯成立", ok=True)
+                                           for i, line in enumerate(fixed.splitlines(), 1)]), judge(fixed)]
+            if case == "disputed":
+                model.replies += [dict(conflict=dict(conflict, quote="昨夜已打电话")),
+                                  dict(basis="无法确定时段", incompatible=False)]
+            else:
+                model.replies.append(dict(conflict=None))
+    result = review(run, draft)
+    assert not model.replies
+    report = trace["plot_fulfillment"]
+    success = case in ("accept", "retry", "stale", "changed", "reaudit_timeout", "missing_link")
+    assert result == (fixed if success else draft)
+    if success:
+        assert report["recovery"]["selected"] == (1 if case == "retry" else 2)
+        assert report["paragraphs"] == [1, 2]
+        assert model.calls[5][1]["route"] == routes[1]
+        assert model.calls[5][1]["targets"] == [1, 2]
+        if case == "missing_link":
+            assert report["attempts"] == 2 and "targets" in model.calls[6][1]["rejected"]
+        assert "昨夜" not in json.dumps(report, ensure_ascii=False)
+    if case == "stale":
+        db.get(Generation, 1).text += "前章变动。"
+        db.commit()
+    if case in ("changed", "reaudit_timeout"):
+        result += "稿件变动。"
+    if case == "reaudit_timeout":
+        model.replies = [None]
+        assert finish(run, result) == MISSING_L1
+    quality = {}
+    pf.attach(quality, trace, result, [])
+    if case in ("accept", "retry", "report", "disabled", "missing_link"):
+        pf.enforce(db, project, quality["plot_fulfillment"], result, 2, "第2章")
+        return
+    with pytest.raises(pf.ContinuityBlocked) as exc:
+        engine._commit_segment(db, project, result, "不能进入摘要链", quality=quality, chapter_range="第2章")
+    assert exc.value.to_dict()["conflicts"][0]["canon"] == "第1章"
+    assert db.query(Generation).count() == 1 and not project.summary
+
+
 @pytest.mark.parametrize("case", ["accepted", "missing", "duplicate", "unrelated", "stale", "retry"])
 def test_joint_repair_is_atomic(run, case):
     db, _, model, _, trace = run

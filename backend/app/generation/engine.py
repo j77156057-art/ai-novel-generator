@@ -3717,6 +3717,7 @@ def _commit_segment(db, project: Project, text: str, summary: str,
         _require_chapter_label(
             chapter_range, segment_no=segment_no, where="_commit_segment")
         label = chapter_range
+    plot_fulfillment.enforce(db, project, (quality or {}).get("plot_fulfillment"), text, segment_no, label)
     # 章身份旁路：只有 `第N章` 标签才写 `chapter_meta`（段标签返回 None）。
     # 这是「outline 取不到标题」唯一的可见化出口：`title_source="missing_outline"`
     # 说明该章在 project.outline 里没条目，而不是被悄悄写成无标题章。
@@ -9023,6 +9024,7 @@ def _refine_draft(
 
     if handoff and not fast_mode:
         summary = plot_fulfillment.finish(db, project, provider, text, summary, handoff, ctx)
+        plot_fulfillment.enforce(db, project, ctx.get("plot_fulfillment"), text, written + 1, chapter_range)
 
     return _RefinedDraft(
         text=text,
