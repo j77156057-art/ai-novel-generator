@@ -241,6 +241,16 @@ def test_changed_ship_number_rejected(run):
     assert review(run, draft) == draft and len(model.calls) == 2
 
 
+@pytest.mark.parametrize("shared,expected", [([2], [1, 2]), ([3], None)])
+def test_shared_required_paragraphs_cannot_override_or_escape_body(run, shared, expected):
+    _, _, model, handoff, _ = run
+    routes = [dict(action=action, consequence="核对船只名称", targets=[1])
+              for action in ("提出新的疑问", "检查旧的笔录")]
+    model.replies = [dict(routes=routes, targets=shared), dict(order=[2], basis="对照原始记录")]
+    result = pf._routes(model, handoff["context"], DRAFT, {}, {})
+    assert (result[0]["targets"] if result else None) == expected
+
+
 @pytest.mark.parametrize("case", [
     "accept", "retry", "stale", "changed", "disputed", "invalid_order", "no_route", "timeout",
     "block", "report", "keep", "disabled", "reaudit_timeout", "missing_link",
