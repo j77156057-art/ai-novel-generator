@@ -17,6 +17,15 @@ const decision: CreativeFeedbackOut = {
 const report = (quality: GenerationQuality) => manuscriptReview({ ...segment, quality }, {});
 
 describe("稿本审阅", () => {
+  it("多稿只展示验收数量和实际选择，终审弃选时保留原稿", () => {
+    const base = { attempted: 4, passed: 2, before: 33 };
+    const selected = report({ recall_revision: { ...base, status: "accepted", selected: "voice", after: 5 } });
+    const line = selected.results.find(c => c.label === "旧句复用")!;
+    expect(line.detail).toContain("试写 4 稿，2 稿通过复核。采用侧重对白的版本");
+    expect(line.state).toBe("ok");
+    const declined = report({ recall_revision: { ...base, status: "declined" } });
+    expect(declined.issues[0].detail).toContain("保留原稿，终审未选中合适的改稿");
+  });
   it("区分已采用的返修、被拒绝的候选和失效验收", () => {
     const check = (recall_revision: NonNullable<GenerationQuality["recall_revision"]>) =>
       report({ recall_revision }).results.find(c => c.label === "旧句复用")!;

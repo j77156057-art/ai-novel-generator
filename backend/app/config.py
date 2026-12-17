@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 
 import yaml
-from pydantic import field_validator
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 #: 仓库根目录（backend/app/config.py → backend → 仓库根）。
@@ -639,6 +639,7 @@ class Settings(BaseSettings):
     world_state_enabled: bool = True
     world_memory_enabled: bool = True
     recall_revision_enabled: bool = True
+    recall_revision_candidates: int = Field(default=4, ge=1, le=4)
     continuity_guard_prompt_enabled: bool = True
     continuity_guard_mode: str = "rewrite"  # report | rewrite | block
     #: 去 AI 味定向改写（2026-12）：`report` 只记录标记句；`rewrite` 命中后

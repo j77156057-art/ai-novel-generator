@@ -562,7 +562,10 @@ export interface GenerationQuality {
   world_state?: WorldReport;
   world_recall?: WorldRecall;
   recall_revision?: {
-    status: "accepted" | "rejected" | "reported" | "format" | "invalid" | "repeated" | "stale" | "unavailable";
+    status: "accepted" | "rejected" | "reported" | "format" | "invalid" | "repeated" | "stale" | "unavailable" | "declined";
+    attempted?: number;
+    passed?: number;
+    selected?: "action" | "motive" | "voice" | "consequence";
     before?: number;
     after?: number;
     failed?: ("facts" | "transition" | "progress")[];

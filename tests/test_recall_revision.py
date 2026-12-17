@@ -51,6 +51,7 @@ def scene(monkeypatch):
                 "continuity_guard_prompt_enabled", "replay_guard_enabled", "recall_revision_enabled"):
         monkeypatch.setattr(settings, key, True)
     monkeypatch.setattr(settings, "continuity_guard_mode", "rewrite")
+    monkeypatch.setattr(settings, "recall_revision_candidates", 1)
     engine = create_engine("sqlite://")
     for cls in (Project, Generation):
         cls.__table__.create(engine)
@@ -199,3 +200,130 @@ def test_provider_error(scene, monkeypatch):
     run, editor, trace, *_ = scene
     monkeypatch.setattr(editor, "chat", lambda *args, **kwargs: 1 / 0)
     assert run() == DRAFT and trace["recall_revision"]["status"] == "unavailable"
+
+
+@pytest.fixture
+def competition(scene, monkeypatch):
+    run, editor, trace, rows, db = scene
+    monkeypatch.setattr(settings, "recall_revision_candidates", 4)
+    variants = [NEW.replace("举到灯下", word) for word in ["挪到灯下", "移到窗前", "举到窗前", "举到灯下"]]
+    choice = {"id": 2, "quote": "移到窗前", "basis": "承接开门的动作，人物反应自然"}
+    calls = []
+
+    def respond(provider, system, data):
+        calls.append((system, data))
+        if system.startswith(rev.EDIT):
+            index = next(i for i, hint in enumerate(rev.APPROACHES.values()) if hint in system)
+            output = variants[index]
+            if output is None:
+                raise TimeoutError()
+            return output
+        if system == rev.VERIFY:
+            return json.dumps(editor.review)
+        assert system == rev.SELECT
+        return json.dumps(choice)
+
+    monkeypatch.setattr(rev, "_chat", respond)
+    return run, trace, variants, calls, choice, db, rows
+
+
+def test_choose_only_verified_version_and_expire(competition):
+    run, trace, variants, calls, choice, db, rows = competition
+    variants[2:] = [OLD, NEW.replace("第六", "第八")]
+    result = run()
+    assert result == DRAFT.replace(OLD, variants[1])
+    assert len(calls) == 7 and calls[-1][0] == rev.SELECT
+    assert calls[-1][1]["versions"] == [{"id": 1, "text": variants[0]}, {"id": 2, "text": variants[1]}]
+    quality = dict(repetition=dict(verdict="ok"), world_recall=trace["world_recall"])
+    rev.attach(quality, trace, result)
+    assert not any(s in json.dumps(quality, ensure_ascii=False) for s in variants)
+    gen = Generation(project_id=1, segment_no=20, chapter_range="第20章", text=result,
+                     quality_json=json.dumps(quality))
+    db.add(gen)
+    db.commit()
+    public = _segment_out(gen)["quality"]["recall_revision"]
+    assert public["selected"] == "motive" and public["attempted"] == 4 and public["passed"] == 2
+    assert "attempts" not in public
+    assert list_generations(1, 1, db)[-1]["quality"]["recall_revision"] == public
+    rows[19].text += "修改"
+    db.commit()
+    assert _segment_out(gen)["quality"]["recall_revision"] == {"status": "stale"}
+
+
+def test_partial_failure_duplicate_and_only_one_winner(competition):
+    run, trace, variants, calls, *_ = competition
+    variants[:] = [None, NEW, NEW, "太短"]
+    assert run() == CANDIDATE
+    assert trace["recall_revision"]["selected"] == "motive"
+    assert len(calls) == 5 and calls[-1][0] == rev.VERIFY
+    assert [a["status"] for a in trace["recall_revision"]["attempts"]] == [
+        "unavailable", "passed", "duplicate", "format"]
+
+
+@pytest.mark.parametrize("bad,expected", [
+    ({"id": 0}, "declined"), ({"id": True}, "invalid"), ({"id": 5}, "invalid"),
+    ({"quote": "挪到灯下"}, "invalid"), ({"basis": ""}, "invalid"),
+])
+def test_invalid_selection_never_creates_new_prose(competition, bad, expected):
+    run, trace, _, calls, choice, *_ = competition
+    choice.update(bad)
+    assert run() == DRAFT and len(calls) == 9
+    assert trace["recall_revision"]["status"] == expected
+    assert "selected" not in trace["recall_revision"]
+
+
+def test_no_usable_candidate_skips_selection(competition):
+    run, trace, variants, calls, *_ = competition
+    variants[:] = [OLD, None, "短稿", NEW.replace("第六", "第五")]
+    assert run() == DRAFT and len(calls) == 4
+    assert trace["recall_revision"]["failed"] == ["facts"]
+
+
+def test_semantic_failure_and_timeout_do_not_enter_finalists(competition, monkeypatch):
+    run, trace, variants, calls, choice, *_ = competition
+    original = rev._chat
+
+    def respond(provider, system, data):
+        if system == rev.VERIFY and data["replacement"] == variants[0]:
+            raise TimeoutError()
+        raw = original(provider, system, data)
+        if system == rev.VERIFY and data["replacement"] == variants[1]:
+            review = json.loads(raw)
+            review["progress"]["ok"] = False
+            return json.dumps(review)
+        return raw
+
+    monkeypatch.setattr(rev, "_chat", respond)
+    choice.update(id=1, quote="举到窗前")
+    assert run() == DRAFT.replace(OLD, variants[2])
+    assert calls[-1][1]["versions"] == [{"id": 1, "text": variants[2]}, {"id": 2, "text": variants[3]}]
+    assert trace["recall_revision"]["selected"] == "voice"
+
+
+def test_final_selection_rechecks_source(competition, monkeypatch):
+    run, trace, _, _, _, db, rows = competition
+    original = rev._chat
+
+    def respond(provider, system, data):
+        if system == rev.SELECT:
+            rows[1].text += "修正保管人"
+            db.commit()
+        return original(provider, system, data)
+
+    monkeypatch.setattr(rev, "_chat", respond)
+    assert run() == DRAFT and trace["recall_revision"]["status"] == "stale"
+
+
+def test_two_candidates_honor_limit_and_reject_unavailable_selection(competition, monkeypatch):
+    run, trace, _, calls, *_ = competition
+    monkeypatch.setattr(settings, "recall_revision_candidates", 2)
+    original = rev._chat
+
+    def respond(provider, system, data):
+        if system == rev.SELECT:
+            raise TimeoutError()
+        return original(provider, system, data)
+
+    monkeypatch.setattr(rev, "_chat", respond)
+    assert run() == DRAFT and len(calls) == 4
+    assert trace["recall_revision"]["status"] == "unavailable"

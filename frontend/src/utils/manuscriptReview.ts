@@ -58,18 +58,21 @@ function planCheck(plan: NonNullable<GenerationQuality["plan_progress"]>): Check
 function recallCheck(r: NonNullable<GenerationQuality["recall_revision"]>): Check {
   const label = "旧句复用";
   if (r.status === "stale") return { label, state: "unknown", detail: "稿件或来源已更新，旧验收已失效" };
+  const approaches = { action: "动作", motive: "人物动机", voice: "对白", consequence: "剧情推进" };
+  const count = r.attempted && r.passed != null ? `试写 ${r.attempted} 稿，${r.passed} 稿通过复核。` : "";
   if (r.status === "accepted" && typeof r.before === "number" && typeof r.after === "number") {
-    return { label, state: "ok", detail: `已返修，连续重复从 ${r.before} 字降至 ${r.after} 字。事实、衔接与推进已复核` };
+    const choice = r.selected ? `采用侧重${approaches[r.selected]}的版本` : "已返修";
+    return { label, state: "ok", detail: `${count}${choice}，连续重复从 ${r.before} 字降至 ${r.after} 字。事实、衔接与推进已复核` };
   }
   const axes = { facts: "事实", transition: "场景衔接", progress: "剧情推进" };
   const failed = r.failed?.map(key => axes[key]).join("、");
   const reasons: Record<string, string> = {
     rejected: `${failed || "改稿"}未通过复核`, reported: "仅提示",
     repeated: "改稿仍重复", format: "改稿篇幅或格式不符", invalid: "验收依据不足",
-    unavailable: "返修暂不可用",
+    unavailable: "返修暂不可用", declined: "终审未选中合适的改稿",
   };
   if (!r.before) return { label, state: "unknown", detail: "未能完成旧句检查" };
-  return { label, state: "issue", detail: `与场记原文连续重复 ${r.before} 字。受影响的段落保留原稿，${reasons[r.status] || "待核对"}` };
+  return { label, state: "issue", detail: `与场记原文连续重复 ${r.before} 字。${count}保留原稿，${reasons[r.status] || "待核对"}` };
 }
 
 function checks(q?: GenerationQuality | null): Check[] {
