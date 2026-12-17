@@ -14,7 +14,7 @@ from app.routers.assistant_generation import _segment_out
 from app.routers.generation import list_generations
 
 
-TEXTS = {1: "录音机装了四节五号电池。雪橇在棚子里。", 2: "她拿了两根竹竿。她插下七八根竹竿。录音机里是两节一号电池。"}
+TEXTS = {1: "录音机装了四节五号电池。雪橇在棚子里。", 2: "她手中只有两根竹竿。她插下七八根竹竿。录音机里是两节一号电池。"}
 LOCAL = dict(kind="quantity", subject="竹竿", before=3, after=4, reason="竹竿增加")
 CROSS = dict(kind="spec", subject="电池", before=1, after=5, reason="型号改变")
 FACT = dict(kind="spec", subject="模型自拟标签", source=1)
@@ -76,6 +76,20 @@ def test_real_source_location_wins_over_model_group():
     p.data = {"local": [CROSS], "cross": [LOCAL], "facts": []}
     checked = audit.review(TEXTS, p)
     assert [(c["before"]["chapter"], c["after"]["chapter"]) for c in checked["conflicts"]] == [(1, 2), (2, 2)]
+
+
+def test_quantity_recall_uses_intervals_and_checks_for_resupply():
+    p = Reviewer()
+    p.data = {"local": [], "cross": [], "facts": []}
+    p.keep = [1]
+    result = audit.review({1: "她抽了两根竹竿。她插了七八根。"}, p)
+    assert len(result["conflicts"]) == 1 and len(p.calls) == 2
+    assert "至少用了7根" in result["conflicts"][0]["reason"]
+    p.keep = []
+    assert not audit.review({1: "他取出3枚硬币。朋友又给他三枚。他用掉了5枚。"}, p)["conflicts"]
+    assert "又给他" in p.calls[-1]["pairs"][0]["between"]
+    assert not audit.review({1: "她拿了七八根竹竿。她插下七根。"}, p)["conflicts"]
+    assert len(p.calls) == 5
 
 
 def test_bad_responses_and_no_candidates():
