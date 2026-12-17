@@ -11,7 +11,9 @@ import statistics
 from collections import Counter
 from typing import Iterable
 
-SENTENCE_RE = re.compile(r"[^。！？!?；\n]+[。！？!?；]?", re.M)
+SENTENCE_RE = re.compile(r'[^。！？!?；\n]+[。！？!?；]*[”」』"]*')
+NARRATION_QUOTES = re.compile(r'“[^”\n]*”|「[^」\n]*」|"[^"\n]*"|『[^』\n]*』')
+HAN = re.compile(r"[\u4e00-\u9fff]")
 QUOTE_RE = re.compile(r"[“「『\"]([^”」』\"]{1,160})[”」』\"]")
 SIMILE_RE = re.compile(r"仿佛|彷佛|宛如|犹如|好似|如同|像是|像一|像在|像个|似乎|仿似")
 ABSTRACT_WORDS = (
@@ -19,10 +21,9 @@ ABSTRACT_WORDS = (
     "孤独", "温柔", "悲伤", "痛苦", "情绪", "氛围", "关系", "成长", "选择",
     "记忆", "信念", "责任", "代价", "宿命", "灵魂", "时代", "世界", "内心",
 )
-ADJ_SUFFIXES = ("的", "地")
 ADJ_WORDS = (
     "巨大", "深深", "强烈", "复杂", "微妙", "无尽", "漫长", "短暂", "冰冷", "温柔",
-    "明亮", "昏暗", "苍白", "灿烂", "沉重", "坚定", "茫然", "紧张", "尴尬", "复杂",
+    "明亮", "昏暗", "苍白", "灿烂", "沉重", "坚定", "茫然", "紧张", "尴尬",
     "不可思议", "意味深长", "若有所思", "不动声色", "毫不犹豫",
 )
 TEMPLATE_WORDS = (
@@ -50,6 +51,27 @@ def _sentences(text: str) -> list[str]:
 
 def _paragraphs(text: str) -> list[str]:
     return [p.strip() for p in re.split(r"\n+", text or "") if p.strip()]
+
+
+def _narration_rhythm(text: str) -> dict:
+    # 排除成对引语，防止短促的问答把叙述句长拉低。跨行未闭合引语仍有误差。
+    prose = NARRATION_QUOTES.sub("", text)
+    lengths = [len(s.strip()) for s in re.split(r"[。！？；!?]+|\n", prose) if HAN.search(s)]
+    n = len(lengths)
+    # 以较长的句子为分隔，统计互相独立的短句串，单次急促的场景不计作反复。
+    bursts = 0
+    run = 0
+    for length in lengths:
+        run = run + 1 if length <= 10 else 0
+        if run == 3:
+            bursts += 1
+    return {
+        "narration_sentences": n,
+        "short_bursts": bursts,
+        "narration_mean": round(statistics.fmean(lengths), 3) if n >= 12 else None,
+        "narration_short": round(sum(x <= 10 for x in lengths) / n, 4) if n >= 12 else None,
+        "narration_long": round(sum(x >= 30 for x in lengths) / n, 4) if n >= 12 else None,
+    }
 
 
 def _density(count: int, chars: int) -> float:
@@ -105,10 +127,10 @@ def _window_stagnation(paragraphs: list[str], window: int = 5) -> float:
     if len(paragraphs) < window + 1:
         return 0.0
     scores = []
-    for i in range(len(paragraphs) - window):
+    for i in range(1, len(paragraphs) - window + 1):
         current = paragraphs[i:i + window]
         chars = set("".join(current))
-        prior = set(paragraphs[i - 1]) if i else set()
+        prior = set(paragraphs[i - 1])
         novelty = len(chars - prior) / max(1, len(chars))
         action = _count_words("".join(current), ACTION_WORDS)
         causal = _count_words("".join(current), CAUSAL_WORDS)
@@ -140,6 +162,7 @@ def extract(text: str, *, outline: list[dict] | None = None) -> dict:
     outline_result = analyze_outline(outline or []) if outline else None
     return {
         "chars": len(text),
+        **_narration_rhythm(text),
         "sentences": len(sentences),
         "paragraphs": len(paragraphs),
         "sentence_mean": round(statistics.fmean(sentence_lengths), 3) if sentence_lengths else 0.0,

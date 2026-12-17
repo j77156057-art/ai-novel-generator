@@ -16,25 +16,23 @@ def build_corpus_report(books: list[dict]) -> dict:
             "id": book.get("id"),
             "title": book.get("title") or "",
             "genre": book.get("genre"),
+            "control": bool(book.get("control")),
             "reference": bool(book.get("reference")),
             "reference_group": book.get("reference_group") or "unassigned",
             "features": features,
         })
-    baseline = build_baseline(
-        [row["features"] for row in rows],
-        labels=[row["title"] for row in rows],
-    )
+    def profile(group_rows):
+        return build_baseline([r["features"] for r in group_rows],
+                              labels=[r["title"] for r in group_rows])
+
     grouped: dict[str, list[dict]] = {}
+    genres: dict[str, list[dict]] = {}
     for row in rows:
+        if row["control"]:
+            continue
+        genres.setdefault(row["genre"] or "未分组", []).append(row)
         if row["reference"]:
             grouped.setdefault(row["reference_group"], []).append(row)
-    group_baselines = {
-        group: build_baseline(
-            [row["features"] for row in group_rows],
-            labels=[row["title"] for row in group_rows],
-        )
-        for group, group_rows in grouped.items()
-    }
     return {
         "engine": "implicit-ai-flavor-v1",
         "book_count": len(rows),
@@ -43,6 +41,7 @@ def build_corpus_report(books: list[dict]) -> dict:
                 "id": row["id"],
                 "title": row["title"],
                 "genre": row["genre"],
+                "control": row["control"],
                 "reference": row["reference"],
                 "reference_group": row["reference_group"],
                 "stats": {
@@ -52,8 +51,9 @@ def build_corpus_report(books: list[dict]) -> dict:
             }
             for row in rows
         ],
-        "baseline": baseline,
-        "reference_group_baselines": group_baselines,
+        "baseline": profile([row for row in rows if not row["control"]]),
+        "reference_group_baselines": {k: profile(v) for k, v in grouped.items()},
+        "genre_baselines": {k: profile(v) for k, v in genres.items()},
         "reference_selection": [row["title"] for row in rows if row["reference"]],
         "limitations": [
             "书名映射缺失的参考书不会被假定为已读取",

@@ -9,7 +9,7 @@ def _mad(values: list[float]) -> float:
         return 1.0
     median = statistics.median(values)
     mad = statistics.median([abs(v - median) for v in values])
-    return max(0.0001, float(mad))
+    return float(mad)
 
 
 def build_baseline(rows: list[dict], *, labels: list[str] | None = None) -> dict:
@@ -20,10 +20,26 @@ def build_baseline(rows: list[dict], *, labels: list[str] | None = None) -> dict
         values = [float(row[key]) for row in rows if isinstance(row.get(key), (int, float))]
         if not values:
             continue
-        out["features"][key] = {"median": round(statistics.median(values), 6), "mad": round(_mad(values), 6), "q1": round(statistics.quantiles(values, n=4, method="inclusive")[0], 6) if len(values) >= 2 else values[0], "q3": round(statistics.quantiles(values, n=4, method="inclusive")[2], 6) if len(values) >= 2 else values[0], "min": min(values), "max": max(values)}
+        quartiles = (statistics.quantiles(values, n=4, method="inclusive")
+                     if len(values) >= 2 else values * 3)
+        tails = (statistics.quantiles(values, n=20, method="inclusive")
+                 if len(values) >= 2 else values)
+        out["features"][key] = {
+            "count": len(values), "median": round(statistics.median(values), 6),
+            "mad": round(_mad(values), 6),
+            "q1": round(quartiles[0], 6), "q3": round(quartiles[2], 6),
+            "min": min(values), "max": max(values),
+            "p05": round(tails[0], 6), "p95": round(tails[-1], 6),
+        }
     return out
 
 
 def robust_z(value: float, profile: dict | None, key: str) -> float:
     item = ((profile or {}).get("features") or {}).get(key) or {}
-    return round((float(value) - float(item.get("median", 0))) / (1.4826 * max(0.0001, float(item.get("mad", 1)))), 4)
+    if not item or item.get("count", (profile or {}).get("sample_count", 0)) < 3:
+        return 0.0
+    # 稀疏计数常有一半以上为零。不能用一个极小的除数把一次命中放大。
+    scale = max(1.4826 * item.get("mad", 0), (item.get("q3", 0) - item.get("q1", 0)) / 1.349)
+    if scale <= 0.00015:
+        return 0.0
+    return round((float(value) - item["median"]) / scale, 4)
