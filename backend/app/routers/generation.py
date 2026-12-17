@@ -25,7 +25,7 @@ from app.config import settings
 from app.ai_detection import replanning
 from app.db import get_db
 from app.generation import chapter_labels
-from app.generation import plan_progress, plot_progress, world_state
+from app.generation import plan_progress, plot_progress, world_memory, world_state
 from app.generation.summary_tree import summary_data
 from app.generation import (
     build_context,
@@ -233,6 +233,8 @@ def _to_generation_out(gen: Generation, preview: int | None = None, *, index=Non
         quality["plan_progress"] = plan_progress.public_report(gen, quality["plan_progress"], index, active)
     if "world_state" in quality:
         quality["world_state"] = world_state.public_report(gen, quality["world_state"], index)
+    if "world_recall" in quality:
+        quality["world_recall"] = world_memory.public_refs(gen, quality["world_recall"], index)
     if preview is None:
         shown_text = gen.text
     else:
@@ -917,7 +919,8 @@ def list_generations(
     has_plan = any('"plan_progress"' in (g.quality_json or "") for g in gens)
     active = plan_progress.active_plan(db, project_id) if has_plan else None
     needs_index = has_plan or any(
-        '"world_state"' in (g.quality_json or "") or '"plot_progress"' in (g.quality_json or "")
+        key in (g.quality_json or "")
+        for key in ('"world_state"', '"plot_progress"', '"world_recall"')
         for g in gens)
     index = plot_progress.index_rows(gens) if needs_index else None
     return [_to_generation_out(g, preview=preview, index=index, active=active) for g in gens]

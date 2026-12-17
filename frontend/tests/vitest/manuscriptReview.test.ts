@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { mount } from "@vue/test-utils";
 import PlotEvidence from "@/components/PlotEvidence.vue";
 import WorldEvidence from "@/components/WorldEvidence.vue";
+import WorldMemory from "@/components/WorldMemory.vue";
 import PlanEvidence from "@/components/PlanEvidence.vue";
 import type { CreativeFeedbackOut, GenerationQuality } from "@/api/types";
 import { manuscriptDiscussionHints, manuscriptReview } from "@/utils/manuscriptReview";
@@ -16,6 +17,20 @@ const decision: CreativeFeedbackOut = {
 const report = (quality: GenerationQuality) => manuscriptReview({ ...segment, quality }, {});
 
 describe("稿本审阅", () => {
+  it("写前引文折叠展示，按稿件 ID 回看，过期后隐藏正文", async () => {
+    const source = { chapter: 10, start: 30, quote: "星轨仪交给了守塔人。" };
+    const recall = { items: [{ kind: "location", source, source_id: 321 }], expired: 0 };
+    const wrapper = mount(WorldMemory, { props: { recall } });
+    expect(wrapper.get("details").element.open).toBe(false);
+    expect(wrapper.text()).toContain(source.quote);
+    await wrapper.get("button").trigger("click");
+    expect(wrapper.emitted("open")).toEqual([[321]]);
+    await wrapper.setProps({ recall: { items: [], expired: 1 } });
+    expect(wrapper.text()).toContain("1 条来源已失效");
+    expect(wrapper.text()).not.toContain(source.quote);
+    expect(wrapper.find("button").exists()).toBe(false);
+    wrapper.unmount();
+  });
   it("场记支持对照原文和试改，旧证据不会进入讨论", async () => {
     const before = { chapter: 2, quote: "她只带上两根竹竿。", start: 2 };
     const after = { chapter: 2, quote: "她插下七八根竹竿。", start: 32 };

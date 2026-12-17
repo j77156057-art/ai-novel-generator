@@ -1259,7 +1259,7 @@ def _invoke_generation_body(
 def _segment_out(gen: Generation) -> dict:
     """生成段出参（与 GET /api/generations/{pid} 的形状一致，前端复用）。"""
     from app.generation.plot_progress import public_report
-    from app.generation import plan_progress, world_state
+    from app.generation import plan_progress, world_memory, world_state
 
     quality = parse_quality(gen.quality_json)
     if "plot_progress" in quality:
@@ -1268,6 +1268,8 @@ def _segment_out(gen: Generation) -> dict:
         quality["plan_progress"] = plan_progress.public_report(gen, quality["plan_progress"])
     if "world_state" in quality:
         quality["world_state"] = world_state.public_report(gen, quality["world_state"])
+    if "world_recall" in quality:
+        quality["world_recall"] = world_memory.public_refs(gen, quality["world_recall"])
     return {
         "id": gen.id,
         "project_id": gen.project_id,

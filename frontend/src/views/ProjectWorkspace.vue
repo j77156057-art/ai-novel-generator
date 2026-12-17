@@ -16,6 +16,7 @@ import RevisionStudio from "@/components/RevisionStudio.vue";
 import PlotEvidence from "@/components/PlotEvidence.vue";
 import PlanEvidence from "@/components/PlanEvidence.vue";
 import WorldEvidence from "@/components/WorldEvidence.vue";
+import WorldMemory from "@/components/WorldMemory.vue";
 import type { WorldConflict } from "@/api/types";
 import WritingPanel from "@/components/WritingPanel.vue";
 import CreativeFeedbackPanel from "@/components/CreativeFeedbackPanel.vue";
@@ -690,6 +691,10 @@ const readingSegment = computed(() => {
 });
 function selectReadingSegment(segmentNo: number): void {
   readingSegmentNo.value = segmentNo;
+}
+function openMemorySource(id: number): void {
+  const source = readingList.value.find(g => g.id === id);
+  if (source) selectReadingSegment(source.segment_no);
 }
 
 const reviews = computed(() => readingList.value.map(g => manuscriptReview(g, feedbackStore.byTarget.value)));
@@ -5224,6 +5229,8 @@ onUnmounted(() => {
               :generation-id="activeReview.segment.id" :latest="activeReview.segment.id === latestGeneration?.id"
               @refresh="loadGenerations" @discuss="reviewInAssistant" @revise="tryPlanRevision" />
           </div>
+          <WorldMemory v-if="readingSegment?.quality?.world_recall" :key="readingSegment.id"
+            :recall="readingSegment.quality.world_recall" @open="openMemorySource" />
           <details v-if="reviewSummary.length" class="routine">
             <summary>常规检查 · {{ reviewSummary.filter(c => c.state === 'ok').length }} 项通过<span v-if="reviewSummary.some(c => c.state === 'unknown')"> · 部分未检测</span></summary>
             <div v-for="check in reviewSummary" :key="check.label" class="check" :class="check.state">

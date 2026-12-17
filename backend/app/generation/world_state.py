@@ -63,6 +63,10 @@ def public_report(gen, report, index=None):
         return stale
 
 
+def include_in_hint(fact, chapter):
+    return fact["kind"] not in ("location", "knowledge") or fact["source"]["chapter"] == chapter - 1
+
+
 def next_hint(db, project, chapter, segment_no):
     if not enabled() or not settings.continuity_guard_prompt_enabled or not chapter or chapter < 2:
         return ""
@@ -80,7 +84,7 @@ def next_hint(db, project, chapter, segment_no):
         for fact in sorted(checked.get("facts", []),
                            key=lambda f: (f["source"]["chapter"], f["source"]["start"])):
             src = fact["source"]
-            if fact["kind"] in ("location", "knowledge") and src["chapter"] != chapter - 1:
+            if not include_in_hint(fact, chapter):
                 continue
             ref = [src["chapter"], src["quote"]]
             if ref not in refs:

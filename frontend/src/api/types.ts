@@ -519,6 +519,10 @@ export interface PlotEvidenceItem {
 }
 
 export interface WorldSource { chapter: number; quote: string; start: number }
+export interface WorldRecall {
+  items: { kind: string; source: WorldSource; source_id: number }[];
+  expired: number;
+}
 export interface WorldConflict {
   subject: string; kind: string; before: WorldSource; after: WorldSource; reason: string;
 }
@@ -556,6 +560,7 @@ export interface PlanProgressItem {
 /** `GET /generations/{id}` 的 `quality` 字段（与后端 `parse_quality` 同形）。 */
 export interface GenerationQuality {
   world_state?: WorldReport;
+  world_recall?: WorldRecall;
   plan_progress?: {
     status: string;
     start?: number;

@@ -25,7 +25,7 @@ from app.generation.chapter_labels import require_label as _require_chapter_labe
 from app.generation.char_set import strip_archaic_selfref as _strip_archaic_selfref
 from app.generation.char_set import strip_embedded_latin as _strip_embedded_latin
 from app.generation.char_set import strip_scene_separators as _strip_scene_separators
-from app.generation import plan_progress, plot_progress, world_state
+from app.generation import plan_progress, plot_progress, world_memory, world_state
 from app.generation.char_set import to_simplified as _to_simplified
 from app.generation.compression import (
     _compression_round,
@@ -8575,6 +8575,9 @@ def _prepare_generation(
             if not fresh_start and plot_progress.single_chapter(chapter_range) == chapter else "",
             world_state.next_hint(db, project, chapter, written + 1)
             if not fresh_start and plot_progress.single_chapter(chapter_range) == chapter else "",
+            world_memory.prompt(db, project, chapter, written + 1, context=chapter_context,
+                                instruction=instruction, trace=ctx)
+            if not fresh_start and plot_progress.single_chapter(chapter_range) == chapter else "",
         ))),
         story_cards_block=_render_story_cards(db, project.id),
         author_preferences=feedback_context(db, project.id)[0] + (
@@ -9514,6 +9517,8 @@ def _assemble_quality(
 
     _attach_ai_flavor_report(db, project, text, quality, warnings)
     _attach_narrative_runtime_report(db, project, text, ctx, quality, warnings)
+    if ctx.get("world_recall"):
+        quality["world_recall"] = ctx["world_recall"]
     if chapter is not None:
         plot_progress.attach(db, project, provider, text, quality, chapter_label,
                              written + 1, fast_mode=fast_mode)
@@ -10716,8 +10721,11 @@ def _build_generation_prompts(
         ) or None,
         continuity_block=continuity_block or None,
         instruction_suffix=instruction,
-        advance_block=world_state.next_hint(db, project, world_chapter, before_segment)
-        if not short and before_segment and world_chapter else None,
+        advance_block="\n".join(filter(None, (
+            world_state.next_hint(db, project, world_chapter, before_segment),
+            world_memory.prompt(db, project, world_chapter, before_segment, context=chapter_context,
+                                instruction=instruction, trace=runtime_context_out),
+        ))) if not short and before_segment and world_chapter else None,
         # 重写：用原文长度替换续写预算（80%–120%），避免「续写 ≥max_chars*0.8」
         # 与「重写要贴近原文篇幅」两条预算互相打架。
         rewrite_before_chars=rewrite_before_chars,
@@ -11414,6 +11422,8 @@ def regenerate_segment_stream(
     yield {"type": "stage", "stage": "post",
            "label": "计算质量与保存正文", "percent": 88}
     quality, repetition, warnings = _quality_check(text, is_rewrite=True)
+    if not local_patch and runtime_context_out.get("world_recall"):
+        quality["world_recall"] = runtime_context_out["world_recall"]
     _attach_ai_flavor_report(db, project, text, quality, warnings)
     if not is_short_project(project):
         plot_progress.attach(db, project, provider, text, quality, label,
