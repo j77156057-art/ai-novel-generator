@@ -93,6 +93,7 @@ import type {
   GenerateResult,
   GenerationOut,
   GenerationEditResult,
+  GenerationImpactPreview,
   GenerationStatus,
   GenerateStreamDoneMeta,
   GenerationStageEvent,
@@ -1171,6 +1172,18 @@ export const api = {
         text,
         ...(expectedTextVersion ? { expected_text_version: expectedTextVersion } : {}),
       }),
+    ),
+
+  previewGenerationImpact: (
+    projectId: number,
+    generationId: number,
+    text: string,
+    expectedTextVersion?: string,
+    signal?: AbortSignal,
+  ) =>
+    request<GenerationImpactPreview>(
+      `/generations/${projectId}/${generationId}/impact-preview`,
+      { ...jsonInit("POST", { text, expected_text_version: expectedTextVersion }), signal },
     ),
 
   /** 当前时间线（世界线）存档：节点 + 章区间 + 当前锚点，只读。 */

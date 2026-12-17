@@ -26,6 +26,7 @@ from app.ai_detection import replanning
 from app.db import get_db
 from app.generation import chapter_labels
 from app.generation import plan_progress, plot_progress, recall_revision, world_memory, world_state
+from app.generation import character_memory
 from app.generation.summary_tree import summary_data
 from app.generation import (
     build_context,
@@ -109,6 +110,21 @@ class UpdateGenerationTextBody(StrictRequest):
 
     text: str
     expected_text_version: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+
+
+def _edit_text(gen, body):
+    text = body.text.replace("\r\n", "\n").replace("\r", "\n").strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="正文不能为空")
+    if len(text) > 200_000:
+        raise HTTPException(status_code=400, detail="正文过长（上限 200000 字）")
+    if body.expected_text_version and text_version(gen.text or "") != body.expected_text_version:
+        raise HTTPException(status_code=409, detail=_EDIT_CONFLICT)
+    current = (gen.text or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+    return text, text != current
+
+
+_EDIT_CONFLICT = "正文已在别处修改。请先复制你的修改，再重新打开最新版对照。"
 
 
 class CoherenceAckBody(StrictRequest):
@@ -1022,16 +1038,8 @@ def update_generation_text(
     gen = db.get(Generation, generation_id)
     if gen is None or gen.project_id != project_id:
         raise HTTPException(status_code=404, detail="这一段正文不存在（可能已被删除）")
-    text = (body.text or "").replace("\r\n", "\n").replace("\r", "\n").strip()
-    if not text:
-        raise HTTPException(status_code=400, detail="正文不能为空")
-    if len(text) > 200_000:
-        raise HTTPException(status_code=400, detail="正文过长（上限 200000 字）")
-    conflict = "正文已在别处修改。请先复制你的修改，再重新打开最新版对照。"
-    if body.expected_text_version and text_version(gen.text or "") != body.expected_text_version:
-        raise HTTPException(status_code=409, detail=conflict)
-    old_text = (gen.text or "").replace("\r\n", "\n").replace("\r", "\n").strip()
-    if text == old_text:
+    text, changed = _edit_text(gen, body)
+    if not changed:
         # 没改动就不重算：省一次摘要调用，也不把已有 quality 结论清掉
         return {
             **_to_generation_out(gen),
@@ -1052,12 +1060,34 @@ def update_generation_text(
         .execution_options(synchronize_session=False))
     if result.rowcount != 1:
         db.rollback()
-        raise HTTPException(status_code=409, detail=conflict)
+        raise HTTPException(status_code=409, detail=_EDIT_CONFLICT)
     db.commit()
     db.refresh(gen)
 
     cascade = _resync_after_manual_edit(db, project, gen, text)
     return {**_to_generation_out(gen), "cascade": cascade}
+
+
+@router.post("/generations/{project_id}/{generation_id}/impact-preview")
+def preview_generation_impact(
+    project_id: int,
+    generation_id: int,
+    body: UpdateGenerationTextBody,
+    db: Session = Depends(get_db),
+) -> dict:
+    """保存前只读预览，列出当前人物状态链中需要复核的后续段落。"""
+    project = db.get(Project, project_id)
+    if project is None:
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
+    gen = db.get(Generation, generation_id)
+    if gen is None or gen.project_id != project_id:
+        raise HTTPException(status_code=404, detail="这一段正文不存在（可能已被删除）")
+    text, changed = _edit_text(gen, body)
+    impact = character_memory.decision_impact(db, gen, text) if changed else dict(
+        chains=[], foreshadows=[], affected_segments=[], affected_count=0, coverage="unchanged")
+    current = text_version(gen.text or "")
+    return dict(impact, generation_id=gen.id, segment_no=gen.segment_no, changed=changed,
+                current_text_version=current, proposed_text_version=text_version(text) if changed else current)
 
 
 @router.post("/generations/{project_id}/{generation_id}/coherence-ack")

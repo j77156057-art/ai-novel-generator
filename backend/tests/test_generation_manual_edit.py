@@ -22,6 +22,7 @@ from app.routers.generation import (
     UpdateGenerationTextBody,
     _resync_after_manual_edit,
     update_generation_text,
+    preview_generation_impact,
 )
 
 
@@ -110,6 +111,33 @@ def test_normalizes_line_endings_and_trims(db, stub_cascade):
     )
 
     assert out["text"] == "第一行\n第二行\n第三行"
+
+
+def test_preview_matches_save_normalization_and_version(db, stub_cascade):
+    from app.creative_feedback import text_version
+
+    project, gen = _seed(db)
+    gen.text = "旧稿\r\n第二段"
+    db.commit()
+    body = UpdateGenerationTextBody(text=" 旧稿\n第二段 ", expected_text_version=text_version(gen.text))
+    preview = preview_generation_impact(project.id, gen.id, body, db)
+    assert not preview["changed"] and not preview["affected_count"] and not preview["chains"]
+    assert preview["current_text_version"] == preview["proposed_text_version"] == body.expected_text_version
+    assert not stub_cascade
+    assert update_generation_text(project.id, gen.id, body, db)["cascade"]["skipped"]
+
+
+@pytest.mark.parametrize("scenario,code", [("empty", 400), ("stale", 409), ("foreign", 404)])
+def test_preview_rejects_invalid_source(db, scenario, code):
+    project, gen = _seed(db)
+    other = Project(title="其他项目")
+    db.add(other)
+    db.commit()
+    body = UpdateGenerationTextBody(text=" " if scenario == "empty" else "修改",
+                                    expected_text_version="0"*64 if scenario == "stale" else None)
+    with pytest.raises(HTTPException) as exc:
+        preview_generation_impact(other.id if scenario == "foreign" else project.id, gen.id, body, db)
+    assert exc.value.status_code == code and gen.text == "旧正文"
 
 
 def test_rejects_empty_text(db):

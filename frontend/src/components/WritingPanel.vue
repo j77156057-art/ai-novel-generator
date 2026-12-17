@@ -28,6 +28,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import DraftEditor from "@/components/DraftEditor.vue";
 import DecisionTrace from "@/components/DecisionTrace.vue";
+import EditImpact from "@/components/EditImpact.vue";
 import { api, planGateStatus } from "@/api/client";
 import type { PlanGateStatus } from "@/api/client";
 import { errorText as textOf } from "@/utils/errors";
@@ -1829,8 +1830,12 @@ watch(
                   <span class="faint">{{ currentChars }} 字</span>
                   <span v-if="dirty" class="tag warn">有未保存修改</span>
                 </div>
+                <EditImpact v-if="dirty && !saving && !generating && currentSegment.project_id === projectId"
+                  :project-id="projectId" :generation-id="currentSegment.id"
+                  :version="currentSegment.text_version" :text="draftText" />
                 <textarea
                   v-model="draftText"
+                  :readonly="saving"
                   class="wp-textarea"
                   spellcheck="false"
                   aria-label="正文编辑区"

@@ -205,6 +205,41 @@ def test_invalid_state_cannot_bypass_verification_or_break_recall(db):
     assert cm.recall(db, 1, 3, 3, {"余舟"}) == {}
 
 
+@pytest.mark.parametrize("text, match", [
+    ("余舟反悔了。", "changed"), ("天亮了。" + PROMISE, "retained"), (PROMISE * 2, "ambiguous"),
+])
+def test_edit_preview_is_read_only_and_follows_full_chain(db, text, match):
+    from app.models import Project, ForeshadowLedger
+    from app.routers.generation import preview_generation_impact, UpdateGenerationTextBody
+
+    db.add(Project(id=1, title="橱窗", reference_novel_ids=[]))
+    db.commit()
+    source = event(db, 1, "promise", "pending", PROMISE)
+    db.add_all(Generation(project_id=1, segment_no=n, chapter_range=f"第{n}章", text="过渡")
+               for n in range(2, 242))
+    db.commit()
+    event(db, 242, "promise", "fulfilled", "余舟交还相册。", prior=1)
+    db.add_all([
+        ForeshadowLedger(project_id=1, title="落款", planted_chapter=1, resolved_chapter=242,
+                         status="resolved", truth="隐藏的身份"),
+        ForeshadowLedger(project_id=1, title="钥匙", planted_chapter=1, planned_chapter=300),
+        ForeshadowLedger(project_id=1, title="旧稿", planted_chapter=1, planned_chapter=12, status="dropped"),
+    ])
+    db.commit()
+    before = source.quality_json
+    result = preview_generation_impact(1, source.id, UpdateGenerationTextBody(
+        text=text, expected_text_version=digest(PROMISE)), db)
+    chain, = result["chains"]
+    assert chain["match"] == match and chain["affected"][0]["state"] == "fulfilled"
+    assert result["affected_count"] == 1 and result["affected_segments"] == [242]
+    assert [(h["chapter"], h["segment"]) for h in result["foreshadows"]] == [(242, 242), (300, None)]
+    assert "隐藏的身份" not in str(result)
+    assert source.text == PROMISE and source.quality_json == before and not db.dirty
+    save(db, 1, 245)
+    ambiguous = preview_generation_impact(1, source.id, UpdateGenerationTextBody(text=text), db)
+    assert ambiguous["coverage"] == "ambiguous" and not ambiguous["chains"] and not ambiguous["foreshadows"]
+
+
 def test_twenty_chapters_preserve_an_open_promise_and_invalidate_descendants(db):
     event(db, 1, "promise", "pending", PROMISE)
     origin = event(db, 2, "relationship", "distant", "叶岚不再信任余舟。")

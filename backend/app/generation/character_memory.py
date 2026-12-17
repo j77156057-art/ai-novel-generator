@@ -11,7 +11,7 @@ from sqlalchemy import select
 from app.ai_detection.plot_progress import digest
 from app.config import settings
 from app.generation import plot_progress
-from app.models import Generation
+from app.models import ForeshadowLedger, Generation
 
 log = logging.getLogger(__name__)
 Kind = Literal["experience", "promise", "belief", "relationship"]
@@ -199,6 +199,54 @@ def decision_chains(generations, index):
                                        state=event["state"], ref=ref))
             paths[ref] = chain
     return sorted(paths.values(), key=lambda c: c["steps"][-1]["chapter"], reverse=True)
+
+
+def decision_impact(db, gen, proposed):
+    """保存会清空本段质量索引。分开报告原句改动、版本失效与作者登记的回收点。"""
+    chapter = plot_progress.single_chapter(gen.chapter_range)
+    result = dict(chains=[], foreshadows=[], affected_segments=[], affected_count=0,
+                  coverage="unindexed")
+    if chapter is None:
+        result["coverage"] = "ambiguous"
+        return result
+    scope = Generation.project_id == gen.project_id
+    index = plot_progress.index_rows(db.execute(select(
+        Generation.id, Generation.chapter_range, Generation.segment_no).where(scope)))
+    if not index.get(chapter) or index[chapter].id != gen.id:
+        result["coverage"] = "ambiguous"
+        return result
+    segments = set()
+    hooks = db.scalars(select(ForeshadowLedger).where(
+        ForeshadowLedger.project_id == gen.project_id, ForeshadowLedger.planted_chapter == chapter,
+        ForeshadowLedger.status.in_(("open", "resolved"))).order_by(ForeshadowLedger.id))
+    for hook in hooks:
+        target = hook.resolved_chapter if hook.status == "resolved" else hook.planned_chapter
+        if not target or target <= chapter:
+            continue
+        row = index.get(target)
+        segment = row.segment_no if row and row.segment_no > gen.segment_no else None
+        if segment:
+            segments.add(segment)
+        result["foreshadows"].append(dict(id=hook.id, title=hook.title, status=hook.status,
+                                           chapter=target, segment=segment))
+    if any("ref" in event for _, _, event, _ in _read(gen, chapter, None)):
+        # 跳过未索引的章节，仅读取回放所需列。不能沿用故事图的展示上限。
+        rows = db.execute(select(Generation.id, Generation.segment_no, Generation.text,
+                                 Generation.quality_json).where(scope, Generation.quality_json.contains('"personal"')))
+        for chain in decision_chains(rows, index):
+            for i, source in enumerate(chain["steps"]):
+                if source["generation_id"] != gen.id:
+                    continue
+                later = chain["steps"][i + 1:]
+                segments.update(step["segment"] for step in later)
+                count = proposed.count(source["quote"])
+                result["chains"].append(dict(
+                    owner=chain["owner"], kind=chain["kind"], source=source, affected=later,
+                    match="retained" if count == 1 else "ambiguous" if count else "changed"))
+                result["coverage"] = "indexed"
+                break
+    result.update(affected_segments=sorted(segments), affected_count=len(segments))
+    return result
 
 
 def recall(db, project_id, chapter, segment, names):

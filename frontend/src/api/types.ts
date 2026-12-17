@@ -732,6 +732,31 @@ export interface GenerationEditResult extends GenerationOut {
   cascade: GenerationEditCascade;
 }
 
+export interface GenerationImpactPreview {
+  generation_id: number;
+  segment_no: number | null;
+  changed: boolean;
+  current_text_version: string;
+  proposed_text_version: string;
+  affected_count: number;
+  affected_segments: number[];
+  coverage: "unchanged" | "unindexed" | "indexed" | "ambiguous";
+  foreshadows: Array<{
+    id: number;
+    title: string;
+    status: "open" | "resolved";
+    chapter: number;
+    segment: number | null;
+  }>;
+  chains: Array<{
+    owner: string;
+    kind: DecisionChain["kind"];
+    match: "changed" | "retained" | "ambiguous";
+    source: DecisionChain["steps"][number];
+    affected: DecisionChain["steps"];
+  }>;
+}
+
 /**
  * 生成进度（轻量轮询）：只有对账字段，**不含正文**。
  * `/api/projects/{id}/generation-status`。
