@@ -9,9 +9,8 @@ import ProjectAssetsView from "@/views/ProjectAssetsView.vue";
 /**
  * 信息架构收敛（2026-12-08）的守卫测试。
  *
- * 三页形态（书架 / 写作 / 助手）是产品决策，不是临时样式：
- * - 全局侧栏必须只有这三个入口，语料库与模型设置不得回流；
- * - 项目内导航必须只有「写作 / 助手」两项；
+ * - 全局导航只放书架、写作、文游、助手，诊断作为独立工具；
+ * - 项目内导航只放助手、写作、文游；
  * - 被收敛的页面路由仍在：写作页「⋯ 更多」只留章纲 / 图谱 / 项目资产，
  *   其余资产页从「项目资产」进（该页必须列全，否则就没有可达路径）。
  */
@@ -88,6 +87,7 @@ describe("全局导航：四页形态", () => {
     await flushPromises();
     const links = wrapper.findAll("nav.nav a");
     expect(links.map((a) => a.text())).toEqual(["书架", "写作", "文游", "助手"]);
+    expect(wrapper.get('.utilities a[aria-label="运行诊断"]').attributes("href")).toBe("/diagnostics");
     wrapper.unmount();
   });
 
@@ -150,6 +150,8 @@ describe("项目导航：创作三项", () => {
     expect(links[0].attributes("href")).toBe("/projects/8/assistant");
     expect(links[1].attributes("href")).toBe("/projects/8");
     expect(links[2].attributes("href")).toBe("/projects/8/play");
+    expect(links[2].classes()).toContain("featured");
+    expect(links[2].find("svg").exists()).toBe(true);
     wrapper.unmount();
   });
 });

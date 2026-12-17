@@ -9,6 +9,7 @@
  * 组件保留而不是移除：11 个项目页都引用它，移除要逐页补替代入口。
  */
 import { computed } from "vue";
+import { Gamepad2 } from "@lucide/vue";
 import { useRoute } from "vue-router";
 
 const props = defineProps<{ projectId: number }>();
@@ -19,7 +20,7 @@ const base = computed(() => `/projects/${props.projectId}`);
 const items = computed(() => [
   { key: "assistant", label: "助手", to: `${base.value}/assistant`, hint: "对话式创作与续写" },
   { key: "workspace", label: "写作", to: base.value, hint: "正文、设定与生成" },
-  { key: "play", label: "文游引擎", to: `${base.value}/play`, hint: "角色、场景与模拟状态", featured: true },
+  { key: "play", label: "文游", to: `${base.value}/play`, hint: "角色、场景与模拟状态", featured: true },
 ]);
 
 const activeKey = computed(() => {
@@ -42,7 +43,7 @@ const activeKey = computed(() => {
       :class="{ active: activeKey === item.key, featured: item.featured }"
       :title="item.hint"
     >
-      <span v-if="item.featured" class="nav-sigil" aria-hidden="true">✦</span>{{ item.label }}
+      <Gamepad2 v-if="item.featured" :size="16" class="nav-sigil" aria-hidden="true" />{{ item.label }}
     </router-link>
   </nav>
 </template>
@@ -92,5 +93,5 @@ const activeKey = computed(() => {
   border-color: #245f5b;
   box-shadow: 0 4px 14px rgba(23, 63, 67, .2);
 }
-.nav-sigil { margin-right: 4px; font-size: 12px; }
+.nav-sigil { margin-right: 5px; vertical-align: -3px; }
 </style>

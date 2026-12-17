@@ -66,7 +66,7 @@ const playTo = computed(() => {
 });
 
 /**
- * 全局导航只放**三个**入口（2026-12-08 产品决策）。
+ * 全局导航只放书架、写作、文游、助手。诊断和主题属于全局工具。
  *
  * 章纲 / 知识图谱 / 素材包 / 项目资产等页面不再出现在导航里：
  * - 写作页「⋯ 更多」保留过渡期入口（隐藏页仍可直达）；
@@ -88,7 +88,6 @@ const links = computed(() => [
   { label: "写作", to: workspaceTo.value, icon: PenLine },
   { label: "文游", to: playTo.value, icon: Gamepad2 },
   { label: "助手", to: assistantTo.value, icon: MessagesSquare },
-  { label: "诊断", to: "/diagnostics", icon: Activity },
 ]);
 const active = computed(() => route.path === "/diagnostics" ? "诊断" : route.path.endsWith("/assistant") ? "助手" : route.path.endsWith("/play") || route.path.endsWith("/theatre") ? "文游" : route.params.id ? "写作" : "书架");
 // ---- 返回上一页 ----
@@ -169,10 +168,15 @@ watch(() => route.path, async () => {
           <component :is="link.icon" :size="17" />{{ link.label }}
         </router-link>
       </nav>
-      <button class="theme-switch" type="button" :title="theme === 'ink' ? '切换到纸色主题' : '切换到暗色工作台'"
-        :aria-label="theme === 'ink' ? '切换到纸色主题' : '切换到暗色工作台'" @click="toggleInkTheme">
-        <component :is="theme === 'ink' ? Sun : Moon" :size="18" />
-      </button>
+      <div class="utilities">
+        <router-link to="/diagnostics" title="运行诊断" aria-label="运行诊断" :class="{ current: active === '诊断' }">
+          <Activity :size="18" aria-hidden="true" />
+        </router-link>
+        <button class="theme-switch" type="button" :title="theme === 'ink' ? '切换到纸色主题' : '切换到暗色工作台'"
+          :aria-label="theme === 'ink' ? '切换到纸色主题' : '切换到暗色工作台'" @click="toggleInkTheme">
+          <component :is="theme === 'ink' ? Sun : Moon" :size="18" />
+        </button>
+      </div>
     </header>
     <main class="main">
       <router-view v-slot="{ Component }">
@@ -193,7 +197,9 @@ watch(() => route.path, async () => {
 .mast button { border: 0; cursor: pointer; background: transparent; color: var(--fg-muted); padding: 8px; border-radius: 6px; }
 .mast button:hover, .nav a:hover { background: var(--bg-sunken); color: var(--fg); }
 .mast .back-btn { gap: 3px; margin-left: 12px; }
-.theme-switch { justify-self: end; }
+.utilities { display: flex; justify-self: end; align-items: center; }
+.utilities a { display: flex; color: var(--fg-muted); padding: 8px; border-radius: 6px; }
+.utilities a:is(:hover, .current) { color: var(--accent); background: var(--accent-soft); }
 .nav { height: 100%; gap: 14px; }
 .nav a { position: relative; color: var(--fg-muted); padding: 0 18px; height: 100%; font-weight: 500; text-decoration: none; }
 .nav a.current { color: var(--accent); font-weight: 650; }
@@ -204,5 +210,9 @@ watch(() => route.path, async () => {
   .mast .back-btn { margin: 0; }
   .nav a { padding: 0 12px; }
 }
-@media(max-width: 360px) { .nav a { padding: 0 8px; } }
+@media(max-width: 420px) {
+  .mast { padding: 0 6px; }
+  .nav a { padding: 0 7px; }
+  .mast button, .utilities a { padding: 6px; }
+}
 </style>
