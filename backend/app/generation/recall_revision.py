@@ -136,8 +136,10 @@ def _context(db, gen, entries, chapter):
 
 
 def _chat(provider, system, data):
+    # 试改时允许换一种表达，验收时保持低随机性。
     return provider.variant(thinking_off=True, max_tokens=4096).chat(
-        system, json.dumps(data, ensure_ascii=False), temperature=0, budget_seconds=55)
+        system, json.dumps(data, ensure_ascii=False),
+        temperature=0.7 if system == EDIT else 0, budget_seconds=55)
 
 
 def repair(db, project, provider, text, trace, label, segment_no, *, fast_mode=False):

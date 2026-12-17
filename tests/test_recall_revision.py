@@ -25,6 +25,7 @@ CANDIDATE = DRAFT.replace(OLD, NEW)
 class Editor(OpenAICompatibleChatProvider):
     def __init__(self):
         self.calls = []
+        self.temperatures = []
         self.replacement = NEW
         self.review = dict(
             facts=dict(quote="第六处嵌着绿松石", basis="位置相同", ok=True),
@@ -37,6 +38,7 @@ class Editor(OpenAICompatibleChatProvider):
 
     def chat(self, system, user, **kwargs):
         self.calls.append(json.loads(user))
+        self.temperatures.append(kwargs["temperature"])
         if system == rev.EDIT:
             return self.replacement
         assert system == rev.VERIFY
@@ -91,6 +93,7 @@ def test_adjacent_sources_only_and_punctuation():
 def test_local_acceptance_and_expiry(scene):
     run, editor, trace, rows, db = scene
     assert run() == CANDIDATE
+    assert editor.temperatures == [0.7, 0]
     assert editor.calls[0]["target"] == OLD and editor.calls[1]["candidate"] == CANDIDATE
     assert editor.calls[1]["goal"] == "验渡牌" and editor.calls[1]["recalled"] == [OLD]
     quality = dict(repetition=dict(verdict="ok"), world_recall=trace["world_recall"])
