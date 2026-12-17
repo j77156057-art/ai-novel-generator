@@ -34,11 +34,14 @@ facts 逐项核对 recalled 与原稿涉及的物件、人物、数量、位置�
 transition 核对 previous 最后一件事和 candidate 开头。若有人发问、呼唤、敲门或等待，
 必须看见回应、未回应的后果或明确转场。仅仅在同一地点出现另一个人不算回应。
 progress 对照 goal 和原稿，具体事件、选择及后果不能丢失或原地绕圈，不能破坏刻意引用或复沓。
-拒绝出现题外说明的改稿。任何不确定都填 false。只输出 JSON 对象，包含 facts、transition、progress
-三个键，每项格式 {"quote":"候选正文中逐字可查的连续原文，4到80字","basis":"具体理由，100字以内","ok":true}。
-facts 引文必须出自候选替换段，若 required_ordinals 非空，必须原样包含其中每个序号。
-transition 还需有 previous_quote 字段，逐字摘录前章最后动作（末尾300字中的4到80字）。
-不得拼接、改写或省略。"""
+三项独立判断。明确的同义改写、量词变化、计数动作明确到达最后且确认无遗漏，都算保留；
+不因表达风格、详略或句式变化扣分。数字、序号和方位若改变则必须拒绝。progress 只核对剧情结果。
+拒绝出现题外说明的改稿。任何不确定都填 false。只输出下列 JSON，不得省略字段。
+{"facts":{"quote":"替换段中的原句，含 required_ordinals 的全部序号","basis":"事实核查","ok":true},
+"transition":{"previous_quote":"previous 末尾300字中的最后动作","quote":"候选稿中承接该动作的原句","basis":"衔接核查","ok":true},
+"progress":{"quote":"候选稿中的结局动作","basis":"剧情结果核查","ok":true}}
+每条 quote 都必须是候选稿连续原文，transition 必须提供前后两条引文。引文4到80字，逐字复制，
+不得拼接、改写或省略。basis 各写具体理由，100字以内。"""
 
 
 def _fragments(items):
