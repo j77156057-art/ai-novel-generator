@@ -514,6 +514,13 @@ export interface GenerationMaterialFootnote {
 
 /** `GET /generations/{id}` 的 `quality` 字段（与后端 `parse_quality` 同形）。 */
 export interface GenerationQuality {
+  plot_progress?: {
+    status: string;
+    thread?: string;
+    reason?: string;
+    suggestion?: string;
+    evidence?: Array<{ chapter: number; quote: string; state: string }>;
+  } | null;
   repetition?: Record<string, unknown>;
   length?: Record<string, unknown>;
   summary_style?: Record<string, unknown>;

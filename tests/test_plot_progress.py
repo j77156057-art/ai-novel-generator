@@ -1,0 +1,161 @@
+"""连续三章推进复核，临时库与模型替身。"""
+import json
+from types import SimpleNamespace
+
+import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session
+
+from app.ai_detection.plot_progress import HINTS, review, verified
+from app.config import settings
+from app.generation import plot_progress
+from app.llm.provider import OpenAICompatibleChatProvider
+from app.models import Generation
+from app.routers.assistant_generation import _segment_out
+from app.routers.generation import _to_generation_out
+
+CHAPTERS = [(3, "码头的渡工没见过信使。"), (4, "茶铺掌柜也没见过信使。"), (5, "驿站里仍没人见过信使。")]
+
+
+class Reviewer(OpenAICompatibleChatProvider):
+    def __init__(self):
+        self.calls = []
+        self.payload = {
+            "verdict": "stalled", "axis": "investigation", "thread": "寻找信使",
+            "reason": "模型返回内容不直接注入提示词",
+            "evidence": [{"chapter": n, "quote": t[2:-1], "state": "仍没有消息"}
+                         for n, t in CHAPTERS],
+        }
+
+    def variant(self, **kwargs):
+        return self
+
+    def chat(self, system, user, **kwargs):
+        self.calls.append(json.loads(user))
+        return json.dumps(self.payload, ensure_ascii=False)
+
+
+@pytest.mark.parametrize("verdict", ["stalled", "advanced"])
+def test_grounded_quotes_and_versions(verdict):
+    provider = Reviewer()
+    provider.payload["verdict"] = verdict
+    result = review(CHAPTERS, provider)
+    assert result["status"] == verdict
+    assert bool(result["suggestion"]) == (verdict == "stalled")
+    assert all(item["offset"] == 2 for item in result["evidence"])
+    assert verified(result, CHAPTERS)
+    assert not verified(result, [(3, CHAPTERS[0][1] + "更改")] + CHAPTERS[1:])
+    result["evidence"][0]["offset"] += 1
+    assert not verified(result, CHAPTERS)
+
+
+@pytest.mark.parametrize("key,value", [
+    ("chapter", 1), ("chapter", 4), ("quote", "并不存在的同义改写"),
+    ("quote", "他"), ("state", ""), ("quote", CHAPTERS[1][1]),
+])
+def test_reject_fabrication_or_wrong_chapter(key, value):
+    p = Reviewer()
+    p.payload["evidence"][0][key] = value
+    assert review(CHAPTERS, p)["status"] == "invalid_evidence"
+
+
+def test_abstain_and_fail_open():
+    p = Reviewer()
+    assert review(CHAPTERS[:2], p)["status"] == "insufficient_history"
+    assert review(CHAPTERS[:2] + [(6, "尾声")], p)["status"] == "insufficient_history"
+    assert review(CHAPTERS[:2] + [(5, "甲" * 30000)], p)["status"] == "too_long"
+    assert not p.calls
+    p.payload = {"verdict": "uncertain"}
+    assert review(CHAPTERS, p)["status"] == "uncertain"
+    p.chat = lambda *a, **k: "无法判断"
+    assert review(CHAPTERS, p)["status"] == "invalid_evidence"
+    p.chat = lambda *a, **k: 1 / 0
+    assert review(CHAPTERS, p)["status"] == "unavailable"
+
+
+def row(segment, chapter, text, pid=1):
+    return Generation(project_id=pid, segment_no=segment, chapter_range=f"第{chapter}章", text=text)
+
+
+@pytest.fixture
+def db(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "plot_progress_enabled", True)
+    monkeypatch.setattr(settings, "progress_ledger_enabled", True)
+    engine = create_engine(f"sqlite:///{tmp_path / 'review.sqlite'}")
+    Generation.__table__.create(engine)
+    with Session(engine) as session:
+        yield session
+    engine.dispose()
+
+
+def test_rewrite_scope_and_next_hint_invalidated_by_edit(db):
+    project = SimpleNamespace(id=1)
+    p = Reviewer()
+    rows = [row(i, n, t) for i, (n, t) in enumerate(CHAPTERS, 1)]
+    rows[-1].text = "同章旧版本"
+    db.add_all([*rows, row(4, 6, "后章"), row(1, 3, "其他项目", 2)])
+    db.commit()
+    q = {"repetition": {"verdict": "ok"}}
+    plot_progress.attach(db, project, p, CHAPTERS[-1][1], q, "第5章", 3)
+    assert p.calls == [[{"chapter": n, "text": t} for n, t in CHAPTERS]]
+    rows[-1].text = CHAPTERS[-1][1]
+    rows[-1].quality_json = json.dumps(q)
+    db.commit()
+    hint = plot_progress.next_hint(db, project, 6, 4)
+    assert HINTS["investigation"] in hint and p.payload["reason"] not in hint
+    assert not plot_progress.next_hint(db, project, 7, 5)
+    for serialize in (_segment_out, _to_generation_out):
+        assert serialize(rows[-1])["quality"]["plot_progress"]["status"] == "stalled"
+    rows[0].text += "信使回来了。"
+    db.commit()
+    assert not plot_progress.next_hint(db, project, 6, 4)
+    assert _segment_out(rows[-1])["quality"]["plot_progress"] == {"status": "stale"}
+    index = plot_progress.index_rows(rows)
+    assert _to_generation_out(rows[-1], index=index)["quality"]["plot_progress"] == {"status": "stale"}
+
+
+def test_ambiguous_range_and_disabled_do_not_call_model(db, monkeypatch):
+    p = Reviewer()
+    db.add_all([row(1, "3–4", "合并章"), row(2, 4, "第四章")])
+    db.commit()
+    q = {}
+    project = SimpleNamespace(id=1)
+    plot_progress.attach(db, project, p, "正文", q, "第5章", 3)
+    assert q["plot_progress"]["status"] == "insufficient_history"
+    for label in ["段3", "第5–6章", None]:
+        plot_progress.attach(db, project, p, "正文", {}, label, 3)
+    plot_progress.attach(db, project, p, "正文", {}, "第5章", 3, fast_mode=True)
+    monkeypatch.setattr(settings, "plot_progress_enabled", False)
+    untouched = {}
+    plot_progress.attach(db, project, p, "正文", untouched, "第5章", 3)
+    assert untouched == {}
+    assert not p.calls
+
+
+def test_skip_fast_and_disabled_with_valid_history(db, monkeypatch):
+    db.add_all([row(i, n, t) for i, (n, t) in enumerate(CHAPTERS[:2], 1)])
+    db.commit()
+    p = Reviewer()
+    project = SimpleNamespace(id=1)
+    q = {}
+    plot_progress.attach(db, project, p, CHAPTERS[-1][1], q, "第5章", 3, fast_mode=True)
+    for setting in ("plot_progress_enabled", "progress_ledger_enabled"):
+        with monkeypatch.context() as patch:
+            patch.setattr(settings, setting, False)
+            plot_progress.attach(db, project, p, CHAPTERS[-1][1], q, "第5章", 3)
+    assert not q and not p.calls
+    plot_progress.attach(db, project, p, CHAPTERS[-1][1], q, "第5章", 3)
+    assert len(p.calls) == 1 and q["plot_progress"]["status"] == "stalled"
+
+
+def test_duplicate_labels_invalidate_detail_and_list_together(db):
+    rows = [row(i, n, t) for i, (n, t) in enumerate(CHAPTERS, 1)]
+    rows[-1].quality_json = json.dumps({
+        "repetition": {"verdict": "ok"}, "plot_progress": review(CHAPTERS, Reviewer())})
+    duplicate = row(4, 5, "另外一稿")
+    db.add_all([*rows, duplicate])
+    db.commit()
+    index = plot_progress.index_rows([*rows, duplicate])
+    assert _to_generation_out(rows[-1], index=index)["quality"]["plot_progress"] == {"status": "stale"}
+    assert _segment_out(rows[-1])["quality"]["plot_progress"] == {"status": "stale"}
+    assert not plot_progress.next_hint(db, SimpleNamespace(id=1), 6, 5)

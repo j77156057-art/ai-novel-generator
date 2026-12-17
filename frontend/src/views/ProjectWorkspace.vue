@@ -13,6 +13,7 @@ import { actionRiskLabel, proposalTypeLabel, versionKindLabel } from "@/utils/wo
 import { BookOpen, Gamepad2, CircleCheck, AlertCircle, PenLine, Settings2, MessagesSquare, List, Minus, Plus, Maximize2, Minimize2, ClipboardCheck } from "@lucide/vue";
 import { manuscriptDiscussionHints, manuscriptReview } from "@/utils/manuscriptReview";
 import RevisionStudio from "@/components/RevisionStudio.vue";
+import PlotEvidence from "@/components/PlotEvidence.vue";
 import WritingPanel from "@/components/WritingPanel.vue";
 import CreativeFeedbackPanel from "@/components/CreativeFeedbackPanel.vue";
 import { creativeFeedbackKey, useCreativeFeedback } from "@/composables/useCreativeFeedback";
@@ -5180,11 +5181,14 @@ onUnmounted(() => {
           </div>
           <div v-for="check in activeReview.issues" :key="check.label" class="finding">
             <b><AlertCircle :size="15" />{{ check.label }}</b><p>{{ check.detail }}</p>
+            <PlotEvidence v-if="check.evidence" :items="check.evidence" />
           </div>
           <details v-if="reviewSummary.length" class="routine">
             <summary>常规检查 · {{ reviewSummary.filter(c => c.state === 'ok').length }} 项通过<span v-if="reviewSummary.some(c => c.state === 'unknown')"> · 部分未检测</span></summary>
             <div v-for="check in reviewSummary" :key="check.label" class="check" :class="check.state">
-              <b>{{ check.label }}</b><span>{{ check.detail }}</span>
+              <b>{{ check.label }}</b><div>{{ check.detail }}
+                <PlotEvidence v-if="check.evidence" :items="check.evidence" />
+              </div>
             </div>
           </details>
           <button class="btn discuss" @click="discussSegment"><MessagesSquare :size="15" />和助手讨论本段</button>

@@ -685,6 +685,8 @@ class Settings(BaseSettings):
     #: 各字段为 `None` 时用 `app.generation.progress_ledger.DEFAULTS` 的兜底值，
     #: 避免同一阈值在两处各写一遍。所有数值均「待验证」，口径见该模块文档。
     progress_ledger_enabled: bool = True
+    # 普通模式下每个连续单章额外调用一次当前写作模型，快速模式不调用。
+    plot_progress_enabled: bool = True
     progress_ledger_cast_overlap_high: float | None = None
     progress_ledger_cast_core_max: int | None = None
     progress_ledger_cast_stagnant_chapters: int | None = None

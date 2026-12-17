@@ -1048,4 +1048,6 @@ def parse_quality(raw: str | None) -> dict:
         # 对白口语 / 叙述句式体检：原样透传（形状由 stylometry 定义）。
         "dialogue_colloquial": data.get("dialogue_colloquial"),
         "narrative_repetition": data.get("narrative_repetition"),
+        **({"plot_progress": data["plot_progress"]}
+           if isinstance(data.get("plot_progress"), dict) else {}),
     }

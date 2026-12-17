@@ -3,7 +3,10 @@ import { generationTarget } from "@/composables/useCreativeFeedback";
 import { narrativeRuntimeReview } from "@/utils/narrativeRuntimeReview";
 
 type Segment = Pick<GenerationOut, "id" | "segment_no" | "text_version" | "quality">;
-export type Check = { label: string; state: "ok" | "issue" | "unknown"; detail: string };
+export type Check = {
+  label: string; state: "ok" | "issue" | "unknown"; detail: string;
+  evidence?: NonNullable<GenerationQuality["plot_progress"]>["evidence"];
+};
 
 function checks(q?: GenerationQuality | null): Check[] {
   const results: Check[] = [];
@@ -19,6 +22,27 @@ function checks(q?: GenerationQuality | null): Check[] {
   verdict("重复", q?.repetition, { degenerate: "相似句段过多，建议合并重复描写" });
   verdict("篇幅", q?.length, { short: "篇幅偏短，可补充关键场景", long: "篇幅偏长，可精简过渡" });
   verdict("文体", q?.summary_style, { summary_style: "叙述接近梗概，可改成具体动作与对白" });
+  const plot = q?.plot_progress;
+  if (plot) {
+    const label = "三章推进";
+    const evidence = plot.evidence;
+    if (["stalled", "advanced"].includes(plot.status) && plot.reason && plot.thread
+      && Array.isArray(evidence) && evidence.length === 3
+      && evidence.every((e, i) => Number.isInteger(e?.chapter) && e.chapter === evidence[0].chapter + i
+        && typeof e.quote === "string" && e.quote.trim() && typeof e.state === "string" && e.state.trim())) {
+      const stalled = plot.status === "stalled";
+      results.push({ label, state: stalled ? "issue" : "ok", evidence,
+        detail: [plot.thread, plot.reason, plot.suggestion].filter(Boolean).join(" · ") });
+    } else {
+      const messages: Record<string, string> = {
+        stale: "正文版本已变化，旧判断已停用", too_long: "三章合计超过 3 万字符，已跳过",
+        insufficient_history: "缺少连续的单章正文", invalid_evidence: "模型引文未通过核验",
+        unavailable: "模型复核暂不可用",
+      };
+      results.push({ label, state: "unknown",
+        detail: Object.hasOwn(messages, plot.status) ? messages[plot.status] : "证据不足，暂不判定" });
+    }
+  }
   const findings = q?.coherence?.findings;
   const acknowledged = q?.coherence?.acknowledged;
   const ack = new Set(Array.isArray(acknowledged) ? acknowledged : []);
@@ -70,7 +94,8 @@ export function manuscriptDiscussionHints(
   const runtime = review.issues.filter(item => item.label === "角色与场景");
   const remaining = review.issues.filter(item => item.label !== "角色与场景");
   return [...runtime, ...remaining]
-    .map(item => `${item.label}：${item.detail}`)
+    .map(item => [`${item.label}：${item.detail}`,
+      ...(item.evidence ?? []).map(e => `第${e.chapter}章「${e.quote}」`)].join("\n"))
     .join("\n")
     .slice(0, 1600);
 }

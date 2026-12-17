@@ -25,6 +25,7 @@ from app.generation.chapter_labels import require_label as _require_chapter_labe
 from app.generation.char_set import strip_archaic_selfref as _strip_archaic_selfref
 from app.generation.char_set import strip_embedded_latin as _strip_embedded_latin
 from app.generation.char_set import strip_scene_separators as _strip_scene_separators
+from app.generation import plot_progress
 from app.generation.char_set import to_simplified as _to_simplified
 from app.generation.compression import (
     _compression_round,
@@ -8566,7 +8567,11 @@ def _prepare_generation(
         continuity_block=continuity_block or None,
         chapter_outline=None if is_short else chapter_outline,
         min_chars=prompt_min_chars,
-        advance_block=None if is_short else _advance_block(db, project, chapter),
+        advance_block=None if is_short else "\n".join(filter(None, (
+            _advance_block(db, project, chapter),
+            plot_progress.next_hint(db, project, chapter, written + 1)
+            if not fresh_start and plot_progress.single_chapter(chapter_range) == chapter else "",
+        ))),
         story_cards_block=_render_story_cards(db, project.id),
         author_preferences=feedback_context(db, project.id)[0] + (
             "" if is_short else writer_brief(db, project.id, chapter)),
@@ -9279,6 +9284,7 @@ def _assemble_quality(
     completion_info: dict,
     merge_info: dict,
     draft_stream_stats: dict | None | object = _NO_DRAFT_STREAM,
+    provider=None, chapter_label: str | None = None, fast_mode: bool = False,
 ) -> tuple[dict, list[str], dict]:
     """把终稿的所有度量与留痕装进 quality（同步 / 流式共用）。
 
@@ -9504,6 +9510,9 @@ def _assemble_quality(
 
     _attach_ai_flavor_report(db, project, text, quality, warnings)
     _attach_narrative_runtime_report(db, project, text, ctx, quality, warnings)
+    if chapter is not None:
+        plot_progress.attach(db, project, provider, text, quality, chapter_label,
+                             written + 1, fast_mode=fast_mode)
     return quality, warnings, repetition
 
 
@@ -10130,6 +10139,7 @@ def _generate_next_segment_once(
     # 终稿度量与留痕（同步 / 流式共用，见 _assemble_quality）。
     quality, warnings, repetition = _assemble_quality(
         db, project, text,
+        provider=provider, chapter_label=chapter_range, fast_mode=fast_mode,
         max_chars=max_chars,
         gate_limits_meta=gate_limits_meta,
         refined=refined,
@@ -10466,6 +10476,7 @@ def _generate_next_segment_stream_once(
            "label": "计算质量与保存正文", "percent": 88}
     quality, warnings, repetition = _assemble_quality(
         db, project, text,
+        provider=provider, chapter_label=chapter_range, fast_mode=fast_mode,
         max_chars=max_chars,
         gate_limits_meta=gate_limits_meta,
         refined=refined,
@@ -11392,6 +11403,9 @@ def regenerate_segment_stream(
            "label": "计算质量与保存正文", "percent": 88}
     quality, repetition, warnings = _quality_check(text, is_rewrite=True)
     _attach_ai_flavor_report(db, project, text, quality, warnings)
+    if not is_short_project(project):
+        plot_progress.attach(db, project, provider, text, quality, label,
+                             segment_no, fast_mode=fast_mode)
     _attach_narrative_runtime_report(
         db, project, text, runtime_ctx, quality, warnings)
     quality["style_gate"] = generation_gate(

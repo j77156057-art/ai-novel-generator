@@ -24,6 +24,7 @@ import logging
 from app.config import settings
 from app.db import get_db
 from app.generation import chapter_labels
+from app.generation import plot_progress
 from app.generation.summary_tree import summary_data
 from app.generation import (
     build_context,
@@ -217,13 +218,16 @@ def _chapter_plan(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-def _to_generation_out(gen: Generation, preview: int | None = None) -> dict:
+def _to_generation_out(gen: Generation, preview: int | None = None, *, index=None) -> dict:
     """段落出参。`preview=N` 时 text 只回前 N 字符（带省略号），chars 仍是真实字数。
 
     长书（几十万字）每次列表都回全部正文，前端只为拿卡片 150 字预览时尤其浪费；
     预览是服务端截断，调用方无需再判断长度。
     """
     raw_text = gen.text or ""
+    quality = parse_quality(gen.quality_json)
+    if "plot_progress" in quality:
+        quality["plot_progress"] = plot_progress.public_report(gen, quality["plot_progress"], index)
     if preview is None:
         shown_text = gen.text
     else:
@@ -242,7 +246,7 @@ def _to_generation_out(gen: Generation, preview: int | None = None) -> dict:
         "chars": len(raw_text),
         "summary": gen.summary,
         # 复读闸门结论。`NULL` → verdict="undetected"（未检测），**不是**「正常」。
-        "quality": parse_quality(gen.quality_json),
+        "quality": quality,
         # 本章素材脚注（真正拼进 prompt 的具体素材快照）。NULL / 坏 JSON →
         # 空数组：本列落地前的历史行与「本章没用素材」同形，界面都不显示脚注。
         "materials": _load_materials(gen.materials_json),
@@ -905,7 +909,9 @@ def list_generations(
         .where(Generation.project_id == project_id)
         .order_by(Generation.segment_no)
     ).all()
-    return [_to_generation_out(g, preview=preview) for g in gens]
+    index = (plot_progress.index_rows(gens)
+             if any('"plot_progress"' in (g.quality_json or "") for g in gens) else None)
+    return [_to_generation_out(g, preview=preview, index=index) for g in gens]
 
 
 @router.get("/generations/{project_id}/{generation_id}/sentences")

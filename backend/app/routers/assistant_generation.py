@@ -1258,6 +1258,11 @@ def _invoke_generation_body(
 
 def _segment_out(gen: Generation) -> dict:
     """生成段出参（与 GET /api/generations/{pid} 的形状一致，前端复用）。"""
+    from app.generation.plot_progress import public_report
+
+    quality = parse_quality(gen.quality_json)
+    if "plot_progress" in quality:
+        quality["plot_progress"] = public_report(gen, quality["plot_progress"])
     return {
         "id": gen.id,
         "project_id": gen.project_id,
@@ -1267,5 +1272,5 @@ def _segment_out(gen: Generation) -> dict:
         "text_version": text_version(gen.text or ""),
         "summary": gen.summary,
         # 与 GET /api/generations/{pid} 同形：NULL → verdict="undetected"。
-        "quality": parse_quality(gen.quality_json),
+        "quality": quality,
     }

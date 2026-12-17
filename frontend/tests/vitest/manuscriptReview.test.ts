@@ -12,6 +12,26 @@ const decision: CreativeFeedbackOut = {
 const report = (quality: GenerationQuality) => manuscriptReview({ ...segment, quality }, {});
 
 describe("稿本审阅", () => {
+  it("三章推进提示携带逐章原文，失效报告不进入讨论", () => {
+    const plot = {
+      status: "stalled", thread: "查失踪账册", reason: "三次问询没有改变行动",
+      suggestion: "排除一种可能", evidence: [2, 3, 4].map(chapter => ({
+        chapter, quote: "仍旧没有看见那人", state: "线索不明",
+      })),
+    };
+    const review = report({ plot_progress: plot });
+    expect(review.issues[0].label).toBe("三章推进");
+    expect(review.issues[0].evidence).toEqual(plot.evidence);
+    expect(review.issues[0].detail).not.toContain("仍旧没有看见那人");
+    expect(manuscriptDiscussionHints(review)).toContain("第4章「仍旧没有看见那人」");
+    expect(manuscriptDiscussionHints(review)).toContain("排除一种可能");
+    for (const status of ["stale", "invalid_evidence", "uncertain", "advanced"]) {
+      const other = report({ plot_progress: { ...plot, status } });
+      expect(manuscriptDiscussionHints(other)).toBe("");
+      expect(other.results.find(c => c.label === "三章推进")?.state)
+        .toBe(status === "advanced" ? "ok" : "unknown");
+    }
+  });
   it("只关闭完全匹配的稿本，改稿和其他生成记录必须重新决定", () => {
     const history = { [target]: decision };
     expect(manuscriptReview(segment, history).pending).toBe(false);
