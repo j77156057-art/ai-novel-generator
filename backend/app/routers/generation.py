@@ -22,6 +22,7 @@ import json as _json
 import logging
 
 from app.config import settings
+from app.ai_detection import replanning
 from app.db import get_db
 from app.generation import chapter_labels
 from app.generation import plan_progress, plot_progress
@@ -916,6 +917,53 @@ def list_generations(
     index = (plot_progress.index_rows(gens)
              if has_plan or any('"plot_progress"' in (g.quality_json or "") for g in gens) else None)
     return [_to_generation_out(g, preview=preview, index=index, active=active) for g in gens]
+
+
+class PlanChoiceBody(StrictRequest):
+    target_id: int = Field(strict=True, ge=1)
+    revision: str = Field(pattern=r"^[a-f0-9]{64}$")
+    choice: replanning.Choice
+
+
+@router.put("/generations/{project_id}/{generation_id}/plan-choice")
+def choose_plan(project_id: int, generation_id: int, body: PlanChoiceBody, db: Session = Depends(get_db)):
+    """只改续写偏好。与启用总纲共用项目锁，版本过期时拒绝写入。"""
+    from app.routers.story_plan import book
+
+    book(db, project_id, lock=True)
+    gen = db.scalar(select(Generation).where(
+        Generation.project_id == project_id, Generation.id == generation_id
+    ).with_for_update().execution_options(populate_existing=True))
+    if gen is None:
+        raise HTTPException(404, "找不到该稿件")
+    stale = HTTPException(409, "正文、总纲或处理方向已变化，请刷新后重新核对")
+    if db.scalar(select(Generation.id).where(
+        Generation.project_id == project_id, Generation.segment_no > gen.segment_no
+    ).limit(1)) is not None:
+        raise HTTPException(409, "后续正文已生成，历史方案仅供讨论")
+    raw = gen.quality_json
+    report = parse_quality(raw).get("plan_progress")
+    if not report:
+        raise stale
+    checked = plan_progress.public_report(gen, report)
+    proposal = next((i.get("proposal") for i in checked.get("items", [])
+                     if i["id"] == body.target_id), None)
+    if not proposal or proposal["revision"] != body.revision:
+        raise stale
+    if body.choice != proposal["choice"]:
+        quality = _json.loads(raw)
+        choices = quality["plan_progress"].setdefault("choices", {})
+        key = str(body.target_id)
+        choices[key] = {"choice": body.choice, "serial": choices.get(key, {}).get("serial", 0) + 1}
+        result = db.execute(update(Generation).where(
+            Generation.id == generation_id, Generation.project_id == project_id,
+            Generation.quality_json == raw
+        ).values(quality_json=_json.dumps(quality, ensure_ascii=False)))
+        if result.rowcount != 1:
+            db.rollback()
+            raise stale
+    db.commit()
+    return _to_generation_out(gen)
 
 
 @router.get("/generations/{project_id}/{generation_id}/sentences")

@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import type { PlanProgressItem } from "@/api/types";
+import PlanDirections from "./PlanDirections.vue";
 
-defineProps<{ items: PlanProgressItem[] }>();
+defineProps<{ items: PlanProgressItem[]; projectId?: number; generationId?: number; latest?: boolean }>();
+defineEmits<{ refresh: []; discuss: [draft: string]; revise: [item: PlanProgressItem] }>();
 
 function timing(item: PlanProgressItem): string {
   if (item.status === "uncertain") return "证据不足";
@@ -13,7 +15,7 @@ function timing(item: PlanProgressItem): string {
 </script>
 
 <template>
-  <details class="plan-evidence">
+  <details class="plan-evidence" :open="items.some(item => item.proposal)">
     <summary>逐项核对计划与原文</summary>
     <ol>
       <li v-for="item in items" :key="item.id">
@@ -24,6 +26,11 @@ function timing(item: PlanProgressItem): string {
         <p>{{ item.goal }}</p>
         <blockquote v-if="item.quote">第{{ item.chapter }}章「{{ item.quote }}」</blockquote>
         <small>{{ item.reason }}</small>
+        <PlanDirections v-if="item.proposal && projectId && generationId" :key="generationId + '-' + item.id"
+          :item="item" :proposal="item.proposal" :project-id="projectId" :generation-id="generationId"
+          :latest="latest" @refresh="$emit('refresh')" @discuss="$emit('discuss', $event)"
+          @revise="$emit('revise', $event)" />
+        <p v-else-if="item.proposal_error" class="unavailable">暂未取得有效方案，保留原审校。 </p>
       </li>
     </ol>
   </details>

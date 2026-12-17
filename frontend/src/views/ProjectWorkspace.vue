@@ -6,7 +6,7 @@ import { computed, nextTick, watch, onActivated, onDeactivated, onMounted, onUnm
 import { useRoute, useRouter } from "vue-router";
 import { api, ApiError, planGateStatus } from "@/api/client";
 import type { PlanGateStatus } from "@/api/client";
-import type { DimensionCandidate, VoiceCard, SceneType, GenerationQuality, NarrativeRuntimeReport } from "@/api/types";
+import type { DimensionCandidate, VoiceCard, SceneType, GenerationQuality, NarrativeRuntimeReport, PlanProgressItem } from "@/api/types";
 import { errorText } from "@/utils/errors";
 import { rewriteFeedbackLines } from "@/utils/assistantDisplay";
 import { actionRiskLabel, proposalTypeLabel, versionKindLabel } from "@/utils/workflowDisplay";
@@ -697,6 +697,24 @@ const nextReview = computed(() => pendingReviews.value.find(r => r.segment.segme
   ?? pendingReviews.value.find(r => r.segment.id !== readingSegment.value?.id));
 const readerSize = ref(18);
 const studio = ref<InstanceType<typeof RevisionStudio>>();
+async function tryPlanRevision(item: PlanProgressItem) {
+  const current = readingSegment.value?.id;
+  if (!item.source_id || !item.proposal || streaming.value) return;
+  await loadGenerations();
+  if (generationsError.value || streaming.value || readingSegment.value?.id !== current) return;
+  const latest = latestGeneration.value;
+  const verified = latest?.quality?.plan_progress?.items?.find(i => i.id === item.id);
+  const source = readingList.value.find(g => g.id === item.source_id);
+  if (!source?.text_version || latest?.id !== current || verified?.source_id !== item.source_id
+    || verified?.proposal?.revision !== item.proposal.revision) {
+    actionNotice.value = {kind: "err", text: "稿件或处理方案已更新，请重新核对总纲建议。"};
+    return;
+  }
+  selectReadingSegment(source.segment_no);
+  await nextTick();
+  if (readingSegment.value?.id !== source.id || readingSegment.value.text_version !== source.text_version) return;
+  studio.value?.fromDiscussion(`仅试改第${item.chapter}章中「${item.quote}」附近的内容，保留其余情节。原定目标是「${item.goal}」。建议尝试：${item.proposal.revise.action}`);
+}
 async function resumeDiscussion() {
   const pending = window.history.state?.revisionDraft;
   if (!pending || pending.projectId !== projectId || generationsError.value ||
@@ -5183,7 +5201,9 @@ onUnmounted(() => {
           <div v-for="check in activeReview.issues" :key="check.label" class="finding">
             <b><AlertCircle :size="15" />{{ check.label }}</b><p>{{ check.detail }}</p>
             <PlotEvidence v-if="check.evidence" :items="check.evidence" />
-            <PlanEvidence v-if="check.targets" :items="check.targets" />
+            <PlanEvidence v-if="check.targets" :items="check.targets" :project-id="projectId"
+              :generation-id="activeReview.segment.id" :latest="activeReview.segment.id === latestGeneration?.id"
+              @refresh="loadGenerations" @discuss="reviewInAssistant" @revise="tryPlanRevision" />
           </div>
           <details v-if="reviewSummary.length" class="routine">
             <summary>常规检查 · {{ reviewSummary.filter(c => c.state === 'ok').length }} 项通过<span v-if="reviewSummary.some(c => c.state === 'unknown')"> · 部分未检测</span></summary>

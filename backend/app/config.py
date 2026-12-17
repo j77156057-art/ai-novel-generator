@@ -688,6 +688,7 @@ class Settings(BaseSettings):
     # 普通模式下每个连续单章额外调用一次当前写作模型，快速模式不调用。
     plot_progress_enabled: bool = True
     plan_progress_enabled: bool = True
+    plan_replanning_enabled: bool = True
     progress_ledger_cast_overlap_high: float | None = None
     progress_ledger_cast_core_max: int | None = None
     progress_ledger_cast_stagnant_chapters: int | None = None

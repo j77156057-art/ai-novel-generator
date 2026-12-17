@@ -518,12 +518,24 @@ export interface PlotEvidenceItem {
   state: string;
 }
 
+export type PlanStrategy = "revise" | "bridge" | "keep";
+export type PlanChoice = PlanStrategy | "auto" | "pause";
+export type PlanProposal = Record<PlanStrategy, { action: string; cost: string; tactic: string }> & {
+  revision: string;
+  recommend: PlanStrategy;
+  choice: PlanChoice;
+  why: string;
+};
+
 export interface PlanProgressItem {
   id: number;
   due: number;
   kind: string;
   goal: string;
   status: "met" | "blocked" | "uncertain";
+  proposal?: PlanProposal;
+  source_id?: number;
+  proposal_error?: "unavailable" | "invalid";
   reason: string;
   chapter?: number;
   quote?: string;

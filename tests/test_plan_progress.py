@@ -2,16 +2,18 @@
 import json
 
 import pytest
+from fastapi import HTTPException
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
 from app.ai_detection import plan_progress as audit
+from app.ai_detection import replanning
 from app.config import settings
 from app.generation import plan_progress, story_plan
 from app.llm.provider import OpenAICompatibleChatProvider
 from app.models import AssistantMessage, Generation, Project
 from app.routers.assistant_generation import _segment_out
-from app.routers.generation import list_generations
+from app.routers.generation import PlanChoiceBody, choose_plan, list_generations
 
 
 def plan():
@@ -184,3 +186,118 @@ def test_skip_and_missing_history(book, monkeypatch):
     q = {}
     plan_progress.attach(db, project, p, "正文", q, "第5章", 5)
     assert not p.calls and not q
+
+
+class Planner(Provider):
+    def chat(self, system, user, **kwargs):
+        if system != replanning.SYSTEM:
+            return super().chat(system, user, **kwargs)
+        self.calls.append(json.loads(user))
+        return json.dumps({"decisions": [{
+            "id": 1, "recommend": "keep", "why": "保留人物的主动性",
+            "revise": dict(action="在离岸前安排换票", cost="须回修", tactic="deadline"),
+            "bridge": dict(action="请老船夫借出备用船", cost="欠下人情", tactic="resource"),
+            "keep": dict(action="留在岸上查明拦截者", cost="错过航期", tactic="clue"),
+        }]})
+
+
+def staged(book):
+    db, project, active, rows = book
+    provider = Planner()
+    quality = {"repetition": {"verdict": "ok"}, "unrelated": 42}
+    gen = rows[4]
+    gen.text = "她仍被拦在岸上，打算明天再走。"
+    plan_progress.attach(db, project, provider, gen.text, quality, gen.chapter_range, 5)
+    gen.quality_json = json.dumps(quality)
+    db.commit()
+    return provider, gen
+
+
+def test_author_controls_and_version_conflict(book, monkeypatch):
+    monkeypatch.setattr(settings, "plan_replanning_enabled", True)
+    db, project, active, rows = book
+    provider, gen = staged(book)
+    assert len(provider.calls) == 2
+    assert [i["id"] for i in provider.calls[1]["blocked"]] == [1]
+    assert all(s not in str(provider.calls[1]) for s in ("秘密", "未来正文", "丢失信件"))
+    checked = list_generations(1, None, db)[4]["quality"]["plan_progress"]
+    proposal = checked["items"][0]["proposal"]
+    assert checked["items"][0]["source_id"] == gen.id
+    assert proposal["recommend"] == "keep" and proposal["choice"] == "auto"
+    assert all("proposal" not in i for i in checked["items"][1:])
+    hint = plan_progress.next_hint(db, project, 6, 6)
+    assert "保留偏离" in hint and "留在岸上查明" not in hint and "线索" in hint
+
+    def choose(choice, revision):
+        body = PlanChoiceBody(choice=choice, target_id=1, revision=revision)
+        out = choose_plan(1, gen.id, body, db)
+        return out["quality"]["plan_progress"]["items"][0]["proposal"]
+
+    with pytest.raises(HTTPException) as exc:
+        choose("bridge", proposal["revision"])
+    assert exc.value.status_code == 409 and "历史方案" in exc.value.detail
+    db.rollback()
+    db.delete(rows[-1])
+    db.commit()
+    selected = choose("bridge", proposal["revision"])
+    assert selected["choice"] == "bridge"
+    assert "备用船" in plan_progress.next_hint(db, project, 6, 6)
+    with pytest.raises(HTTPException) as exc:
+        choose("keep", proposal["revision"])
+    assert exc.value.status_code == 409
+    db.rollback()
+    paused = choose("pause", selected["revision"])
+    assert not plan_progress.next_hint(db, project, 6, 6)
+    revise = choose("revise", paused["revision"])
+    assert "原章待回修" in plan_progress.next_hint(db, project, 6, 6)
+    restored = choose("auto", revise["revision"])
+    assert restored["revision"] != proposal["revision"]
+    assert plan_progress.next_hint(db, project, 6, 6) == hint
+    assert json.loads(gen.quality_json)["unrelated"] == 42
+    assert gen.text == "她仍被拦在岸上，打算明天再走。"
+    assert active.payload["plan"] == plan().model_dump()
+    rows[1].text += "局面变了。"
+    db.commit()
+    with pytest.raises(HTTPException) as exc:
+        choose("keep", restored["revision"])
+    assert exc.value.status_code == 409
+    assert not plan_progress.next_hint(db, project, 6, 6)
+
+
+def test_skip_replanning_and_invalid_decision(book, monkeypatch):
+    monkeypatch.setattr(settings, "plan_replanning_enabled", False)
+    provider, gen = staged(book)
+    assert len(provider.calls) == 1
+    assert "replanning" not in json.loads(gen.quality_json)["plan_progress"]
+    assert replanning.propose({"items": [{"status": "uncertain"}]}, {}, provider) is None
+    assert len(provider.calls) == 1
+    monkeypatch.setattr(settings, "plan_replanning_enabled", True)
+    provider, gen = staged(book)
+    raw = json.loads(gen.quality_json)
+    raw["plan_progress"]["replanning"]["decisions"]["1"]["keep"]["tactic"] = "非法指令"
+    gen.quality_json = json.dumps(raw)
+    book[0].commit()
+    item = _segment_out(gen)["quality"]["plan_progress"]["items"][0]
+    assert "proposal" not in item and item["proposal_error"] == "invalid"
+    assert item["status"] == "blocked"
+    hint = plan_progress.next_hint(book[0], book[1], 6, 6)
+    assert "非法指令" not in hint and "带信离港" in hint
+
+
+def test_invalid_proposal_retries_once_and_never_uses_unverified_rows():
+    p = Planner()
+    checked = {"items": [{"id": 1, "status": "blocked", "chapter": 5, "quote": "她仍被拦在岸上"}]}
+    texts = {5: "她仍被拦在岸上。"}
+    valid = p.chat(replanning.SYSTEM, "{}")
+    attempts = []
+    def chat(*args, **kwargs):
+        attempts.append(1)
+        return "坏结果" if len(attempts) == 1 else valid
+    p.chat = chat
+    assert replanning.propose(checked, texts, p)["status"] == "ready"
+    assert len(attempts) == 2
+    attempts.clear()
+    p.chat = lambda *a, **k: attempts.append(1) or "{}"
+    assert replanning.propose(checked, texts, p)["status"] == "invalid"
+    assert len(attempts) == 2
+    assert replanning._parse(valid, [{"id": 2}])["status"] == "invalid"

@@ -2,6 +2,7 @@
 // 走相对路径 /api，由 Vite dev proxy 转发到 FastAPI :8000。
 
 import type {
+  PlanChoice,
   ActionProposalCreateRequest,
   ActionProposalListResponse,
   ActionProposalOut,
@@ -1109,6 +1110,12 @@ export const api = {
       : "";
     return request<GenerationOut[]>(`/generations/${projectId}${query}`);
   },
+
+  choosePlanDirection: (projectId: number, generationId: number, targetId: number,
+    revision: string, choice: PlanChoice) => request<GenerationOut>(
+      `/generations/${projectId}/${generationId}/plan-choice`,
+      jsonInit("PUT", { target_id: targetId, revision, choice }),
+    ),
 
   /**
    * 确认（或撤销确认）一条一致性 finding。
