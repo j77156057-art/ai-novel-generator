@@ -91,6 +91,22 @@ def test_incomplete_and_excess_coverage():
     assert audit.review(1, goals, texts, p)["status"] == "unavailable"
 
 
+def test_isolate_invalid_obstruction_without_losing_other_goals():
+    goals = [{"id": 1, "due": 2}, {"id": 2, "due": 1}]
+    texts = {1: "她仍被拦在岸上。信件从手里滑落。", 2: "她走远了。"}
+    items = [
+        dict(id=1, status="blocked", chapter=1, quote="她仍被拦在岸上", reason="早于到期"),
+        dict(id=2, status="met", chapter=1, quote="信件从手里滑落", reason="丢了信"),
+    ]
+    checked = audit.checked_response(items, goals, texts)
+    assert checked[0]["status"] == "uncertain" and "quote" not in checked[0]
+    assert checked[1] == items[1]
+    assert audit.validate(checked, goals, texts) == checked
+    for broken in (items[::-1], items[:1], [items[0]] * 2):
+        with pytest.raises(ValueError):
+            audit.checked_response(broken, goals, texts)
+
+
 @pytest.fixture
 def book(tmp_path, monkeypatch):
     for key in ("plan_progress_enabled", "plot_progress_enabled", "progress_ledger_enabled"):

@@ -18,6 +18,7 @@ SYSTEM = """你是长篇小说责任编辑。输入是待核对的计划节点�
 发生时间以正文为准。宣布打算、梦境、猜测、复述要求、关键词出现均不能证明行动已发生。
 met 表示已发生或功能等价，引用最早足以证明的实际后果。人物未察觉的行动也算。
 blocked 仅当到期章或更晚有直接证据表明目标仍受阻或与计划相悖，且到窗口结束仍未解决。
+若唯一的阻碍引文来自计划到期章之前，必须给 uncertain。判断受阻不能引用到期前的失败。
 仅仅没找到、支线切换、刻意留白、证据矛盾或提前在窗口之外完成的可能性不明，给 uncertain。
 每项按输入顺序返回一次。仅输出 JSON 对象 {"items":[{"id":1,"status":"met","chapter":3,"quote":"逐字连续的原文片段","reason":"解释后果"}]}。
 id 照抄整数。quote 必须是所指章节的连续原文，6至80字，不拼接或改标点。reason 中文不超过100字。
@@ -79,6 +80,22 @@ def signature(goals, texts):
     return digest(json.dumps([goals, list(texts.items())], ensure_ascii=False, sort_keys=True))
 
 
+def checked_response(items, goals, texts):
+    # 缺项、重复或错序时无法保证目标对应关系。仅在编号一一匹配时隔离单项错误。
+    if (not isinstance(items, list) or len(items) != len(goals)
+            or any(not isinstance(row, dict) or type(row.get("id")) is not int
+                   or row["id"] != goal["id"] for row, goal in zip(items, goals))):
+        raise ValueError("coverage")
+    checked = []
+    for row, goal in zip(items, goals):
+        try:
+            checked.extend(validate([row], [goal], texts))
+        except ValueError:
+            checked.append({"id": goal["id"], "status": "uncertain",
+                            "reason": "该项判断或引文未通过核验，已停用。"})
+    return checked
+
+
 def review(turn, goals, texts, provider):
     if not texts or any(not text.strip() for text in texts.values()):
         return {"status": "insufficient_history"}
@@ -93,7 +110,7 @@ def review(turn, goals, texts, provider):
         return {"status": "unavailable"}
     try:
         data = json.loads(re.sub(r"^```(?:json)?\s*|\s*```$", "", raw.strip()))
-        items = validate(data["items"], goals[:LIMIT], texts)
+        items = checked_response(data["items"], goals[:LIMIT], texts)
     except (ValueError, TypeError, AttributeError, RecursionError, KeyError):
         return {"status": "invalid_evidence"}
     return {"status": "reviewed", "version": VERSION, "turn": turn,
