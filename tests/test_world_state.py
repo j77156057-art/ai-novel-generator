@@ -80,6 +80,17 @@ def test_bad_responses_and_no_candidates():
     assert audit.review(TEXTS, p)["status"] == "unavailable"
 
 
+def test_transition_is_visible_and_refutes_knowledge_conflict():
+    p = Reviewer()
+    texts = {1: "她还不知道藏书地点。", 2: "馆长打来电话说书在南楼。她立即把地址转告了司机。"}
+    p.data = dict(local=[], cross=[dict(kind="knowledge", subject="藏书地点",
+                                        before=1, after=3, reason="未交代如何得知")], facts=[])
+    p.keep = []
+    report = audit.review(texts, p)
+    assert p.calls[1]["pairs"][0]["between"].strip() == "馆长打来电话说书在南楼。"
+    assert not report["conflicts"]
+
+
 @pytest.fixture
 def db(tmp_path, monkeypatch):
     for setting in ("world_state_enabled", "continuity_guard_enabled", "continuity_guard_prompt_enabled"):
