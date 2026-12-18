@@ -536,6 +536,11 @@ class Settings(BaseSettings):
     #: （第 24 章两轮净 −4 字仍超限，第 23 章两轮全丢），压缩才是有效手段。
     #: 设为 False 可回退「先重写、仍超再压缩」的旧调度。
     rewrite_skip_oversize: bool = True
+    #: 初稿候选池大小。1 保持单次生成，2–8 才启用多稿排序；候选只在初稿
+    #: 阶段额外调用模型，后续校正链仍只处理胜出的那一稿。
+    #: 默认关闭以保持旧项目的延迟与成本，设置 `CANDIDATE_POOL_SIZE=3`
+    #: 可启用 Best-of-N 择优。
+    candidate_pool_size: int = Field(default=1, ge=1, le=8)
     #: 初稿补完轮数上限（**调度项**）。2026-12-01 抬到 999（视为不限制）；
     #: 补完到目标字数即停，不会无限补写。
     draft_completion_max_rounds: int = 999

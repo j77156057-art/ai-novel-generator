@@ -230,6 +230,18 @@ def _rewrite_skip_oversize() -> bool:
     return True if value is None else bool(value)
 
 
+def _candidate_pool_size() -> int:
+    """Return a bounded initial-draft pool size.
+
+    Pooling is opt-in because it multiplies the most expensive operation in a
+    generation request. The rest of the pipeline remains single-path after a
+    winner has been selected.
+    """
+    from app.generation.candidate import normalize_pool_size
+
+    return normalize_pool_size(getattr(settings, "candidate_pool_size", 1))
+
+
 def _draft_completion_max_rounds() -> int:
     """初稿补完轮数上限；默认取常量 2，0 表示关闭补写。"""
     value = getattr(settings, "draft_completion_max_rounds", None)
@@ -9450,6 +9462,8 @@ def _assemble_quality(
     length_budget = int(max_chars or project.generation_length or 0)
     quality, repetition, warnings = _quality_check(
         text, budget=length_budget)
+    if ctx.get("candidate_selection"):
+        quality["candidate_selection"] = ctx["candidate_selection"]
     # 落库前对**最终正文**再量一次闸门（重写后可能已修好，也可能仍不达标）。
     # 这是观测与告警口径，不改正文；是否重写在上面已经决定过了。
     gate_final = generation_gate(
@@ -10226,14 +10240,52 @@ def _generate_next_segment_once(
         logging.getLogger(__name__).warning(
             "本书素材包注入失败，本章按无素材继续", exc_info=True)
     draft_user = user + _material_suffix(brief_blocks)
-    text = _chat_with_retry(
-        provider, system, draft_user,
-        constraints=ctx["constraints"],
-        stop_sequences=_stop_sequences_for(project),
-    )
+    candidate_selection = None
+    pool_size = _candidate_pool_size()
+    draft_texts: list[str] = []
+    draft_finish_reasons: list[str | None] = []
+    for _ in range(pool_size):
+        draft_texts.append(_chat_with_retry(
+            provider, system, draft_user,
+            constraints=ctx["constraints"],
+            stop_sequences=_stop_sequences_for(project),
+        ))
+        draft_finish_reasons.append(getattr(provider, "last_finish_reason", None))
+    if pool_size > 1:
+        from app.generation.candidate import rank_candidates
+
+        selected, ranked = rank_candidates(
+            draft_texts,
+            profile=_style_profile(db, project),
+            baseline_chars=max_chars,
+        )
+        text = selected.text if selected is not None else draft_texts[0]
+        selected_index = next(
+            (idx for idx, value in enumerate(draft_texts) if value == text), 0
+        )
+        draft_finish_reason = draft_finish_reasons[selected_index]
+        candidate_selection = {
+            "enabled": True,
+            "pool_size": pool_size,
+            "selected_rank": next(
+                (idx for idx, item in enumerate(ranked, 1) if item.text == text), 1
+            ),
+            "candidates": [
+                {
+                    "rank": idx,
+                    "chars": len(item.text or ""),
+                    "score": round(float(item.score), 6),
+                    "accepted": item.ok,
+                    "reject": item.reject or None,
+                }
+                for idx, item in enumerate(ranked, 1)
+            ],
+        }
+    else:
+        text = draft_texts[0]
+        draft_finish_reason = draft_finish_reasons[0]
     # v15：初稿撞 `max_tokens`（finish_reason=length）时**优先重生成**，
     # 不在断头稿上直接压缩——压缩只会按比例缩短，断在半路的剧情不会自己接上。
-    draft_finish_reason = getattr(provider, "last_finish_reason", None)
     # 截断说明思考把输出预算吃掉了；重生成关思考，避免同一条路再撞一次。
     regen_provider = provider
     try:
@@ -10313,6 +10365,8 @@ def _generate_next_segment_once(
     summary = refined.summary
 
     # 终稿度量与留痕（同步 / 流式共用，见 _assemble_quality）。
+    if candidate_selection:
+        ctx["candidate_selection"] = candidate_selection
     quality, warnings, repetition = _assemble_quality(
         db, project, text,
         provider=provider, chapter_label=chapter_range, fast_mode=fast_mode,
@@ -10398,6 +10452,7 @@ def _generate_next_segment_once(
         "repetition": repetition,
         "length": (quality or {}).get("length"),
         "summary_style": (quality or {}).get("summary_style"),
+        "candidate_selection": (quality or {}).get("candidate_selection"),
         # 结构检查（beat / premature / gender）连同每项的 skipped 原因一起回传，
         # 前端不再需要自己猜「为什么没检查」。
         "structure_check": (quality or {}).get("structure_check"),
@@ -10551,24 +10606,68 @@ def _generate_next_segment_stream_once(
             "本书素材包注入失败，本章按无素材继续", exc_info=True)
     draft_user = user + _material_suffix(brief_blocks)
     pieces: list[str] = []
+    candidate_selection = None
+    pool_size = _candidate_pool_size()
     yield {"type": "stage", "stage": "model",
-           "label": "等待模型首字", "percent": 7}
-    yield from _stream_draft_events(
-        _stream_events_with_retry(
-            provider, system, draft_user, constraints=ctx["constraints"],
-            stop_sequences=_stop_sequences_for(project),
-        ),
-        pieces,
-    )
+           "label": "等待模型首字" if pool_size == 1 else "生成候选稿", "percent": 7}
+    if pool_size == 1:
+        yield from _stream_draft_events(
+            _stream_events_with_retry(
+                provider, system, draft_user, constraints=ctx["constraints"],
+                stop_sequences=_stop_sequences_for(project),
+            ),
+            pieces,
+        )
+        draft_finish_reason = getattr(provider, "last_finish_reason", None)
+    else:
+        from app.generation.candidate import rank_candidates
+
+        draft_texts: list[str] = []
+        draft_finish_reasons: list[str | None] = []
+        for _ in range(pool_size):
+            draft_texts.append(_chat_with_retry(
+                provider, system, draft_user,
+                constraints=ctx["constraints"],
+                stop_sequences=_stop_sequences_for(project),
+            ))
+            draft_finish_reasons.append(getattr(provider, "last_finish_reason", None))
+        selected, ranked = rank_candidates(
+            draft_texts,
+            profile=_style_profile(db, project),
+            baseline_chars=max_chars,
+        )
+        text = selected.text if selected is not None else draft_texts[0]
+        selected_index = next(
+            (idx for idx, value in enumerate(draft_texts) if value == text), 0
+        )
+        pieces.append(text)
+        draft_finish_reason = draft_finish_reasons[selected_index]
+        candidate_selection = {
+            "enabled": True,
+            "pool_size": pool_size,
+            "selected_rank": next(
+                (idx for idx, item in enumerate(ranked, 1) if item.text == text), 1
+            ),
+            "candidates": [
+                {
+                    "rank": idx,
+                    "chars": len(item.text or ""),
+                    "score": round(float(item.score), 6),
+                    "accepted": item.ok,
+                    "reject": item.reject or None,
+                }
+                for idx, item in enumerate(ranked, 1)
+            ],
+        }
+        yield {"type": "chunk", "text": text}
     yield {"type": "stage", "stage": "post",
            "label": "补全篇幅与生成摘要", "percent": 55}
     # 初稿流刚结束就取：后续补完/重写走非流式 chat，不会覆盖这份留痕。
     # 取不到（非 OpenAI 兼容 provider / 测试桩）就是 None → 落库写 null。
     draft_stream_stats = getattr(provider, "last_stream_stats", None)
-    text = _strip_thinking("".join(pieces))
+    text = text if pool_size > 1 else _strip_thinking("".join(pieces))
     # v15：与同步版同口径。流式路径的重生成改用**非流式**调用（复用同一 prompt），
     # 否则前端会看到两份正文；终稿仍然只有一份（落库以重生成稿为准）。
-    draft_finish_reason = getattr(provider, "last_finish_reason", None)
     # 截断说明思考把输出预算吃掉了；重生成关思考，避免同一条路再撞一次。
     regen_provider = provider
     try:
@@ -10650,6 +10749,8 @@ def _generate_next_segment_stream_once(
     # 终稿度量与留痕（与同步版共用实现；流式多一项 draft_stream）。
     yield {"type": "stage", "stage": "post",
            "label": "计算质量与保存正文", "percent": 88}
+    if candidate_selection:
+        ctx["candidate_selection"] = candidate_selection
     quality, warnings, repetition = _assemble_quality(
         db, project, text,
         provider=provider, chapter_label=chapter_range, fast_mode=fast_mode,
@@ -10730,6 +10831,7 @@ def _generate_next_segment_stream_once(
         "repetition": repetition,
         "length": (quality or {}).get("length"),
         "summary_style": (quality or {}).get("summary_style"),
+        "candidate_selection": (quality or {}).get("candidate_selection"),
         "structure_check": (quality or {}).get("structure_check"),
         # 对白口语 / 叙述句式体检（只报告）：落库与 done 同源，前端质量回执
         # 不必再单独请求 generations 就能显示。

@@ -63,6 +63,9 @@ from __future__ import annotations
 import statistics
 from dataclasses import dataclass, field
 
+from app.ai_detection.calibration import calibrate_features
+from app.ai_detection.features import extract
+
 #: 候选池的默认上限。
 #:
 #: 为什么这么小：收益随 log(N) 增长而成本**线性**增长；我们一次真跑 4~9 分钟/段，
@@ -118,6 +121,18 @@ class Candidate:
     @property
     def ok(self) -> bool:
         return not self.reject
+
+
+def _length_penalty(text: str, baseline_chars: int | None) -> float:
+    if not baseline_chars:
+        return 0.0
+    ratio = _cjk_len(text) / max(1, baseline_chars)
+    if ratio < MIN_LEN_RATIO:
+        return 10.0 + (MIN_LEN_RATIO - ratio) * 10.0
+    growth = max(MAX_LEN_OVERFLOW_ABS, int(baseline_chars * MAX_LEN_OVERFLOW_RATIO))
+    if _cjk_len(text) > baseline_chars + growth:
+        return 10.0 + ((_cjk_len(text) - baseline_chars - growth) / max(1, baseline_chars)) * 10.0
+    return abs(1.0 - ratio)
 
 
 def _cjk_len(text: str) -> int:
@@ -199,7 +214,7 @@ def score_candidate(
         ratio = _cjk_len(text) / max(1, baseline_chars)
         if ratio < MIN_LEN_RATIO:
             cand.reject = f"字数不足目标（{_cjk_len(text)}/{baseline_chars} = {ratio:.0%}）"
-            cand.score = float("inf")
+            cand.score = _length_penalty(text, baseline_chars)
             return cand
 
     # —— 守恒判据 2：不能失控地长（独立采样多写一点正常，长太多不正常）——
@@ -207,7 +222,7 @@ def score_candidate(
         growth = max(MAX_LEN_OVERFLOW_ABS, int(baseline_chars * MAX_LEN_OVERFLOW_RATIO))
         if _cjk_len(text) > baseline_chars + growth:
             cand.reject = f"字数超出目标过多（{_cjk_len(text)} > {baseline_chars}+{growth}）"
-            cand.score = float("inf")
+            cand.score = _length_penalty(text, baseline_chars)
             return cand
 
     # —— 形态分：与机械校正闸门同一把尺 ——
@@ -215,7 +230,21 @@ def score_candidate(
         value, target = _form_measure(text, profile)
         if value is None or target is None:
             # 没有档案（或档案里没这项特征）⇒ 判不出形态，但内容守恒已过 ⇒ 合格
-            cand.score = 0.0
+            calibration = calibrate_features(extract(text), profile)
+            if calibration.get("status") == "calibrated":
+                cand.form = {"calibration": calibration}
+                cand.score = float(calibration.get("drift_score") or 0.0)
+            elif profile.get("feat") or profile.get("buckets"):
+                # Legacy stylometry profiles use a different schema. Reuse the
+                # project's established distance metric instead of silently
+                # making every candidate tie at zero.
+                from app.style.stylometry import style_distance
+
+                distance = style_distance(text, profile)
+                cand.form = {"style_distance": distance}
+                cand.score = float(distance.get("mean_abs_z") or 0.0)
+            else:
+                cand.score = 0.0
             return cand
         cand.target = target
         cand.form = {"value": value, "bucket": target["bucket"]}
@@ -232,6 +261,33 @@ def score_candidate(
         cand.score = 0.0
         cand.form = {"error": f"{type(exc).__name__}: {exc}"}
         return cand
+
+
+def rank_candidates(
+    texts: list[str] | tuple[str, ...],
+    *,
+    profile: dict | None,
+    baseline_chars: int | None = None,
+) -> tuple[Candidate | None, list[Candidate]]:
+    """Score a bounded candidate pool and return the best candidate first.
+
+    Accepted candidates always outrank rejected ones. Within the same class,
+    the lower style-distance score wins. If every candidate is rejected, the
+    least-bad rejected draft is still returned so generation remains usable and
+    the rejection reason is visible to the caller.
+    """
+    scored = [
+        score_candidate(text, profile=profile, baseline_chars=baseline_chars)
+        for text in texts
+    ]
+    if not scored:
+        return None, []
+    ordered = sorted(
+        enumerate(scored),
+        key=lambda item: (0 if item[1].ok else 1, item[1].score, item[0]),
+    )
+    ranked = [item[1] for item in ordered]
+    return ranked[0], ranked
 
 
 def normalize_pool_size(value: int | None) -> int:

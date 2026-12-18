@@ -658,6 +658,18 @@ export interface GenerationQuality {
       }>;
     } | null;
   } | null;
+  candidate_selection?: {
+    enabled?: boolean;
+    pool_size?: number;
+    selected_rank?: number;
+    candidates?: Array<{
+      rank?: number;
+      chars?: number;
+      score?: number;
+      accepted?: boolean;
+      reject?: string | null;
+    }>;
+  } | null;
   /** 正文叙事运行时验收：角色行为、场景、对白、声纹、知识边界与剧情卡。 */
   narrative_runtime?: NarrativeRuntimeReport | null;
 }
