@@ -61,6 +61,8 @@ def test_writer_receives_owner_scoped_verified_character_memory(monkeypatch):
     assert "pending" in block and "suspected" in block
     assert "林砚答应把钥匙还给顾遥" in block
     assert "顾遥猜测林砚已经看过那封信" in block
+    assert "具体物件、金额、时间和行动结果" in block
+    assert "改变选择、语气或关系边界" in block
 
 
 def test_writer_memory_is_empty_for_opening_or_missing_database(monkeypatch):

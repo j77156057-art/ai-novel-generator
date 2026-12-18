@@ -1880,6 +1880,8 @@ def _attach_character_memory(
         "【跨章节人物记忆】以下只包含已核验正文中的原句，按姓名隔离，不是旁白全知信息。",
         "人物可以依据自己的记忆行动，但不能把别人的记忆、猜测或未亲历事实当成自己的知识。",
         "pending/suspected 表示尚未解决，fulfilled/broken/cleared/confirmed 表示已有结果；不要无故重演已解决事项。",
+        "已解决事项中的具体物件、金额、时间和行动结果视为当前事实；若新证据改变它，必须在正文中写出发现、解释和状态转折，不能直接改写成另一种既成事实。",
+        "记忆是人物的连续性约束，不是剧情复述清单。让人物用它改变选择、语气或关系边界，并避免连续多章重复同一功能的确认。",
     ]
     rendered = 0
     for name in sorted(recalled, key=lambda value: (-len(value), value)):
