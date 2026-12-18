@@ -94,3 +94,59 @@ def evaluate_candidate(
         "runtime_status": runtime.get("status", "unavailable") if runtime else "unavailable",
         "runtime_reasons": list(runtime.get("repair_reasons") or [])[:6] if runtime else [],
     }
+
+
+def audit_selected_candidate(
+    text: str,
+    selection: dict | None,
+    *,
+    outline: Iterable[str] | None = None,
+    chapter: int | None = None,
+    prior_texts: Iterable[str] | None = None,
+    runtime_context: dict | None = None,
+) -> dict:
+    """Re-evaluate the selected draft after the full repair pipeline.
+
+    Repairs can improve prose while accidentally removing the chapter beat.
+    This audit reports that drift and never rewrites or blocks the final text.
+    """
+    if not isinstance(selection, dict) or not selection.get("enabled"):
+        return {"status": "not_applicable", "reason": "candidate_pool_disabled"}
+    candidates = selection.get("candidates") or []
+    selected_rank = int(selection.get("selected_rank") or 1)
+    selected = candidates[selected_rank - 1] if 0 < selected_rank <= len(candidates) else {}
+    initial_semantic = selected.get("semantic") if isinstance(selected, dict) else {}
+    initial_score = initial_semantic.get("score") if isinstance(initial_semantic, dict) else None
+    final = evaluate_candidate(
+        text,
+        outline=outline,
+        chapter=chapter,
+        prior_texts=prior_texts,
+        runtime_context=runtime_context,
+    )
+    reasons: list[str] = []
+    if isinstance(initial_score, (int, float)) and final.get("score") is not None:
+        if float(final["score"]) - float(initial_score) > 0.20:
+            reasons.append("完整修订后剧情偏离分数明显上升")
+    initial_coverage = initial_semantic.get("outline_coverage") if isinstance(initial_semantic, dict) else None
+    final_coverage = final.get("outline_coverage")
+    if isinstance(initial_coverage, (int, float)) and isinstance(final_coverage, (int, float)):
+        if float(initial_coverage) - float(final_coverage) > 0.20:
+            reasons.append("完整修订后章纲覆盖率明显下降")
+    if final.get("runtime_status") in {"repair", "block"}:
+        reasons.append("终稿运行时验收仍发现人物或场景问题")
+    status = "drifted" if reasons else (
+        "improved" if isinstance(initial_score, (int, float)) and final.get("score", 0) < initial_score
+        else "stable"
+    )
+    return {
+        "status": status,
+        "selected_rank": selected_rank,
+        "initial_score": initial_score,
+        "final_score": final.get("score"),
+        "initial_outline_coverage": initial_coverage,
+        "final_outline_coverage": final_coverage,
+        "reasons": reasons,
+        "final_semantic": final,
+        "disclaimer": "终审只提示修订造成的剧情信号变化，不替代作者审阅。",
+    }

@@ -184,6 +184,15 @@ describe("稿本审阅", () => {
     expect(check?.detail).toContain("生成 3 稿，选中第 2 稿，淘汰 1 稿");
     expect(check?.detail).toContain("剧情");
   });
+  it("把完整修订后的候选剧情漂移单独提示出来", () => {
+    const result = report({ candidate_final_audit: {
+      status: "drifted",
+      reasons: ["完整修订后章纲覆盖率明显下降"],
+    } });
+    const check = result.results.find(item => item.label === "候选终审");
+    expect(check).toMatchObject({ state: "issue" });
+    expect(check?.detail).toContain("章纲覆盖率明显下降");
+  });
   it("把角色运行时告警和逐条证据列入审阅清单", () => {
     const result = report({ narrative_runtime: {
       status: "warn",

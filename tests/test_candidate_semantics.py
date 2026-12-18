@@ -1,6 +1,6 @@
 """候选剧情评分的可解释契约。"""
 
-from app.generation.candidate_semantics import evaluate_candidate
+from app.generation.candidate_semantics import audit_selected_candidate, evaluate_candidate
 
 
 def test_outline_coverage_and_progress_lower_plot_penalty():
@@ -43,3 +43,45 @@ def test_runtime_context_is_reported_without_model_call():
 
     assert result["runtime_status"] == "pass"
     assert result["runtime_reasons"] == []
+
+
+def test_final_audit_detects_outline_drift_after_repair():
+    selected = {
+        "enabled": True,
+        "selected_rank": 1,
+        "candidates": [{
+            "rank": 1,
+            "semantic": {"score": 0.02, "outline_coverage": 0.9},
+        }],
+    }
+    result = audit_selected_candidate(
+        "她回到屋里，继续等雨停。",
+        selected,
+        outline=["她打开旧门，拿到钥匙，决定去找父亲"],
+        chapter=1,
+        prior_texts=[],
+        runtime_context={"characters": [], "scene": {}, "story_cards": []},
+    )
+
+    assert result["status"] == "drifted"
+    assert any("覆盖率" in reason for reason in result["reasons"])
+
+
+def test_final_audit_marks_stable_when_repair_preserves_progress():
+    selected = {
+        "enabled": True,
+        "selected_rank": 1,
+        "candidates": [{
+            "rank": 1,
+            "semantic": {"score": 0.2, "outline_coverage": 0.7},
+        }],
+    }
+    result = audit_selected_candidate(
+        "她打开旧门，拿到钥匙，决定去找父亲。",
+        selected,
+        outline=["她打开旧门，拿到钥匙，决定去找父亲"],
+        chapter=1,
+        runtime_context={"characters": [], "scene": {}, "story_cards": []},
+    )
+
+    assert result["status"] == "improved"

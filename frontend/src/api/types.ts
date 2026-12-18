@@ -679,6 +679,16 @@ export interface GenerationQuality {
         };
     }>;
   } | null;
+  candidate_final_audit?: {
+    status?: "not_applicable" | "stable" | "improved" | "drifted" | "unavailable" | string;
+    selected_rank?: number;
+    initial_score?: number | null;
+    final_score?: number | null;
+    initial_outline_coverage?: number | null;
+    final_outline_coverage?: number | null;
+    reasons?: string[];
+    final_semantic?: Record<string, unknown>;
+  } | null;
   /** 正文叙事运行时验收：角色行为、场景、对白、声纹、知识边界与剧情卡。 */
   narrative_runtime?: NarrativeRuntimeReport | null;
 }

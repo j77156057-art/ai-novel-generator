@@ -196,6 +196,21 @@ function checks(q?: GenerationQuality | null): Check[] {
         : `生成 ${total} 稿，选中第 ${selected} 稿${rejected ? `，淘汰 ${rejected} 稿` : ""}；已按文风、剧情推进和连续性排序`,
     });
   }
+  const finalAudit = q?.candidate_final_audit;
+  if (finalAudit && finalAudit.status !== "not_applicable") {
+    const reasons = (finalAudit.reasons ?? []).slice(0, 2).join("；");
+    results.push({
+      label: "候选终审",
+      state: finalAudit.status === "drifted" ? "issue"
+        : finalAudit.status === "unavailable" ? "unknown" : "ok",
+      detail: finalAudit.status === "drifted"
+        ? `完整修订后剧情信号发生漂移${reasons ? `：${reasons}` : ""}`
+        : finalAudit.status === "unavailable"
+          ? "终稿剧情漂移检查暂不可用"
+          : finalAudit.status === "improved" ? "完整修订后剧情信号改善"
+            : "完整修订后剧情信号保持稳定",
+    });
+  }
   if (q?.truncated === true) results.push({ label: "结尾", state: "issue", detail: "可能被截断，请核对最后一句" });
   return results;
 }

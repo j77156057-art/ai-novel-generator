@@ -9464,6 +9464,22 @@ def _assemble_quality(
         text, budget=length_budget)
     if ctx.get("candidate_selection"):
         quality["candidate_selection"] = ctx["candidate_selection"]
+        try:
+            from app.generation.candidate_semantics import audit_selected_candidate
+
+            quality["candidate_final_audit"] = audit_selected_candidate(
+                text,
+                ctx["candidate_selection"],
+                outline=project.outline,
+                chapter=chapter,
+                prior_texts=ctx.get("prior_summaries"),
+                runtime_context=ctx.get("narrative_runtime"),
+            )
+        except Exception as exc:  # noqa: BLE001 - final audit is observability only
+            quality["candidate_final_audit"] = {
+                "status": "unavailable",
+                "error_type": type(exc).__name__,
+            }
     # 落库前对**最终正文**再量一次闸门（重写后可能已修好，也可能仍不达标）。
     # 这是观测与告警口径，不改正文；是否重写在上面已经决定过了。
     gate_final = generation_gate(
@@ -10460,6 +10476,7 @@ def _generate_next_segment_once(
         "length": (quality or {}).get("length"),
         "summary_style": (quality or {}).get("summary_style"),
         "candidate_selection": (quality or {}).get("candidate_selection"),
+        "candidate_final_audit": (quality or {}).get("candidate_final_audit"),
         # 结构检查（beat / premature / gender）连同每项的 skipped 原因一起回传，
         # 前端不再需要自己猜「为什么没检查」。
         "structure_check": (quality or {}).get("structure_check"),
@@ -10846,6 +10863,7 @@ def _generate_next_segment_stream_once(
         "length": (quality or {}).get("length"),
         "summary_style": (quality or {}).get("summary_style"),
         "candidate_selection": (quality or {}).get("candidate_selection"),
+        "candidate_final_audit": (quality or {}).get("candidate_final_audit"),
         "structure_check": (quality or {}).get("structure_check"),
         # 对白口语 / 叙述句式体检（只报告）：落库与 done 同源，前端质量回执
         # 不必再单独请求 generations 就能显示。
