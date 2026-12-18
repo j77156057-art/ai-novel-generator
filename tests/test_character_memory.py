@@ -205,6 +205,31 @@ def test_invalid_state_cannot_bypass_verification_or_break_recall(db):
     assert cm.recall(db, 1, 3, 3, {"余舟"}) == {}
 
 
+def test_extract_retries_once_after_transient_model_format_failure(db):
+    calls = {"count": 0}
+
+    def ask(_, system, data, schema):
+        if system == cm.VERIFY:
+            return schema.model_validate(dict(checks=[
+                dict(id=item["id"], proof=item["after"]["quote"], ok=True)
+                for item in data["pairs"]
+            ]))
+        assert system == cm.EXTRACT
+        calls["count"] += 1
+        if calls["count"] == 1:
+            raise ValueError("truncated json")
+        return schema.model_validate(dict(entries=[
+            dict(owner="余舟", kind="promise", quote=PROMISE, state="pending", prior=0),
+        ]))
+
+    report = dict(version=digest(TEXT), status="passed")
+    cm.capture(None, TEXT, dict(context=dict(
+        intentions=[dict(actor=dict(name="余舟"))])), report, ask)
+    assert calls["count"] == 2
+    assert report["personal_attempts"] == 2
+    assert report["personal"]["entries"]
+
+
 @pytest.mark.parametrize("text, match", [
     ("余舟反悔了。", "changed"), ("天亮了。" + PROMISE, "retained"), (PROMISE * 2, "ambiguous"),
 ])

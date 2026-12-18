@@ -97,7 +97,19 @@ def capture(provider, text, handoff, report, ask):
         return
     try:
         history = _history(handoff["context"], names)
-        result = ask(provider, EXTRACT, dict(names=names, body=text, history=history), Entries)
+        request = dict(names=names, body=text, history=history)
+        # 模型偶发返回截断 JSON 或短暂空响应时，允许一次同参数重试。
+        # 只重试抽取，不重试后续状态核验，避免重复写入或放宽证据门槛。
+        result = None
+        attempts = 0
+        for attempts in (1, 2):
+            try:
+                result = ask(provider, EXTRACT, request, Entries)
+                break
+            except Exception:
+                if attempts == 2:
+                    raise
+        report["personal_attempts"] = attempts
         records, seen, pairs, linked = [], set(), [], set()
         for entry in result.entries:
             owner, quote = entry.owner, entry.quote
