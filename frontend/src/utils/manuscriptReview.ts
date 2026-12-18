@@ -89,6 +89,21 @@ function checks(q?: GenerationQuality | null): Check[] {
   verdict("重复", q?.repetition, { degenerate: "相似句段过多，建议合并重复描写" });
   verdict("篇幅", q?.length, { short: "篇幅偏短，可补充关键场景", long: "篇幅偏长，可精简过渡" });
   verdict("文体", q?.summary_style, { summary_style: "叙述接近梗概，可改成具体动作与对白" });
+  const calibration = q?.implicit_ai_detection?.calibration;
+  if (calibration) {
+    const metrics = Object.values(calibration.metrics ?? {});
+    const severe = metrics.filter(item => item?.severity === "high");
+    const review = metrics.filter(item => item?.severity === "review");
+    if (calibration.status === "baseline_unknown") {
+      results.push({ label: "文风校准", state: "unknown", detail: "参考样本不足，暂不判断偏离" });
+    } else if (severe.length || review.length) {
+      const labels = [...severe, ...review].slice(0, 3).map(item => item.label || "文风指标");
+      results.push({ label: "文风校准", state: severe.length ? "issue" : "unknown",
+        detail: `${labels.join("、")}偏离参考分布${calibration.suggestions?.length ? `；建议：${calibration.suggestions[0]}` : ""}` });
+    } else {
+      results.push({ label: "文风校准", state: "ok", detail: "主要节奏指标在参考分布内" });
+    }
+  }
   if (q?.world_state) results.push(worldCheck(q.world_state));
   if (q?.recall_revision) results.push(recallCheck(q.recall_revision));
   if (q?.plan_progress) results.push(planCheck(q.plan_progress));

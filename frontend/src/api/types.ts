@@ -611,6 +611,23 @@ export interface GenerationQuality {
   coherence?: Record<string, unknown> | null;
   dialogue_colloquial?: Record<string, unknown> | null;
   narrative_repetition?: Record<string, unknown> | null;
+  /** 参考语料相对校准与隐性 AI 味 shadow report。 */
+  implicit_ai_detection?: {
+    risk_level?: string;
+    overall_score?: number;
+    calibration?: {
+      status?: "calibrated" | "baseline_unknown" | string;
+      drift_score?: number | null;
+      suggestions?: string[];
+      metrics?: Record<string, {
+        label?: string;
+        current?: number;
+        median?: number;
+        direction?: "low" | "high" | "within" | string;
+        severity?: "within" | "review" | "high" | string;
+      }>;
+    };
+  } | null;
   /** 正文叙事运行时验收：角色行为、场景、对白、声纹、知识边界与剧情卡。 */
   narrative_runtime?: NarrativeRuntimeReport | null;
 }

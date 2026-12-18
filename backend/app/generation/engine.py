@@ -5069,6 +5069,54 @@ def _catalog_reference_texts(db, project) -> list[str]:
     return [str(r[0] or "") for r in rows if str(r[0] or "").strip()]
 
 
+def _style_calibration_prompt(db, project, *, before_segment: int | None = None) -> str:
+    """把上一段的文风偏差压成一小段下一段可执行的提醒。
+
+    只读取已落库的 shadow report，并且在重生成时严格限定到目标段之前，
+    避免把当前稿自己的问题回灌给自己。报告缺失、样本不足或解析失败都
+    静默返回空串，文风校准永远是增强项。
+    """
+    if db is None or project is None:
+        return ""
+    try:
+        stmt = select(Generation).where(Generation.project_id == project.id)
+        if before_segment is not None:
+            stmt = stmt.where(Generation.segment_no < int(before_segment))
+        rows = db.scalars(stmt.order_by(Generation.segment_no.desc()).limit(8)).all()
+    except Exception:  # noqa: BLE001 - prompt assembly must remain available
+        return ""
+    for row in rows:
+        try:
+            quality = json.loads(row.quality_json or "{}")
+        except (TypeError, ValueError):
+            continue
+        report = (quality or {}).get("implicit_ai_detection") or {}
+        calibration = report.get("calibration") or {}
+        if calibration.get("status") != "calibrated":
+            continue
+        metrics = calibration.get("metrics") or {}
+        outliers = [
+            item for item in metrics.values()
+            if isinstance(item, dict) and item.get("severity") in {"review", "high"}
+        ]
+        outliers.sort(key=lambda item: (item.get("severity") != "high", -float(item.get("distance") or 0)))
+        suggestions = list(calibration.get("suggestions") or [])[:4]
+        if not outliers and not suggestions:
+            return ""
+        lines = ["【上一段文风校准（只用于本段，不是硬闸门）】"]
+        for item in outliers[:4]:
+            direction = "偏高" if item.get("direction") == "high" else "偏低"
+            lines.append(
+                f"- {item.get('label') or '文风指标'}{direction}："
+                f"当前 {item.get('current')}，参考中位数 {item.get('median')}。"
+            )
+        for suggestion in suggestions:
+            lines.append(f"- 执行建议：{str(suggestion)[:160]}")
+        lines.append("- 只修正上述倾向，优先服务当前场景和剧情推进，不要为了凑数字改坏人物声音。")
+        return "\n".join(lines)
+    return ""
+
+
 def _catalog_rewrite_reasons(
     text: str, reference_texts: list[str] | None
 ) -> list[str]:
@@ -8575,6 +8623,9 @@ def _prepare_generation(
             ))
             if handoff:
                 ctx["_plot_handoff"] = handoff
+    style_calibration_block = "" if fresh_start else _style_calibration_prompt(
+        db, project, before_segment=written + 1,
+    )
     user = build_user_prompt(
         ctx["prior_summaries"],
         ctx["rag_context"],
@@ -8595,7 +8646,9 @@ def _prepare_generation(
         min_chars=prompt_min_chars,
         advance_block=None if is_short else "\n".join(filter(None, advance)),
         story_cards_block=_render_story_cards(db, project.id),
-        author_preferences=feedback_context(db, project.id)[0] + plan,
+        author_preferences=feedback_context(db, project.id)[0] + plan + (
+            "\n\n" + style_calibration_block if style_calibration_block else ""
+        ),
         replay_guard_block=replay_block,
         foreshadow_block=ctx.get("foreshadow_block"),
         continuation_instruction=instruction,
@@ -10743,6 +10796,9 @@ def _build_generation_prompts(
     if runtime_block:
         continuity_block = "\n\n".join(
             part for part in (continuity_block, runtime_block) if part)
+    style_calibration_block = _style_calibration_prompt(
+        db, project, before_segment=before_segment,
+    )
     user = build_user_prompt(
         l1_chain(tree),
         [],  # 重生成不带 RAG 素材：避免把「参考语料」的语感混进重写，保持与原段同源
@@ -10772,7 +10828,10 @@ def _build_generation_prompts(
         min_chars=prompt_min_chars,
         story_cards_block=_render_story_cards(db, project.id),
         author_preferences=feedback_context(db, project.id)[0] + (
-            "" if short else writer_brief(db, project.id, chapter)),
+            "" if short else writer_brief(db, project.id, chapter)) + (
+            "\n\n" + style_calibration_block
+            if style_calibration_block else ""
+        ),
         foreshadow_block=foreshadow_block,
         work_type=getattr(project, "work_type", "serial"),
         is_final=short_is_final,

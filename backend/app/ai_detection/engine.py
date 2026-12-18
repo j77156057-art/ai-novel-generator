@@ -5,7 +5,7 @@
 """
 from __future__ import annotations
 
-from .calibration import build_baseline, robust_z
+from .calibration import build_baseline, calibrate_features, robust_z
 from .features import extract
 
 DIMENSIONS = {
@@ -105,11 +105,17 @@ def detect(text: str, *, reference_texts: list[str] | None = None, baseline: dic
                 "evidence": evidence, "suggestion": REPAIR_HINTS[key],
             })
     overall = round(sum(item["score"] for item in findings) / max(1, len(DIMENSIONS)), 4)
+    # Calibration is deliberately reported beside findings.  The detector asks
+    # whether a signal resembles an implicit AI habit, while calibration records
+    # whether the current draft moved away from the selected human corpus.  A
+    # style rule can therefore be judged by both execution and outcome.
+    calibration = calibrate_features(current, profile)
     return {
         "engine": "implicit-ai-flavor-v1", "mode": mode, "status": "shadow",
         "overall_score": overall,
         "risk_level": "high" if overall >= 0.32 else "review" if overall >= 0.15 else "low",
         "features": current, "baseline": profile, "findings": findings,
+        "calibration": calibration,
         "reference_sample_count": samples,
         "disclaimer": "这是基于参考分布和可解释信号的辅助判断，不等同于文本来源鉴定。",
     }
