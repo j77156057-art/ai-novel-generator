@@ -90,6 +90,14 @@ function checks(q?: GenerationQuality | null): Check[] {
   verdict("篇幅", q?.length, { short: "篇幅偏短，可补充关键场景", long: "篇幅偏长，可精简过渡" });
   verdict("文体", q?.summary_style, { summary_style: "叙述接近梗概，可改成具体动作与对白" });
   const calibration = q?.implicit_ai_detection?.calibration;
+  const trend = q?.implicit_ai_detection?.calibration_trend;
+  if (trend?.status === "drifting") {
+    const dimensions = (trend.drift_dimensions ?? []).slice(0, 3);
+    results.push({ label: "文风趋势", state: "issue",
+      detail: `连续 ${trend.sample_count ?? 0} 段${dimensions.length ? `在${dimensions.join("、")}上` : "出现"}偏离参考分布${trend.suggestions?.length ? `；建议：${trend.suggestions[0]}` : ""}` });
+  } else if (trend?.status === "trend_unknown") {
+    results.push({ label: "文风趋势", state: "unknown", detail: "连续样本不足，暂不判断趋势" });
+  }
   if (calibration) {
     const metrics = Object.values(calibration.metrics ?? {});
     const severe = metrics.filter(item => item?.severity === "high");

@@ -5092,6 +5092,16 @@ def _style_calibration_prompt(db, project, *, before_segment: int | None = None)
             continue
         report = (quality or {}).get("implicit_ai_detection") or {}
         calibration = report.get("calibration") or {}
+        trend = report.get("calibration_trend") or {}
+        if trend.get("status") == "drifting" and trend.get("suggestions"):
+            lines = ["【连续文风趋势校准（只用于本段，不是硬闸门）】"]
+            dimensions = "、".join(str(item) for item in (trend.get("drift_dimensions") or [])[:4])
+            if dimensions:
+                lines.append(f"- 最近 {trend.get('sample_count', 0)} 段持续偏离：{dimensions}。")
+            for suggestion in list(trend.get("suggestions") or [])[:4]:
+                lines.append(f"- 执行建议：{str(suggestion)[:160]}")
+            lines.append("- 只修正持续倾向，优先服务当前场景和剧情推进，不要为了凑数字改坏人物声音。")
+            return "\n".join(lines)
         if calibration.get("status") != "calibrated":
             continue
         metrics = calibration.get("metrics") or {}
@@ -9112,8 +9122,39 @@ def _refine_draft(
     )
 
 
+def _recent_calibration_trend(db, project, *, before_segment: int | None = None) -> dict:
+    """Aggregate recent per-segment calibration without reading the current row."""
+    if db is None or project is None:
+        return {"status": "trend_unknown", "sample_count": 0, "metrics": {}, "suggestions": []}
+    try:
+        stmt = select(Generation).where(Generation.project_id == project.id)
+        if before_segment is not None:
+            stmt = stmt.where(Generation.segment_no < int(before_segment))
+        rows = db.scalars(stmt.order_by(Generation.segment_no.desc()).limit(12)).all()
+    except Exception:  # noqa: BLE001 - trend is an optional quality signal
+        return {"status": "trend_unknown", "sample_count": 0, "metrics": {}, "suggestions": []}
+    reports: list[dict] = []
+    for row in rows:
+        try:
+            quality = json.loads(row.quality_json or "{}")
+        except (TypeError, ValueError):
+            continue
+        report = (quality or {}).get("implicit_ai_detection") or {}
+        calibration = report.get("calibration")
+        if isinstance(calibration, dict):
+            reports.append(calibration)
+    try:
+        from app.ai_detection.calibration import aggregate_calibration
+
+        return aggregate_calibration(reports)
+    except Exception:  # noqa: BLE001 - never block a generation for trend math
+        logging.getLogger(__name__).warning("文风趋势聚合失败", exc_info=True)
+        return {"status": "trend_unknown", "sample_count": len(reports), "metrics": {}, "suggestions": []}
+
+
 def _attach_ai_flavor_report(
     db, project, text: str, quality: dict, warnings: list[str],
+    *, before_segment: int | None = None,
 ) -> None:
     """把 AI 腔规则库的完整报告落进 quality；mid 命中只加可读告警，不触发重写。
 
@@ -9159,6 +9200,14 @@ def _attach_ai_flavor_report(
         quality["implicit_ai_detection"] = detect_implicit_ai(
             text, reference_texts=reference_texts, outline=outline_units,
             mode="shadow")
+        quality["implicit_ai_detection"]["calibration_trend"] = _recent_calibration_trend(
+            db, project, before_segment=before_segment,
+        )
+        trend = quality["implicit_ai_detection"]["calibration_trend"]
+        if trend.get("status") == "drifting":
+            dims = "、".join(str(item) for item in (trend.get("drift_dimensions") or [])[:3])
+            if dims:
+                warnings.append(f"文风趋势：连续多段{dims}偏离参考分布")
     except Exception:  # noqa: BLE001 — 新检测器故障不能拖垮正文生成
         logging.getLogger(__name__).warning(
             "隐性 AI 味检测报告生成失败", exc_info=True)
@@ -9603,7 +9652,9 @@ def _assemble_quality(
     if not gate_final["passed"]:
         warnings.append("文风硬指标未达标：" + "；".join(gate_final["reasons"]))
 
-    _attach_ai_flavor_report(db, project, text, quality, warnings)
+    _attach_ai_flavor_report(
+        db, project, text, quality, warnings, before_segment=written + 1,
+    )
     _attach_narrative_runtime_report(db, project, text, ctx, quality, warnings)
     if ctx.get("plot_design"):
         quality["plot_design"] = ctx["plot_design"]
@@ -11530,7 +11581,9 @@ def regenerate_segment_stream(
     if not local_patch and runtime_context_out.get("world_recall"):
         quality["world_recall"] = runtime_context_out["world_recall"]
         recall_revision.attach(quality, runtime_context_out, text)
-    _attach_ai_flavor_report(db, project, text, quality, warnings)
+    _attach_ai_flavor_report(
+        db, project, text, quality, warnings, before_segment=segment_no,
+    )
     if not is_short_project(project):
         plot_progress.attach(db, project, provider, text, quality, label,
                              segment_no, fast_mode=fast_mode)

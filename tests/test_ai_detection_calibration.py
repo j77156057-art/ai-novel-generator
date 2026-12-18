@@ -1,6 +1,6 @@
 """生成稿相对参考语料的文风校准。"""
 
-from app.ai_detection.calibration import build_baseline, calibrate_features
+from app.ai_detection.calibration import aggregate_calibration, build_baseline, calibrate_features
 from app.ai_detection.engine import detect
 
 
@@ -47,3 +47,47 @@ def test_detector_exposes_calibration_without_changing_findings_contract():
     assert "findings" in result
     assert result["calibration"]["status"] in {"calibrated", "baseline_unknown"}
     assert "suggestions" in result["calibration"]
+
+
+def test_aggregate_calibration_requires_a_persistent_direction():
+    reports = [
+        {"status": "calibrated", "metrics": {"dialogue_ratio": {
+            "label": "对白比例", "current": 0.1, "median": 0.25,
+            "direction": "low", "severity": "high",
+        }}},
+        {"status": "calibrated", "metrics": {"dialogue_ratio": {
+            "label": "对白比例", "current": 0.12, "median": 0.25,
+            "direction": "low", "severity": "review",
+        }}},
+        {"status": "calibrated", "metrics": {"dialogue_ratio": {
+            "label": "对白比例", "current": 0.11, "median": 0.25,
+            "direction": "low", "severity": "high",
+        }}},
+    ]
+
+    result = aggregate_calibration(reports)
+
+    assert result["status"] == "drifting"
+    metric = result["metrics"]["dialogue_ratio"]
+    assert metric["direction"] == "low"
+    assert metric["persistence"] == 1.0
+    assert result["suggestions"]
+
+
+def test_aggregate_calibration_keeps_scene_variation_stable():
+    reports = [
+        {"status": "calibrated", "metrics": {"sentence_mean": {
+            "label": "句子长度", "current": 20, "median": 20, "direction": "within",
+        }}},
+        {"status": "calibrated", "metrics": {"sentence_mean": {
+            "label": "句子长度", "current": 18, "median": 20, "direction": "low",
+        }}},
+        {"status": "calibrated", "metrics": {"sentence_mean": {
+            "label": "句子长度", "current": 23, "median": 20, "direction": "high",
+        }}},
+    ]
+
+    result = aggregate_calibration(reports)
+
+    assert result["status"] == "stable"
+    assert result["suggestions"] == []

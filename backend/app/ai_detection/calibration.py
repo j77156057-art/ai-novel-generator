@@ -162,3 +162,75 @@ def calibrate_features(
         "drift_score": drift,
         "disclaimer": "偏差表示相对参考分布的写法变化，不等同于文本质量或来源鉴定。",
     }
+
+
+def aggregate_calibration(
+    reports: list[dict],
+    *,
+    min_reports: int = 3,
+    persistence: float = 0.67,
+) -> dict:
+    """Turn per-segment calibration reports into a sustained drift signal.
+
+    One chapter can intentionally use an unusual rhythm.  A trend is emitted
+    only when the same direction appears in a clear majority of recent,
+    calibrated reports.  This keeps the feedback loop from flattening scene
+    variety while still catching a model that keeps repeating the same habit.
+    """
+    usable = [
+        item for item in reports
+        if isinstance(item, dict) and item.get("status") == "calibrated"
+    ]
+    if len(usable) < min_reports:
+        return {
+            "status": "trend_unknown",
+            "sample_count": len(usable),
+            "metrics": {},
+            "suggestions": [],
+        }
+
+    by_key: dict[str, list[dict]] = {}
+    for report in usable:
+        for key, metric in (report.get("metrics") or {}).items():
+            if isinstance(metric, dict) and metric.get("direction") in {"low", "high", "within"}:
+                by_key.setdefault(str(key), []).append(metric)
+
+    trend_metrics: dict[str, dict] = {}
+    suggestions: list[str] = []
+    for key, values in by_key.items():
+        if len(values) < min_reports:
+            continue
+        counts = {
+            direction: sum(1 for item in values if item.get("direction") == direction)
+            for direction in ("low", "high", "within")
+        }
+        direction = max(counts, key=counts.get)
+        ratio = counts[direction] / len(values)
+        current_values = [float(item["current"]) for item in values if _numeric(item.get("current"))]
+        medians = [float(item["median"]) for item in values if _numeric(item.get("median"))]
+        rule = CALIBRATION_RULES.get(key) or {}
+        drifting = direction != "within" and ratio >= persistence
+        severity = "high" if drifting and ratio >= 0.8 else ("review" if drifting else "within")
+        suggestion = rule.get(direction, "") if drifting else ""
+        trend_metrics[key] = {
+            "label": rule.get("label") or values[0].get("label") or key,
+            "direction": direction,
+            "severity": severity,
+            "samples": len(values),
+            "persistence": round(ratio, 4),
+            "current_mean": round(statistics.fmean(current_values), 6) if current_values else None,
+            "reference_median": round(statistics.fmean(medians), 6) if medians else None,
+            "suggestion": suggestion,
+        }
+        if suggestion and suggestion not in suggestions:
+            suggestions.append(suggestion)
+
+    drifting = [item for item in trend_metrics.values() if item["severity"] in {"review", "high"}]
+    return {
+        "status": "drifting" if drifting else "stable",
+        "sample_count": len(usable),
+        "metrics": trend_metrics,
+        "suggestions": suggestions[:6],
+        "drift_dimensions": [item["label"] for item in drifting[:6]],
+        "disclaimer": "连续偏差才会进入趋势提示，单段异常不会被自动放大。",
+    }

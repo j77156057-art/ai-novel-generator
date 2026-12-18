@@ -4,7 +4,7 @@
 入口是 :func:`engine.detect`，输出特征、分维度证据、参考分布和建议。
 """
 
-from .calibration import calibrate_features
+from .calibration import aggregate_calibration, calibrate_features
 from .engine import detect
 
-__all__ = ["calibrate_features", "detect"]
+__all__ = ["aggregate_calibration", "calibrate_features", "detect"]

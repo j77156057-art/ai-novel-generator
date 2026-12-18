@@ -156,6 +156,20 @@ describe("稿本审阅", () => {
     expect(result.issues.map(c => c.label)).toEqual(["文体", "一致性", "结尾"]);
     expect(result.issues[1].detail).toBe("视角切换");
   });
+  it("连续文风偏差单独进入审阅清单，并保留修正建议", () => {
+    const result = report({ implicit_ai_detection: {
+      calibration: { status: "calibrated", suggestions: ["减少连续碎句"] },
+      calibration_trend: {
+        status: "drifting", sample_count: 4,
+        drift_dimensions: ["句子长度", "对白比例"],
+        suggestions: ["增加长短句的切换"],
+      },
+    } });
+    const trend = result.issues.find(item => item.label === "文风趋势");
+    expect(trend?.state).toBe("issue");
+    expect(trend?.detail).toContain("连续 4 段");
+    expect(trend?.detail).toContain("增加长短句的切换");
+  });
   it("把角色运行时告警和逐条证据列入审阅清单", () => {
     const result = report({ narrative_runtime: {
       status: "warn",
