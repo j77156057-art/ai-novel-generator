@@ -8,14 +8,13 @@
 from __future__ import annotations
 
 import re
-from collections import Counter, defaultdict
 from copy import deepcopy
 from typing import Any, Iterable
 
+from .dialogue_dynamics import QUOTE_RE as _QUOTE_RE, dialogue_checks
+
 
 VERSION = "narrative-runtime-v1"
-_QUOTE_RE = re.compile(r"[“\"]([^”\"]{1,500})[”\"]")
-_NAME_RE = re.compile(r"([\u4e00-\u9fffA-Za-z][\u4e00-\u9fffA-Za-z0-9·]{0,15})(?:说|问|答道|笑道|冷声道|开口|道)[:：]?$")
 _ACTION_RE = re.compile(r"(?:走|跑|站|坐|抬|转|拿|放|看|听|问|答|拒绝|同意|决定|试图|推开|拔出|躲开|观察|追|离开|来到|进入|退出|写|取出|点头|摇头|沉默|笑|哭)")
 _LOC_RE = re.compile(r"(在|来到|进入|走进|离开|返回|回到|前往|走到|跑到|赶到|抵达)([\u4e00-\u9fffA-Za-z0-9·]{2,20})")
 # 静态介词后的身体部位、方位和动作不构成转场。优先匹配作者指定的地名。
@@ -166,20 +165,6 @@ def build_narrative_runtime_context(
     }
 
 
-def _speakers(text: str, names: list[str]) -> dict[str, list[str]]:
-    found: dict[str, list[str]] = defaultdict(list)
-    for match in _QUOTE_RE.finditer(text or ""):
-        before = (text[max(0, match.start() - 35):match.start()]).strip()
-        speaker = None
-        for name in sorted(names, key=len, reverse=True):
-            if name in before and re.search(re.escape(name) + r"(?:说|问|答道|笑道|冷声道|开口|道)", before):
-                speaker = name
-                break
-        if speaker:
-            found[speaker].append(match.group(1).strip())
-    return dict(found)
-
-
 def _result(status: str = "pass", *, score: float = 1.0,
             reasons: list[str] | None = None, evidence: list[Any] | None = None,
             **extra: Any) -> dict[str, Any]:
@@ -271,30 +256,8 @@ def _dialogue_check(text: str, prior_texts: Iterable[str]) -> dict[str, Any]:
     return _result("repair" if duplicates else "pass", score=0.35 if duplicates else 1.0,
                    reasons=["发现重复对白"] if duplicates else [],
                    evidence=[{"quote": q} for q in duplicates],
-                   duplicate_count=len(duplicates), quote_count=len(quotes))
-
-
-def _personality_check(text: str, characters: list[dict[str, Any]]) -> dict[str, Any]:
-    names = [c["name"] for c in characters]
-    said = _speakers(text, names)
-    signatures: dict[str, tuple[Any, ...]] = {}
-    for card in characters:
-        name = card["name"]
-        voice = card.get("voice") or {}
-        style = _text(_first(voice, "style", "风格", "语气", "tone"))
-        tics = tuple(_items(_first(voice, "口头禅", "tics", "习惯用语")))
-        lines = said.get(name) or []
-        avg = round(sum(map(len, lines)) / len(lines), 1) if lines else 0
-        signatures[name] = (style, tics, round(avg / 5) if avg else 0,
-                            sum(1 for x in lines if "？" in x or "?" in x))
-    collisions = []
-    for i, left in enumerate(names):
-        for right in names[i + 1:]:
-            if said.get(left) and said.get(right) and signatures[left] == signatures[right]:
-                collisions.append({"characters": [left, right], "signature": signatures[left]})
-    return _result("repair" if collisions else "pass", score=0.45 if collisions else 1.0,
-                   reasons=["角色声纹或说话节奏高度相同"] if collisions else [],
-                   evidence=collisions, speakers={k: len(v) for k, v in said.items()})
+                   duplicate_count=len(duplicates), quote_count=len(quotes),
+                   quote_chars=sum(map(len, quotes)))
 
 
 def _knowledge_check(text: str, characters: list[dict[str, Any]]) -> dict[str, Any]:
@@ -356,11 +319,16 @@ def check_narrative_runtime(text: str, context: dict[str, Any] | None = None,
     """对候选正文做写后验收，返回稳定的可落库报告。"""
     ctx = context or build_narrative_runtime_context()
     chars = ctx.get("characters") or []
+    rhythm, collision = dialogue_checks(text or "", chars)
     checks = {
         "ooc": _ooc_check(text or "", chars),
         "scene_continuity": _scene_check(text or "", ctx.get("scene") or {}),
         "dialogue_repetition": _dialogue_check(text or "", prior_texts or []),
-        "personality_collision": _personality_check(text or "", chars),
+        # This is intentionally a warning layer. Literary texture needs a
+        # model/editor decision, while hard continuity violations remain in
+        # the repair checks above.
+        "dialogue_humanity": rhythm,
+        "personality_collision": collision,
         "knowledge_boundary": _knowledge_check(text or "", chars),
         "agency": _agency_check(text or "", chars),
         "cards": _cards_check(text or "", ctx.get("story_cards") or []),
@@ -451,7 +419,22 @@ def should_accept_repair(before: dict[str, Any], after: dict[str, Any]) -> bool:
     rank = {"pass": 0, "warn": 1, "repair": 2, "block": 3}
     b = (rank.get(before.get("status"), 3), len(before.get("repair_reasons") or []))
     a = (rank.get(after.get("status"), 3), len(after.get("repair_reasons") or []))
-    return a < b
+    if a >= b or after.get("status") not in {"pass", "warn", "repair"}:
+        return False
+    old, new = before.get("checks", {}), after.get("checks", {})
+    for key, check in new.items():
+        previous = old.get(key, {})
+        if rank.get(check["status"], 3) > rank.get(previous.get("status", "pass"), 3):
+            return False
+        if key in {"ooc", "knowledge_boundary", "cards", "scene_continuity"}:
+            if any(item not in previous.get("evidence", []) for item in check.get("evidence", [])):
+                return False
+    dialogue = "dialogue_repetition"
+    if new.get(dialogue, {}).get("quote_chars", 0) < .85 * old.get(dialogue, {}).get("quote_chars", 0):
+        return False
+    old_cast = old.get("personality_collision", {}).get("speakers", {})
+    new_cast = new.get("personality_collision", {}).get("speakers", {})
+    return all(name in new_cast for name in old_cast)
 
 
 def repair_repeated_dialogue(text: str, report: dict[str, Any]) -> str:

@@ -76,3 +76,12 @@ def test_no_call_when_only_one_eligible_draft(kwargs):
     editor = Editor(None)
     assert review(editor, **kwargs) == (1, {"status": "no_contest"})
     assert editor.calls == 0
+
+
+
+def test_indexed_review_resolves_to_exact_draft_text_and_rejects_bad_ids():
+    selected, report = review(Editor([row(1, None), row(2, 1)]))
+    assert selected == 2
+    assert report["reviews"][1]["quotes"] == ["她登上渡船。"]
+    for bad in [True, 0, -1, 2, "1"]:
+        assert review(Editor([row(1, None), row(2, bad)])) == (1, {"status": "invalid_evidence"})

@@ -213,3 +213,58 @@ def test_compare_candidates_rejects_incomplete_or_unverifiable_evidence(answer):
     winner, report = editor.compare_candidates(
         channel, candidates, scene="她放下旧照片。", goal="")
     assert winner.source_index == 1 and report["status"] == "invalid_evidence"
+
+@pytest.mark.parametrize("provider,status", [(None, "unsupported"), (Channel([]), "invalid_evidence"),
+                                             (Channel(RuntimeError()), "unavailable")])
+def test_comparison_failure_keeps_structural_winner(provider, status):
+    items = [Candidate("第一稿。", source_index=1), Candidate("复审稿。", source_index=2)]
+    winner, report = editor.compare_candidates(provider, items, scene="重逢", goal="", preferred_source=2)
+    assert winner is items[1] and report["status"] == status
+
+
+def test_literary_pool_cannot_revive_conflicting_incomplete_or_cut_drafts():
+    from app.generation.candidate_review import literary_pool
+    items = [Candidate("测试正文", source_index=i, form={"semantic": {
+        "runtime_status": "pass", "structure_status": "checked"}}) for i in range(1, 8)]
+    items[4].reject = "篇幅不足"
+    items[5].form["semantic"]["runtime_status"] = "repair"
+    review = {"status": "checked", "reviews": [
+        {"source_index": i, "covered": 2, "conflict": "冲突" if i == 3 else None,
+         "quotes": ["第一处", None, "第三处"] if i == 1 else ["第一处", "第二处", None]}
+        for i in range(1, 8)]}
+    pool = literary_pool(items, ["stop"] * 6 + ["length"], items[1], review)
+    assert [x.source_index for x in pool] == [2, 4]
+    assert not literary_pool(items, ["stop"] * 7, items[2], review)
+    assert not literary_pool(items, ["stop"] * 7, items[1], {"status": "inconclusive"})
+
+
+def causal_rows(clear=True):
+    return [{"id": "A", "clear": clear, "quote": "她退了票。", "reason": "动作清楚"},
+            {"id": "B", "clear": True, "quote": "她留下票。", "reason": "动作清楚"}]
+
+
+def test_switch_requires_two_blind_causal_checks_and_correct_id_mapping():
+    base, proposed = Candidate("她留下票。", source_index=1), Candidate("她退了票。", source_index=2)
+    rows = causal_rows()
+    reversed_rows = [dict(rows[0], id="B"), dict(rows[1], id="A")]
+    for clear in [True, False]:
+        channel = Channel(rows, [dict(reversed_rows[0], clear=clear), reversed_rows[1]])
+        winner, report = editor.confirm_selection(channel, base, proposed,
+            {"changed": True, "selected_source_index": 2}, "她去车站处理船票。")
+        assert winner is (proposed if clear else base)
+        assert report["changed"] is clear and report["selected_source_index"] == winner.source_index
+        assert report["confirmation"] == ("confirmed" if clear else "causal_risk")
+        assert channel.calls[0][1]["drafts"]["A"] == channel.calls[1][1]["drafts"]["B"] == proposed.text
+        assert set(channel.calls[0][1]) == {"drafts", "scene"}
+
+
+@pytest.mark.parametrize("response", [[], RuntimeError(), [causal_rows()[0]] * 2,
+    [dict(causal_rows()[0], quote="她留下票。"), causal_rows()[1]]])
+def test_switch_keeps_baseline_on_unreliable_causal_evidence(response):
+    base, proposed = Candidate("她留下票。", source_index=1), Candidate("她退了票。", source_index=2)
+    channel = Channel(response)
+    assert editor.confirm_selection(channel, base, base, {"changed": False}, "退票")[0] is base
+    assert not channel.calls
+    winner, report = editor.confirm_selection(channel, base, proposed, {"changed": True}, "退票")
+    assert winner is base and report["changed"] is False
+    assert report["confirmation"] in {"unavailable", "invalid_evidence"}

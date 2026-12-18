@@ -15,6 +15,7 @@ const statusText = computed(() => {
   const status = adjudication.value?.status;
   return {
     checked: adjudication.value?.changed ? "文学编辑已改选" : "文学编辑已核对",
+    no_contest: "可比较的合格稿不足两份",
     disabled: "文学仲裁未启用",
     unsupported: "当前模型不支持文学仲裁",
     too_long: "候选稿过长，未完成文学仲裁",
@@ -23,7 +24,8 @@ const statusText = computed(() => {
   }[status ?? ""] ?? "文学仲裁未完成";
 });
 const isChecked = computed(() => adjudication.value?.status === "checked");
-const axes = ["潜台词", "视角", "信息", "情绪", "留白", "细节", "人物声音", "人物互动"];
+const axes = computed(() => ["人物声音", "人物互动", "潜台词", "视角", "信息", "情绪", "留白", "细节"]
+  .filter(axis => scores.value.some(item => typeof item.axes?.[axis] === "number")));
 
 function scoreFor(item: Score, axis: string) {
   const value = item.axes?.[axis];
@@ -39,23 +41,25 @@ function scoreFor(item: Score, axis: string) {
     </summary>
     <p class="summary">
       <template v-if="isChecked">
-        {{ adjudication.changed ? "独立文学编辑根据六项表达维度改选了候选稿。" : "独立文学编辑核对了候选稿，沿用原排序。" }}
+        {{ adjudication.changed ? "文学编辑改选了候选稿，展开查看评分与原文。" : "文学编辑核对后保留了原选稿。" }}
       </template>
       <template v-else>{{ statusText }}，本轮保留结构筛选的结果。</template>
     </p>
-    <p v-if="adjudication.preference_axes?.length" class="preference">
+    <p v-if="isChecked && adjudication.preference_axes?.length" class="preference">
       本次参考作者倾向：{{ adjudication.preference_axes.join("、") }}
     </p>
-    <div v-if="scores.length" class="score-table" role="table" aria-label="候选稿文学评分">
-      <div class="score-row score-head" role="row">
-        <span>候选</span><span v-for="axis in axes" :key="axis">{{ axis }}</span><span>总分</span>
-      </div>
+    <div v-if="isChecked && scores.length" class="score-list" role="group" aria-label="候选稿文学评分">
       <details v-for="item in scores" :key="item.source_index" class="score-item">
-        <summary class="score-row" role="row">
-          <strong>第 {{ item.source_index }} 稿</strong>
-          <span v-for="axis in axes" :key="axis">{{ scoreFor(item, axis) }}</span>
-          <b>{{ item.score?.toFixed(2) ?? "—" }}</b>
+        <summary>
+          第 {{ item.source_index }} 稿
+          <span v-if="item.source_index === selection.selected_source_index" class="chosen">入选</span>
+          <b>{{ item.score?.toFixed(2) ?? "—" }} / 3</b>
         </summary>
+        <dl>
+          <div v-for="axis in axes" :key="axis">
+            <dt>{{ axis }}</dt><dd>{{ scoreFor(item, axis) }}</dd>
+          </div>
+        </dl>
         <div class="evidence">
           <p v-if="item.reason">{{ item.reason }}</p>
           <blockquote v-for="quote in item.quotes ?? []" :key="quote">{{ quote }}</blockquote>
@@ -74,18 +78,16 @@ summary > span:first-child { margin-right: 7px; }
 .status.changed { font-weight: 600; }
 .summary, .preference { margin: 6px 0; color: var(--fg-muted); }
 .preference { color: var(--accent-ink); }
-.score-table { margin-top: 10px; border: 1px solid var(--accent-line); border-radius: 7px; overflow-x: auto; }
-.score-row { min-width: 620px; display: grid; grid-template-columns: 52px repeat(8, minmax(25px, 1fr)) 48px; gap: 4px; align-items: center; padding: 7px 8px; }
-.score-head { background: var(--bg-elev); color: var(--fg-muted); font-size: 11px; }
-.score-item { border-top: 1px solid var(--accent-line); }
-.score-item summary { padding: 0; font-size: 12px; font-weight: 400; }
-.score-item summary strong { font-weight: 600; }
-.score-item summary b { color: var(--accent-ink); }
-.evidence { padding: 4px 10px 10px 60px; color: var(--fg-muted); }
+.score-list { margin-top: 10px; border: 1px solid var(--accent-line); border-radius: 7px; }
+.score-item + .score-item { border-top: 1px solid var(--accent-line); }
+.score-item summary { padding: 8px 10px; font-size: 12px; }
+.score-item summary b { float: right; font-variant-numeric: tabular-nums; color: var(--accent-ink); }
+.chosen { font-size: 11px; margin-left: 6px; color: var(--accent-ink); }
+dl { margin: 0 10px 8px; display: grid; grid-template-columns: repeat(auto-fit, minmax(92px, 1fr)); gap: 4px; }
+dl div { display: flex; justify-content: space-between; padding: 4px 7px; background: var(--bg-elev); border-radius: 4px; }
+dt { color: var(--fg-muted); font-size: 12px; }
+dd { margin: 0; font-weight: 600; }
+.evidence { padding: 0 10px 10px; color: var(--fg-muted); }
 .evidence p { margin: 4px 0 7px; }
 blockquote { border-left: 2px solid var(--accent-line); margin: 5px 0; padding-left: 8px; font: 13px/1.7 var(--font-serif); color: var(--fg); }
-@media (max-width: 760px) {
-  .score-row { gap: 2px; padding: 6px 4px; font-size: 11px; }
-  .evidence { padding-left: 10px; }
-}
 </style>

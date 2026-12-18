@@ -2956,28 +2956,7 @@ def _dialogue_ratio_check(project: Project, metrics: dict, gate_limits_meta: dic
     }
 
 
-#: 台词引号：三种形态都认。模型偶尔整章漂成「」（真机第 3 章），
-#: 只认“”会让声纹检查把所有角色判成「没有台词」，后续定向重写全错。
-_VOICE_QUOTE_RE = re.compile(r"[“「『]([^”」』]{1,200})[”」』]")
 _VOICE_PARTICLES = set("吧吗啊呢嘛哦呀哈啦呗")
-
-
-def _speaker_of_quote(text: str, start: int, end: int, names: list[str]) -> str | None:
-    """按「引号前最近的已知人名」+「引号后 name+道/说/问/答」判说话人。
-
-    只用于统计，不用于改写：判错了最多让声纹报告偏一条，不会动正文。
-    """
-    pre = text[max(0, start - 40):start]
-    post = text[end:end + 30]
-    for name in names:
-        if re.search(re.escape(name) + r".{0,8}(?:道|说|问|答)[：:，。,]", post):
-            return name
-    best: tuple[int, str] | None = None
-    for name in names:
-        idx = pre.rfind(name)
-        if idx >= 0 and (best is None or idx > best[0]):
-            best = (idx, name)
-    return best[1] if best else None
 
 
 def _voice_card(project: Project) -> dict[str, dict]:
@@ -3154,7 +3133,7 @@ def _dialogue_voice_check(db, project: Project, text: str) -> dict:
     判定（可解释、可复核）：
     - `no_lines`：本章被提到 ≥2 次却一句台词都没有；
     - `one_line`：只有 1 条台词；
-    - `flat`：台词里既没有自称/口头禅，也没有语气词（吧吗啊呢嘛…）；
+    - 自称、口头禅和语气词只作描述，不因缺失而扣分；
     - 参考声纹卡偏得离谱：句长/短句率/问句率/感叹率与参考书不一致
       （`voice_flags`，由 `voice_card_consistency_enabled` 控制；阈值按
       每本参考书自己的声纹分布标定，见 `voice_gate_thresholds`）。
@@ -3167,10 +3146,9 @@ def _dialogue_voice_check(db, project: Project, text: str) -> dict:
         return {"characters": {}, "weak": [], "reasons": [], "deviation": 0.0,
                 "note": "没有角色声纹卡"}
     lines: dict[str, list[str]] = {n: [] for n in names}
-    for m in _VOICE_QUOTE_RE.finditer(text):
-        speaker = _speaker_of_quote(text, m.start(), m.end(), names)
-        if speaker:
-            lines[speaker].append(m.group(1).strip())
+    from app.generation.dialogue_dynamics import extract_attributed_dialogue
+    for item in extract_attributed_dialogue(text, names):
+        lines[item["speaker"]].append(item["quote"])
 
     chars: dict[str, dict] = {}
     weak: list[str] = []
@@ -3208,18 +3186,10 @@ def _dialogue_voice_check(db, project: Project, text: str) -> dict:
         flag = ""
         if mentioned >= 2 and not said:
             flag = "no_lines"
-            reasons.append(f"{name}：本章被提到 {mentioned} 次，却没有一句台词")
+            reasons.append(f"{name}：本章提及 {mentioned} 次，未识别到明确归属的台词")
         elif len(said) == 1:
             flag = "one_line"
-            reasons.append(f"{name}：只有 1 条台词，声纹立不住")
-        elif len(said) >= 3 and not tic_hit and not particle_hit and info:
-            # 只对剧情圣经里自带声纹卡的角色判「平」；参考声纹卡覆盖的角色
-            # 由下面的 voice_flags 判，避免两套标准重复扣分。
-            # 少于 3 句不判：两句短对白看不出声纹，容易误伤。
-            flag = "flat"
-            reasons.append(
-                f"{name}：{len(said)} 条台词里没有自称/口头禅/语气词，听不出是谁在说"
-            )
+            reasons.append(f"{name}：仅识别到 1 条台词，样本不足")
         # 参考声纹卡一致性：只在有足够台词时判，避免一两句话误伤；
         # 阈值按参考书自己的声纹分布标定（书级），不是全局固定分位。
         target = targets.get(name) or {}
@@ -3273,9 +3243,8 @@ def _voice_rewrite_once(db, project, provider, text, check: dict, max_chars: int
         return text, {"applied": False, "reason": "声纹重写开关关闭"}
     cards = _voice_card(project)
     targets = check.get("targets") or {}
-    weak_names = [
-        n for n in check.get("weak") or [] if n in cards or n in targets
-    ]
+    measured = [name for name, row in check.get("characters", {}).items() if row.get("voice_flags")]
+    weak_names = [n for n in (measured or check.get("weak") or []) if n in cards or n in targets]
     if not weak_names:
         return text, {"applied": False, "reason": "没有可改的角色"}
 
@@ -3316,11 +3285,9 @@ def _voice_rewrite_once(db, project, provider, text, check: dict, max_chars: int
 {chr(10).join(detail)}
 
 请只改**对白、说话人归属、紧邻的动作/神态**，其余一律不动：
-1. 每个列出的角色至少 2 条台词，必须体现他的自称/句长/句末习惯/口头禅/
-   说话目的；有「参考声纹」的，句长/短句率/问句率按参考声纹来，
-   但不要照搬参考台词的内容；配角不能只报信息，要带自己的算计或口头习惯；
-2. 引出方式混着来：优先用动作/神态/心理句自然带出；需要「说」时，
-   说/问/答/嘟囔/接了句换着用；「X道：」全章不超过 6 次，不得连续两条都用；
+1. 先看这个人正对谁说、想争取什么，又不愿让谁知道。用他的措辞和回应方式体现差别。
+   保留惜字、沉默、必要的重复与有意的答非所问，不补台词凑数。语气词只在态度转折时自然使用；
+2. 参考声纹只借节奏，不照搬原话。引出动作须与当下选择有关，不轮换同义的说话动词凑变化；
 3. 不要新造人物、不要新增事件、不要改情节顺序；可以调整同一场对话的
    先后与措辞，但不能把后面章节的材料提前写掉；
 4. 台词总量不要明显缩水；整章字数控制在 {lo}–{hi} 字；
@@ -3371,7 +3338,17 @@ def _voice_rewrite_once(db, project, provider, text, check: dict, max_chars: int
                 last = {"applied": False,
                         "reason": f"字数越界 {len(got)}（允许 {lo}–{hi}）"}
                 continue
+        from app.generation.dialogue_dynamics import QUOTE_RE
+        original_ratio = sum(map(len, QUOTE_RE.findall(text))) / max(1, len(text))
+        revised_ratio = sum(map(len, QUOTE_RE.findall(got))) / max(1, len(got))
+        if len(got) < lo or revised_ratio < .85 * original_ratio:
+            last = {"applied": False, "reason": "改写后篇幅或对白占比不足"}
+            continue
         after = _dialogue_voice_check(db, project, got)
+        if any(row.get("lines") and not after["characters"].get(name, {}).get("lines")
+               for name, row in check.get("characters", {}).items()):
+            last = {"applied": False, "reason": "改写后丢失了人物对白"}
+            continue
         improved = _voice_score(after) < _voice_score(check)
         if not improved:
             last = {"applied": False, "reason": "声纹没有改善", "after": after}
@@ -4544,6 +4521,16 @@ def _dynamic_rule_block(db, project: Project, chapter_outline: str | None,
         return render_cards_block(cards)
     except Exception as exc:  # noqa: BLE001 - 写法卡是增强，不阻断生成
         logging.getLogger(__name__).warning("动态写法卡检索失败: %s", exc)
+        return ""
+
+
+def _interaction_block(project, scene):
+    from app.generation.dialogue_dynamics import build_interaction_block
+
+    try:
+        return build_interaction_block(project.plot_bible, scene)
+    except (TypeError, AttributeError):
+        logging.getLogger(__name__).warning("人物关系数据格式异常", exc_info=True)
         return ""
 
 
@@ -8646,14 +8633,7 @@ def _prepare_generation(
     )
     ctx["dynamic_rule_ids"] = dynamic_rule_ids
     voice_block = _voice_card_block(db, project, chapter_outline)
-    try:
-        from app.generation.dialogue_dynamics import build_interaction_block
-        interaction_block = build_interaction_block(
-            project.plot_bible, chapter_outline or chapter_context,
-        )
-    except Exception as exc:  # noqa: BLE001 - 互动提示是增强，不能阻断正文
-        logging.getLogger(__name__).warning("本场人物互动提示生成失败: %s", exc)
-        interaction_block = ""
+    interaction_block = _interaction_block(project, chapter_outline or chapter_context)
     if voice_block or interaction_block:
         dynamic_rule_block = "\n\n".join(
             block for block in (dynamic_rule_block, voice_block, interaction_block) if block
@@ -8896,12 +8876,13 @@ def _refine_draft(
             "rewrite_info", "form_info", "attr_info", "ell_info", "beat_info")):
         summary_dirty = True
 
-    # 声纹检查 + 定向重写（v24）：归属校正会把台词统一盖成「X道：」，这里按角色
-    # 统计台词，发现有人只报信息/没有声纹，就让模型只改对白与引出方式再试一次。
+    # 样本不足只记录。自动重写需要参考声纹偏差，不能因角色沉默强制补台词。
     # 不达标就保留原稿（`_voice_rewrite_once` 内部做字数与改善校验）。
     voice_check = _dialogue_voice_check(db, project, text)
     if fast_mode:
         voice_info = {"applied": False, "reason": "fast_mode"}
+    elif not any(row.get("voice_flags") for row in voice_check["characters"].values()):
+        voice_info = {"applied": False, "reason": "没有足够的声纹偏差证据"}
     else:
         text, voice_info = _voice_rewrite_once(
             db, project, provider, text, voice_check, max_chars, chapter_range)
@@ -9380,7 +9361,8 @@ def _repair_narrative_runtime_draft(
 
     repair = {"attempted": True, "accepted": False, "before": before}
     try:
-        reasons = before.get("repair_reasons") or []
+        reasons = [reason for check in before["checks"].values()
+                   if check["status"] == "repair" for reason in check["reasons"]]
         # 报告中的引用正文可能包含任意文本，只将有界的问题标签送入指令。
         instruction = _build_narrative_repair_instruction({
             "repair_reasons": [str(reason)[:160] for reason in reasons[:8]],
@@ -10273,13 +10255,23 @@ def _generate_draft_pool(db, project, provider, system, user, ctx, chapter,
     if not fast_mode and settings.literary_editor_enabled and len(ranked) >= 2:
         try:
             literary_context = literary_context or ctx.get("_literary") or {}
-            selected, literary_review = literary_editor.compare_candidates(
-                provider, ranked,
-                scene=literary_context.get("scene") or "",
-                goal=literary_context.get("goal") or "",
-                learned_meta=literary_context.get("learning") or {},
-                preferred_source=selected.source_index if selected else None,
-            )
+            from app.generation.candidate_review import literary_pool
+
+            pool = literary_pool(ranked, finishes, selected, review)
+            if len(pool) < 2:
+                literary_review = {"status": "no_contest"}
+            else:
+                scene = literary_context.get("scene") or ""
+                if not scene and chapter and isinstance(project.outline, list) and 1 <= chapter <= len(project.outline):
+                    scene = project.outline[chapter - 1]
+                proposed, literary_review = literary_editor.compare_candidates(
+                    provider, pool, scene=scene,
+                    goal=literary_context.get("goal") or "",
+                    learned_meta=literary_context.get("learning") or {},
+                    preferred_source=selected.source_index,
+                )
+                selected, literary_review = literary_editor.confirm_selection(
+                    provider, selected, proposed, literary_review, scene)
         except Exception as exc:
             literary_review = {"status": "unavailable", "error_type": type(exc).__name__}
     selection = {
@@ -11049,9 +11041,10 @@ def _build_generation_prompts(
     )
     if runtime_context_out is not None:
         runtime_context_out["context"] = runtime_context
-    if runtime_block:
+    interaction = _interaction_block(project, chapter_outline or chapter_context)
+    if runtime_block or interaction:
         continuity_block = "\n\n".join(
-            part for part in (continuity_block, runtime_block) if part)
+            part for part in (continuity_block, runtime_block, interaction) if part)
     style_calibration_block = _style_calibration_prompt(
         db, project, before_segment=before_segment,
     )

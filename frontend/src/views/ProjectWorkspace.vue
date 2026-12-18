@@ -1,6 +1,7 @@
 <script setup lang="ts">
 defineOptions({ name: "ProjectWorkspace" });
 import {useStoryCheck} from "@/composables/useStoryCheck";
+import { narrativeRuntimeReview } from "@/utils/narrativeRuntimeReview";
 import { coverName } from "@/utils/bookBindings";
 import { computed, nextTick, watch, onActivated, onDeactivated, onMounted, onUnmounted, provide, reactive, ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
@@ -4734,24 +4735,11 @@ function applyNarrativeRuntimeReport(
   segmentNo: number,
 ): void {
   if (!report || !report.status || report.status === "pass") return;
-  const checks = report.checks ?? {};
-  const labels: Record<string, string> = {
-    ooc: "角色 OOC",
-    scene_continuity: "场景连续性",
-    dialogue_repetition: "对白重复",
-    personality_collision: "声纹撞车",
-    knowledge_boundary: "知识越界",
-    agency: "人物自主性",
-    cards: "剧情卡一致性",
-  };
-  const details: string[] = [];
-  for (const [key, check] of Object.entries(checks)) {
-    if (!check || !["repair", "warn", "block"].includes(String(check.status))) continue;
-    const reasons = Array.isArray(check.reasons)
-      ? check.reasons.filter((x): x is string => typeof x === "string")
-      : [];
-    details.push(`${labels[key] ?? key}：${reasons.join("；") || "需要复核"}`);
-  }
+  const findings = narrativeRuntimeReview(report)?.findings ?? [];
+  const details = findings.flatMap(item => [
+    `${item.label}：${item.reasons.join("；") || "需要复核"}`,
+    ...item.evidence.slice(0, 2),
+  ]);
   const reasons = (report.repair_reasons ?? []).filter((x): x is string => typeof x === "string");
   pushQuality({
     key: `runtime-${segmentNo}`,

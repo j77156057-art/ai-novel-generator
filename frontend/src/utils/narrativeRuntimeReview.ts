@@ -12,6 +12,7 @@ const CHECK_LABELS: Record<string, string> = {
   ooc: "人物行为",
   scene_continuity: "场景连续",
   dialogue_repetition: "对白重复",
+  dialogue_humanity: "对白节奏",
   personality_collision: "角色声纹",
   knowledge_boundary: "信息边界",
   agency: "角色主动性",
@@ -34,9 +35,13 @@ function evidenceText(value: unknown): string {
     ["rule", "规则"], ["action", "行为"], ["fact", "信息"],
     ["quote", "对白"], ["place", "地点"], ["from", "原地点"],
     ["to", "新地点"], ["missing", "缺少"], ["sentence", "正文"],
+    ["speaker", "人物"], ["pattern", "模式"], ["quotes", "相关对白"], ["suggestion", "建议"],
   ];
   const parts = fields.flatMap(([key, label]) => {
-    const valueText = text(row[key], 100);
+    const valueText = key === "quotes" && Array.isArray(row.quotes)
+      ? row.quotes.slice(0, 6).map(quote => text(quote, 24)).filter(Boolean)
+        .map(quote => `“${quote}”`).join(" ").slice(0, 85)
+      : text(row[key], 100);
     return valueText ? [`${label}：${valueText}`] : [];
   });
   return (parts.length ? parts.join("；") : JSON.stringify(row)).slice(0, 180);
@@ -88,12 +93,14 @@ export function narrativeRuntimeReview(report?: NarrativeRuntimeReport | null) {
 export function narrativeRuntimeRepairInstruction(review: ReturnType<typeof narrativeRuntimeReview>): string {
   if (!review?.findings.length) return "";
   const lines = review.findings.slice(0, 8).map(finding => {
-    const detail = finding.reasons[0] || finding.label;
+    const detail = finding.reasons.join("、") || finding.label;
     const evidence = finding.evidence.slice(0, 2).join("；");
     return `- ${finding.label}：${detail}${evidence ? `（${evidence}）` : ""}`;
   });
   return [
     "请依据正文叙事预检建议重写本段。保持原有事件顺序、人物核心动机和结尾，不新增未确认设定；逐项核对并修正以下疑点：",
+    ...(review.findings.some(item => ["dialogue_humanity", "personality_collision"].includes(item.key))
+      ? ["对白建议只供核对。保留有意的呼应、沉默和人物口头习惯，不为凑数补语气词。"] : []),
     ...lines,
   ].join("\n").slice(0, 2200);
 }

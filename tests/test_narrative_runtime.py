@@ -45,6 +45,21 @@ def test_runtime_finds_scene_jump_and_repeated_dialogue():
     assert report["checks"]["scene_continuity"]["status"] == "repair"
 
 
+def test_runtime_exposes_dialogue_humanity_warning_without_turning_it_into_repair():
+    ctx = build_narrative_runtime_context(character_cards=[
+        {"name": "甲", "动机": "确认消息"},
+        {"name": "乙", "动机": "隐瞒消息"},
+    ])
+    report = check_narrative_runtime(
+        '甲说：“嗯？”乙说：“嗯。”甲说：“哦？”乙说：“哦。”',
+        ctx,
+    )
+    humanity = report["checks"]["dialogue_humanity"]
+    assert humanity["status"] == "warn"
+    assert report["status"] == "warn"
+    assert humanity["evidence"][0]["suggestion"]
+
+
 def test_runtime_warns_when_character_has_no_agency():
     ctx = build_narrative_runtime_context(character_cards=[{"name": "甲", "目标": "找钥匙"}])
     report = check_narrative_runtime("甲站在门边。", ctx)
@@ -96,3 +111,25 @@ def test_scene_jump_requires_local_transition():
             f"林砚走进候船室。他在候船室拆信。林砚{bridge}码头等人。", context(),
         )
         assert report["checks"]["scene_continuity"]["status"] == expected
+
+def test_voice_collision_requires_repeated_shared_patterns_even_with_different_cards():
+    ctx = build_narrative_runtime_context(character_cards=[
+        {"name": "甲", "声纹": "沉默"}, {"name": "乙", "声纹": "外向"}])
+    lines = [f'{name}说：“我觉得{thing}挺好。”' for name, thing in zip("甲乙甲乙甲乙", "花树桌灯书雨")]
+    assert check_narrative_runtime("".join(lines[:2]), ctx)["checks"]["personality_collision"]["status"] == "pass"
+    report = run_narrative_runtime("".join(lines), ctx, mode="block")
+    check = report["checks"]["personality_collision"]
+    assert check["status"] == "warn" and not report["blocked"]
+    assert check["evidence"][0]["characters"] == ["甲", "乙"]
+    assert check["evidence"][0]["pattern"] == "我觉得"
+
+
+def test_repair_cannot_drop_lines_or_trade_one_conflict_for_another():
+    ctx = build_narrative_runtime_context(character_cards=[
+        {"name": "甲", "底线": ["不杀人"], "不可知": ["密码是六"]},
+        {"name": "乙", "底线": ["不杀人"]}])
+    dialogue = '甲说：「把船票退了。」乙说：“等明天吧。”'
+    before = check_narrative_runtime("甲杀死了守卫。密码是六。" + dialogue, ctx)
+    assert not should_accept_repair(before, check_narrative_runtime("甲离开了。", ctx))
+    assert not should_accept_repair(before, check_narrative_runtime("乙杀死了守卫。" + dialogue, ctx))
+    assert should_accept_repair(before, check_narrative_runtime("甲离开了。" + dialogue, ctx))
