@@ -55,3 +55,25 @@ def test_score_candidate_exposes_calibration_without_rejecting_scene_variation()
     assert result.ok
     assert result.form.get("calibration", {}).get("status") == "calibrated"
     assert result.score >= 0
+
+
+def test_rank_candidates_can_use_plot_signal_after_style_score():
+    from app.generation.candidate import rank_candidates
+
+    stalled = "他站在门口，看着窗外的雨。" * 30
+    advancing = "她打开旧门，拿到钥匙，决定去找父亲。" * 30
+    selected, ranked = rank_candidates(
+        [stalled, advancing],
+        profile=None,
+        baseline_chars=len(advancing),
+        semantic_context={
+            "outline": ["她打开旧门，拿到钥匙，决定去找父亲"],
+            "chapter": 1,
+            "prior_texts": [stalled],
+            "runtime_context": {"characters": [], "scene": {}, "story_cards": []},
+        },
+    )
+
+    assert selected is not None
+    assert selected.text == advancing
+    assert ranked[0].form["semantic"]["progress_hits"]

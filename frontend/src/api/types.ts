@@ -668,6 +668,15 @@ export interface GenerationQuality {
       score?: number;
       accepted?: boolean;
       reject?: string | null;
+        semantic?: {
+          score?: number;
+          outline_coverage?: number | null;
+          repetition_ratio?: number;
+          progress_density?: number;
+          progress_hits?: string[];
+          runtime_status?: string;
+          runtime_reasons?: string[];
+        };
     }>;
   } | null;
   /** 正文叙事运行时验收：角色行为、场景、对白、声纹、知识边界与剧情卡。 */

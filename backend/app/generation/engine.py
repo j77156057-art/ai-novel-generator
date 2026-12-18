@@ -10258,6 +10258,12 @@ def _generate_next_segment_once(
             draft_texts,
             profile=_style_profile(db, project),
             baseline_chars=max_chars,
+            semantic_context={
+                "outline": project.outline,
+                "chapter": chapter,
+                "prior_texts": ctx.get("prior_summaries"),
+                "runtime_context": ctx.get("narrative_runtime"),
+            },
         )
         text = selected.text if selected is not None else draft_texts[0]
         selected_index = next(
@@ -10277,6 +10283,7 @@ def _generate_next_segment_once(
                     "score": round(float(item.score), 6),
                     "accepted": item.ok,
                     "reject": item.reject or None,
+                    "semantic": (item.form.get("semantic") or {}),
                 }
                 for idx, item in enumerate(ranked, 1)
             ],
@@ -10635,6 +10642,12 @@ def _generate_next_segment_stream_once(
             draft_texts,
             profile=_style_profile(db, project),
             baseline_chars=max_chars,
+            semantic_context={
+                "outline": project.outline,
+                "chapter": chapter,
+                "prior_texts": ctx.get("prior_summaries"),
+                "runtime_context": ctx.get("narrative_runtime"),
+            },
         )
         text = selected.text if selected is not None else draft_texts[0]
         selected_index = next(
@@ -10655,6 +10668,7 @@ def _generate_next_segment_stream_once(
                     "score": round(float(item.score), 6),
                     "accepted": item.ok,
                     "reject": item.reject or None,
+                    "semantic": (item.form.get("semantic") or {}),
                 }
                 for idx, item in enumerate(ranked, 1)
             ],

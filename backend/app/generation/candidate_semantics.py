@@ -1,0 +1,96 @@
+"""候选正文的轻量剧情评审。
+
+这层只使用当前章章纲、已有摘要和叙事运行时卡片，不调用模型，也不改正文。
+它的用途是给 Best-of-N 一个剧情向的排序信号，避免候选池只奖励文风像、
+却没有推进事件的稿子。所有指标都保留证据，供质量回执解释选择原因。
+"""
+from __future__ import annotations
+
+import re
+from collections.abc import Iterable
+
+_HANZI = re.compile(r"[\u4e00-\u9fff]+")
+_STOP = set("的了是在有和就都而及与着或一个上中也你他她我它这那不没为要会能可到说走看把被从对里还又再")
+_PROGRESS = re.compile(r"(?:决定|答应|拒绝|发现|拿到|失去|离开|抵达|开始|结束|突破|选择|揭开|承认|交换|签下|救出|杀死|失败|成功|改变|转身|追上|赶到|找到|确认|交给|取出|打开|关闭)")
+
+
+def _grams(text: str, size: int = 2) -> set[str]:
+    out: set[str] = set()
+    for run in _HANZI.findall(str(text or "")):
+        for i in range(max(0, len(run) - size + 1)):
+            gram = run[i:i + size]
+            if sum(ch not in _STOP for ch in gram) >= max(1, size - 1):
+                out.add(gram)
+    return out
+
+
+def _outline_entry(outline: Iterable[str] | None, chapter: int | None) -> str:
+    if chapter is None or not isinstance(outline, (list, tuple)):
+        return ""
+    index = int(chapter) - 1
+    if index < 0 or index >= len(outline):
+        return ""
+    return str(outline[index] or "")
+
+
+def evaluate_candidate(
+    text: str,
+    *,
+    outline: Iterable[str] | None = None,
+    chapter: int | None = None,
+    prior_texts: Iterable[str] | None = None,
+    runtime_context: dict | None = None,
+) -> dict:
+    """Return explainable plot/continuity signals for one candidate."""
+    body = str(text or "").strip()
+    entry = _outline_entry(outline, chapter)
+    outline_terms = _grams(entry)
+    text_terms = _grams(body)
+    covered = sorted(outline_terms & text_terms)
+    outline_coverage = len(covered) / len(outline_terms) if outline_terms else None
+
+    priors = [str(item or "") for item in (prior_texts or []) if str(item or "").strip()]
+    prior_tail = "\n".join(priors[-2:])
+    prior_terms = _grams(prior_tail)
+    repeated = len(text_terms & prior_terms)
+    repetition_ratio = repeated / max(1, len(text_terms)) if prior_terms else 0.0
+    progress_hits = _PROGRESS.findall(body)
+    progress_density = len(progress_hits) / max(1, len(_HANZI.findall(body)))
+
+    runtime = {}
+    if isinstance(runtime_context, dict) and body:
+        try:
+            from app.generation.narrative_runtime import check_narrative_runtime
+
+            runtime = check_narrative_runtime(body, runtime_context, priors)
+        except Exception:
+            runtime = {"status": "unavailable", "repair_reasons": []}
+    runtime_penalty = {
+        "pass": 0.0,
+        "warn": 0.12,
+        "repair": 0.45,
+        "block": 1.0,
+    }.get(str(runtime.get("status") or "pass"), 0.2)
+
+    # 分数越低越好。剧情覆盖和推进不足会增加惩罚，单纯重复前情也会增加惩罚。
+    plot_penalty = (1.0 - outline_coverage) if outline_coverage is not None else 0.0
+    stagnation_penalty = max(0.0, repetition_ratio - 0.45)
+    no_progress_penalty = 0.25 if body and progress_density == 0 else 0.0
+    score = round(
+        plot_penalty * 0.45
+        + stagnation_penalty * 0.25
+        + no_progress_penalty * 0.10
+        + runtime_penalty * 0.20,
+        6,
+    )
+    return {
+        "score": score,
+        "outline_coverage": None if outline_coverage is None else round(outline_coverage, 4),
+        "outline_terms": len(outline_terms),
+        "covered_terms": covered[:12],
+        "repetition_ratio": round(repetition_ratio, 4),
+        "progress_density": round(progress_density, 6),
+        "progress_hits": progress_hits[:12],
+        "runtime_status": runtime.get("status", "unavailable") if runtime else "unavailable",
+        "runtime_reasons": list(runtime.get("repair_reasons") or [])[:6] if runtime else [],
+    }

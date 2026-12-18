@@ -268,6 +268,7 @@ def rank_candidates(
     *,
     profile: dict | None,
     baseline_chars: int | None = None,
+    semantic_context: dict | None = None,
 ) -> tuple[Candidate | None, list[Candidate]]:
     """Score a bounded candidate pool and return the best candidate first.
 
@@ -280,6 +281,15 @@ def rank_candidates(
         score_candidate(text, profile=profile, baseline_chars=baseline_chars)
         for text in texts
     ]
+    if semantic_context:
+        from app.generation.candidate_semantics import evaluate_candidate
+
+        for item in scored:
+            semantic = evaluate_candidate(item.text, **semantic_context)
+            item.form["semantic"] = semantic
+            # Keep style as the primary signal while allowing a clear plot
+            # failure to outrank a merely closer sentence distribution.
+            item.score = round(item.score * 0.65 + semantic["score"] * 0.35, 6)
     if not scored:
         return None, []
     ordered = sorted(
