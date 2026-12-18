@@ -12,6 +12,7 @@ describe("候选稿文学仲裁", () => {
           preference_axes: ["留白", "细节"],
           scores: [{ source_index: 2, score: 2.5, axes: {
             "潜台词": 2, "视角": 3, "信息": 2, "情绪": 3, "留白": 3, "细节": 2,
+            "人物声音": 3, "人物互动": 2,
           }, quotes: ["她把票留在窗台上。"], reason: "留白让选择的后果更有余味" }],
         },
       },
@@ -21,6 +22,8 @@ describe("候选稿文学仲裁", () => {
     expect(wrapper.text()).toContain("第 2 稿");
     expect(wrapper.text()).toContain("她把票留在窗台上。");
     expect(wrapper.text()).toContain("2.50");
+    expect(wrapper.text()).toContain("人物声音");
+    expect(wrapper.text()).toContain("人物互动");
   });
 
   it("仲裁失败时明确说明保留结构筛选结果", () => {

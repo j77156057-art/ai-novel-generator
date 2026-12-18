@@ -8646,9 +8646,17 @@ def _prepare_generation(
     )
     ctx["dynamic_rule_ids"] = dynamic_rule_ids
     voice_block = _voice_card_block(db, project, chapter_outline)
-    if voice_block:
+    try:
+        from app.generation.dialogue_dynamics import build_interaction_block
+        interaction_block = build_interaction_block(
+            project.plot_bible, chapter_outline or chapter_context,
+        )
+    except Exception as exc:  # noqa: BLE001 - 互动提示是增强，不能阻断正文
+        logging.getLogger(__name__).warning("本场人物互动提示生成失败: %s", exc)
+        interaction_block = ""
+    if voice_block or interaction_block:
         dynamic_rule_block = "\n\n".join(
-            block for block in (dynamic_rule_block, voice_block) if block
+            block for block in (dynamic_rule_block, voice_block, interaction_block) if block
         )
     if narrative_runtime_block:
         dynamic_rule_block = "\n\n".join(

@@ -52,12 +52,14 @@ REVIEW = """你是独立文学编辑，第一次读到这份稿子。只据正�
 调整建议只处理表达，禁止改变人物、先后次序、事实或删掉章纲事件。不写替代正文。没有证据返回空数组。
 """ + COMMON
 COMPARE = """你是匿名文学选稿编辑。候选稿都来自同一章纲和同一写作要求，不能因篇幅、候选编号或先后顺序偏爱某稿。
-逐稿比较潜台词、视角、信息揭示、情绪递进、留白和细节选择。先按六项各给0至3分，再给一至三条逐字引文作为证据。
+逐稿比较潜台词、视角、信息揭示、情绪递进、留白、细节选择、人物声音辨识度和人物互动感。每项给0至3分，再给一至三条逐字引文作为证据。
 作者校准只表示已经多次确认的倾向。满足倾向是加分项，不能牺牲人物事实、行动因果或章纲完成度。
-没有作者校准时仍需评价六项，但平局时保留输入给出的原排序。不要根据自己的写作习惯补标准。
+人物声音辨识度看角色的用词、句式、称呼、停顿和回避方式是否有区别，不以语气词越多越好。人物互动感看回应是否受对方影响、关系是否进入行动，避免轮流问答。对白不足以判断时，这两项给中性分2，不参与候选区分。
+没有作者校准时仍需评价各项，但平局时保留输入给出的原排序。不要根据自己的写作习惯补标准。
 每条引文必须来自对应候选，不能重复引用，不能包含换行。只输出 JSON 数组。
-每项格式为 {"id":整数,"scores":{"潜台词":整数,"视角":整数,"信息":整数,"情绪":整数,"留白":整数,"细节":整数},"quotes":["4至100字连续原文"],"reason":"60字内，说明最高影响"}。
+每项格式为 {"id":整数,"scores":{"潜台词":整数,"视角":整数,"信息":整数,"情绪":整数,"留白":整数,"细节":整数,"人物声音":整数,"人物互动":整数},"quotes":["4至100字连续原文"],"reason":"60字内，说明最高影响"}。
 """ + COMMON
+COMPARE_AXES = (*AXES, "人物声音", "人物互动")
 
 
 class Record(BaseModel):
@@ -237,7 +239,7 @@ def _parse_comparison(rows, candidates):
         if type(key) is not int or key not in by_id or key in seen:
             raise ValueError("invalid comparison id")
         scores = row["scores"]
-        if not isinstance(scores, dict) or set(scores) != set(AXES):
+        if not isinstance(scores, dict) or set(scores) != set(COMPARE_AXES):
             raise ValueError("invalid comparison scores")
         if any(type(value) is not int or not 0 <= value <= 3 for value in scores.values()):
             raise ValueError("invalid comparison score")
@@ -248,6 +250,8 @@ def _parse_comparison(rows, candidates):
         if any(type(q) is not str or not 4 <= len(q.strip()) <= 100 or "\n" in q
                or q not in text for q in quotes) or len(set(quotes)) != len(quotes):
             raise ValueError("invalid comparison evidence")
+        if len(re.findall(r"[“\"]([^”\"]+)[”\"]", text)) < 2:
+            scores = dict(scores, 人物声音=2, 人物互动=2)
         seen.add(key)
         result.append({"source_index": key, "scores": scores, "quotes": quotes,
                        "reason": str(row["reason"])[:60]})
@@ -272,13 +276,13 @@ def compare_candidates(provider, candidates, *, scene, goal, learned_meta=None,
         return candidates[0], {"status": "invalid_evidence"}
     except Exception:
         return candidates[0], {"status": "unavailable"}
-    weights = {axis: 1.0 for axis in AXES}
+    weights = {axis: 1.0 for axis in COMPARE_AXES}
     for signal in (learned_meta or {}).get("signals", []):
         if signal.get("direction") == "keep" and signal.get("axis") in weights:
             weights[signal["axis"]] = 2.0
     scored = []
     for row in checked:
-        weighted = sum(row["scores"][axis] * weights[axis] for axis in AXES)
+        weighted = sum(row["scores"][axis] * weights[axis] for axis in COMPARE_AXES)
         scored.append((weighted / sum(weights.values()), row))
     scored.sort(key=lambda item: (-item[0], item[1]["source_index"]))
     best_score, best = scored[0]

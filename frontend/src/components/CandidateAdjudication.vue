@@ -23,7 +23,7 @@ const statusText = computed(() => {
   }[status ?? ""] ?? "文学仲裁未完成";
 });
 const isChecked = computed(() => adjudication.value?.status === "checked");
-const axes = ["潜台词", "视角", "信息", "情绪", "留白", "细节"];
+const axes = ["潜台词", "视角", "信息", "情绪", "留白", "细节", "人物声音", "人物互动"];
 
 function scoreFor(item: Score, axis: string) {
   const value = item.axes?.[axis];
@@ -74,8 +74,8 @@ summary > span:first-child { margin-right: 7px; }
 .status.changed { font-weight: 600; }
 .summary, .preference { margin: 6px 0; color: var(--fg-muted); }
 .preference { color: var(--accent-ink); }
-.score-table { margin-top: 10px; border: 1px solid var(--accent-line); border-radius: 7px; overflow: hidden; }
-.score-row { display: grid; grid-template-columns: 52px repeat(6, minmax(25px, 1fr)) 48px; gap: 4px; align-items: center; padding: 7px 8px; }
+.score-table { margin-top: 10px; border: 1px solid var(--accent-line); border-radius: 7px; overflow-x: auto; }
+.score-row { min-width: 620px; display: grid; grid-template-columns: 52px repeat(8, minmax(25px, 1fr)) 48px; gap: 4px; align-items: center; padding: 7px 8px; }
 .score-head { background: var(--bg-elev); color: var(--fg-muted); font-size: 11px; }
 .score-item { border-top: 1px solid var(--accent-line); }
 .score-item summary { padding: 0; font-size: 12px; font-weight: 400; }
@@ -85,7 +85,7 @@ summary > span:first-child { margin-right: 7px; }
 .evidence p { margin: 4px 0 7px; }
 blockquote { border-left: 2px solid var(--accent-line); margin: 5px 0; padding-left: 8px; font: 13px/1.7 var(--font-serif); color: var(--fg); }
 @media (max-width: 760px) {
-  .score-row { grid-template-columns: 48px repeat(6, minmax(20px, 1fr)) 42px; gap: 2px; padding: 6px 4px; font-size: 11px; }
+  .score-row { gap: 2px; padding: 6px 4px; font-size: 11px; }
   .evidence { padding-left: 10px; }
 }
 </style>

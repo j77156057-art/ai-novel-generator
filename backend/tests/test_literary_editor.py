@@ -164,7 +164,7 @@ def test_learned_preferences_ignore_stale_or_mixed_feedback():
 
 
 def comparison_row(key, score, quote):
-    return {"id": key, "scores": {axis: score for axis in editor.AXES},
+    return {"id": key, "scores": {axis: score for axis in editor.COMPARE_AXES},
             "quotes": [quote], "reason": "人物选择和细节都落在行动上。"}
 
 
@@ -186,6 +186,18 @@ def test_compare_candidates_uses_verified_preference_and_keeps_small_ties():
     winner, report = editor.compare_candidates(
         tied, candidates, scene="她放下旧照片。", goal="", preferred_source=2)
     assert winner.source_index == 2 and report["changed"] is False
+
+
+def test_compare_candidates_neutralizes_character_axes_without_dialogue():
+    candidates = [Candidate("她把门关上。", source_index=1),
+                  Candidate("她望着窗外。", source_index=2)]
+    rows = [comparison_row(1, 3, "她把门关上。"), comparison_row(2, 1, "她望着窗外。")]
+    winner, report = editor.compare_candidates(
+        Channel(rows), candidates, scene="她一个人回到房间。", goal="",
+    )
+    assert winner.source_index == 1
+    assert all(row["axes"]["人物声音"] == 2 and row["axes"]["人物互动"] == 2
+               for row in report["scores"])
 
 
 @pytest.mark.parametrize("answer", [
