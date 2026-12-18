@@ -15,6 +15,7 @@ import { manuscriptDiscussionHints, manuscriptReview } from "@/utils/manuscriptR
 import RevisionStudio from "@/components/RevisionStudio.vue";
 import PlotEvidence from "@/components/PlotEvidence.vue";
 import PlanEvidence from "@/components/PlanEvidence.vue";
+import LiteraryReading from "@/components/LiteraryReading.vue";
 import WorldEvidence from "@/components/WorldEvidence.vue";
 import WorldMemory from "@/components/WorldMemory.vue";
 import type { WorldConflict } from "@/api/types";
@@ -5229,6 +5230,9 @@ onUnmounted(() => {
               :generation-id="activeReview.segment.id" :latest="activeReview.segment.id === latestGeneration?.id"
               @refresh="loadGenerations" @discuss="reviewInAssistant" @revise="tryPlanRevision" />
           </div>
+          <LiteraryReading v-if="readingSegment?.quality?.literary_review" :key="'reading-' + readingSegment.id"
+            :report="readingSegment.quality.literary_review" :segment="readingSegment.segment_no"
+            @discuss="reviewInAssistant" />
           <WorldMemory v-if="readingSegment?.quality?.world_recall" :key="readingSegment.id"
             :recall="readingSegment.quality.world_recall" @open="openMemorySource" />
           <details v-if="reviewSummary.length" class="routine">

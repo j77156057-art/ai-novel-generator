@@ -25,7 +25,7 @@ from app.config import settings
 from app.ai_detection import replanning
 from app.db import get_db
 from app.generation import chapter_labels
-from app.generation import plan_progress, plot_progress, recall_revision, world_memory, world_state
+from app.generation import literary_editor, plan_progress, plot_progress, recall_revision, world_memory, world_state
 from app.generation import character_memory, edit_review
 from app.generation.summary_tree import summary_data
 from app.generation import (
@@ -243,6 +243,8 @@ def _to_generation_out(gen: Generation, preview: int | None = None, *, index=Non
     """
     raw_text = gen.text or ""
     quality = parse_quality(gen.quality_json)
+    if "literary_review" in quality:
+        quality["literary_review"] = literary_editor.public_report(quality["literary_review"], raw_text)
     if "plot_progress" in quality:
         quality["plot_progress"] = plot_progress.public_report(gen, quality["plot_progress"], index)
     if "plan_progress" in quality:
@@ -438,6 +440,7 @@ def generate(body: GenerateBody, db: Session = Depends(get_db)) -> dict:
         "structure_check": result.get("structure_check"),
         # 对白口语 / 叙述句式体检（只报告）：与流式 done 同键。
         "dialogue_colloquial": result.get("dialogue_colloquial"),
+        "literary_review": result.get("literary_review"),
         "narrative_repetition": result.get("narrative_repetition"),
         "warnings": result.get("warnings") or [],
         # 本章实际收到的章纲：缺纲/校验跳过显式回执，blocking 恒为 False。
@@ -714,6 +717,7 @@ def generate_loop_endpoint(body: GenerateLoopBody, db: Session = Depends(get_db)
              "length": r.get("length"),
              "summary_style": r.get("summary_style"),
              "dialogue_colloquial": r.get("dialogue_colloquial"),
+             "literary_review": r.get("literary_review"),
              "narrative_repetition": r.get("narrative_repetition"),
              "warnings": r.get("warnings") or [],
              "outline": outline_notices[index] if index < len(outline_notices) else None,

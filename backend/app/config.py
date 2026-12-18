@@ -698,6 +698,8 @@ class Settings(BaseSettings):
     # 普通模式下每个连续单章额外调用一次当前写作模型，快速模式不调用。
     plot_progress_enabled: bool = True
     plot_design_enabled: bool = True
+    # 正常写作时做文学构思和终稿细读。快速模式和局部补丁不增加请求。
+    literary_editor_enabled: bool = True
     character_agency_enabled: bool = True
     character_memory_enabled: bool = True
     plot_fulfillment_enabled: bool = True

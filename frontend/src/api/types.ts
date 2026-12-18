@@ -576,6 +576,18 @@ export interface PlanProgressItem {
 
 /** `GET /generations/{id}` 的 `quality` 字段（与后端 `parse_quality` 同形）。 */
 export interface GenerationQuality {
+  literary_review?: {
+    status: string;
+    reference?: { scene?: string; source?: string; chapters?: number };
+    readings?: Array<{
+      axis: string;
+      verdict: "保留" | "调整";
+      paragraphs: number[];
+      quotes: string[];
+      effect: string;
+      edit: string | null;
+    }>;
+  } | null;
   world_state?: WorldReport;
   world_recall?: WorldRecall;
   recall_revision?: {

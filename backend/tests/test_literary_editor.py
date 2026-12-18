@@ -1,0 +1,126 @@
+import json
+
+import pytest
+
+from app.generation import literary_editor as editor
+from app.generation.repetition import parse_quality
+
+
+class Channel(editor.OpenAICompatibleChatProvider):
+    def __init__(self, *answers):
+        self.answers = iter(answers)
+        self.calls = []
+
+    def variant(self, **kwargs):
+        return self
+
+    def chat(self, system, payload, **kwargs):
+        self.calls.append((system, json.loads(payload)))
+        answer = next(self.answers)
+        if isinstance(answer, Exception):
+            raise answer
+        return json.dumps(answer, ensure_ascii=False)
+
+
+MOVE = dict(axis="信息", beat=2, move="让读者先看见空手，再看到票。")
+TEXT = "灯已经熄了。\n\n她把票留在窗台上。"
+READ = dict(axis="细节", verdict="保留", quotes=["票留在窗台上"], effect="票的位置使她的选择可以被看见。", edit=None)
+EDIT = dict(axis="留白", verdict="调整", quotes=["灯已经熄了"], effect="这句话过早提示她已经离开。", edit="把光线变化留到动作之后。")
+
+
+def prepare(channel, trace, **kwargs):
+    return editor.prepare(channel, trace, scene="她把票递过去；她最终放下了票。", goal="保留结局",
+                          cast="", meta={}, profile=None, fast_mode=kwargs.get("fast", False))
+
+
+def test_planning_grounded_and_review_blind_to_moves():
+    channel = Channel([MOVE], [READ, EDIT])
+    trace, quality = {}, {}
+    block = prepare(channel, trace)
+    assert MOVE["move"] in block and "她最终放下了票" in block
+    assert "留白" in editor.revision_notes(channel, trace, TEXT)
+    editor.attach(channel, trace, quality, TEXT)
+    assert len(channel.calls) == 2
+    assert set(channel.calls[1][1]) == {"scene", "goal", "reference", "text"}
+    stored = parse_quality(json.dumps(dict(quality, repetition={"verdict": "ok"})))["literary_review"]
+    public = editor.public_report(stored, TEXT)
+    assert "moves" not in public and "draft" not in public
+    assert public["status"] == "checked"
+    assert public["readings"][0]["paragraphs"] == [2]
+    assert editor.public_report(stored, TEXT + "。") == {"status": "stale"}
+
+
+def test_new_version_must_have_new_evidence():
+    channel = Channel([], [READ], [READ])
+    trace, quality = {}, {}
+    prepare(channel, trace)
+    editor.revision_notes(channel, trace, TEXT)
+    editor.attach(channel, trace, quality, "她把票摊在手心。")
+    result = quality["literary_review"]
+    assert result["draft"]["status"] == "checked"
+    assert result["final"]["status"] == "invalid_evidence" and not result["final"]["readings"]
+    assert len(channel.calls) == 3
+
+
+@pytest.mark.parametrize("bad", [
+    dict(READ, quotes=["根本不存在的句子"]),
+    dict(READ, quotes=["票留在窗台上", "灯已经熄了"]),
+    dict(READ, verdict="调整"),
+    dict(READ, axis="综合评分"),
+    dict(READ, quotes=["灯已经熄了。\n\n她把票"]),
+    dict(READ, quotes=[]),
+])
+def test_invalid_readings_never_reach_revision(bad):
+    channel = Channel([MOVE], [bad, EDIT])
+    trace = {}
+    prepare(channel, trace)
+    notes = editor.revision_notes(channel, trace, TEXT)
+    report = trace["_literary"]["draft"]
+    assert report["status"] == "partial" and report["rejected"] == 1
+    assert EDIT["effect"] in notes and READ["effect"] not in notes
+
+
+def test_repeated_quote_is_ambiguous():
+    channel = Channel([], [READ])
+    trace = {}
+    prepare(channel, trace)
+    assert not editor.revision_notes(channel, trace, TEXT * 2)
+
+
+@pytest.mark.parametrize("answer", [[dict(MOVE, beat=0)], [dict(MOVE, beat=True)],
+                                    [dict(MOVE, beat=3)], [MOVE, MOVE], {"axis": "细节"}])
+def test_no_unverified_anchor(answer):
+    channel = Channel(answer)
+    trace = {}
+    assert not prepare(channel, trace)
+    assert trace["_literary"]["planning"] == "invalid"
+
+
+def test_fast_disabled_and_local_paths_do_not_add_requests(monkeypatch):
+    channel = Channel()
+    trace = {}
+    assert not prepare(channel, trace, fast=True)
+    assert not prepare(object(), trace)
+    monkeypatch.setattr(editor.settings, "literary_editor_enabled", False)
+    assert not prepare(channel, trace)
+    assert not trace and not channel.calls
+
+
+def test_failed_model_calls_are_visible_and_non_blocking():
+    trace, quality = {}, {}
+    channel = Channel(TimeoutError(), TimeoutError())
+    assert not prepare(channel, trace)
+    editor.attach(channel, trace, quality, TEXT)
+    result = quality["literary_review"]
+    assert result["planning"] == result["final"]["status"] == "unavailable"
+
+
+def test_reference_strips_story_material_and_distinguishes_missing_sample():
+    profile = {"rules": {"潜台词模式": [{"rule": "转移话题（证据：人物私下沉默）"}]}}
+    meta = {"chapter_limits": {editor.DIALOGUE: {"policy": {
+        "scene": "争执", "samples": 10, "source": "scene", "limits": {"rhythm": 4, "similes": 3},
+    }}}}
+    result = editor._reference(meta, profile)
+    assert result["chapters"] == 10 and result["提炼规则常见词"] == {"潜台词模式": ["转移话题"]}
+    assert "人物私下" not in str(result)
+    assert editor._reference({}, None) == {"scene": "general"}

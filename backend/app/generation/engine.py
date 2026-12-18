@@ -25,7 +25,7 @@ from app.generation.chapter_labels import require_label as _require_chapter_labe
 from app.generation.char_set import strip_archaic_selfref as _strip_archaic_selfref
 from app.generation.char_set import strip_embedded_latin as _strip_embedded_latin
 from app.generation.char_set import strip_scene_separators as _strip_scene_separators
-from app.generation import plan_progress, plot_design, plot_fulfillment, plot_progress, recall_revision, world_memory, world_state
+from app.generation import literary_editor, plan_progress, plot_design, plot_fulfillment, plot_progress, recall_revision, world_memory, world_state
 from app.generation.char_set import to_simplified as _to_simplified
 from app.generation.compression import (
     _compression_round,
@@ -6985,6 +6985,12 @@ def _rewrite_rounds(
         if not need:
             break
         gate_before, reasons_in = gate, list(reasons)
+        # 只在已有的首轮整稿返修里带本稿的建议。下一轮不能沿用过期引文。
+        notes = research_notes
+        if round_no == 1 and not style_only:
+            reading = literary_editor.revision_notes(provider, ctx, text)
+            if reading:
+                notes = "\n".join(filter(None, (notes, reading)))
         length_before = char_count(text)
         rewritten, info = _rewrite_with_evidence(
             db, project, provider, text, reasons, forbidden,
@@ -6992,7 +6998,7 @@ def _rewrite_rounds(
             constraints=ctx.get("constraints"),
             # 受限重写不把硬指标缺口写进提示词：用户已经定过篇幅/结构方向。
             gate_info=None if style_only else gate_before,
-            research_notes=research_notes,
+            research_notes=notes,
             max_chars=max_chars,
             preserve_note=preserve_note,
             style_only=style_only,
@@ -8673,6 +8679,13 @@ def _prepare_generation(
             ))
             if handoff:
                 ctx["_plot_handoff"] = handoff
+    craft = ""
+    if is_short or (chapter and plot_progress.single_chapter(chapter_range) == chapter):
+        craft = literary_editor.prepare(
+            provider, ctx, scene=chapter_outline or chapter_context or (project.premise if is_opening else ""),
+            goal=instruction, cast=narrative_runtime_block, meta=gate_limits_meta,
+            profile=narrative, fast_mode=fast_mode, proposal=(ctx.get("_plot_handoff") or {}).get("proposal"),
+        )
     style_calibration_block = "" if fresh_start else _style_calibration_prompt(
         db, project, before_segment=written + 1,
     )
@@ -8696,7 +8709,7 @@ def _prepare_generation(
         min_chars=prompt_min_chars,
         advance_block=None if is_short else "\n".join(filter(None, advance)),
         story_cards_block=_render_story_cards(db, project.id),
-        author_preferences=feedback_context(db, project.id)[0] + plan + (
+        author_preferences=feedback_context(db, project.id)[0] + plan + ("\n" + craft if craft else "") + (
             "\n\n" + style_calibration_block if style_calibration_block else ""
         ),
         replay_guard_block=replay_block,
@@ -9718,6 +9731,7 @@ def _assemble_quality(
                 "status": "unavailable",
                 "error_type": type(exc).__name__,
             }
+    literary_editor.attach(provider, ctx, quality, text)
     if ctx.get("plot_design"):
         quality["plot_design"] = ctx["plot_design"]
         plot_fulfillment.attach(quality, ctx, text, warnings)
@@ -10529,6 +10543,8 @@ def _generate_next_segment_once(
         "structure_check": (quality or {}).get("structure_check"),
         # 对白口语 / 叙述句式体检（只报告）：同步路径与流式 done 同键。
         "dialogue_colloquial": (quality or {}).get("dialogue_colloquial"),
+        "literary_review": (literary_editor.public_report(quality["literary_review"], text)
+                            if (quality or {}).get("literary_review") else None),
         "narrative_repetition": (quality or {}).get("narrative_repetition"),
         # 一致性层（说话人/时间线/指代/伏笔/视角）：此前只写进 quality_json，
         # 前端拿不到，作者一条都看不见。这里与落库同源回传，界面直接渲染。
@@ -10874,6 +10890,8 @@ def _generate_next_segment_stream_once(
         # 对白口语 / 叙述句式体检（只报告）：落库与 done 同源，前端质量回执
         # 不必再单独请求 generations 就能显示。
         "dialogue_colloquial": (quality or {}).get("dialogue_colloquial"),
+        "literary_review": (literary_editor.public_report(quality["literary_review"], text)
+                            if (quality or {}).get("literary_review") else None),
         "narrative_repetition": (quality or {}).get("narrative_repetition"),
         # 一致性层：与同步路径同键，界面直接渲染（此前只落库、不回传）。
         "coherence": (quality or {}).get("coherence"),
@@ -11354,6 +11372,15 @@ def regenerate_segment_stream(
         yield {"type": "chunk", "text": text}
     else:
         try:
+            craft = ""
+            if is_short_project(project) or (chapter and plot_progress.single_chapter(label) == chapter):
+                craft = literary_editor.prepare(
+                    provider, runtime_context_out, scene=chapter_outline or chapter_context or before_text,
+                    goal=instruction, cast="", meta=gate_limits_meta,
+                    profile=_style_narrative(db, project) if not fast_mode else None, fast_mode=fast_mode,
+                )
+            if craft:
+                user += "\n\n" + craft + "\n只输出正文。"
             yield {"type": "stage", "stage": "model",
                    "label": "等待模型首字", "percent": 7}
             fn = getattr(provider, "stream_chat_events", None)
@@ -11531,7 +11558,8 @@ def regenerate_segment_stream(
         )
         text, summary, _round_info, rewrite_rounds, length_path = _rewrite_rounds(
             db, project,
-            {"constraints": constraints, "item_holding_block": _item_holding},
+            {"constraints": constraints, "item_holding_block": _item_holding,
+             "_literary": runtime_context_out.get("_literary")},
             provider, text, summary, _regen_forbidden, {},
             max_chars=max_chars,
             chapter_range=label,
@@ -11738,6 +11766,7 @@ def regenerate_segment_stream(
     yield {"type": "stage", "stage": "post",
            "label": "计算质量与保存正文", "percent": 88}
     quality, repetition, warnings = _quality_check(text, is_rewrite=True)
+    literary_editor.attach(provider, runtime_context_out, quality, text)
     if not local_patch and runtime_context_out.get("world_recall"):
         quality["world_recall"] = runtime_context_out["world_recall"]
         recall_revision.attach(quality, runtime_context_out, text)
@@ -11971,6 +12000,8 @@ def regenerate_segment_stream(
         "summary_style": (quality or {}).get("summary_style"),
         # 与续写路径同键：重生成后的对白口语 / 叙述句式体检。
         "dialogue_colloquial": (quality or {}).get("dialogue_colloquial"),
+        "literary_review": (literary_editor.public_report(quality["literary_review"], text)
+                            if (quality or {}).get("literary_review") else None),
         "narrative_repetition": (quality or {}).get("narrative_repetition"),
         # 一致性层：重生成同样回传，界面不必再单独请求 generations。
         "coherence": (quality or {}).get("coherence"),
