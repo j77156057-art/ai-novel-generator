@@ -46,7 +46,15 @@ def _evidence(features: dict, key: str) -> list[str]:
     return []
 
 
-def detect(text: str, *, reference_texts: list[str] | None = None, baseline: dict | None = None, outline: list[dict] | None = None, mode: str = "shadow") -> dict:
+def detect(
+    text: str,
+    *,
+    reference_texts: list[str] | None = None,
+    baseline: dict | None = None,
+    outline: list[dict] | None = None,
+    mode: str = "shadow",
+    scene_hint: str | None = None,
+) -> dict:
     current = extract(text, outline=outline)
     refs = [str(item or "") for item in (reference_texts or []) if str(item or "").strip()]
     profile = baseline
@@ -110,12 +118,27 @@ def detect(text: str, *, reference_texts: list[str] | None = None, baseline: dic
     # whether the current draft moved away from the selected human corpus.  A
     # style rule can therefore be judged by both execution and outcome.
     calibration = calibrate_features(current, profile)
+    scene_calibration = None
+    if refs:
+        try:
+            from app.style.scene_profiles import build_scene_profiles, calibrate_scene
+
+            scene_calibration = calibrate_scene(
+                text,
+                build_scene_profiles(refs),
+                hint=scene_hint,
+            )
+        except Exception:
+            # Scene routing is an optional refinement. Keep the global detector
+            # available when a legacy or very short corpus cannot be grouped.
+            scene_calibration = None
     return {
         "engine": "implicit-ai-flavor-v1", "mode": mode, "status": "shadow",
         "overall_score": overall,
         "risk_level": "high" if overall >= 0.32 else "review" if overall >= 0.15 else "low",
         "features": current, "baseline": profile, "findings": findings,
         "calibration": calibration,
+        "scene_calibration": scene_calibration,
         "reference_sample_count": samples,
         "disclaimer": "这是基于参考分布和可解释信号的辅助判断，不等同于文本来源鉴定。",
     }

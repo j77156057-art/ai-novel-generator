@@ -5091,7 +5091,7 @@ def _style_calibration_prompt(db, project, *, before_segment: int | None = None)
         except (TypeError, ValueError):
             continue
         report = (quality or {}).get("implicit_ai_detection") or {}
-        calibration = report.get("calibration") or {}
+        calibration = report.get("scene_calibration") or report.get("calibration") or {}
         trend = report.get("calibration_trend") or {}
         if trend.get("status") == "drifting" and trend.get("suggestions"):
             lines = ["【连续文风趋势校准（只用于本段，不是硬闸门）】"]
@@ -5113,7 +5113,9 @@ def _style_calibration_prompt(db, project, *, before_segment: int | None = None)
         suggestions = list(calibration.get("suggestions") or [])[:4]
         if not outliers and not suggestions:
             return ""
-        lines = ["【上一段文风校准（只用于本段，不是硬闸门）】"]
+        scene_label = str(calibration.get("scene") or "").strip()
+        title = "【上一段场景文风校准（只用于本段，不是硬闸门）】"
+        lines = [title + (f" 当前场景：{scene_label}" if scene_label else "")]
         for item in outliers[:4]:
             direction = "偏高" if item.get("direction") == "high" else "偏低"
             lines.append(
@@ -9154,7 +9156,7 @@ def _recent_calibration_trend(db, project, *, before_segment: int | None = None)
 
 def _attach_ai_flavor_report(
     db, project, text: str, quality: dict, warnings: list[str],
-    *, before_segment: int | None = None,
+    *, before_segment: int | None = None, scene_hint: str | None = None,
 ) -> None:
     """把 AI 腔规则库的完整报告落进 quality；mid 命中只加可读告警，不触发重写。
 
@@ -9199,7 +9201,7 @@ def _attach_ai_flavor_report(
         outline_units = _implicit_ai_outline_units(project)
         quality["implicit_ai_detection"] = detect_implicit_ai(
             text, reference_texts=reference_texts, outline=outline_units,
-            mode="shadow")
+            mode="shadow", scene_hint=scene_hint)
         quality["implicit_ai_detection"]["calibration_trend"] = _recent_calibration_trend(
             db, project, before_segment=before_segment,
         )
@@ -9654,6 +9656,7 @@ def _assemble_quality(
 
     _attach_ai_flavor_report(
         db, project, text, quality, warnings, before_segment=written + 1,
+        scene_hint=ctx.get("chapter_outline"),
     )
     _attach_narrative_runtime_report(db, project, text, ctx, quality, warnings)
     if ctx.get("plot_design"):
@@ -9844,7 +9847,8 @@ def _apply_style_card_feedback(
             db, cards, followed, trend,
             reason="post_generation",
             current_calibration=(
-                ((quality or {}).get("implicit_ai_detection") or {}).get("calibration")
+                ((quality or {}).get("implicit_ai_detection") or {}).get("scene_calibration")
+                or ((quality or {}).get("implicit_ai_detection") or {}).get("calibration")
             ),
         )
         if drift_penalties:
@@ -11599,6 +11603,7 @@ def regenerate_segment_stream(
         recall_revision.attach(quality, runtime_context_out, text)
     _attach_ai_flavor_report(
         db, project, text, quality, warnings, before_segment=segment_no,
+        scene_hint=chapter_outline,
     )
     if not is_short_project(project):
         plot_progress.attach(db, project, provider, text, quality, label,

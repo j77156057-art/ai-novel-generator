@@ -90,6 +90,18 @@ function checks(q?: GenerationQuality | null): Check[] {
   verdict("篇幅", q?.length, { short: "篇幅偏短，可补充关键场景", long: "篇幅偏长，可精简过渡" });
   verdict("文体", q?.summary_style, { summary_style: "叙述接近梗概，可改成具体动作与对白" });
   const calibration = q?.implicit_ai_detection?.calibration;
+  const sceneCalibration = q?.implicit_ai_detection?.scene_calibration;
+  if (sceneCalibration?.status === "calibrated") {
+    const sceneMetrics = Object.values(sceneCalibration.metrics ?? {});
+    const sceneIssues = sceneMetrics.filter(item => item?.severity === "high");
+    results.push({
+      label: "场景文风",
+      state: sceneIssues.length ? "issue" : "ok",
+      detail: `${sceneCalibration.scene || "当前场景"}${sceneCalibration.fallback ? "（使用通用档案）" : ""}：${sceneIssues.length
+        ? `${sceneIssues.slice(0, 2).map(item => item.label || "指标").join("、")}偏离参考分布`
+        : "主要指标在场景参考范围内"}`,
+    });
+  }
   const trend = q?.implicit_ai_detection?.calibration_trend;
   if (trend?.status === "drifting") {
     const dimensions = (trend.drift_dimensions ?? []).slice(0, 3);
