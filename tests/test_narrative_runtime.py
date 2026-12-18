@@ -78,3 +78,21 @@ def test_block_mode_blocks_only_explicit_strict_story_card_rules():
     report = run_narrative_runtime("他决定毁掉信。", strict, mode="block")
     assert report["blocked"] is True
     assert report["hard_violation_count"] == 1
+
+
+def test_scene_locations_ignore_body_parts_dialogue_and_objects():
+    report = check_narrative_runtime(
+        '林砚在候船室等人，信攥在手里，纸袋放在地上。顾遥说：“他还在医院。”',
+        context(),
+    )
+    scene = report["checks"]["scene_continuity"]
+    assert scene["status"] == "pass"
+    assert scene["locations"] == ["候船室"]
+
+
+def test_scene_jump_requires_local_transition():
+    for bridge, expected in [("在", "repair"), ("走到", "pass")]:
+        report = check_narrative_runtime(
+            f"林砚走进候船室。他在候船室拆信。林砚{bridge}码头等人。", context(),
+        )
+        assert report["checks"]["scene_continuity"]["status"] == expected

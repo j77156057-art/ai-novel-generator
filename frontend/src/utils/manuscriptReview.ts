@@ -185,30 +185,44 @@ function checks(q?: GenerationQuality | null): Check[] {
   const selection = q?.candidate_selection;
   if (selection?.enabled && Number(selection.pool_size) > 1) {
     const total = Number(selection.pool_size);
-    const selected = Number(selection.selected_rank || 1);
+    const rank = Number(selection.selected_rank || 1);
     const candidates = Array.isArray(selection.candidates) ? selection.candidates : [];
     const rejected = candidates.filter(item => item?.accepted === false).length;
+    const source = Number(selection.selected_source_index);
+    const known = Number.isInteger(source) && source > 0 && source <= total;
+    const selected = known ? source : rank;
+    const reviewCount = candidates.filter(item => item?.semantic?.structure_blocking
+      || ["repair", "block"].includes(item?.semantic?.runtime_status ?? "")).length;
+    const review = selection.review;
+    const degraded = ["invalid_evidence", "unavailable", "inconclusive", "too_long", "unsupported"]
+      .includes(review?.status ?? "");
+    const note = degraded ? "模型复核未得出可靠结论，保留原排序"
+      : review?.status === "checked" ? (review.changed ? "核对初稿引文后改选" : "已核对初稿引文") : "";
+    const detail = rejected === total
+      ? `生成 ${total} 稿均未通过基础验收，已保留最低偏离稿`
+      : `${known ? "" : "按排序名次显示 · "}生成 ${total} 稿，选中第 ${selected} 稿`
+        + (rejected ? `，淘汰 ${rejected} 稿` : "")
+        + (reviewCount ? ` · ${reviewCount} 稿有剧情或连续性疑点` : " · 已比较文风、剧情推进和连续性");
     results.push({
       label: "候选择优",
-      state: rejected === total ? "issue" : selected > 1 ? "unknown" : "ok",
-      detail: rejected === total
-        ? `生成 ${total} 稿均未通过基础验收，已保留最低偏离稿`
-        : `生成 ${total} 稿，选中第 ${selected} 稿${rejected ? `，淘汰 ${rejected} 稿` : ""}；已按文风、剧情推进和连续性排序`,
+      state: rejected === total || reviewCount === total ? "issue" : known && !degraded ? "ok" : "unknown",
+      detail: note ? `${detail} · ${note}` : detail,
     });
   }
   const finalAudit = q?.candidate_final_audit;
   if (finalAudit && finalAudit.status !== "not_applicable") {
-    const reasons = (finalAudit.reasons ?? []).slice(0, 2).join("；");
+    const reasons = (finalAudit.reasons ?? []).slice(0, 2).join("，");
+    const status = finalAudit.status;
+    const issue = status === "drifted" || status === "needs_review";
+    const detail = status === "drifted" ? "修订后剧情出现偏移"
+      : status === "needs_review" ? "终稿仍有疑点"
+      : status === "improved" ? "修订后剧情信号改善"
+      : status === "stable" ? "修订前后剧情信号稳定"
+      : "暂时无法判断修订影响";
     results.push({
       label: "候选终审",
-      state: finalAudit.status === "drifted" ? "issue"
-        : finalAudit.status === "unavailable" ? "unknown" : "ok",
-      detail: finalAudit.status === "drifted"
-        ? `完整修订后剧情信号发生漂移${reasons ? `：${reasons}` : ""}`
-        : finalAudit.status === "unavailable"
-          ? "终稿剧情漂移检查暂不可用"
-          : finalAudit.status === "improved" ? "完整修订后剧情信号改善"
-            : "完整修订后剧情信号保持稳定",
+      state: issue ? "issue" : status === "improved" || status === "stable" ? "ok" : "unknown",
+      detail: reasons ? `${detail} · ${reasons}` : detail,
     });
   }
   if (q?.truncated === true) results.push({ label: "结尾", state: "issue", detail: "可能被截断，请核对最后一句" });

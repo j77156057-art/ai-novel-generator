@@ -184,6 +184,37 @@ describe("稿本审阅", () => {
     expect(check?.detail).toContain("生成 3 稿，选中第 2 稿，淘汰 1 稿");
     expect(check?.detail).toContain("剧情");
   });
+  it("用生成顺序区分中选稿，原有疑点不归因于修订", () => {
+    const result = report({
+      candidate_selection: {
+        enabled: true, pool_size: 2, selected_rank: 1, selected_source_index: 2,
+        candidates: [
+          { rank: 1, source_index: 2, accepted: true, semantic: { structure_blocking: true } },
+          { rank: 2, source_index: 1, accepted: true, semantic: { runtime_status: "repair" } },
+        ],
+      },
+      candidate_final_audit: { status: "needs_review", reasons: ["发现重复对白"] },
+    });
+    const pool = result.issues.find(item => item.label === "候选择优");
+    expect(pool?.detail).toContain("选中第 2 稿");
+    expect(pool?.detail).toContain("2 稿有剧情或连续性疑点");
+    const audit = result.issues.find(item => item.label === "候选终审");
+    expect(audit?.detail).toBe("终稿仍有疑点 · 发现重复对白");
+  });
+  it("明确标记未能核验的初稿引文", () => {
+    const result = report({ candidate_selection: {
+      enabled: true, pool_size: 3, selected_rank: 1, selected_source_index: 3,
+      review: { status: "invalid_evidence" },
+    } });
+    const check = result.results.find(item => item.label === "候选择优");
+    expect(check?.state).toBe("unknown");
+    expect(check?.detail).toContain("选中第 3 稿");
+    expect(check?.detail).toContain("保留原排序");
+  });
+  it("未知终审状态不能当作稳定", () => {
+    const result = report({ candidate_final_audit: { status: "pending" } });
+    expect(result.results.find(item => item.label === "候选终审")?.state).toBe("unknown");
+  });
   it("把完整修订后的候选剧情漂移单独提示出来", () => {
     const result = report({ candidate_final_audit: {
       status: "drifted",

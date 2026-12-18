@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 
 _HANZI = re.compile(r"[\u4e00-\u9fff]+")
 _STOP = set("的了是在有和就都而及与着或一个上中也你他她我它这那不没为要会能可到说走看把被从对里还又再")
@@ -40,6 +40,9 @@ def evaluate_candidate(
     chapter: int | None = None,
     prior_texts: Iterable[str] | None = None,
     runtime_context: dict | None = None,
+    runtime_prior: Iterable[str] | None = None,
+    structure_checker: Callable[[str], dict] | None = None,
+    runtime_report: dict | None = None,
 ) -> dict:
     """Return explainable plot/continuity signals for one candidate."""
     body = str(text or "").strip()
@@ -54,7 +57,7 @@ def evaluate_candidate(
             from app.generation.structure_check import check_structure
 
             cards = (runtime_context or {}).get("characters") if isinstance(runtime_context, dict) else []
-            structure = check_structure(
+            structure = structure_checker(body) if structure_checker else check_structure(
                 body,
                 outline=list(outline or []),
                 chapter=chapter,
@@ -80,12 +83,14 @@ def evaluate_candidate(
     progress_hits = _PROGRESS.findall(body)
     progress_density = len(progress_hits) / max(1, len(_HANZI.findall(body)))
 
-    runtime = {}
-    if isinstance(runtime_context, dict) and body:
+    runtime = runtime_report or {}
+    if runtime_report is None and isinstance(runtime_context, dict) and body:
         try:
             from app.generation.narrative_runtime import check_narrative_runtime
 
-            runtime = check_narrative_runtime(body, runtime_context, priors)
+            runtime = check_narrative_runtime(
+                body, runtime_context, priors if runtime_prior is None else runtime_prior,
+            )
         except Exception:
             runtime = {"status": "unavailable", "repair_reasons": []}
     runtime_penalty = {
@@ -95,6 +100,13 @@ def evaluate_candidate(
         "block": 1.0,
     }.get(str(runtime.get("status") or "pass"), 0.2)
 
+    # 章纲结构检查可能已经发现了「覆盖不足」的阻断信号，但只把覆盖率
+    # 作为连续值会让候选看起来像普通低分稿。显式加罚并保留原因，避免
+    # Best-of-N 在所有稿都没有完成章纲时误报为稳定通过。
+    structure_blocking = bool(structure.get("blocking")) if structure else False
+    structure_blocking_reasons = list(structure.get("blocking_reasons") or []) if structure else []
+    structure_penalty = 0.15 if structure_blocking else 0.0
+
     # 分数越低越好。剧情覆盖和推进不足会增加惩罚，单纯重复前情也会增加惩罚。
     plot_penalty = (1.0 - outline_coverage) if outline_coverage is not None else 0.0
     stagnation_penalty = max(0.0, repetition_ratio - 0.45)
@@ -103,7 +115,8 @@ def evaluate_candidate(
         plot_penalty * 0.45
         + stagnation_penalty * 0.25
         + no_progress_penalty * 0.10
-        + runtime_penalty * 0.20,
+        + runtime_penalty * 0.20
+        + structure_penalty,
         6,
     )
     return {
@@ -111,8 +124,10 @@ def evaluate_candidate(
         "outline_coverage": None if outline_coverage is None else round(outline_coverage, 4),
         "outline_terms": len(outline_terms),
         "covered_terms": covered[:12],
-        "structure_status": structure.get("beat", {}).get("status") if structure else None,
+        "structure_status": (structure.get("beat") or {}).get("status") or structure.get("status"),
         "structure_basis": (structure.get("beat") or {}).get("basis") if structure else None,
+        "structure_blocking": structure_blocking,
+        "structure_blocking_reasons": structure_blocking_reasons[:6],
         "repetition_ratio": round(repetition_ratio, 4),
         "progress_density": round(progress_density, 6),
         "progress_hits": progress_hits[:12],
@@ -129,6 +144,9 @@ def audit_selected_candidate(
     chapter: int | None = None,
     prior_texts: Iterable[str] | None = None,
     runtime_context: dict | None = None,
+    runtime_prior: Iterable[str] | None = None,
+    structure_checker: Callable[[str], dict] | None = None,
+    runtime_report: dict | None = None,
 ) -> dict:
     """Re-evaluate the selected draft after the full repair pipeline.
 
@@ -141,29 +159,55 @@ def audit_selected_candidate(
     selected_rank = int(selection.get("selected_rank") or 1)
     selected = candidates[selected_rank - 1] if 0 < selected_rank <= len(candidates) else {}
     initial_semantic = selected.get("semantic") if isinstance(selected, dict) else {}
-    initial_score = initial_semantic.get("score") if isinstance(initial_semantic, dict) else None
+    if not isinstance(initial_semantic, dict) or not isinstance(initial_semantic.get("score"), (float, int)):
+        return {"status": "unavailable", "reason": "missing_initial_score"}
+    initial_score = initial_semantic["score"]
     final = evaluate_candidate(
         text,
         outline=outline,
         chapter=chapter,
         prior_texts=prior_texts,
         runtime_context=runtime_context,
+        runtime_prior=runtime_prior,
+        structure_checker=structure_checker,
+        runtime_report=runtime_report,
     )
-    reasons: list[str] = []
-    if isinstance(initial_score, (int, float)) and final.get("score") is not None:
-        if float(final["score"]) - float(initial_score) > 0.20:
-            reasons.append("完整修订后剧情偏离分数明显上升")
-    initial_coverage = initial_semantic.get("outline_coverage") if isinstance(initial_semantic, dict) else None
+    # 将「修订后变差」与「原稿就有疑点」分开，避免对同一篇正文误报漂移。
+    initial_coverage = initial_semantic.get("outline_coverage")
     final_coverage = final.get("outline_coverage")
-    if isinstance(initial_coverage, (int, float)) and isinstance(final_coverage, (int, float)):
-        if float(initial_coverage) - float(final_coverage) > 0.20:
-            reasons.append("完整修订后章纲覆盖率明显下降")
-    if final.get("runtime_status") in {"repair", "block"}:
-        reasons.append("终稿运行时验收仍发现人物或场景问题")
-    status = "drifted" if reasons else (
-        "improved" if isinstance(initial_score, (int, float)) and final.get("score", 0) < initial_score
-        else "stable"
+    changes: list[str] = []
+    issues: list[str] = []
+    incomplete = (
+        final["structure_status"] in {"error", "unavailable"}
+        or initial_semantic.get("structure_status") in {"error", "unavailable"}
+        or (runtime_context is not None and "unavailable" in {
+            initial_semantic.get("runtime_status"), final["runtime_status"],
+        })
     )
+    if not incomplete:
+        if final["score"] - initial_score > 0.20:
+            changes.append("完整修订后剧情偏离分数明显上升")
+        if isinstance(initial_coverage, (int, float)) and isinstance(final_coverage, (int, float)):
+            if initial_coverage - final_coverage > 0.20:
+                changes.append("完整修订后章纲覆盖率明显下降")
+        if initial_semantic.get("structure_blocking") is False and final["structure_blocking"]:
+            changes.append("修订后新增章纲结构疑点")
+        if initial_semantic.get("runtime_status") in {"pass", "warn"} and final["runtime_status"] in {"repair", "block"}:
+            changes.append("修订后新增角色或场景问题")
+    if final["runtime_status"] in {"repair", "block"}:
+        issues.extend(final["runtime_reasons"] or ["终稿角色或场景需要复核"])
+    if final["structure_blocking"]:
+        issues.append("终稿章纲结构检查仍未通过")
+    if incomplete:
+        issues.append("部分检查未完成，无法比较修订前后变化")
+    if changes:
+        status = "drifted"
+    elif incomplete:
+        status = "unavailable"
+    elif issues:
+        status = "needs_review"
+    else:
+        status = "improved" if final["score"] < initial_score else "stable"
     return {
         "status": status,
         "selected_rank": selected_rank,
@@ -171,7 +215,9 @@ def audit_selected_candidate(
         "final_score": final.get("score"),
         "initial_outline_coverage": initial_coverage,
         "final_outline_coverage": final_coverage,
-        "reasons": reasons,
+        "reasons": changes + issues,
+        "drift_reasons": changes,
+        "review_reasons": issues,
         "final_semantic": final,
         "disclaimer": "终审只提示修订造成的剧情信号变化，不替代作者审阅。",
     }

@@ -117,6 +117,7 @@ class Candidate:
     reject: str = ""
     #: 档案给的形态目标（None = 没有档案，无法评分）
     target: dict | None = None
+    source_index: int = 0  # 生成顺序，从 1 开始，独立于排序名次。
 
     @property
     def ok(self) -> bool:
@@ -234,7 +235,7 @@ def score_candidate(
             if calibration.get("status") == "calibrated":
                 cand.form = {"calibration": calibration}
                 cand.score = float(calibration.get("drift_score") or 0.0)
-            elif profile.get("feat") or profile.get("buckets"):
+            elif profile and (profile.get("feat") or profile.get("buckets")):
                 # Legacy stylometry profiles use a different schema. Reuse the
                 # project's established distance metric instead of silently
                 # making every candidate tie at zero.
@@ -281,6 +282,8 @@ def rank_candidates(
         score_candidate(text, profile=profile, baseline_chars=baseline_chars)
         for text in texts
     ]
+    for index, item in enumerate(scored, 1):
+        item.source_index = index
     if semantic_context:
         from app.generation.candidate_semantics import evaluate_candidate
 

@@ -9462,24 +9462,6 @@ def _assemble_quality(
     length_budget = int(max_chars or project.generation_length or 0)
     quality, repetition, warnings = _quality_check(
         text, budget=length_budget)
-    if ctx.get("candidate_selection"):
-        quality["candidate_selection"] = ctx["candidate_selection"]
-        try:
-            from app.generation.candidate_semantics import audit_selected_candidate
-
-            quality["candidate_final_audit"] = audit_selected_candidate(
-                text,
-                ctx["candidate_selection"],
-                outline=project.outline,
-                chapter=chapter,
-                prior_texts=ctx.get("prior_summaries"),
-                runtime_context=ctx.get("narrative_runtime"),
-            )
-        except Exception as exc:  # noqa: BLE001 - final audit is observability only
-            quality["candidate_final_audit"] = {
-                "status": "unavailable",
-                "error_type": type(exc).__name__,
-            }
     # 落库前对**最终正文**再量一次闸门（重写后可能已修好，也可能仍不达标）。
     # 这是观测与告警口径，不改正文；是否重写在上面已经决定过了。
     gate_final = generation_gate(
@@ -9689,6 +9671,27 @@ def _assemble_quality(
         scene_hint=ctx.get("chapter_outline"),
     )
     _attach_narrative_runtime_report(db, project, text, ctx, quality, warnings)
+    if ctx.get("candidate_selection"):
+        quality["candidate_selection"] = ctx["candidate_selection"]
+        try:
+            from app.generation.candidate_semantics import audit_selected_candidate
+
+            quality["candidate_final_audit"] = audit_selected_candidate(
+                text,
+                ctx["candidate_selection"],
+                outline=project.outline,
+                chapter=chapter,
+                prior_texts=ctx.get("prior_summaries"),
+                runtime_context=ctx.get("narrative_runtime"),
+                runtime_prior=ctx.get("candidate_runtime_prior"),
+                structure_checker=lambda _: quality["structure_check"],
+                runtime_report=quality.get("narrative_runtime"),
+            )
+        except Exception as exc:  # noqa: BLE001 - final audit is observability only
+            quality["candidate_final_audit"] = {
+                "status": "unavailable",
+                "error_type": type(exc).__name__,
+            }
     if ctx.get("plot_design"):
         quality["plot_design"] = ctx["plot_design"]
         plot_fulfillment.attach(quality, ctx, text, warnings)
@@ -10172,6 +10175,71 @@ def generate_next_segment(
     return last
 
 
+def _generate_draft_pool(db, project, provider, system, user, ctx, chapter,
+                         max_chars, pool_size, *, fast_mode):
+    """同步和流式共用同一套初稿排序、序号与截断记录。"""
+    from math import isfinite
+
+    from app.generation.candidate import rank_candidates
+
+    drafts = []
+    finishes = []
+    for _ in range(pool_size):
+        drafts.append(_chat_with_retry(
+            provider, system, user, constraints=ctx["constraints"],
+            stop_sequences=_stop_sequences_for(project),
+        ))
+        finishes.append(getattr(provider, "last_finish_reason", None))
+    if pool_size == 1:
+        return drafts[0], finishes[0], None
+
+    # 排序和终审对对白使用相同的历史正文，复述指标仍用前情摘要。
+    try:
+        runtime_prior = _narrative_runtime_prior_texts(db, project.id)
+    except Exception:
+        logging.getLogger(__name__).warning("候选稿对白历史读取失败", exc_info=True)
+        runtime_prior = []
+    ctx["candidate_runtime_prior"] = runtime_prior
+    selected, ranked = rank_candidates(
+        drafts, profile=_style_profile(db, project), baseline_chars=max_chars,
+        semantic_context={
+            "outline": project.outline, "chapter": chapter,
+            "prior_texts": ctx.get("prior_summaries"),
+            "runtime_context": ctx.get("narrative_runtime"),
+            "runtime_prior": runtime_prior,
+            "structure_checker": lambda body: _run_structure_check(project, body, chapter, ctx),
+        },
+    )
+    review = {"status": "disabled"}
+    if settings.candidate_review_enabled and not fast_mode:
+        from app.generation.candidate_review import adjudicate
+
+        try:
+            selected, review = adjudicate(provider, ranked, project.outline, chapter, ctx, finishes)
+        except Exception as exc:
+            review = {"status": "unavailable", "error_type": type(exc).__name__}
+    selection = {
+        "enabled": True,
+        "pool_size": pool_size,
+        "review": review,
+        "selected_rank": ranked.index(selected) + 1,
+        "selected_source_index": selected.source_index,
+        "candidates": [
+            {
+                "rank": rank,
+                "source_index": item.source_index,
+                "chars": len(item.text),
+                "score": round(item.score, 6) if isfinite(item.score) else None,
+                "accepted": item.ok,
+                "reject": item.reject or None,
+                "semantic": item.form.get("semantic") or {},
+            }
+            for rank, item in enumerate(ranked, 1)
+        ],
+    }
+    return selected.text, finishes[selected.source_index - 1], selection
+
+
 def _generate_next_segment_once(
     db,
     project: Project,
@@ -10256,57 +10324,10 @@ def _generate_next_segment_once(
         logging.getLogger(__name__).warning(
             "本书素材包注入失败，本章按无素材继续", exc_info=True)
     draft_user = user + _material_suffix(brief_blocks)
-    candidate_selection = None
-    pool_size = _candidate_pool_size()
-    draft_texts: list[str] = []
-    draft_finish_reasons: list[str | None] = []
-    for _ in range(pool_size):
-        draft_texts.append(_chat_with_retry(
-            provider, system, draft_user,
-            constraints=ctx["constraints"],
-            stop_sequences=_stop_sequences_for(project),
-        ))
-        draft_finish_reasons.append(getattr(provider, "last_finish_reason", None))
-    if pool_size > 1:
-        from app.generation.candidate import rank_candidates
-
-        selected, ranked = rank_candidates(
-            draft_texts,
-            profile=_style_profile(db, project),
-            baseline_chars=max_chars,
-            semantic_context={
-                "outline": project.outline,
-                "chapter": chapter,
-                "prior_texts": ctx.get("prior_summaries"),
-                "runtime_context": ctx.get("narrative_runtime"),
-            },
-        )
-        text = selected.text if selected is not None else draft_texts[0]
-        selected_index = next(
-            (idx for idx, value in enumerate(draft_texts) if value == text), 0
-        )
-        draft_finish_reason = draft_finish_reasons[selected_index]
-        candidate_selection = {
-            "enabled": True,
-            "pool_size": pool_size,
-            "selected_rank": next(
-                (idx for idx, item in enumerate(ranked, 1) if item.text == text), 1
-            ),
-            "candidates": [
-                {
-                    "rank": idx,
-                    "chars": len(item.text or ""),
-                    "score": round(float(item.score), 6),
-                    "accepted": item.ok,
-                    "reject": item.reject or None,
-                    "semantic": (item.form.get("semantic") or {}),
-                }
-                for idx, item in enumerate(ranked, 1)
-            ],
-        }
-    else:
-        text = draft_texts[0]
-        draft_finish_reason = draft_finish_reasons[0]
+    text, draft_finish_reason, candidate_selection = _generate_draft_pool(
+        db, project, provider, system, draft_user, ctx, chapter, max_chars,
+        _candidate_pool_size(), fast_mode=fast_mode,
+    )
     # v15：初稿撞 `max_tokens`（finish_reason=length）时**优先重生成**，
     # 不在断头稿上直接压缩——压缩只会按比例缩短，断在半路的剧情不会自己接上。
     # 截断说明思考把输出预算吃掉了；重生成关思考，避免同一条路再撞一次。
@@ -10644,52 +10665,11 @@ def _generate_next_segment_stream_once(
         )
         draft_finish_reason = getattr(provider, "last_finish_reason", None)
     else:
-        from app.generation.candidate import rank_candidates
-
-        draft_texts: list[str] = []
-        draft_finish_reasons: list[str | None] = []
-        for _ in range(pool_size):
-            draft_texts.append(_chat_with_retry(
-                provider, system, draft_user,
-                constraints=ctx["constraints"],
-                stop_sequences=_stop_sequences_for(project),
-            ))
-            draft_finish_reasons.append(getattr(provider, "last_finish_reason", None))
-        selected, ranked = rank_candidates(
-            draft_texts,
-            profile=_style_profile(db, project),
-            baseline_chars=max_chars,
-            semantic_context={
-                "outline": project.outline,
-                "chapter": chapter,
-                "prior_texts": ctx.get("prior_summaries"),
-                "runtime_context": ctx.get("narrative_runtime"),
-            },
-        )
-        text = selected.text if selected is not None else draft_texts[0]
-        selected_index = next(
-            (idx for idx, value in enumerate(draft_texts) if value == text), 0
+        text, draft_finish_reason, candidate_selection = _generate_draft_pool(
+            db, project, provider, system, draft_user, ctx, chapter, max_chars, pool_size,
+            fast_mode=fast_mode,
         )
         pieces.append(text)
-        draft_finish_reason = draft_finish_reasons[selected_index]
-        candidate_selection = {
-            "enabled": True,
-            "pool_size": pool_size,
-            "selected_rank": next(
-                (idx for idx, item in enumerate(ranked, 1) if item.text == text), 1
-            ),
-            "candidates": [
-                {
-                    "rank": idx,
-                    "chars": len(item.text or ""),
-                    "score": round(float(item.score), 6),
-                    "accepted": item.ok,
-                    "reject": item.reject or None,
-                    "semantic": (item.form.get("semantic") or {}),
-                }
-                for idx, item in enumerate(ranked, 1)
-            ],
-        }
         yield {"type": "chunk", "text": text}
     yield {"type": "stage", "stage": "post",
            "label": "补全篇幅与生成摘要", "percent": 55}

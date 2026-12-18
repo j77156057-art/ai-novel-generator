@@ -541,6 +541,7 @@ class Settings(BaseSettings):
     #: 默认关闭以保持旧项目的延迟与成本，设置 `CANDIDATE_POOL_SIZE=3`
     #: 可启用 Best-of-N 择优。
     candidate_pool_size: int = Field(default=1, ge=1, le=8)
+    candidate_review_enabled: bool = False
     #: 初稿补完轮数上限（**调度项**）。2026-12-01 抬到 999（视为不限制）；
     #: 补完到目标字数即停，不会无限补写。
     draft_completion_max_rounds: int = 999

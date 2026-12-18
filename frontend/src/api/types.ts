@@ -662,25 +662,30 @@ export interface GenerationQuality {
     enabled?: boolean;
     pool_size?: number;
     selected_rank?: number;
+    selected_source_index?: number;
+    review?: { status: string; changed?: boolean };
     candidates?: Array<{
       rank?: number;
+      source_index?: number;
       chars?: number;
-      score?: number;
+      score?: number | null;
       accepted?: boolean;
       reject?: string | null;
-        semantic?: {
-          score?: number;
-          outline_coverage?: number | null;
-          repetition_ratio?: number;
-          progress_density?: number;
-          progress_hits?: string[];
-          runtime_status?: string;
-          runtime_reasons?: string[];
-        };
+      semantic?: {
+        score?: number;
+        outline_coverage?: number | null;
+        repetition_ratio?: number;
+        progress_density?: number;
+        progress_hits?: string[];
+        runtime_status?: string;
+        runtime_reasons?: string[];
+        structure_blocking?: boolean;
+        structure_blocking_reasons?: string[];
+      };
     }>;
   } | null;
   candidate_final_audit?: {
-    status?: "not_applicable" | "stable" | "improved" | "drifted" | "unavailable" | string;
+    status?: "not_applicable" | "stable" | "improved" | "drifted" | "needs_review" | "unavailable" | string;
     selected_rank?: number;
     initial_score?: number | null;
     final_score?: number | null;

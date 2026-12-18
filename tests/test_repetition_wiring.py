@@ -410,3 +410,39 @@ def test_commit_failure_rolls_back_text_and_quality_together(db, project):
     rows = db.scalars(select(Generation)).all()
     assert rows == []          # 正文与标记一起没落库，没有半态
 
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_pool_preserves_source_order_and_final_checks(db, project, monkeypatch, stream):
+    _patch_common(monkeypatch, [])
+    monkeypatch.setattr(engine.settings, "candidate_pool_size", 3)
+    project.generation_length = len(NORMAL)
+    project.outline = ["他找到铜钥匙；打开城门；放走囚犯。"]
+    project.plot_bible = {"characters": [{"name": "沈序"}]}
+    db.commit()
+
+    class Pool(StubProvider):
+        drafts = iter(["", NORMAL, SHORT])
+
+        def chat(self, system, user, **kwargs):
+            return next(self.drafts, NORMAL)
+
+    kwargs = dict(provider=Pool(NORMAL), fast_mode=True, chapter_range="第1章")
+    if stream:
+        events = list(engine.generate_next_segment_stream(db, project, **kwargs))
+        result = next(e for e in events if e["type"] == "done")
+    else:
+        result = engine.generate_next_segment(db, project, **kwargs)
+    db.expire_all()
+    stored = json.loads(_row(db, result["segment_no"]).quality_json)
+    selection = stored["candidate_selection"]
+    assert result["candidate_selection"] == selection
+    assert selection["selected_rank"] == 1
+    assert selection["selected_source_index"] == 2
+    assert [c["source_index"] for c in selection["candidates"]] == [2, 3, 1]
+    assert selection["candidates"][-1]["score"] is None
+    json.dumps(selection, allow_nan=False)
+    audit = stored["candidate_final_audit"]
+    assert result["candidate_final_audit"] == audit
+    assert audit["final_semantic"]["structure_blocking_reasons"] == stored["structure_check"]["blocking_reasons"]
+    assert audit["final_semantic"]["runtime_status"] == stored["narrative_runtime"]["status"]

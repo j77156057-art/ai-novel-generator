@@ -17,7 +17,14 @@ VERSION = "narrative-runtime-v1"
 _QUOTE_RE = re.compile(r"[“\"]([^”\"]{1,500})[”\"]")
 _NAME_RE = re.compile(r"([\u4e00-\u9fffA-Za-z][\u4e00-\u9fffA-Za-z0-9·]{0,15})(?:说|问|答道|笑道|冷声道|开口|道)[:：]?$")
 _ACTION_RE = re.compile(r"(?:走|跑|站|坐|抬|转|拿|放|看|听|问|答|拒绝|同意|决定|试图|推开|拔出|躲开|观察|追|离开|来到|进入|退出|写|取出|点头|摇头|沉默|笑|哭)")
-_LOC_RE = re.compile(r"(?:在|来到|进入|走进|离开|返回|回到|前往)([\u4e00-\u9fffA-Za-z0-9·]{2,20})")
+_LOC_RE = re.compile(r"(在|来到|进入|走进|离开|返回|回到|前往|走到|跑到|赶到|抵达)([\u4e00-\u9fffA-Za-z0-9·]{2,20})")
+# 静态介词后的身体部位、方位和动作不构成转场。优先匹配作者指定的地名。
+_PLACE_RE = re.compile(
+    r"^[\u4e00-\u9fffA-Za-z0-9·]{0,8}?(?:车站|公交站|站台|机场|码头|候船室|车厢|"
+    r"客厅|厨房|卧室|书房|房间|教室|档案室|办公室|会议室|医院|学校|警局|"
+    r"旅馆|酒店|餐厅|酒馆|天台|屋顶|城门|广场|河岸|山谷|森林|山洞|渡口)"
+)
+
 
 
 class NarrativeRuntimeBlocked(RuntimeError):
@@ -207,11 +214,29 @@ def _ooc_check(text: str, characters: list[dict[str, Any]]) -> dict[str, Any]:
 def _scene_check(text: str, scene: dict[str, Any]) -> dict[str, Any]:
     reasons, evidence = [], []
     place = scene.get("place") or ""
-    previous = scene.get("previous_place") or ""
-    if place and previous and place == previous:
-        pass
-    locations = [m.group(1) for m in _LOC_RE.finditer(text or "")]
     allowed = set(scene.get("allowed_places") or [])
+    known = sorted(filter(None, allowed | {place}), key=len, reverse=True)
+    locations = []
+    jumps = []
+    narration = _QUOTE_RE.sub(" ", text or "")
+    last_end = 0
+    for match in _LOC_RE.finditer(narration):
+        verb, tail = match.groups()
+        location = next((name for name in known if tail.startswith(name)), "")
+        if not location:
+            found = _PLACE_RE.match(tail)
+            if found:
+                location = found.group()
+            elif verb != "在" and len(tail) <= 6:
+                location = tail
+        if not location:
+            continue
+        if (locations and locations[-1] != location and verb == "在"
+                and not re.search(r"离开|来到|进入|走进|返回|回到|前往|走到|跑到|抵达|赶到",
+                                  narration[last_end:match.start()])):
+            jumps.append([locations[-1], location])
+        locations.append(location)
+        last_end = match.start(2) + len(location)
     if allowed:
         unknown = [x for x in locations if x not in allowed and x != place]
         if unknown:
@@ -222,9 +247,9 @@ def _scene_check(text: str, scene: dict[str, Any]) -> dict[str, Any]:
         reasons.extend(_items(conflict))
         evidence.append({"declared_conflicts": _items(conflict)})
     # 同一段没有移动语义却连续锁定两个地点，通常是场景跳变。
-    if len(set(locations)) > 1 and not re.search(r"(?:离开|来到|进入|走进|返回|回到|前往)", text or ""):
+    if jumps:
         reasons.append("同一场景出现多个地点但没有移动承接")
-        evidence.append({"locations": list(dict.fromkeys(locations))})
+        evidence.append({"locations": jumps[0]})
     return _result("repair" if reasons else "pass", score=0.4 if reasons else 1.0,
                    reasons=reasons, evidence=evidence, place=place, locations=locations)
 
