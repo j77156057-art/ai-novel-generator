@@ -8681,10 +8681,12 @@ def _prepare_generation(
                 ctx["_plot_handoff"] = handoff
     craft = ""
     if is_short or (chapter and plot_progress.single_chapter(chapter_range) == chapter):
+        learned_block, learned_meta = literary_editor.learned_preference_block(db, project.id)
         craft = literary_editor.prepare(
             provider, ctx, scene=chapter_outline or chapter_context or (project.premise if is_opening else ""),
             goal=instruction, cast=narrative_runtime_block, meta=gate_limits_meta,
             profile=narrative, fast_mode=fast_mode, proposal=(ctx.get("_plot_handoff") or {}).get("proposal"),
+            learned_block=learned_block, learned_meta=learned_meta,
         )
     style_calibration_block = "" if fresh_start else _style_calibration_prompt(
         db, project, before_segment=written + 1,
@@ -11374,10 +11376,12 @@ def regenerate_segment_stream(
         try:
             craft = ""
             if is_short_project(project) or (chapter and plot_progress.single_chapter(label) == chapter):
+                learned_block, learned_meta = literary_editor.learned_preference_block(db, project.id)
                 craft = literary_editor.prepare(
                     provider, runtime_context_out, scene=chapter_outline or chapter_context or before_text,
                     goal=instruction, cast="", meta=gate_limits_meta,
                     profile=_style_narrative(db, project) if not fast_mode else None, fast_mode=fast_mode,
+                    learned_block=learned_block, learned_meta=learned_meta,
                 )
             if craft:
                 user += "\n\n" + craft + "\n只输出正文。"

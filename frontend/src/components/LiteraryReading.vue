@@ -29,6 +29,9 @@ function discuss(row: Reading) {
       参考{{ report.reference.source === "scene" ? "同类场景" : "全书" }} {{ report.reference.chapters }} 章的行文统计
     </small>
     <small v-if="report.status === 'partial'">仅展示已核实引文的批注</small>
+    <small v-if="report.learning?.signals?.length" class="learning">
+      作者校准已累计 {{ report.learning.signals.length }} 个稳定倾向，本次仅作参考
+    </small>
     <article v-for="row in rows" :key="row.axis">
       <header><strong>{{ row.axis }}</strong><span :class="{ revise: row.edit }">{{ row.verdict }}</span></header>
       <blockquote v-for="(quote, i) in row.quotes" :key="i">

@@ -1,4 +1,5 @@
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -124,3 +125,38 @@ def test_reference_strips_story_material_and_distinguishes_missing_sample():
     assert result["chapters"] == 10 and result["提炼规则常见词"] == {"潜台词模式": ["转移话题"]}
     assert "人物私下" not in str(result)
     assert editor._reference({}, None) == {"scene": "general"}
+
+
+def test_learned_preferences_require_two_version_bound_same_direction_decisions():
+    body = "她把票留在窗台上。"
+    version = editor.text_version(body)
+    quality = {"literary_review": {"final": {"sha256": version, "status": "checked",
+        "readings": [{"axis": "细节", "verdict": "保留"}]}}}
+    generation = SimpleNamespace(id=8, text=body, quality_json=json.dumps(quality))
+    rows = [SimpleNamespace(payload={"generation_id": 8, "text_version": version,
+        "feedback": "accepted"}) for _ in range(2)]
+    class FakeDB:
+        def scalars(self, _query):
+            return SimpleNamespace(all=lambda: rows)
+        def get(self, _kind, _id):
+            return generation
+    block, meta = editor.learned_preference_block(FakeDB(), 1)
+    assert "细节" in block and meta["sample_count"] == 2
+    assert meta["signals"] == [{"axis": "细节", "direction": "keep", "count": 2,
+                                 "guidance": editor.AXIS_GUIDANCE["细节"]}]
+
+
+def test_learned_preferences_ignore_stale_or_mixed_feedback():
+    body = "她把票留在窗台上。"
+    version = editor.text_version(body)
+    quality = {"literary_review": {"final": {"sha256": version, "status": "checked",
+        "readings": [{"axis": "细节", "verdict": "保留"}]}}}
+    generation = SimpleNamespace(id=8, text=body, quality_json=json.dumps(quality))
+    rows = [SimpleNamespace(payload={"generation_id": 8, "text_version": version,
+        "feedback": "accepted"}), SimpleNamespace(payload={"generation_id": 8,
+        "text_version": "0" * 64, "feedback": "accepted"})]
+    class FakeDB:
+        def scalars(self, _query): return SimpleNamespace(all=lambda: rows)
+        def get(self, _kind, _id): return generation
+    block, meta = editor.learned_preference_block(FakeDB(), 1)
+    assert block == "" and meta["sample_count"] == 1 and meta["signals"] == []

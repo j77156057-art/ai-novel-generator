@@ -579,6 +579,9 @@ export interface GenerationQuality {
   literary_review?: {
     status: string;
     reference?: { scene?: string; source?: string; chapters?: number };
+    learning?: { sample_count?: number; signals?: Array<{
+      axis: string; direction: "keep" | "adjust"; count: number; guidance: string;
+    }> };
     readings?: Array<{
       axis: string;
       verdict: "保留" | "调整";
