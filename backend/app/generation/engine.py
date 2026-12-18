@@ -9800,7 +9800,9 @@ def _apply_narrative_rule_feedback(db, project, quality, used_rules) -> int:
     return updated
 
 
-def _apply_style_card_feedback(db, project, provider, text, card_ids) -> dict:
+def _apply_style_card_feedback(
+    db, project, provider, text, card_ids, *, quality: dict | None = None,
+) -> dict:
     """生成后判定：本次注入的写法卡有没有被正文执行（一次小模型调用）。
 
     与 `_apply_narrative_rule_feedback` 的区别：后者只在闸门失败时按维度降权、
@@ -9814,6 +9816,7 @@ def _apply_style_card_feedback(db, project, provider, text, card_ids) -> dict:
         from app.style.rule_feedback import (
             enabled,
             judge_rule_usage,
+            penalize_drifting_cards,
             record_rule_usage,
         )
 
@@ -9834,6 +9837,18 @@ def _apply_style_card_feedback(db, project, provider, text, card_ids) -> dict:
         stats = record_rule_usage(
             db, cards, followed, reason="post_generation",
         )
+        trend = ((quality or {}).get("implicit_ai_detection") or {}).get(
+            "calibration_trend"
+        )
+        drift_penalties = penalize_drifting_cards(
+            db, cards, followed, trend,
+            reason="post_generation",
+            current_calibration=(
+                ((quality or {}).get("implicit_ai_detection") or {}).get("calibration")
+            ),
+        )
+        if drift_penalties:
+            stats["drift_penalties"] = drift_penalties
         db.commit()
         # 反馈积累后自动淘汰「观测够多、执行率低、场景占比小」的低频场景类型。
         # 只在某张卡的累计观测跨过 10 的整数倍时跑，避免每章都重算全书场景。
@@ -10046,7 +10061,8 @@ def _after_commit(
     card_feedback = {"hits": 0, "misses": 0}
     try:
         card_feedback = _apply_style_card_feedback(
-            db, project, provider, text, ctx.get("dynamic_rule_ids") or []
+            db, project, provider, text, ctx.get("dynamic_rule_ids") or [],
+            quality=quality,
         )
     except Exception:  # noqa: BLE001 - 反馈是增强，不阻断落库后的簿记
         logging.getLogger(__name__).warning("写法卡反馈失败", exc_info=True)

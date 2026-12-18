@@ -34,6 +34,25 @@ WEIGHT_MAX = 1.4
 #: 一次判定最多看多少张卡（注入上限 8，留一点余量）。
 MAX_JUDGE_CARDS = 12
 
+# A sustained drift is evidence against a card even when the model followed it.
+# The penalty is slightly larger than the hit bonus so the net result of
+# ``followed + sustained drift`` is a small decrease rather than a hidden gain.
+DRIFT_WEIGHT_STEP = 0.08
+
+_CALIBRATION_DIMENSIONS: dict[str, tuple[str, ...]] = {
+    "句子长度": ("节奏控制",),
+    "句长变化": ("节奏控制",),
+    "短句比例": ("节奏控制",),
+    "长句比例": ("节奏控制",),
+    "对白比例": ("对白风格",),
+    "比喻密度": ("比喻与修辞",),
+    "抽象词密度": ("用词偏好", "语气正式度"),
+    "修饰词密度": ("用词偏好",),
+    "情绪直陈密度": ("情绪表达",),
+    "模板化措辞密度": ("用词偏好", "语气正式度"),
+    "场景停滞分数": ("剧情编排模式", "节拍序列"),
+}
+
 
 def enabled() -> bool:
     return os.environ.get(DISABLE_ENV) != "1"
@@ -154,3 +173,76 @@ def record_rule_usage(
         row.updated_at = datetime.now(timezone.utc)
         db.add(row)
     return {"hits": hits, "misses": misses}
+
+
+def penalize_drifting_cards(
+    db: Session,
+    cards: list[StyleRuleCard],
+    followed: dict[str, bool],
+    trend: dict | None,
+    *,
+    reason: str = "",
+    current_calibration: dict | None = None,
+) -> int:
+    """Slightly lower followed cards that match a sustained style drift.
+
+    A trend is generated from several prior segments.  The current segment is
+    therefore not allowed to penalize a card by itself.  Cards that were not
+    followed are intentionally ignored here because `record_rule_usage` already
+    handles that separate signal.
+    """
+    if not isinstance(trend, dict) or trend.get("status") != "drifting":
+        return 0
+    if (
+        current_calibration is not None
+        and current_calibration.get("status") not in (None, "calibrated")
+    ):
+        return 0
+    labels = {
+        str(item).strip()
+        for item in (trend.get("drift_dimensions") or [])
+        if str(item).strip()
+    }
+    # If the current segment has already returned to the reference band, the
+    # old trend should not keep punishing the card.  Missing current metrics are
+    # left to the caller's existing fallback behavior for backwards compatibility.
+    current_metrics = (current_calibration or {}).get("metrics") or {}
+    if current_metrics:
+        labels = {
+            label for label in labels
+            if (current_metrics.get(next(
+                (key for key, value in current_metrics.items()
+                 if isinstance(value, dict) and value.get("label") == label),
+                "",
+            )) or {}).get("direction") in {"low", "high"}
+        }
+    target_dims = {
+        dim
+        for label in labels
+        for dim in _CALIBRATION_DIMENSIONS.get(label, ())
+    }
+    if not target_dims:
+        return 0
+    ids = [card.card_id for card in cards if followed.get(card.card_id)]
+    if not ids:
+        return 0
+    rows = {
+        row.card_id: row
+        for row in db.scalars(
+            select(StyleRuleUsage).where(StyleRuleUsage.card_id.in_(ids))
+        ).all()
+    }
+    changed = 0
+    for card in cards:
+        if card.card_id not in ids or card.dim not in target_dims:
+            continue
+        row = rows.get(card.card_id)
+        if row is None:
+            continue
+        row.weight = max(WEIGHT_MIN, float(row.weight or 1.0) - DRIFT_WEIGHT_STEP)
+        suffix = f"drift:{','.join(sorted(labels))[:120]}"
+        row.last_reason = ";".join(item for item in (reason[:240], suffix) if item)
+        row.updated_at = datetime.now(timezone.utc)
+        db.add(row)
+        changed += 1
+    return changed
