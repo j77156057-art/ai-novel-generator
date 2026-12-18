@@ -182,6 +182,20 @@ function checks(q?: GenerationQuality | null): Check[] {
       detail: detail || (runtime.status === "pass" ? "未发现问题" : runtime.summary),
     });
   }
+  const selection = q?.candidate_selection;
+  if (selection?.enabled && Number(selection.pool_size) > 1) {
+    const total = Number(selection.pool_size);
+    const selected = Number(selection.selected_rank || 1);
+    const candidates = Array.isArray(selection.candidates) ? selection.candidates : [];
+    const rejected = candidates.filter(item => item?.accepted === false).length;
+    results.push({
+      label: "候选择优",
+      state: rejected === total ? "issue" : selected > 1 ? "unknown" : "ok",
+      detail: rejected === total
+        ? `生成 ${total} 稿均未通过基础验收，已保留最低偏离稿`
+        : `生成 ${total} 稿，选中第 ${selected} 稿${rejected ? `，淘汰 ${rejected} 稿` : ""}；已按文风、剧情推进和连续性排序`,
+    });
+  }
   if (q?.truncated === true) results.push({ label: "结尾", state: "issue", detail: "可能被截断，请核对最后一句" });
   return results;
 }

@@ -170,6 +170,20 @@ describe("稿本审阅", () => {
     expect(trend?.detail).toContain("连续 4 段");
     expect(trend?.detail).toContain("增加长短句的切换");
   });
+  it("展示多候选实际选择和剧情排序依据", () => {
+    const result = report({ candidate_selection: {
+      enabled: true, pool_size: 3, selected_rank: 2,
+      candidates: [
+        { rank: 1, accepted: false, reject: "字数不足" },
+        { rank: 2, accepted: true, semantic: { score: 0.1 } },
+        { rank: 3, accepted: true, semantic: { score: 0.3 } },
+      ],
+    } });
+    const check = result.results.find(item => item.label === "候选择优");
+    expect(check?.state).toBe("unknown");
+    expect(check?.detail).toContain("生成 3 稿，选中第 2 稿，淘汰 1 稿");
+    expect(check?.detail).toContain("剧情");
+  });
   it("把角色运行时告警和逐条证据列入审阅清单", () => {
     const result = report({ narrative_runtime: {
       status: "warn",
