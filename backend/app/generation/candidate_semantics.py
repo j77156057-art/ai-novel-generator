@@ -48,6 +48,29 @@ def evaluate_candidate(
     text_terms = _grams(body)
     covered = sorted(outline_terms & text_terms)
     outline_coverage = len(covered) / len(outline_terms) if outline_terms else None
+    structure = {}
+    if entry and chapter is not None:
+        try:
+            from app.generation.structure_check import check_structure
+
+            cards = (runtime_context or {}).get("characters") if isinstance(runtime_context, dict) else []
+            structure = check_structure(
+                body,
+                outline=list(outline or []),
+                chapter=chapter,
+                character_cards=cards if isinstance(cards, list) else [],
+                mode="report",
+            )
+            beat = structure.get("beat") or {}
+            if beat.get("status") == "checked":
+                measured = beat.get("coverage")
+                fallback = (beat.get("fallback") or {}).get("coverage")
+                if isinstance(measured, (int, float)):
+                    outline_coverage = float(measured)
+                elif isinstance(fallback, (int, float)):
+                    outline_coverage = float(fallback)
+        except Exception:
+            structure = {"status": "unavailable"}
 
     priors = [str(item or "") for item in (prior_texts or []) if str(item or "").strip()]
     prior_tail = "\n".join(priors[-2:])
@@ -88,6 +111,8 @@ def evaluate_candidate(
         "outline_coverage": None if outline_coverage is None else round(outline_coverage, 4),
         "outline_terms": len(outline_terms),
         "covered_terms": covered[:12],
+        "structure_status": structure.get("beat", {}).get("status") if structure else None,
+        "structure_basis": (structure.get("beat") or {}).get("basis") if structure else None,
         "repetition_ratio": round(repetition_ratio, 4),
         "progress_density": round(progress_density, 6),
         "progress_hits": progress_hits[:12],

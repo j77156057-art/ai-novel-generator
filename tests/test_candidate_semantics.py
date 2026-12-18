@@ -85,3 +85,16 @@ def test_final_audit_marks_stable_when_repair_preserves_progress():
     )
 
     assert result["status"] == "improved"
+
+
+def test_semantic_score_reuses_structure_beat_coverage_when_available():
+    result = evaluate_candidate(
+        "她打开旧门；拿到钥匙；决定去找父亲。",
+        outline=["她打开旧门；拿到钥匙；决定去找父亲"],
+        chapter=1,
+        runtime_context={"characters": [], "scene": {}, "story_cards": []},
+    )
+
+    assert result["structure_status"] == "checked"
+    assert result["structure_basis"] in {"beat_units", "fallback_term_coverage"}
+    assert result["outline_coverage"] >= 0.34
