@@ -1844,6 +1844,60 @@ def _narrative_runtime_has_content(runtime: dict | None) -> bool:
     )
 
 
+def _attach_character_memory(
+    db, project: Project, runtime: dict, chapter: int | None, segment: int | None,
+) -> str:
+    """Attach verified, owner-scoped memories to every normal Writer path.
+
+    Character agency already consumes this memory while proposing actions. The
+    prose Writer must receive the same snapshot even when planning is skipped,
+    produces no proposal, or the user regenerates an existing segment. Only
+    indexed quotations are included. A failed recall leaves writing unchanged.
+    """
+    if not db or not chapter or not segment or chapter <= 1:
+        return ""
+    names = {
+        str(card.get("name") or "").strip()
+        for card in (runtime.get("characters") or [])
+        if isinstance(card, dict) and str(card.get("name") or "").strip()
+    }
+    if not names:
+        return ""
+    try:
+        from app.generation import character_memory
+
+        recalled = character_memory.recall(db, project.id, chapter, segment, names)
+    except Exception:  # noqa: BLE001 - memory must never block writing
+        logging.getLogger(__name__).warning(
+            "人物记忆写前注入失败 project=%s chapter=%s", getattr(project, "id", None), chapter,
+            exc_info=True,
+        )
+        return ""
+    if not recalled:
+        return ""
+    runtime["character_memory"] = recalled
+    lines = [
+        "【跨章节人物记忆】以下只包含已核验正文中的原句，按姓名隔离，不是旁白全知信息。",
+        "人物可以依据自己的记忆行动，但不能把别人的记忆、猜测或未亲历事实当成自己的知识。",
+        "pending/suspected 表示尚未解决，fulfilled/broken/cleared/confirmed 表示已有结果；不要无故重演已解决事项。",
+    ]
+    rendered = 0
+    for name in sorted(recalled, key=lambda value: (-len(value), value)):
+        entries = recalled.get(name) or []
+        if not entries:
+            continue
+        lines.append(f"- {name}记得：")
+        for entry in entries[:6]:
+            if not isinstance(entry, dict):
+                continue
+            state = str(entry.get("state") or "经历")
+            quote = str(entry.get("quote") or "").strip()
+            if quote:
+                lines.append(f"  · [{state}] {quote}")
+                rendered += 1
+    return "\n".join(lines) if rendered else ""
+
+
 def _theatre_context_prompt_lines(snapshot: dict) -> list[str]:
     """Render only the selected branch's public, already-occurred state."""
     scene = snapshot.get("scene") or {}
@@ -8625,6 +8679,9 @@ def _prepare_generation(
         db, project, ctx, chapter_outline, chapter, continuity_block,
         theatre_context=theatre_context,
     )
+    memory_block = _attach_character_memory(
+        db, project, narrative_runtime, chapter, written + 1,
+    )
     ctx["narrative_runtime"] = narrative_runtime
     ctx["theatre_source"] = narrative_runtime.get("theatre_source")
     dynamic_rule_ids: list[str] = []
@@ -8638,9 +8695,9 @@ def _prepare_generation(
         dynamic_rule_block = "\n\n".join(
             block for block in (dynamic_rule_block, voice_block, interaction_block) if block
         )
-    if narrative_runtime_block:
+    if narrative_runtime_block or memory_block:
         dynamic_rule_block = "\n\n".join(
-            block for block in (dynamic_rule_block, narrative_runtime_block) if block
+            block for block in (dynamic_rule_block, narrative_runtime_block, memory_block) if block
         )
     plan = "" if is_short else writer_brief(db, project.id, chapter)
     advance = [] if is_short else [_advance_block(db, project, chapter)]
@@ -11039,12 +11096,16 @@ def _build_generation_prompts(
         continuity_block,
         theatre_context=theatre_context,
     )
+    memory_block = _attach_character_memory(
+        db, project, runtime_context, chapter,
+        before_segment if before_segment is not None else _next_segment_no(db, project.id),
+    )
     if runtime_context_out is not None:
         runtime_context_out["context"] = runtime_context
     interaction = _interaction_block(project, chapter_outline or chapter_context)
-    if runtime_block or interaction:
+    if runtime_block or memory_block or interaction:
         continuity_block = "\n\n".join(
-            part for part in (continuity_block, runtime_block, interaction) if part)
+            part for part in (continuity_block, runtime_block, memory_block, interaction) if part)
     style_calibration_block = _style_calibration_prompt(
         db, project, before_segment=before_segment,
     )

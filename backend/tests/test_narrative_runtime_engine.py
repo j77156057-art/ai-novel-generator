@@ -41,6 +41,42 @@ def test_generation_runtime_context_keeps_public_character_rules():
     assert "幕后身份" not in block
 
 
+def test_writer_receives_owner_scoped_verified_character_memory(monkeypatch):
+    project = SimpleNamespace(id=7)
+    runtime = {"characters": [{"name": "林砚"}, {"name": "顾遥"}]}
+    recalled = {
+        "林砚": [{"chapter": 2, "kind": "promise", "state": "pending", "quote": "林砚答应把钥匙还给顾遥。"}],
+        "顾遥": [{"chapter": 2, "kind": "belief", "state": "suspected", "quote": "顾遥猜测林砚已经看过那封信。"}],
+    }
+    monkeypatch.setattr(
+        "app.generation.character_memory.recall",
+        lambda db, project_id, chapter, segment, names: recalled,
+    )
+
+    block = engine._attach_character_memory(object(), project, runtime, 3, 9)
+
+    assert runtime["character_memory"] == recalled
+    assert "【跨章节人物记忆】" in block
+    assert "林砚记得" in block and "顾遥记得" in block
+    assert "pending" in block and "suspected" in block
+    assert "林砚答应把钥匙还给顾遥" in block
+    assert "顾遥猜测林砚已经看过那封信" in block
+
+
+def test_writer_memory_is_empty_for_opening_or_missing_database(monkeypatch):
+    project = SimpleNamespace(id=7)
+    runtime = {"characters": [{"name": "林砚"}]}
+    called = []
+    monkeypatch.setattr(
+        "app.generation.character_memory.recall",
+        lambda *args: called.append(args) or {"林砚": [{"quote": "不该读取"}]},
+    )
+
+    assert engine._attach_character_memory(None, project, runtime, 3, 9) == ""
+    assert engine._attach_character_memory(object(), project, runtime, 1, 9) == ""
+    assert called == []
+
+
 def test_generation_runtime_uses_only_selected_public_theatre_state():
     project = SimpleNamespace(id=1, plot_bible={"characters": []})
     ctx = {
