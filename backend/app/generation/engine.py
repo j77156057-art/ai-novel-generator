@@ -150,6 +150,7 @@ from app.style.deterministic_repair import (
     bible_character_names,
     normalize_pronoun_speaker,
 )
+from app.style import scene_prose
 from app.style.quotes import normalize_to_reference
 from app.style.consistency import (
     ARCHIVE_BLOCK_PERCENTILES,
@@ -707,6 +708,7 @@ def _archive_gate_limits(db, project: Project) -> dict:
         # 旧实现用「字符/汉字 = 1.3」这个手写换算；这里改成直接用参考书自己
         # 每章的（切句数 ÷ 汉字数）分位，任何手写换算都不再参与推导。
         # v19：分子改用 `sentence_lens`（只计含汉字的句子），与句长类指标同尺。
+        prose_rows = {}
         density_samples: list[float] = []
         # v19：中段拥挤度的窄带由参考书**池化** p25–p75 现推（不写死 9–29），
         # 逐章留一份句长样本，等池化带算出来后再回算每章的拥挤度。
@@ -738,7 +740,10 @@ def _archive_gate_limits(db, project: Project) -> dict:
                     body = "\n".join(parts.get(cno, [])).strip()
                     if len(body) < _RHYTHM_MIN_CHAPTER_CHARS:
                         continue
-                    metrics = generation_gate(body)["metrics"]
+                    # 采样块可能重叠，同一章只计一次。参考章不继承上个项目的场景。
+                    if (nid, cno) not in prose_rows:
+                        prose_rows[nid, cno] = scene_prose.reference_row(body)
+                    metrics = generation_gate(body, gate_limits=CHAPTER_GATE_LIMITS)["metrics"]
                     rows.append(metrics)
                     hanzi = float(metrics.get("汉字数") or 0.0)
                     lens = stylometry.sentence_lens(body)
@@ -753,6 +758,7 @@ def _archive_gate_limits(db, project: Project) -> dict:
         all_blocks = [b for blocks in metrics_by_book.values() for b in blocks]
         all_rows = [m for block in all_blocks for m in block]
         if len(all_rows) < _CHAPTER_PCT_MIN:
+            fallback["prose_rows"] = list(prose_rows.values())
             fallback["chapters"] = len(all_rows)
             fallback["reference_novels"] = ids
             return _gate_fallback(project, fallback, "insufficient_archive")
@@ -959,6 +965,7 @@ def _archive_gate_limits(db, project: Project) -> dict:
             "sentence_reference": sentence_reference,
             "rhythm_reference": rhythm_reference,
             "dialogue_mix_reference": dialogue_mix_reference,
+            "prose_rows": list(prose_rows.values()),
             "chapter_percentiles": chapter_pct,
             "sentence_shape": sentence_shape,
             "sentence_scope": stylometry.SENTENCE_METRIC_SCOPE,
@@ -1098,7 +1105,8 @@ def _relax_dialogue_limits(limits: dict | None, *, ultra_ratio: float | None) ->
     return base
 
 
-def _apply_gate_limits(db, project: Project, seg_no: int | None = None) -> dict:
+def _apply_gate_limits(db, project: Project, seg_no: int | None = None,
+                       *, scene_hint: str = "") -> dict:
     """把参考语料推出的结构判罚带写进当前 context，返回元信息供留痕。
 
     `seg_no` 用于取本书最近一卷的实测值（对白配比参考线 v12、句长均值参考线 v13）；
@@ -1132,30 +1140,26 @@ def _apply_gate_limits(db, project: Project, seg_no: int | None = None) -> dict:
             full_limits = _relax_dialogue_limits(full_limits, ultra_ratio=ultra_ratio)
     meta["dialogue_optional"] = dialogue_optional
     set_dialogue_optional(dialogue_optional)
-    judge = paragraph_floor_limits(chapter_limits, target_chars)
-    full = paragraph_floor_limits(full_limits, target_chars)
+    # 仅替换生成请求自己的判据，不改归档缓存、全局常量或显式传入的判罚带。
+    relaxed = 0.0
+    if dialogue_optional or is_short_project(project):
+        relaxed = float(getattr(settings, "short_ultra_short_dialogue_max_ratio", None) or 0)
+    if dialogue_optional and not full_limits:
+        full_limits = _relax_dialogue_limits(GEN_GATE_LIMITS, ultra_ratio=relaxed)
+    # 常量下限只参与验收，不应在无档案的连载中开启强制排版。
+    meta["apply_paragraph_floor"] = bool(chapter_limits)
+    policy = scene_prose.policy_for(scene_hint, meta.pop("prose_rows", []), relaxed_ratio=relaxed)
+    judge = dict(paragraph_floor_limits(chapter_limits or CHAPTER_GATE_LIMITS, target_chars))
+    judge[scene_prose.DIALOGUE] = {"max": policy["limits"]["ratio"], "policy": policy}
+    full = paragraph_floor_limits(full_limits or GEN_GATE_LIMITS, target_chars)
     meta["chapter_limits"] = judge
+    meta["ultra_short_limit"] = {
+        "max": policy["limits"]["ratio"], "source": policy["source"],
+        "max_run": policy["limits"]["dialogue"], "archive": meta.get("ultra_short_limit"),
+    }
     meta["full_limits"] = full
-    if judge:
-        set_gate_limits(
-            judge=judge,
-            full=full,
-        )
-    else:
-        # 无参考书时也要**显式写回**常量带：contextvar 会残留上一个项目
-        # （如刚跑过短篇）的判罚带，连载会白拿短篇放宽后的极短对白上限。
-        # 对白豁免的项目同样要写回放宽后的常量带，否则 contextvar 里的旧带
-        # 会把豁免覆盖掉。
-        base_judge = CHAPTER_GATE_LIMITS
-        base_full = GEN_GATE_LIMITS
-        if dialogue_optional:
-            ultra_ratio = getattr(settings, "short_ultra_short_dialogue_max_ratio", None)
-            base_judge = _relax_dialogue_limits(base_judge, ultra_ratio=ultra_ratio)
-            base_full = _relax_dialogue_limits(base_full, ultra_ratio=ultra_ratio)
-        set_gate_limits(judge=base_judge, full=base_full)
-    # 实际生效的段数下限：有档案用折算后的判罚带，无档案用常量带回退折算。
-    effective = judge or paragraph_floor_limits(active_gate_limits(), target_chars)
-    meta["段数"] = (effective or {}).get("段数")
+    meta["段数"] = judge.get("段数")
+    set_gate_limits(judge=judge, full=full)
     window = int(meta.get("volume_chapters") or VOLUME_CHAPTERS)
     rows = _recent_gate_metrics(db, project, seg_no, window) if seg_no is not None else []
 
@@ -4630,6 +4634,17 @@ def _semantic_metaphor_guard(
     return text, {"audit": audit, "rewrite": rewrite}
 
 
+def _merge_generated_dialogue(text: str, **kwargs):
+    # 未知说话人时自动拼段可能改变归属。场景模式只由带证据的修订处理。
+    if active_gate_limits().get(scene_prose.DIALOGUE, {}).get("policy"):
+        paras = stylometry.paragraphs(text)
+        return "\n".join(paras), {
+            "merged": 0, "rule": "preserve_speaker_turns",
+            "before_paras": len(paras), "after_paras": len(paras),
+        }
+    return merge_ultra_short_dialogue(text, **kwargs)
+
+
 def _allow_dialogue_merge(project: Project) -> bool:
     """是否允许把极短纯对白段并进相邻段。
 
@@ -5453,6 +5468,10 @@ def _gate_hard_block(gate_info: dict | None) -> str:
         # （无参考书时 `段数` 在 full 带里根本不存在，旧代码在此抛 TypeError，
         # 导致重写轮整轮崩掉、正文仍旧稿）。
         limit = viol_limits.get(key) or active_full_limits().get(key) or {}
+        if key == scene_prose.DIALOGUE and limit.get("policy"):
+            lines.extend(f"- {issue['reason']}" for issue in gate_info["scene_prose"]["issues"]
+                         if issue["hard"])
+            continue
         lo, hi = limit.get("min"), limit.get("max")
         if lo is None and hi is None:
             continue
@@ -5467,7 +5486,7 @@ def _gate_hard_block(gate_info: dict | None) -> str:
 
     def _band(key: str) -> str:
         """按闸门常量渲染区间，重写块里不再手写第二套数字。"""
-        limit = active_full_limits().get(key) or {}
+        limit = viol_limits.get(key) or active_full_limits().get(key) or {}
         lo, hi = limit.get("min"), limit.get("max")
         if lo is not None and hi is not None:
             return f"{lo:.1%}–{hi:.1%}"
@@ -5520,7 +5539,8 @@ def _gate_hard_block(gate_info: dict | None) -> str:
             "连续追问 ≤2 轮。".format(target=dlg_target, cur=dlg_p)
         )
     # 「段长均值」自 v8 起不再进 violations，这里不再有「④ 段长」动作块。
-    if bad & {"极短纯对白段占比", "消息段字数中位"}:
+    if ("消息段字数中位" in bad or
+            (scene_prose.DIALOGUE in bad and not viol_limits[scene_prose.DIALOGUE].get("policy"))):
         from app.style.consistency import ARCHIVE_CHAPTER_PERCENTILES as _cp
         actions.append(
             "⑤ 对白碎：极短纯对白段（整段只有引号、且 ≤4 字）"
@@ -5528,11 +5548,7 @@ def _gate_hard_block(gate_info: dict | None) -> str:
             f"（当前 {float(metrics.get('极短纯对白段占比') or 0):.1%}）；"
             f"消息/对白段字数中位 ≥{_cp['消息段字数中位']['p10']:g} 字"
             f"（当前 {float(metrics.get('消息段字数中位') or 0):g} 字）。"
-            "总占比不作为硬判（一条 40 字的消息独立成段不算碎），但每条消息都要带"
-            "「谁说的、什么神态、旁人怎么反应」；≤4 字对白不得单独成段；"
-            "群聊里两三条消息之间必须有群体反应或人物评价；"
-            "电话/语音段同规则：两三条消息之间要有停顿、动作、环境声或对方反应，"
-            "不得一条一句孤立成行。"
+            "删去没有信息的重复应答，换人换段，不拼接不同人的话，不补无意义的小动作。"
         )
     if bad & {"对白≥20占比", "对白感叹句占比", "对白叹词起头占比"}:
         from app.style.consistency import ARCHIVE_CHAPTER_PERCENTILES as _cp
@@ -5990,6 +6006,13 @@ def _rewrite_prompt(text: str, reasons: list[str], forbidden: dict | None,
     system += _sentence_quota_block(gate_info, text, max_chars)
     gate_block = _gate_hard_block(gate_info)
     system += gate_block
+    if not style_only:
+        findings = [i for i in ((gate_info or {}).get("scene_prose") or {}).get("issues", [])
+                    if not i["hard"]]
+        if findings:
+            system += "\n【本轮段落定位，保留事实与说话人】\n" + "\n".join(
+                issue["reason"] for issue in findings
+            )
     system += "\n\n只输出改写后的正文，不要输出任何解释或标记。"
     if gate_block:
         head = f"以下文本存在以下问题（AI 腔 / 文风硬指标）：\n{'；'.join(reasons)}"
@@ -8543,7 +8566,10 @@ def _prepare_generation(
     era_block, era_prompt_meta, power_block, power_meta = _guard_blocks(project)
     # v12：闸门带（含对白配比参考线）必须在拼提示**之前**写入当前 context——
     # 提示里的极短纯对白段上限与对白参考线都读它；并段仍在其后，硬上限不变。
-    gate_limits_meta = _apply_gate_limits(db, project, seg_no=written + 1)
+    gate_limits_meta = _apply_gate_limits(
+        db, project, seg_no=written + 1,
+        scene_hint=scene_prose.scene_hint(chapter_outline or chapter_context, instruction),
+    )
     # 复述闸门（写前）：最近已落库章节的摘要 + 大纲，明确禁止重写。
     replay_prior = (
         _replay_prior_rows(db, project, chapter, before_segment=written + 1)
@@ -8745,7 +8771,7 @@ def _complete_draft(
     )
     # 2) 极短纯对白段：生成后确定性并段，不再只写在 prompt 里指望模型遵守。
     #    只并进「非单句叙述段」/纯对白段，且不得把段均句数推过参考 p90。
-    text, merge_info = merge_ultra_short_dialogue(
+    text, merge_info = _merge_generated_dialogue(
         text, names=list(appeared_names or []),
         max_hanzi=rhythm.get("ultra_dialogue_max"),
         spc_cap=merge_cap,
@@ -8815,7 +8841,7 @@ def _refine_draft(
     # 重写轮会重新排版，可能新造「整段只有引号、≤4 汉字」的对白段（第 5 章实测
     # 终稿 0.092，而首轮本来是 0）。确定性并段必须在重写之后再跑一次，否则它
     # 在重写轮被绕过——那是唯一能保证该指标恒为 0 的位置。
-    text, merge_after = merge_ultra_short_dialogue(
+    text, merge_after = _merge_generated_dialogue(
         text, names=list(appeared_names or []), spc_cap=merge_cap,
         allow_dialogue_merge=allow_dialogue_merge,
         require_zero=_ultra_short_gate_requires_zero(),
@@ -8962,7 +8988,7 @@ def _refine_draft(
         summary_dirty = True
 
     # 声纹/复述等改写可能新造「整段只有引号」的极短对白段，落库前再并一次。
-    text, merge_final = merge_ultra_short_dialogue(
+    text, merge_final = _merge_generated_dialogue(
         text, names=list(appeared_names or []), spc_cap=merge_cap,
         allow_dialogue_merge=allow_dialogue_merge,
         require_zero=_ultra_short_gate_requires_zero(),
@@ -8978,7 +9004,7 @@ def _refine_draft(
         (gate_limits_meta.get("chapter_limits") or {}).get("段数") or {}
     ).get("min")
     paragraph_info = {"applied": False, "reason": "no_limit"}
-    if min_paras:
+    if min_paras and gate_limits_meta.get("apply_paragraph_floor", True):
         text, paragraph_info = ensure_min_paragraphs(text, int(min_paras))
 
     # 最终引号口径：声纹/复述等 LLM 改写可能又漂回「」，落库前再统一一次。
@@ -11130,10 +11156,6 @@ def regenerate_segment_stream(
 
     # 档案预检：重生成同样不该把请求挂死在同步蒸馏上
     _require_distill_ready(db, project)
-    # v23：重生成走的是独立提示词组装，同样要先把档案判罚带写入当前 context，
-    # 否则「对白字占比硬下限」只出现在续写路径、重写这一段又退回常量表。
-    gate_limits_meta = _apply_gate_limits(db, project, seg_no=segment_no)
-
     if provider is None:
         provider = get_llm_provider()
 
@@ -11175,6 +11197,10 @@ def regenerate_segment_stream(
     appeared_names, eligible_chars, chapter_outline, chapter_context = _character_scope(
         db, project, reminders,
         chapter=chapter, chapter_based=chapter_based, node_prompt=node_prompt,
+    )
+    gate_limits_meta = _apply_gate_limits(
+        db, project, seg_no=segment_no,
+        scene_hint=scene_prose.scene_hint(chapter_outline or chapter_context, instruction),
     )
     if eligible_chars is not None:
         reminders.setdefault("character_constraints", [])
@@ -11430,7 +11456,7 @@ def regenerate_segment_stream(
     # 旧重生成路径「不做最终并段」，硬指标判不过也只能带着告警落库。
     merge_final = None
     if not local_patch:
-        text, merge_final = merge_ultra_short_dialogue(
+        text, merge_final = _merge_generated_dialogue(
             text,
             names=list(appeared_names or []),
             spc_cap=_merge_spc_cap(gate_limits_meta),
@@ -11516,7 +11542,7 @@ def regenerate_segment_stream(
             round_cap=1 if fast_mode else None,
         )
         # 重写会重新排版，可能新造极短纯对白段：落库前再并一次（与续写同序）。
-        text, merge_after_rewrite = merge_ultra_short_dialogue(
+        text, merge_after_rewrite = _merge_generated_dialogue(
             text, names=list(appeared_names or []),
             spc_cap=_merge_spc_cap(gate_limits_meta),
             allow_dialogue_merge=_allow_dialogue_merge(project),
@@ -11617,7 +11643,7 @@ def regenerate_segment_stream(
         min_paras = (
             (gate_limits_meta.get("chapter_limits") or {}).get("段数") or {}
         ).get("min")
-        if min_paras:
+        if min_paras and gate_limits_meta.get("apply_paragraph_floor", True):
             text, paragraph_info = ensure_min_paragraphs(text, int(min_paras))
 
     # 最终引号口径：复述改写/时代改写可能又漂回「」，落库前再统一一次。

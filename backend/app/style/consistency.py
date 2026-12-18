@@ -379,7 +379,8 @@ def measure(text: str) -> dict[str, Any]:
 #: 里的只记录项，提示里也只写「参考线（非硬判罚）」，实测第 1–2 章只写到
 #: 7.8%/10.5%，远低于参考 p25 23.2%。现在低于下限即进 violations、触发重写；
 #: 无参考书/无档案时不注入该项，保持旧行为。
-GEN_GATE_VERSION = "gen-gate-v23"
+#: v24：场景化生成请求按连续串和密度判对白，单独传入的数值上限仍按原值判。
+GEN_GATE_VERSION = "gen-gate-v24"
 
 #: 句长口径 v2 的生效起点章号（第 33 章及以前按 v1 统计，不回改、不重算）。
 #: 这个数字会写进每章的 `quality_json.gate_limits.sentence_scope_from_chapter`，
@@ -1544,8 +1545,13 @@ def generation_gate(
         "judged_metrics": list(judge_limits.keys()),
     }
     try:
+        policy = judge_limits.get("极短纯对白段占比", {}).get("policy")
+        if policy and out["hanzi"]:
+            from app.style.scene_prose import diagnose
+            out["scene_prose"] = diagnose(text, policy)
         if out["chars"] < GEN_GATE_MIN_CHARS:
             out["skipped"] = True
+            out["skip_reason"] = "insufficient_chars"
             return out
         # 非中文正文（英文/日文/俄文…）：所有文风指标都按汉字切句与计数，
         # 汉字为 0 时句长/短句/长句会全部算成 0，闸门却仍判 passed=True——
@@ -1685,7 +1691,10 @@ def generation_gate(
                 continue
             lo, hi = limit.get("min"), limit.get("max")
             reason = ""
-            if lo is not None and value < lo:
+            if key == "极短纯对白段占比" and policy:
+                report = out["scene_prose"]
+                reason = next((i["reason"] for i in report["issues"] if i["hard"]), "")
+            elif lo is not None and value < lo:
                 reason = f"{labels[key]} {value} 低于下限 {lo}"
             elif hi is not None and value > hi:
                 reason = f"{labels[key]} {value} 高于上限 {hi}"

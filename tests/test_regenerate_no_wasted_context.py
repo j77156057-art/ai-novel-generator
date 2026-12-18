@@ -150,7 +150,9 @@ PLOT_BIBLE = {
 #:   （后者只搬移 constraints 的组装位置，不产生字符）。
 # Runtime continuity guidance is now part of regeneration prompts whenever the
 # project has author-owned characters, story cards, or scene state.
-PROMPT_SHA256 = "078871373a6688fdcf91588a9b33b1fcdc2836afb49bf66688bce345659be10d"
+# v25 与 b2823c8 同夹具逐行核对。变化限于去除机械闲笔、对白工艺、
+# 短应答和消息配额，以及新增场景行文指引。
+PROMPT_SHA256 = "f5538084caba544950fdebfc8f61ddfc83bf9ec4c71d85ede78160cf967dfaed"
 
 
 class RecordingProvider:
@@ -802,7 +804,7 @@ def test_reminders_loaded_once_and_shared_with_system_prompt(db_session, monkeyp
 def test_regenerate_prompt_bytes_unchanged(db_session, monkeypatch):
     """重生成的 `(system, user)` sha256 必须等于包含叙事运行时的新金标准。
 
-    本次更新把作者卡片中的角色、场景与道具状态加入正文提示，故金标准随之更新。
+    重生成须和续写使用同一套场景行文与对白规则。
     有效性同样靠变异取证：把 `_build_generation_prompts`
     里的 `[],` 换成 `["x"]`（或让 reminders 少一个字段）→ 本条必红。
     """
@@ -812,6 +814,8 @@ def test_regenerate_prompt_bytes_unchanged(db_session, monkeypatch):
     prov = RecordingProvider()
     list(regenerate_segment_stream(db_session, proj, segment_no=2, provider=prov))
     assert prov.systems and prov.users, "重生成未把提示词交给 provider"
+    assert "【本章行文 · 综合场景 · 通用经验】" in prov.users[0]
+    assert "出现一段即判不合格" not in prov.users[0]
 
     payload = prov.systems[0] + "\x00" + prov.users[0]
     digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()
