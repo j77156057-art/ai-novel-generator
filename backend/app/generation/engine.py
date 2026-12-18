@@ -10218,7 +10218,8 @@ def generate_next_segment(
 
 
 def _generate_draft_pool(db, project, provider, system, user, ctx, chapter,
-                         max_chars, pool_size, *, fast_mode):
+                         max_chars, pool_size, *, fast_mode,
+                         literary_context: dict | None = None):
     """同步和流式共用同一套初稿排序、序号与截断记录。"""
     from math import isfinite
 
@@ -10260,10 +10261,24 @@ def _generate_draft_pool(db, project, provider, system, user, ctx, chapter,
             selected, review = adjudicate(provider, ranked, project.outline, chapter, ctx, finishes)
         except Exception as exc:
             review = {"status": "unavailable", "error_type": type(exc).__name__}
+    literary_review = {"status": "disabled"}
+    if not fast_mode and settings.literary_editor_enabled and len(ranked) >= 2:
+        try:
+            literary_context = literary_context or ctx.get("_literary") or {}
+            selected, literary_review = literary_editor.compare_candidates(
+                provider, ranked,
+                scene=literary_context.get("scene") or "",
+                goal=literary_context.get("goal") or "",
+                learned_meta=literary_context.get("learning") or {},
+                preferred_source=selected.source_index if selected else None,
+            )
+        except Exception as exc:
+            literary_review = {"status": "unavailable", "error_type": type(exc).__name__}
     selection = {
         "enabled": True,
         "pool_size": pool_size,
         "review": review,
+        "literary_adjudication": literary_review,
         "selected_rank": ranked.index(selected) + 1,
         "selected_source_index": selected.source_index,
         "candidates": [
@@ -10369,6 +10384,7 @@ def _generate_next_segment_once(
     text, draft_finish_reason, candidate_selection = _generate_draft_pool(
         db, project, provider, system, draft_user, ctx, chapter, max_chars,
         _candidate_pool_size(), fast_mode=fast_mode,
+        literary_context=ctx.get("_literary"),
     )
     # v15：初稿撞 `max_tokens`（finish_reason=length）时**优先重生成**，
     # 不在断头稿上直接压缩——压缩只会按比例缩短，断在半路的剧情不会自己接上。
@@ -10712,6 +10728,7 @@ def _generate_next_segment_stream_once(
         text, draft_finish_reason, candidate_selection = _generate_draft_pool(
             db, project, provider, system, draft_user, ctx, chapter, max_chars, pool_size,
             fast_mode=fast_mode,
+            literary_context=ctx.get("_literary"),
         )
         pieces.append(text)
         yield {"type": "chunk", "text": text}

@@ -679,6 +679,20 @@ export interface GenerationQuality {
     selected_rank?: number;
     selected_source_index?: number;
     review?: { status: string; changed?: boolean };
+    /** 独立文学编辑对候选稿的六维比较结果。 */
+    literary_adjudication?: {
+      status?: "checked" | "disabled" | "unsupported" | "too_long" | "invalid_evidence" | "unavailable" | string;
+      changed?: boolean;
+      selected_source_index?: number;
+      preference_axes?: string[];
+      scores?: Array<{
+        source_index?: number;
+        score?: number;
+        axes?: Record<string, number>;
+        quotes?: string[];
+        reason?: string;
+      }>;
+    } | null;
     candidates?: Array<{
       rank?: number;
       source_index?: number;

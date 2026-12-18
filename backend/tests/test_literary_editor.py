@@ -4,6 +4,7 @@ from types import SimpleNamespace
 import pytest
 
 from app.generation import literary_editor as editor
+from app.generation.candidate import Candidate
 from app.generation.repetition import parse_quality
 
 
@@ -160,3 +161,43 @@ def test_learned_preferences_ignore_stale_or_mixed_feedback():
         def get(self, _kind, _id): return generation
     block, meta = editor.learned_preference_block(FakeDB(), 1)
     assert block == "" and meta["sample_count"] == 1 and meta["signals"] == []
+
+
+def comparison_row(key, score, quote):
+    return {"id": key, "scores": {axis: score for axis in editor.AXES},
+            "quotes": [quote], "reason": "人物选择和细节都落在行动上。"}
+
+
+def test_compare_candidates_uses_verified_preference_and_keeps_small_ties():
+    candidates = [Candidate("甲保留细节。", source_index=1),
+                  Candidate("乙解释细节。", source_index=2)]
+    channel = Channel([comparison_row(1, 3, "甲保留细节。"),
+                       comparison_row(2, 1, "乙解释细节。")])
+    winner, report = editor.compare_candidates(
+        channel, candidates, scene="她放下旧照片。", goal="保持留白。",
+        learned_meta={"signals": [{"axis": "留白", "direction": "keep"}]},
+        preferred_source=2,
+    )
+    assert winner.source_index == 1 and report["changed"] is True
+    assert report["preference_axes"] == ["留白"]
+
+    tied = Channel([comparison_row(1, 2, "甲保留细节。"),
+                    comparison_row(2, 2, "乙解释细节。")])
+    winner, report = editor.compare_candidates(
+        tied, candidates, scene="她放下旧照片。", goal="", preferred_source=2)
+    assert winner.source_index == 2 and report["changed"] is False
+
+
+@pytest.mark.parametrize("answer", [
+    [comparison_row(1, 3, "甲保留细节。")],
+    [dict(comparison_row(1, 3, "甲保留细节。"), id=1),
+     comparison_row(2, 1, "不存在")],
+    [dict(comparison_row(1, 3, "甲保留细节。"), scores={"留白": 9})],
+])
+def test_compare_candidates_rejects_incomplete_or_unverifiable_evidence(answer):
+    candidates = [Candidate("甲保留细节。", source_index=1),
+                  Candidate("乙解释细节。", source_index=2)]
+    channel = Channel([answer])
+    winner, report = editor.compare_candidates(
+        channel, candidates, scene="她放下旧照片。", goal="")
+    assert winner.source_index == 1 and report["status"] == "invalid_evidence"

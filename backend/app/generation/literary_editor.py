@@ -51,6 +51,13 @@ REVIEW = """你是独立文学编辑，第一次读到这份稿子。只据正�
 "effect":"具体解释读者如何感知、推断或困惑，8至120字","edit":"保留时为null，调整时给局部改法，8至100字"}。
 调整建议只处理表达，禁止改变人物、先后次序、事实或删掉章纲事件。不写替代正文。没有证据返回空数组。
 """ + COMMON
+COMPARE = """你是匿名文学选稿编辑。候选稿都来自同一章纲和同一写作要求，不能因篇幅、候选编号或先后顺序偏爱某稿。
+逐稿比较潜台词、视角、信息揭示、情绪递进、留白和细节选择。先按六项各给0至3分，再给一至三条逐字引文作为证据。
+作者校准只表示已经多次确认的倾向。满足倾向是加分项，不能牺牲人物事实、行动因果或章纲完成度。
+没有作者校准时仍需评价六项，但平局时保留输入给出的原排序。不要根据自己的写作习惯补标准。
+每条引文必须来自对应候选，不能重复引用，不能包含换行。只输出 JSON 数组。
+每项格式为 {"id":整数,"scores":{"潜台词":整数,"视角":整数,"信息":整数,"情绪":整数,"留白":整数,"细节":整数},"quotes":["4至100字连续原文"],"reason":"60字内，说明最高影响"}。
+""" + COMMON
 
 
 class Record(BaseModel):
@@ -215,6 +222,80 @@ def _parse(rows, text, *, planning):
                 data["paragraphs"].append(1 + sum(bool(p.strip()) for p in before))
         result.append(data)
     return result
+
+
+def _parse_comparison(rows, candidates):
+    if not isinstance(rows, list) or len(rows) != len(candidates):
+        raise ValueError("invalid comparison coverage")
+    by_id = {int(item.source_index): item for item in candidates}
+    seen = set()
+    result = []
+    for row in rows:
+        if not isinstance(row, dict) or set(row) != {"id", "scores", "quotes", "reason"}:
+            raise ValueError("invalid comparison fields")
+        key = row["id"]
+        if type(key) is not int or key not in by_id or key in seen:
+            raise ValueError("invalid comparison id")
+        scores = row["scores"]
+        if not isinstance(scores, dict) or set(scores) != set(AXES):
+            raise ValueError("invalid comparison scores")
+        if any(type(value) is not int or not 0 <= value <= 3 for value in scores.values()):
+            raise ValueError("invalid comparison score")
+        quotes = row["quotes"]
+        if not isinstance(quotes, list) or not 1 <= len(quotes) <= 3:
+            raise ValueError("invalid comparison quotes")
+        text = by_id[key].text
+        if any(type(q) is not str or not 4 <= len(q.strip()) <= 100 or "\n" in q
+               or q not in text for q in quotes) or len(set(quotes)) != len(quotes):
+            raise ValueError("invalid comparison evidence")
+        seen.add(key)
+        result.append({"source_index": key, "scores": scores, "quotes": quotes,
+                       "reason": str(row["reason"])[:60]})
+    return result
+
+
+def compare_candidates(provider, candidates, *, scene, goal, learned_meta=None,
+                        preferred_source: int | None = None):
+    """用独立文学编辑比较候选。只有稳定作者倾向足以产生明确优势时才改选。"""
+    if (not settings.literary_editor_enabled or not isinstance(provider, OpenAICompatibleChatProvider)
+            or len(candidates) < 2 or len(candidates) > 6):
+        return candidates[0] if candidates else None, {"status": "unsupported"}
+    rows = [{"id": int(item.source_index), "text": item.text} for item in candidates]
+    payload = {"scene": (scene or "")[:5000], "goal": (goal or "")[:2000],
+               "learned_preferences": learned_meta or {"signals": []}, "drafts": rows}
+    if len(json.dumps(payload, ensure_ascii=False)) > 40000:
+        return candidates[0], {"status": "too_long"}
+    try:
+        raw = _ask(provider, COMPARE, payload)
+        checked = _parse_comparison(raw, candidates)
+    except (ValueError, TypeError, RecursionError):
+        return candidates[0], {"status": "invalid_evidence"}
+    except Exception:
+        return candidates[0], {"status": "unavailable"}
+    weights = {axis: 1.0 for axis in AXES}
+    for signal in (learned_meta or {}).get("signals", []):
+        if signal.get("direction") == "keep" and signal.get("axis") in weights:
+            weights[signal["axis"]] = 2.0
+    scored = []
+    for row in checked:
+        weighted = sum(row["scores"][axis] * weights[axis] for axis in AXES)
+        scored.append((weighted / sum(weights.values()), row))
+    scored.sort(key=lambda item: (-item[0], item[1]["source_index"]))
+    best_score, best = scored[0]
+    second_score = scored[1][0]
+    winner = next(item for item in candidates if item.source_index == best["source_index"])
+    baseline = next((item for item in candidates if item.source_index == preferred_source), candidates[0])
+    # 小差距不改选，避免文学编辑把近似稿硬拆成“好/坏”。
+    changed = winner is not baseline and best_score - second_score >= 0.25
+    if not changed:
+        winner = baseline
+    return winner, {"status": "checked", "changed": changed,
+                    "selected_source_index": winner.source_index,
+                    "scores": [{"source_index": row["source_index"], "score": round(score, 3),
+                                "axes": row["scores"], "quotes": row["quotes"],
+                                "reason": row["reason"]} for score, row in scored],
+                    "preference_axes": [s.get("axis") for s in (learned_meta or {}).get("signals", [])
+                                        if s.get("direction") == "keep"]}
 
 
 def prepare(provider, trace, *, scene, goal, cast, meta, profile, fast_mode,

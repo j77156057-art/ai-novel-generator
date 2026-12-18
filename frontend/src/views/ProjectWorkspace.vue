@@ -16,6 +16,7 @@ import RevisionStudio from "@/components/RevisionStudio.vue";
 import PlotEvidence from "@/components/PlotEvidence.vue";
 import PlanEvidence from "@/components/PlanEvidence.vue";
 import LiteraryReading from "@/components/LiteraryReading.vue";
+import CandidateAdjudication from "@/components/CandidateAdjudication.vue";
 import WorldEvidence from "@/components/WorldEvidence.vue";
 import WorldMemory from "@/components/WorldMemory.vue";
 import type { WorldConflict } from "@/api/types";
@@ -5233,6 +5234,10 @@ onUnmounted(() => {
           <LiteraryReading v-if="readingSegment?.quality?.literary_review" :key="'reading-' + readingSegment.id"
             :report="readingSegment.quality.literary_review" :segment="readingSegment.segment_no"
             @discuss="reviewInAssistant" />
+          <CandidateAdjudication v-if="readingSegment?.quality?.candidate_selection?.literary_adjudication"
+            :key="'candidate-literary-' + readingSegment.id"
+            :selection="readingSegment.quality.candidate_selection"
+          />
           <WorldMemory v-if="readingSegment?.quality?.world_recall" :key="readingSegment.id"
             :recall="readingSegment.quality.world_recall" @open="openMemorySource" />
           <details v-if="reviewSummary.length" class="routine">
