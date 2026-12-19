@@ -7,7 +7,7 @@ import logging
 from sqlalchemy import select
 from sqlalchemy.orm import object_session
 
-from app.ai_detection.plot_progress import HINTS, review, verified
+from app.ai_detection.plot_progress import HINTS, confirm_link, link_id, review, verified
 from app.config import settings
 from app.generation.chapter_labels import label_span
 from app.llm.provider import OpenAICompatibleChatProvider
@@ -76,11 +76,12 @@ def attach(db, project, provider, text, quality, label, segment_no, *, fast_mode
                 or not isinstance(provider, OpenAICompatibleChatProvider)):
             return
         previous = _prior(db, project.id, chapter, segment_no, 3, allow_shorter=True)
-        old = _validated_stalled_report(previous)
-        quality["plot_progress"] = review(
-            _texts(previous[-2:]) + [(chapter, text)], provider,
-            previous_thread=old["thread"] if old else None,
-        )
+        report = review(_texts(previous[-2:]) + [(chapter, text)], provider)
+        quality["plot_progress"] = report
+        if report["status"] == "stalled":
+            old = _validated_stalled_report(previous)
+            if old:
+                confirm_link(old, report, provider)
     except Exception:
         logging.getLogger(__name__).warning("三章推进复核不可用", exc_info=True)
         quality["plot_progress"] = {"status": "unavailable"}
@@ -128,8 +129,12 @@ def _stalled_streak(rows, latest):
     streak = 1
     for end in range(len(rows) - 1, 2, -1):
         report = _validated_stalled_report(rows[end - 3:end])
-        if not report or report["axis"] != latest["axis"] or report["thread"] != latest["thread"]:
+        if not report or report["axis"] != latest["axis"]:
             break
+        if (report["thread"] != latest["thread"]
+                and latest.get("previous_goal_link") != link_id(report, latest)):
+            break
+        latest = report
         streak += 1
     return streak
 

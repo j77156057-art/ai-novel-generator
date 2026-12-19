@@ -162,8 +162,8 @@ def stalled_rows(db):
         assert quality["plot_progress"]["status"] == "stalled"
         current.quality_json = json.dumps(quality)
         db.commit()
-    assert p.calls[-1]["previous_thread"] == "寻找信使"
-    assert [c["chapter"] for c in p.calls[-1]["chapters"]] == [3, 4, 5]
+    assert len(p.calls) == 3
+    assert [c["chapter"] for c in p.calls[-1]] == [3, 4, 5]
     return rows
 
 
@@ -224,6 +224,53 @@ def test_later_duplicate_blocks_ambiguous_evidence_on_rewrite(db):
     db.add(row(8, 3, "后来新增的第三章版本"))
     db.commit()
     assert not plot_progress.next_hint(db, project, 6, 6)
+
+
+@pytest.mark.parametrize("comparison,linked", [
+    ({"same": True, "before": "寻找信使", "after": "仍在寻找"}, True),
+    ({"same": False}, False),
+    ({"same": True, "before": "不存在的引文", "after": "仍在寻找"}, False),
+    ({"same": True, "before": "寻找信使", "after": "第4章"}, False),
+    ({"same": 1, "before": "寻找信使", "after": "仍在寻找"}, False),
+    (None, False),
+])
+def test_independent_review_precedes_goal_comparison_and_binds_both_windows(db, comparison, linked):
+    rows = stalled_rows(db)
+    project = SimpleNamespace(id=1)
+    p = Reviewer()
+    p.payload.update(thread="查明信使下落", evidence=[
+        {"chapter": n, "quote": rows[n - 1].text, "state": "没有找到信使"} for n in range(3, 6)
+    ])
+
+    def respond(system, user, **kwargs):
+        data = json.loads(user)
+        p.calls.append(data)
+        if len(p.calls) == 1:
+            return json.dumps(p.payload)
+        if comparison is None:
+            raise TimeoutError
+        return json.dumps(comparison)
+
+    p.chat = respond
+    quality = {}
+    plot_progress.attach(db, project, p, rows[4].text, quality, "第5章", 5)
+    assert p.calls == [
+        [{"chapter": n, "text": rows[n - 1].text} for n in range(3, 6)],
+        {"before": {"thread": "寻找信使", "quote": rows[1].text},
+         "after": {"thread": "查明信使下落", "quote": rows[4].text}},
+    ]
+    report = quality["plot_progress"]
+    assert report["status"] == "stalled" and report["thread"] == "查明信使下落"
+    rows[4].quality_json = json.dumps(quality)
+    db.commit()
+    expected = "连续3次" if linked else "前三章"
+    assert expected in plot_progress.next_hint(db, project, 6, 6)
+    # Changing a valid report without changing chapter text must also invalidate the link.
+    old = json.loads(rows[3].quality_json)
+    old["plot_progress"]["thread"] = "查明渡船下落"
+    rows[3].quality_json = json.dumps(old)
+    db.commit()
+    assert "前三章" in plot_progress.next_hint(db, project, 6, 6)
 
 
 def test_ambiguous_range_and_disabled_do_not_call_model(db, monkeypatch):
