@@ -176,6 +176,19 @@ def test_vetoed_path_cannot_be_retried_unchanged(book):
     assert len(model.calls) == 3 and trace["scene_rehearsal"] == dict(status="declined")
 
 
+def test_invalid_origin_retry_is_grounded_and_writer_sees_only_validated_fields(book):
+    model, trace = book[2:]
+    fake = deepcopy(PLAN)
+    fake["initial"][-1] = ["物在", "药箱", "门口", "虚构的药箱在门口"]
+    model.plans = [fake, PLAN]
+    hint = prepare(book)
+    assert "trial" not in model.calls[1][1] and "proposal" not in model.calls[1][1]
+    assert model.calls[2][1]["proposal"] == model.calls[0][1]["proposal"]
+    assert '["物在", "钥匙", "沈遥"]' in hint and "钥匙在沈遥手中" not in hint
+    assert "虚构" not in hint and hint.index("开场条件") < hint.index("尚未进入")
+    assert trace["scene_rehearsal"]["retried"]
+
+
 def test_proposal_is_not_evidence_and_history_edits_cancel_plan(book):
     db, _, model, trace = book
     fake = deepcopy(PLAN)
