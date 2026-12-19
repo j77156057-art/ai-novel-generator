@@ -15,6 +15,8 @@ function worldCheck(world: WorldReport): Check {
   const label = "场记";
   if (world.status !== "reviewed" || !Array.isArray(world.conflicts) || !Array.isArray(world.facts)
     || !world.conflicts.every(c => c?.before?.quote && c.after?.quote && c.reason)
+    || (world.links !== undefined && (!Array.isArray(world.links)
+      || !world.links.every(link => link?.before?.quote && link.after?.quote && Array.isArray(link.subjects))))
     || !world.facts.every(f => f?.source?.quote)) {
     const messages: Record<string, string> = {
       stale: "正文已更新，旧场记已停用", insufficient_history: "没有连续且唯一的前章正文",
@@ -25,6 +27,7 @@ function worldCheck(world: WorldReport): Check {
   }
   const count = world.conflicts.length;
   const detail = [count ? `${count} 处疑点` : "未发现明确冲突", `${world.facts.length} 条原文记录`,
+    world.links?.length && `${world.links.length} 处转折`,
     world.rejected && `${world.rejected} 项未核实`].filter(Boolean).join(" · ");
   return { label, detail, world, state: count ? "issue" : world.rejected ? "unknown" : "ok" };
 }

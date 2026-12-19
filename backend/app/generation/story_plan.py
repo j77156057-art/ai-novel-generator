@@ -185,7 +185,8 @@ def chapter_brief(db, pid, start, end=None):
             lines.append(f"第{link['target']}章承接第{link['source']}章：{link['reason']}")
     for t in plan.threads:
         if t.plant <= end and t.resolve >= start:
-            lines.append(f"第{t.plant}章埋设，回收前不可揭底：{t.clue}")
+            boundary = f"第{t.plant}章埋设，第{t.echo}章强化，第{t.resolve}章回收"
+            lines.append(f"{boundary}，回收前不可揭底或提前完成揭底所需的关键动作：{t.clue}")
             if start <= t.echo <= end:
                 lines.append(f"第{t.echo}章强化：{t.escalation}")
             if start <= t.resolve <= end:

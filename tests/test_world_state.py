@@ -136,6 +136,88 @@ def row(n, text, pid=1):
     return Generation(project_id=pid, chapter_range=f"第{n}章", segment_no=n, text=text)
 
 
+TURN = {1: "林柯卖了沈遥托付的遗物。", 2: "沈遥得知后撤销了林柯的代理权。"}
+PAIR = dict(kind="relationship", subjects=["林柯", "沈遥"], before=1, after=2)
+
+
+class TurnReviewer(Reviewer):
+    def __init__(self):
+        super().__init__()
+        self.data = dict(local=[], cross=[], facts=[], links=[PAIR])
+        self.check = dict(id=1, ok=True, proof="撤销了林柯的代理权")
+
+    def chat(self, system, user, **kwargs):
+        if system == audit.LINK_CHECK:
+            self.calls.append(json.loads(user))
+            return json.dumps({"checks": [self.check]})
+        return super().chat(system, user, **kwargs)
+
+
+def test_link_only_report_reaches_both_views_and_writer(db):
+    session, project = db
+    p = TurnReviewer()
+    a, b = (row(n, t) for n, t in TURN.items())
+    session.add_all([a, b])
+    session.commit()
+    q = {"repetition": {"verdict": "ok"}}
+    world_state.attach(session, project, p, b.text, q, "第2章", 2)
+    b.quality_json = json.dumps(q)
+    session.commit()
+    link = q["world_state"]["links"][0]
+    assert len(p.calls) == 2 and p.calls[1][0]["context"] == list(TURN.values())
+    assert link["before"]["quote"] == a.text and link["after"]["quote"] == b.text
+    assert _segment_out(b)["quality"]["world_state"]["links"] == [link]
+    assert list_generations(1, 1, session)[1]["quality"]["world_state"]["links"] == [link]
+    hint = world_state.next_hint(session, project, 3, 3)
+    assert "关系与承诺" in hint and a.text in hint and b.text in hint
+    a.text = "林柯归还了遗物。"
+    session.commit()
+    assert not world_state.next_hint(session, project, 3, 3)
+    assert _segment_out(b)["quality"]["world_state"] == {"status": "stale"}
+
+
+@pytest.mark.parametrize("patch", [dict(subjects=["林柯"]), dict(subjects=["林柯", "林柯"]),
+                                   dict(subjects=["林柯", "赵明"]), dict(before=True),
+                                   dict(before=2, after=1), dict(before=2), dict(after=99)])
+def test_invalid_link_never_sent_for_confirmation(patch):
+    p = TurnReviewer()
+    p.data["links"] = [dict(PAIR, **patch)]
+    result = audit.review(TURN, p)
+    assert result["rejected"] == 1 and not result.get("links") and len(p.calls) == 1
+
+
+@pytest.mark.parametrize("patch", [dict(id=True), dict(ok=1), dict(ok=False), dict(proof="假造的证据")])
+def test_bad_confirmation_cannot_erase_facts(patch):
+    p = TurnReviewer()
+    p.check.update(patch)
+    p.data["facts"] = [FACT]
+    result = audit.review(TURN, p)
+    assert not result.get("links") and result["rejected"] == 1 and len(result["facts"]) == 1
+
+
+def test_conflicting_or_tampered_link_is_not_reused():
+    p = TurnReviewer()
+    p.data["cross"] = [dict(kind="consequence", subject="委托", before=1, after=2, reason="测试冲突")]
+    result = audit.review(TURN, p)
+    assert result["conflicts"] and not result.get("links")
+    result = audit.review(TURN, TurnReviewer())
+    result["links"][0]["after"]["start"] += 1
+    assert audit.present(result, TURN) == {"status": "stale"}
+
+
+@pytest.mark.parametrize("texts,kind", [
+    ({1: "她把铜哨放进坑里。", 2: "她摸出铜哨，不对，铜哨昨天埋了，她摸出的是钥匙。"}, "location"),
+    ({1: "第九章 第一天下午\n收音机是齐山第二天才拎来的。齐山把收音机搁在台上。"}, "time"),
+])
+def test_suspicious_actions_still_require_independent_review(texts, kind):
+    p = Reviewer()
+    p.data = dict(local=[], cross=[], facts=[])
+    report = audit.review(texts, p)
+    assert [c["kind"] for c in report["conflicts"]] == [kind]
+    p.keep = []
+    assert not audit.review(texts, p)["conflicts"]
+
+
 def test_generated_rewrite_scope_and_stale_versions(db, monkeypatch):
     session, project = db
     p = Reviewer()

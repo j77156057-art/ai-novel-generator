@@ -5,6 +5,7 @@ defineEmits<{ revise: [issue: WorldConflict] }>();
 const labels: Record<string, string> = {
   spec: "规格", quantity: "数量", location: "位置", time: "时间", knowledge: "知情范围", consequence: "行为后果",
 };
+const turns = { relationship: "关系与承诺", custody: "物件去向", cause: "行动后果", time: "时序与期限" };
 </script>
 
 <template>
@@ -17,6 +18,14 @@ const labels: Record<string, string> = {
       <p>{{ c.reason }}</p>
       <button class="link-btn" type="button" @click="$emit('revise', c)">试改本章</button>
     </article>
+    <details v-if="report.status === 'reviewed' && report.links?.length">
+      <summary>追溯剧情转折 · {{ report.links.length }}</summary>
+      <article v-for="(link, i) in report.links" :key="i">
+        <header>{{ turns[link.kind] }} · {{ link.subjects.join("与") }}</header>
+        <blockquote><small>前因 · 第{{ link.before.chapter }}章</small>{{ link.before.quote }}</blockquote>
+        <blockquote><small>后果 · 第{{ link.after.chapter }}章</small>{{ link.after.quote }}</blockquote>
+      </article>
+    </details>
     <details v-if="report.facts?.length">
       <summary>查看场记原文</summary>
       <blockquote v-for="(f, i) in report.facts" :key="i">
@@ -34,4 +43,5 @@ blockquote { margin: 10px 0; padding-left: 10px; border-left: 2px solid var(--ac
 small { display: block; font: 12px/1.6 system-ui; color: var(--fg-muted); }
 p { margin: 6px 0; }
 summary { color: var(--accent-ink); cursor: pointer; }
+details + details { margin-top: 6px; }
 </style>

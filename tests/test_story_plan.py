@@ -98,6 +98,8 @@ def test_zero_to_book(env):
         assert not list_messages(db, 1)
         assert not db.get(Project, 1).outline
         early = chapter_brief(db, 1, 1)
+        assert "第1章埋设，第3章强化，第6章回收" in early
+        assert "新墨水" not in early and "拆信" not in early
         assert "旧邮戳" in early and "愧疚" in early and "老周" not in early and "赴约" not in early
         assert "新墨水" in chapter_brief(db, 1, 3)
         assert "老周替父寄信" in chapter_brief(db, 1, 6)

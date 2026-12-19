@@ -52,6 +52,22 @@ describe("稿本审阅", () => {
     expect(wrapper.find("button").exists()).toBe(false);
     wrapper.unmount();
   });
+  it("转折展示两章原文，过期场记隐藏关系证据", async () => {
+    const before = { chapter: 4, start: 0, quote: "林柯变卖了遗物。" };
+    const after = { chapter: 6, start: 0, quote: "沈遥收回了印章。" };
+    const links = [{ kind: "relationship" as const, subjects: ["沈遥", "林柯"], before, after }];
+    const world = { status: "reviewed", conflicts: [], facts: [], links };
+    expect(report({ world_state: world }).results.find(c => c.label === "场记")?.detail).toContain("1 处转折");
+    const wrapper = mount(WorldEvidence, { props: { report: world } });
+    expect(wrapper.text()).toContain("关系与承诺 · 沈遥与林柯");
+    expect(wrapper.findAll("blockquote").map(el => el.text())).toEqual([
+      "前因 · 第4章" + before.quote, "后果 · 第6章" + after.quote,
+    ]);
+    expect(wrapper.find("button").exists()).toBe(false);
+    await wrapper.setProps({ report: { ...world, status: "stale" } });
+    expect(wrapper.text()).not.toContain(after.quote);
+    wrapper.unmount();
+  });
   it("场记支持对照原文和试改，旧证据不会进入讨论", async () => {
     const before = { chapter: 2, quote: "她只带上两根竹竿。", start: 2 };
     const after = { chapter: 2, quote: "她插下七八根竹竿。", start: 32 };

@@ -42,13 +42,15 @@ def book(monkeypatch):
     db_engine.dispose()
 
 
-def record(rows, n, source=None, *, facts=None, conflicts=None):
+def record(rows, n, source=None, *, facts=None, conflicts=None, links=None):
     texts = {i: rows[i].text for i in range(max(1, n - audit.HISTORY), n + 1)}
     ch = source or n
     if facts is None:
         facts = [dict(subject="星轨仪", kind="location", source=dict(chapter=ch, start=0, quote=texts[ch]))]
     report = dict(status="reviewed", start=min(texts), end=n, version=audit.VERSION,
                   signature=audit.signature(texts), facts=facts, conflicts=conflicts or [], rejected=0)
+    if links is not None:
+        report["links"] = links
     assert audit.present(report, texts)["status"] == "reviewed"
     rows[n].quality_json = json.dumps({"repetition": {"verdict": "ok"}, "world_state": report})
 
@@ -56,6 +58,66 @@ def record(rows, n, source=None, *, facts=None, conflicts=None):
 def prompt(book, trace=None, query="修理星轨仪"):
     db, project, _ = book
     return memory.prompt(db, project, 200, 200, context=query, instruction=None, trace=trace)
+
+
+def turn(rows, n, before, after, names=("林柯", "沈遥"), kind="relationship"):
+    rows[n-1].text, rows[n].text = before, after
+    link = dict(kind=kind, subjects=list(names), before=dict(chapter=n-1, start=0, quote=before),
+                after=dict(chapter=n, start=0, quote=after))
+    record(rows, n, facts=[], links=[link])
+
+
+def test_relationship_pair_reaches_chapter_200_and_rewrite_with_expiring_trace(book):
+    db, project, rows = book
+    turn(rows, 40, "林柯追回欠款。", "沈遥把库房钥匙交给林柯。")
+    turn(rows, 90, "林柯擅自变卖遗物。", "沈遥收回林柯的代理权。", ("沈遥", "林柯"))
+    db.commit()
+    query = "林柯找沈遥借钥匙"
+    assert not prompt(book, query="林柯遇到陈雨")
+    trace = {}
+    prep = engine._prepare_generation(db, project, provider=object(), chapter_range="第200章", instruction=query)
+    rewrite = engine._build_generation_prompts(db, project, before_segment=200, provider=object(),
+                                                chapter_context=query, world_chapter=200,
+                                                runtime_context_out=trace)[1]
+    for text in (prep.user, rewrite):
+        assert "【已发生的转折】" in text and rows[89].text in text and rows[90].text in text
+        assert rows[40].text not in text
+    assert prep.ctx["world_recall"] == trace["world_recall"]
+    gen = row(200, "林柯叩门。")
+    gen.quality_json = json.dumps(dict(world_recall=trace["world_recall"], repetition=dict(verdict="ok")), ensure_ascii=False)
+    assert rows[89].text not in gen.quality_json
+    db.add(gen)
+    db.commit()
+    refs = _segment_out(gen)["quality"]["world_recall"]
+    assert [r["source_id"] for r in refs["items"]] == [rows[89].id, rows[90].id]
+    rows[89].text = "林柯妥善保管了遗物。"
+    db.commit()
+    assert _segment_out(gen)["quality"]["world_recall"] == {"items": [], "expired": 2}
+    assert not prompt(book, query=query)
+
+
+def test_short_book_and_unreviewed_intervening_change(book):
+    db, project, rows = book
+    turn(rows, 2, "林柯追回欠款。", "沈遥把库房钥匙交给林柯。")
+    db.commit()
+    query = "林柯找沈遥借钥匙"
+    def early(n):
+        return memory.prompt(db, project, n, n, context=query, instruction=None, trace=None)
+    assert not early(3) and rows[2].text in early(4)
+    rows[100].text = "沈遥收走林柯的钥匙。"
+    db.commit()
+    assert not prompt(book, query=query)
+
+
+def test_custody_supersedes_old_fact_and_yields_to_newer_location(book):
+    db, _, rows = book
+    turn(rows, 60, "林柯丢了星轨仪。", "沈遥在海底找到了星轨仪。", ("星轨仪",), "custody")
+    db.commit()
+    assert rows[60].text in prompt(book) and OLD not in prompt(book)
+    rows[80].text = "星轨仪被锁在库房。"
+    record(rows, 80)
+    db.commit()
+    assert rows[80].text in prompt(book) and rows[60].text not in prompt(book)
 
 
 def test_chapter_200_prompts_and_rewrite(book):

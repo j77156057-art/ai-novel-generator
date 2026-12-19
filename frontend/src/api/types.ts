@@ -559,6 +559,12 @@ export interface WorldReport {
   signature?: string;
   conflicts?: WorldConflict[];
   facts?: { kind: string; subject: string; source: WorldSource }[];
+  links?: {
+    kind: "relationship" | "custody" | "cause" | "time";
+    subjects: string[];
+    before: WorldSource;
+    after: WorldSource;
+  }[];
   rejected?: number;
 }
 

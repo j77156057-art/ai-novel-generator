@@ -38,6 +38,10 @@ _CN_DIGITS = {
 }
 _ABS_RE = re.compile(r"第([0-9零〇一二两三四五六七八九十百]+)[天日]")
 _REL_RE = re.compile(r"(次日|翌日|第二天|隔天|转天|隔日)")
+_PERIODS = ("凌晨", "清晨", "早晨", "一早", "早上", "上午", "中午", "午后", "下午", "傍晚", "晚上", "深夜")
+_PERIOD = re.compile("|".join(_PERIODS))
+_RANK = dict(zip(_PERIODS, (0, 1, 1, 1, 1, 2, 3, 4, 4, 5, 6, 7)))
+_NONLINEAR = re.compile(r"倒叙|插叙|回忆|回想|闪回|回到第|时间倒回|另一条时间线|与此同时|平行叙事")
 
 
 def _cn_to_int(raw: str) -> int | None:
@@ -70,10 +74,26 @@ def find_day_phrase(text: str) -> dict | None:
     if m:
         day = _cn_to_int(m.group(1))
         if day is not None:
-            return {"kind": "absolute", "day": day, "raw": m.group(0)}
+            result = {"kind": "absolute", "day": day, "raw": m.group(0)}
+            period = _PERIOD.match(text, m.end())
+            if period:
+                result["period"] = period.group()
+            return result
     m = _REL_RE.search(text)
     if m:
         return {"kind": "relative", "day": None, "raw": m.group(0)}
+    return None
+
+
+def _scene_anchor(text):
+    opening = text.strip()[:OPENING_CHARS]
+    if _NONLINEAR.search(opening):
+        return None
+    opening = re.sub(r"“[^”]*(?:”|$)|「[^」]*(?:」|$)|\"[^\"]*(?:\"|$)", "", opening)
+    for line in opening.splitlines():
+        line = re.sub(r"^第[\d零〇一二两三四五六七八九十百]+章[\s·：、-]*", "", line.strip())
+        if _ABS_RE.match(line) or _REL_RE.match(line):
+            return find_day_phrase(re.split(r"[。；，]", line, maxsplit=1)[0])
     return None
 
 
@@ -101,15 +121,17 @@ def time_anchor_check(
     priors = [t for t in (prior_texts or []) if (t or "").strip()]
     if not text or not priors:
         return result
+    if _NONLINEAR.search(outline_text or ""):
+        return result
     result["checked"] = True
-
-    prev = find_day_phrase(priors[-1])
+    prev = _scene_anchor(priors[-1])
     if prev and prev["kind"] == "absolute":
         result["prev_day"] = prev["day"]
+        result["prev_anchor"] = prev["raw"] + prev.get("period", "")
     expected = find_day_phrase(outline_text or "")
     if expected and expected["kind"] == "absolute":
         result["expected_day"] = expected["day"]
-    opening = find_day_phrase(text[:OPENING_CHARS])
+    opening = _scene_anchor(text)
     result["opening"] = opening
 
     reason = None
@@ -125,10 +147,18 @@ def time_anchor_check(
                     f"章纲要求第{expected['day']}天")
         if reason is None and opening["kind"] == "absolute" \
                 and result["prev_day"] is not None \
-                and opening["day"] < result["prev_day"]:
+                and opening["raw"] != "第二天" and opening["day"] < result["prev_day"]:
             reason = (
                 f"开头写「{opening['raw']}」，"
                 f"上一章已是第{result['prev_day']}天")
+        # 仅比较同一明确绝对日的时段。相对的“第二天”可能已经跨日。
+        if not reason and opening.get("period") and opening["raw"] != "第二天":
+            for ref, label in ((expected, "章纲"), (prev, "上一章")):
+                if (ref and ref.get("period") and opening["day"] == ref["day"]
+                        and _RANK[opening["period"]] < _RANK[ref["period"]]):
+                    reason = (f"开头写「{opening['raw']}{opening['period']}」，"
+                              f"{label}已到「{ref['raw']}{ref['period']}」")
+                    break
     if reason:
         result["conflict"] = True
         result["reason"] = reason
@@ -149,7 +179,8 @@ def _outline_anchor_text(outline_text: str, expected_day: int) -> str:
     """从章纲里取锚点附近的原文（如「第七天上午」），没有就退回「第N天」。"""
     m = _ABS_RE.search(outline_text or "")
     if m and _cn_to_int(m.group(1)) == expected_day:
-        return (outline_text or "")[m.start():m.start() + 12].strip()
+        period = _PERIOD.match(outline_text, m.end())
+        return m.group() + (period.group() if period else "")
     return f"第{expected_day}天"
 
 
@@ -180,8 +211,8 @@ def time_anchor_rewrite_once(
         acc += len(para)
         if idx >= 2 and acc >= REWRITE_WINDOW_CHARS:
             break
-    head = "\n".join(paras[:take])
-    rest = "\n".join(paras[take:])
+    boundary = list(re.finditer(r"(?m)^[^\r\n]*\S[^\r\n]*", text))[take - 1].end()
+    head, rest = text[:boundary], text[boundary:]
     if len(rest) < 200:
         return text, {"applied": False, "reason": "开头窗口过大"}
 
@@ -192,7 +223,10 @@ def time_anchor_rewrite_once(
     anchor = _outline_anchor_text(
         check.get("outline_text") or "", expected_day) if expected_day else None
     if not anchor:
-        anchor = f"第{check.get('prev_day')}天"
+        anchor = check.get("prev_anchor") or f"第{check.get('prev_day')}天"
+    if (expected_day and expected_day == check.get("prev_day") and not _PERIOD.search(anchor)
+            and check.get("prev_anchor")):
+        anchor = check["prev_anchor"]
     prev_day = check.get("prev_day")
     token_m = _ABS_RE.search(anchor)
     expected_token = (
@@ -251,13 +285,15 @@ def time_anchor_rewrite_once(
                     "reason": f"改写后仍没有正确时间锚点（需含「{expected_token}」）"}
             continue
 
-        merged = got.rstrip() + "\n" + rest
+        merged = got.rstrip() + rest
         if len(merged) < lo or len(merged) > hi:
             last = {"applied": False,
                     "reason": f"整章字数越界 {len(merged)}（允许 {lo}–{hi}）"}
             continue
-        after = time_anchor_check(merged, [text], check.get("outline_text"))
-        if after.get("conflict"):
+        after = time_anchor_check(merged, [check.get("prev_anchor") or "无明确时间"], check.get("outline_text"))
+        fixed = after.get("opening") or {}
+        if (after.get("conflict") or not fixed or fixed["raw"] != expected_token
+                or (_PERIOD.search(anchor) and not fixed.get("period"))):
             last = {"applied": False, "reason": "改写后仍冲突", "after": after}
             continue
 
