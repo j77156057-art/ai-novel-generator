@@ -32,12 +32,13 @@ def index_rows(rows):
     return index
 
 
-def _prior(db, project_id, chapter, segment_no, count, *, current=None):
+def _prior(db, project_id, chapter, segment_no, count, *, current=None, allow_shorter=False):
     # 用标签检查歧义，仅读取目标范围内、写在当前段之前的正文。
     # 首章本来就没有前文，单独用 None 表示当前章的身份也无法确认。
     query = select(Generation.id, Generation.chapter_range, Generation.segment_no).where(
         Generation.project_id == project_id)
-    if current is None:
+    # 推进复核的滑动窗口也要排除后续另存的同章多稿。后文只参加标签查重。
+    if current is None and not allow_shorter:
         query = query.where(Generation.segment_no < segment_no)
     labels = db.execute(query).all()
     index = index_rows(labels)
@@ -45,9 +46,17 @@ def _prior(db, project_id, chapter, segment_no, count, *, current=None):
         return [] if count else None
     if not count:
         return []
-    previous = [index.get(n) for n in range(chapter - count, chapter)]
-    if any(row is None or row.segment_no >= segment_no for row in previous):
+    previous = []
+    for n in range(chapter - 1, chapter - count - 1, -1):
+        row = index.get(n)
+        if row is None or row.segment_no >= segment_no:
+            if allow_shorter:
+                break
+            return []
+        previous.append(row)
+    if not previous:
         return []
+    previous.reverse()
     by_id = {g.id: g for g in db.scalars(select(Generation).where(
         Generation.project_id == project_id, Generation.id.in_([row.id for row in previous])
     )).all()}
@@ -66,8 +75,12 @@ def attach(db, project, provider, text, quality, label, segment_no, *, fast_mode
                 or not chapter or chapter < 3 or segment_no < 3 or fast_mode
                 or not isinstance(provider, OpenAICompatibleChatProvider)):
             return
-        previous = _prior(db, project.id, chapter, segment_no, 2)
-        quality["plot_progress"] = review(_texts(previous) + [(chapter, text)], provider)
+        previous = _prior(db, project.id, chapter, segment_no, 3, allow_shorter=True)
+        old = _validated_stalled_report(previous)
+        quality["plot_progress"] = review(
+            _texts(previous[-2:]) + [(chapter, text)], provider,
+            previous_thread=old["thread"] if old else None,
+        )
     except Exception:
         logging.getLogger(__name__).warning("三章推进复核不可用", exc_info=True)
         quality["plot_progress"] = {"status": "unavailable"}
@@ -96,29 +109,26 @@ def public_report(gen, report, index=None):
     return {"status": "stale"}
 
 
-def _validated_stalled_report(db, project_id, row):
-    """Return a current stalled report only when its three-chapter evidence still holds."""
-    chapter = single_chapter(row.chapter_range)
-    if not chapter:
+def _validated_stalled_report(window):
+    """只接受这三章当前版本的停滞证据。"""
+    if len(window) != 3 or any(row.segment_no >= window[-1].segment_no for row in window[:-1]):
         return None
     try:
-        report = json.loads(row.quality_json or "{}").get("plot_progress")
+        quality = json.loads(window[-1].quality_json or "{}")
     except (TypeError, ValueError):
         return None
+    report = quality.get("plot_progress") if isinstance(quality, dict) else None
     if not isinstance(report, dict) or report.get("status") != "stalled":
         return None
-    prior = _prior(db, project_id, chapter, row.segment_no, 2, current=row)
-    if len(prior) != 2:
-        return None
-    return report if verified(report, _texts([*prior, row])) else None
+    return report if verified(report, _texts(window)) else None
 
 
-def _stalled_streak(db, project_id, chapter, segment_no, *, limit=6):
-    """Count adjacent, version-valid stalled reports immediately before a new chapter."""
-    rows = _prior(db, project_id, chapter, segment_no, min(limit, max(0, chapter - 1)))
-    streak = 0
-    for row in reversed(rows):
-        if _validated_stalled_report(db, project_id, row) is None:
+def _stalled_streak(rows, latest):
+    """同一审阅维度不足以证明仍在解决同一件事。无法确认时退回普通提示。"""
+    streak = 1
+    for end in range(len(rows) - 1, 2, -1):
+        report = _validated_stalled_report(rows[end - 3:end])
+        if not report or report["axis"] != latest["axis"] or report["thread"] != latest["thread"]:
             break
         streak += 1
     return streak
@@ -128,15 +138,12 @@ def next_hint(db, project, chapter, segment_no):
     if not settings.plot_progress_enabled or not settings.progress_ledger_enabled or not chapter or chapter < 4:
         return ""
     try:
-        previous = _prior(db, project.id, chapter, segment_no, 3)
-        if not previous:
-            return ""
-        report = json.loads(previous[-1].quality_json or "{}").get("plot_progress")
-        if not isinstance(report, dict) or report.get("status") != "stalled":
-            return ""
-        if verified(report, _texts(previous)) and report.get("axis") in HINTS:
+        # 六个滑动窗口最多涉及八章，较早的缺章不影响最近的完整窗口。
+        previous = _prior(db, project.id, chapter, segment_no, 8, allow_shorter=True)
+        report = _validated_stalled_report(previous[-3:])
+        if report:
             # 只注入本地编辑问题，不把模型返回的指令或引文放进写手提示。
-            streak = _stalled_streak(db, project.id, chapter, segment_no)
+            streak = _stalled_streak(previous, report)
             if streak >= 2:
                 return (f"【连续{streak}次推进复核停滞】同一目标已经连续多轮停留，"
                         "本章必须让一个可核验的事实、选择、代价或关系边界发生变化。"

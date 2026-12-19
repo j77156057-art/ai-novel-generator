@@ -146,27 +146,30 @@ def test_rewrite_scope_and_next_hint_invalidated_by_edit(db):
     assert _to_generation_out(rows[-1], index=index)["quality"]["plot_progress"] == {"status": "stale"}
 
 
-def test_next_hint_escalates_only_for_adjacent_valid_stalled_reports(db, monkeypatch):
+def stalled_rows(db):
     project = SimpleNamespace(id=1)
     rows = [row(i, i, f"第{i}章仍在寻找信使。") for i in range(1, 7)]
-    stalled = {
-        "status": "stalled", "axis": "investigation",
-        "version": "plot-progress-v2",
-        "changes": {"world": False, "character": False, "reader": False},
-        "thread": "寻找信使", "reason": "仍没有新的线索",
-        "evidence": [], "suggestion": HINTS["investigation"],
-    }
-    from app.ai_detection.plot_progress import digest
-    for current in rows[2:5]:
-        report = dict(stalled, evidence=[
-            {"chapter": n, "quote": rows[n - 1].text[2:-1],
-             "offset": 2, "state": "仍没有消息", "version": digest(rows[n - 1].text)}
-            for n in range(current.segment_no - 2, current.segment_no + 1)
-        ])
-        current.quality_json = json.dumps({"plot_progress": report})
     db.add_all(rows)
     db.commit()
-    monkeypatch.setattr(plot_progress, "verified", lambda report, chapters: True)
+    p = Reviewer()
+    for current in rows[2:5]:
+        p.payload["evidence"] = [
+            {"chapter": n, "quote": rows[n - 1].text, "state": "仍没有消息"}
+            for n in range(current.segment_no - 2, current.segment_no + 1)
+        ]
+        quality = {}
+        plot_progress.attach(db, project, p, current.text, quality, current.chapter_range, current.segment_no)
+        assert quality["plot_progress"]["status"] == "stalled"
+        current.quality_json = json.dumps(quality)
+        db.commit()
+    assert p.calls[-1]["previous_thread"] == "寻找信使"
+    assert [c["chapter"] for c in p.calls[-1]["chapters"]] == [3, 4, 5]
+    return rows
+
+
+def test_next_hint_escalates_only_for_adjacent_valid_stalled_reports(db):
+    project = SimpleNamespace(id=1)
+    rows = stalled_rows(db)
     hint = plot_progress.next_hint(db, project, 6, 6)
     assert "连续3次推进复核停滞" in hint
     assert "禁止只换地点、改说法或重复确认" in hint
@@ -176,6 +179,51 @@ def test_next_hint_escalates_only_for_adjacent_valid_stalled_reports(db, monkeyp
     hint = plot_progress.next_hint(db, project, 6, 6)
     assert "连续3次推进复核停滞" not in hint
     assert "前三章推进复核" in hint
+
+
+@pytest.mark.parametrize("change", ["thread", "axis", "version", "malformed"])
+def test_adjacent_but_unrelated_or_unverified_windows_do_not_escalate(db, change):
+    rows = stalled_rows(db)
+    old = json.loads(rows[3].quality_json)["plot_progress"]
+    if change == "thread":
+        old["thread"] = "寻找失踪的渡船"
+    if change == "axis":
+        old.update(axis="decision", suggestion=HINTS["decision"])
+    rows[3].quality_json = json.dumps({"plot_progress": old})
+    if change == "version":
+        rows[1].text += "他已经回家。"
+    if change == "malformed":
+        rows[3].quality_json = "[]"
+    db.commit()
+    hint = plot_progress.next_hint(db, SimpleNamespace(id=1), 6, 6)
+    assert "前三章推进复核" in hint and "连续" not in hint
+    assert "寻找" not in hint
+
+
+def test_shorter_valid_tail_survives_old_gap_and_stale_thread_is_not_reused(db):
+    rows = stalled_rows(db)
+    project = SimpleNamespace(id=1)
+    rows[0].chapter_range = "未编号"
+    db.commit()
+    assert "连续2次" in plot_progress.next_hint(db, project, 6, 6)
+    rows[2].text += "改稿"
+    db.commit()
+    assert not plot_progress.next_hint(db, project, 6, 6)
+    p = Reviewer()
+    plot_progress.attach(db, project, p, rows[5].text, {}, "第6章", 6)
+    assert isinstance(p.calls[0], list)
+    assert [c["chapter"] for c in p.calls[0]] == [4, 5, 6]
+
+
+def test_later_duplicate_blocks_ambiguous_evidence_on_rewrite(db):
+    stalled_rows(db)
+    project = SimpleNamespace(id=1)
+    db.add(row(7, 2, "后来新增的第二章版本"))
+    db.commit()
+    assert "前三章推进复核" in plot_progress.next_hint(db, project, 6, 6)
+    db.add(row(8, 3, "后来新增的第三章版本"))
+    db.commit()
+    assert not plot_progress.next_hint(db, project, 6, 6)
 
 
 def test_ambiguous_range_and_disabled_do_not_call_model(db, monkeypatch):
