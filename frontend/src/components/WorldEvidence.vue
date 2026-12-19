@@ -6,6 +6,7 @@ const labels: Record<string, string> = {
   spec: "规格", quantity: "数量", location: "位置", time: "时间", knowledge: "知情范围", consequence: "行为后果",
 };
 const turns = { relationship: "关系与承诺", custody: "物件去向", cause: "行动后果", time: "时序与期限" };
+const effects = { delegated: "独立托付", revoked: "收回授权" };
 </script>
 
 <template>
@@ -21,7 +22,7 @@ const turns = { relationship: "关系与承诺", custody: "物件去向", cause:
     <details v-if="report.status === 'reviewed' && report.links?.length">
       <summary>追溯剧情转折 · {{ report.links.length }}</summary>
       <article v-for="(link, i) in report.links" :key="i">
-        <header>{{ turns[link.kind] }} · {{ link.subjects.join("与") }}</header>
+        <header>{{ link.effect ? effects[link.effect] : turns[link.kind] }} · {{ link.subjects.join("与") }}</header>
         <blockquote><small>前因 · 第{{ link.before.chapter }}章</small>{{ link.before.quote }}</blockquote>
         <blockquote><small>后果 · 第{{ link.after.chapter }}章</small>{{ link.after.quote }}</blockquote>
       </article>

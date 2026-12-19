@@ -561,6 +561,7 @@ export interface WorldReport {
   facts?: { kind: string; subject: string; source: WorldSource }[];
   links?: {
     kind: "relationship" | "custody" | "cause" | "time";
+    effect?: "delegated" | "revoked";
     subjects: string[];
     before: WorldSource;
     after: WorldSource;

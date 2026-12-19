@@ -205,6 +205,27 @@ def test_conflicting_or_tampered_link_is_not_reused():
     assert audit.present(result, TURN) == {"status": "stale"}
 
 
+@pytest.mark.parametrize("effect,expected", [
+    ("revoked", "已收回授权"), ("delegated", "已托付独立处置权"), ("随意编造", ""),
+])
+def test_relationship_direction_comes_only_from_verifier(effect, expected):
+    p = TurnReviewer()
+    p.data["links"] = [dict(PAIR, effect="delegated")]
+    texts = TURN
+    if effect == "delegated":
+        texts = {1: "林柯追回库款。", 2: "沈遥让林柯独管库房。"}
+        p.check["proof"] = "林柯独管库房"
+    p.check["effect"] = effect
+    result = audit.review(texts, p)
+    assert audit.present(result, texts) == result
+    hint = world_state.link_hint(result["links"])
+    assert "effect" not in p.calls[1][0] and "随意编造" not in hint
+    if expected:
+        assert result["links"][0]["effect"] == effect and expected in hint
+    else:
+        assert "effect" not in result["links"][0]
+
+
 @pytest.mark.parametrize("texts,kind", [
     ({1: "她把铜哨放进坑里。", 2: "她摸出铜哨，不对，铜哨昨天埋了，她摸出的是钥匙。"}, "location"),
     ({1: "第九章 第一天下午\n收音机是齐山第二天才拎来的。齐山把收音机搁在台上。"}, "time"),

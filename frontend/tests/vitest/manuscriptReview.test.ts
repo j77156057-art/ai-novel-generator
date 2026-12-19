@@ -64,6 +64,8 @@ describe("稿本审阅", () => {
       "前因 · 第4章" + before.quote, "后果 · 第6章" + after.quote,
     ]);
     expect(wrapper.find("button").exists()).toBe(false);
+    await wrapper.setProps({ report: { ...world, links: [{ ...links[0], effect: "revoked" }] } });
+    expect(wrapper.text()).toContain("收回授权 · 沈遥与林柯");
     await wrapper.setProps({ report: { ...world, status: "stale" } });
     expect(wrapper.text()).not.toContain(after.quote);
     wrapper.unmount();

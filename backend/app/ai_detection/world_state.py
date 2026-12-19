@@ -89,6 +89,7 @@ class Link(Record):
     subjects: list[Annotated[str, StringConstraints(min_length=2, max_length=24)]]
     before: Source
     after: Source
+    effect: Literal["delegated", "revoked"] | None = None
 
 
 def mentions(subject, text):
@@ -112,11 +113,12 @@ def _links(items, texts, conflicts):
         if (b.chapter != max(texts) or a.chapter > b.chapter or a.quote == b.quote
                 or (a.chapter == b.chapter and a.start + len(a.quote) > b.start)
                 or len(item.subjects) != (2 if item.kind == "relationship" else 1)
+                or (item.effect and item.kind != "relationship")
                 or len(set(item.subjects)) != len(item.subjects)
                 or any(not mentions(s, a.quote) and not mentions(s, b.quote) for s in item.subjects)
                 or any(c["after"] in (a.model_dump(), b.model_dump()) for c in conflicts)):
             continue
-        entry = item.model_dump()
+        entry = item.model_dump(exclude_none=True)
         if not any(old["before"] == entry["before"] and old["after"] == entry["after"] for old in links):
             links.append(entry)
     return links, len(items) - len(links)
@@ -129,8 +131,9 @@ before 的行为必须对 after 产生实际影响。不能仅凭时间相邻、
 物件须核对同一物品并已发生处置，after 必须改变归属或可用性。简单查看、取放、打开、包装都否决。
 时间须确实影响行动。叙述中途改口、假设、转述、缺信息都不采纳。
 context 仅供排除误读，如回忆、否认或当场撤回。两条引文本身不足以说明因果就不采纳。
-先用一句话说明改变前后的区别或不成立的原因，再给结论。
-只给 JSON {"checks":[{"id":整数,"basis":"具体改变或反证","ok":布尔值,"proof":"after 原文中连续4至60字的后果"}]}。逐项对应。"""
+先用一句话说明改变前后的区别或不成立的原因，再给结论。仅对 relationship 判断双方之间的委托变化：
+after 明确交付独立处置权填 delegated，明确撤回授权填 revoked。普通帮忙、情绪或其他情况一律填 none。
+只给 JSON {"checks":[{"id":整数,"basis":"具体改变或反证","ok":布尔值,"effect":"delegated或revoked或none","proof":"after 原文中连续4至60字的后果"}]}。逐项对应。"""
 
 
 def _confirm_links(raw, sources, texts, checked, provider):
@@ -142,6 +145,8 @@ def _confirm_links(raw, sources, texts, checked, provider):
         if not isinstance(row, dict):
             continue
         entry = dict(row)
+        # 权限变化只由第二遍复核判断，首轮不能自行声明方向。
+        entry.pop("effect", None)
         for key in ("before", "after"):
             i = row.get(key)
             entry[key] = sources.get(i) if type(i) is int else None
@@ -171,6 +176,8 @@ def _confirm_links(raw, sources, texts, checked, provider):
                 raise ValueError("check")
             proof = check.get("proof")
             if check["ok"] and isinstance(proof, str) and 4 <= len(proof.strip()) <= 60 and proof in link["after"]["quote"]:
+                if link["kind"] == "relationship" and check.get("effect") in ("delegated", "revoked"):
+                    link["effect"] = check["effect"]
                 accepted.append(link)
         checked["links"] = accepted
         checked["rejected"] += len(links) - len(accepted)
