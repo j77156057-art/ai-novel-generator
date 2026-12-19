@@ -96,15 +96,22 @@ def review(chapters: list[tuple[int, str]], provider) -> dict:
     prompt = json.dumps([{"chapter": n, "text": text} for n, text in chapters], ensure_ascii=False)
     try:
         reviewer = provider.variant(thinking_off=True, max_tokens=2048)
-        raw = reviewer.chat(SYSTEM, prompt, temperature=0, budget_seconds=45)
     except Exception:
         return {**base, "status": "unavailable"}
-    try:
-        payload = json.loads(re.sub(r"^```(?:json)?\s*|\s*```$", "", raw.strip()))
-        verdict = _validate(payload, chapters)
-    except (ValueError, TypeError, AttributeError, RecursionError):
-        return {**base, "status": "invalid_evidence"}
-    return {**base, **verdict}
+    last_error = None
+    for attempt in (1, 2):
+        try:
+            raw = reviewer.chat(SYSTEM, prompt, temperature=0, budget_seconds=45)
+            payload = json.loads(re.sub(r"^```(?:json)?\s*|\s*```$", "", raw.strip()))
+            verdict = _validate(payload, chapters)
+            return {**base, **verdict, "attempts": attempt}
+        except (ValueError, TypeError, AttributeError, RecursionError) as exc:
+            last_error = exc
+            continue
+        except Exception:
+            if attempt == 2:
+                return {**base, "status": "unavailable", "attempts": attempt}
+    return {**base, "status": "invalid_evidence", "attempts": 2}
 
 
 def verified(report: dict, chapters: list[tuple[int, str]]) -> bool:

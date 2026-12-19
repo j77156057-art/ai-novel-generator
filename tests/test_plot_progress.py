@@ -86,6 +86,25 @@ def test_abstain_and_fail_open():
     assert review(CHAPTERS, p)["status"] == "unavailable"
 
 
+def test_review_retries_one_invalid_model_response():
+    class FlakyReviewer(Reviewer):
+        def __init__(self):
+            super().__init__()
+            self.calls_count = 0
+
+        def chat(self, system, user, **kwargs):
+            self.calls_count += 1
+            if self.calls_count == 1:
+                return "不是 JSON"
+            return super().chat(system, user, **kwargs)
+
+    p = FlakyReviewer()
+    result = review(CHAPTERS, p)
+    assert result["status"] == "stalled"
+    assert result["attempts"] == 2
+    assert p.calls_count == 2
+
+
 def row(segment, chapter, text, pid=1):
     return Generation(project_id=pid, segment_no=segment, chapter_range=f"第{chapter}章", text=text)
 
