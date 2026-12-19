@@ -644,6 +644,10 @@ class Settings(BaseSettings):
     continuity_guard_enabled: bool = True
     world_state_enabled: bool = True
     scene_rehearsal_enabled: bool = True
+    # 三项独立的模型增量预算。允许建议不代表允许执行，合演仍需作者逐章确认。
+    chapter_state_enabled: bool = True
+    ensemble_proposals_enabled: bool = True
+    opening_seeds_enabled: bool = True
     world_memory_enabled: bool = True
     recall_revision_enabled: bool = True
     recall_revision_candidates: int = Field(default=4, ge=1, le=4)

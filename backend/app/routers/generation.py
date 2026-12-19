@@ -12,7 +12,7 @@
 - GET  /api/projects/{pid}/segments/{no}/snapshot  取某段生成时的提示词/权威快照
 """
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import Field, BaseModel  # noqa: F401 - 供类型标注/未来扩展保留
 from sqlalchemy import func, select, update
@@ -25,8 +25,8 @@ from app.config import settings
 from app.ai_detection import replanning
 from app.db import get_db
 from app.generation import chapter_labels
-from app.generation import literary_editor, plan_progress, plot_progress, recall_revision, world_memory, world_state
-from app.generation import character_memory, edit_review
+from app.generation import chapter_state, literary_editor, plan_progress, plot_progress, recall_revision, world_memory, world_state
+from app.generation import character_memory, edit_review, ensemble, ensemble_consent
 from app.generation.summary_tree import summary_data
 from app.generation import (
     build_context,
@@ -51,7 +51,7 @@ router = APIRouter(prefix="/api", tags=["generation"])
 _logger = logging.getLogger(__name__)
 
 
-class GenerateBody(StrictRequest):
+class WritingRequest(StrictRequest):
     instruction: str | None = Field(default=None, max_length=16000)
     expected_chapter: int | None = Field(default=None, strict=True, ge=1, le=9999)
     project_id: int
@@ -69,6 +69,10 @@ class GenerateBody(StrictRequest):
     foreshadow_mode: str = "auto"
     # 仅续写时可选引用同作品内一条角色剧场分支的公开状态。
     theatre_round_id: int | None = Field(default=None, gt=0, strict=True)
+
+
+class GenerateBody(WritingRequest):
+    ensemble_decision: ensemble_consent.Decision | None = None
 
 
 class GenerateLoopBody(StrictRequest):
@@ -156,16 +160,16 @@ def _foreshadow_mode(value: str | None) -> str:
     return mode
 
 
-def _begin_generation(project_id: int) -> None:
+def _begin_generation(project_id: int, *, ensemble=False) -> None:
     """同一项目禁止并发生成（B4）：拿不到租约就 409，不静默排队。
 
     段模式没有章号可去重，双击「生成」会各起一次模型调用并各落一段；
     流式入口的请求早已返回 200，更拦不住。租约在 finally 里释放，
     残留租约按 TTL 过期（见 `app.generation.inflight`）。
     """
-    from app.generation.inflight import try_begin
+    from app.generation.inflight import AUTHOR_LEASE_SECONDS, try_begin
 
-    if not try_begin(project_id):
+    if not try_begin(project_id, ttl=AUTHOR_LEASE_SECONDS if ensemble else None):
         raise HTTPException(
             status_code=409,
             detail="该项目已有生成在进行中；请等当前生成结束后再试"
@@ -235,7 +239,7 @@ def _chapter_plan(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-def _to_generation_out(gen: Generation, preview: int | None = None, *, index=None, active=None) -> dict:
+def _to_generation_out(gen: Generation, preview: int | None = None, *, index=None, active=None, ledger=None) -> dict:
     """段落出参。`preview=N` 时 text 只回前 N 字符（带省略号），chars 仍是真实字数。
 
     长书（几十万字）每次列表都回全部正文，前端只为拿卡片 150 字预览时尤其浪费；
@@ -243,6 +247,7 @@ def _to_generation_out(gen: Generation, preview: int | None = None, *, index=Non
     """
     raw_text = gen.text or ""
     quality = parse_quality(gen.quality_json)
+    chapter_state.present(gen, quality, ledger, preview=preview is not None)
     if "literary_review" in quality:
         quality["literary_review"] = literary_editor.public_report(quality["literary_review"], raw_text)
     if "plot_progress" in quality:
@@ -366,8 +371,87 @@ def _resolve_theatre_context(
     return _latest_theatre_context(db, project, target_chapter)
 
 
+def _same_origin(request: Request):
+    """跨站网页不能用本地开放的 CORS 发起高成本操作。无浏览器标头的本地 API 仍需单次凭据。"""
+    if request is None:
+        return
+    site = request.headers.get("sec-fetch-site")
+    origin = request.headers.get("origin")
+    if ((site is not None and site != "same-origin")
+            or (not site and origin and origin != f"{request.url.scheme}://{request.url.netloc}")):
+        raise HTTPException(403, "请在当前写作台内确认本次操作。")
+
+
+def _preflight(db, project, plan, provider):
+    timeline_written, chapter_based = _timeline_progress(db, project)
+    chapter = _chapter_ordinal(plan["label"])
+    if chapter is None and chapter_based:
+        chapter = timeline_written + 1
+    preflight_timeline_gate(project, timeline_written, provider, db,
+                            chapter=chapter, chapter_based=chapter_based)
+
+
+@router.post("/generation/ensemble-proposal")
+def ensemble_proposal(body: WritingRequest, db: Session = Depends(get_db), request: Request = None):
+    """单章写前判断。无论是否有提议，这个端点都不能执行合演。"""
+    from app.generation.engine import _require_distill_ready
+    from app.llm.provider import OpenAICompatibleChatProvider, get_llm_provider
+
+    _same_origin(request)
+    project = _require_project(db, body.project_id)
+    _require_workflow_ready(db, project)
+    _foreshadow_mode(body.foreshadow_mode)
+    if body.fast or is_short_project(project) or not settings.ensemble_proposals_enabled:
+        return {"status": "standard"}
+    plan = _chapter_plan(db, project, body.chapter_range)
+    _check_destination(db, project, body, plan)
+    provider = get_llm_provider()
+    if (not plan["chapter"] or plan["chapter"] != plan["chapter_end"]
+            or not isinstance(provider, OpenAICompatibleChatProvider)):
+        return {"status": "standard"}
+    _begin_generation(body.project_id)
+    try:
+        # 与正式写作共用已有的时间线规划与存档。先解决缺计划/缺档案，再询问是否付费。
+        _require_distill_ready(db, project)
+        _preflight(db, project, plan, provider)
+        theatre = _resolve_theatre_context(db, project, body.theatre_round_id, plan["chapter"])
+        return ensemble_consent.propose(db, project, body, plan, theatre, provider)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    finally:
+        _end_generation(body.project_id)
+
+
+def _authorize(db, project, body, plan, theatre):
+    from app.llm.provider import get_llm_provider
+
+    if not body.ensemble_decision:
+        return {}
+    try:
+        permit = ensemble_consent.consume(db, project, body, plan, theatre, get_llm_provider())
+    except ValueError as exc:
+        raise HTTPException(409, ensemble_consent.EXPIRED) from exc
+    if body.ensemble_decision.choice == "cancel":
+        raise HTTPException(409, "本次写作已取消")
+    return {"ensemble_permit": permit} if permit else {}
+
+
+@router.post("/generation/ensemble-dismiss")
+def dismiss_ensemble(body: GenerateBody, db: Session = Depends(get_db), request: Request = None):
+    _same_origin(request)
+    if not body.ensemble_decision or body.ensemble_decision.choice != "cancel":
+        raise HTTPException(422, "仅接受取消操作")
+    project = _require_project(db, body.project_id)
+    try:
+        return {"status": ensemble_consent.dismiss(db, project, body)}
+    except ValueError as exc:
+        raise HTTPException(409, ensemble_consent.EXPIRED) from exc
+
+
 @router.post("/generate")
-def generate(body: GenerateBody, db: Session = Depends(get_db)) -> dict:
+def generate(body: GenerateBody, db: Session = Depends(get_db), request: Request = None) -> dict:
+    if body.ensemble_decision:
+        _same_origin(request)
     proj = _require_project(db, body.project_id)
     _require_workflow_ready(db, proj)
     novel_ids = _resolve_novel_ids(proj, body.novel_ids)
@@ -382,16 +466,22 @@ def generate(body: GenerateBody, db: Session = Depends(get_db)) -> dict:
     theatre_context = _resolve_theatre_context(
         db, proj, body.theatre_round_id, plan["chapter"],
     )
-    _begin_generation(proj.id)
+    foreshadow_mode = _foreshadow_mode(body.foreshadow_mode)
+    _begin_generation(proj.id, ensemble=bool(body.ensemble_decision and body.ensemble_decision.choice == "approve_once"))
+    approved = {}
+    saved = False
     try:
+        approved = _authorize(db, proj, body, plan, theatre_context)
         result = generate_next_segment(
             db, proj, novel_ids=novel_ids, max_chars=body.max_chars,
             chapter_range=plan["label"], fast_mode=body.fast,
             chapter_opening=body.chapter_opening,
-            foreshadow_mode=_foreshadow_mode(body.foreshadow_mode),
+            foreshadow_mode=foreshadow_mode,
             theatre_context=theatre_context,
+            **approved,
             **({"instruction": body.instruction} if body.instruction else {}),
         )
+        saved = True
     except (LengthBlocked, chapter_labels.ChapterIdentityError,
             ContinuityBlocked, NarrativeRuntimeBlocked) as exc:
         # 两条生成侧硬判据：章身份解析失败 / 压缩后仍超篇幅上限 → 不落正文。
@@ -406,6 +496,8 @@ def generate(body: GenerateBody, db: Session = Depends(get_db)) -> dict:
         # 500——页面只会显示 Internal Server Error，作者不知道「没写进去、
         # 能不能重试」。明确成 503 + retryable。
         detail = str(exc)
+        if isinstance(exc, ensemble.Interrupted):
+            raise HTTPException(status_code=409, detail=detail) from exc
         if "chat 调用失败" in detail or "timed out" in detail.lower():
             raise HTTPException(
                 status_code=503,
@@ -420,7 +512,13 @@ def generate(body: GenerateBody, db: Session = Depends(get_db)) -> dict:
     finally:
         # 用入参 project_id 而不是 proj.id：会话一旦进入 PendingRollback，
         # 访问 proj 的过期属性会再抛异常，把真实错误掩盖成 500。
-        _end_generation(body.project_id)
+        try:
+            if approved:
+                if not saved:
+                    db.rollback()
+                ensemble_consent.finish(db.get_bind(), approved.get("ensemble_permit"), saved=saved)
+        finally:
+            _end_generation(body.project_id)
     # 写正文后质量不达标、且该流派仍无专属方法包 → 后台补一次调研（只出草稿）。
     # 同一流派只补一次，失败只记日志，绝不影响本次已落库的正文。
     try:
@@ -480,12 +578,14 @@ def _maybe_research_after_stream(db: Session, project_id: int, segment_no) -> No
 
 
 @router.post("/generate-stream")
-def generate_stream(body: GenerateBody, db: Session = Depends(get_db)):
+def generate_stream(body: GenerateBody, db: Session = Depends(get_db), request: Request = None):
     """流式续写：SSE(text/event-stream) 逐块下发，长文首字即显、不干等。
 
     生成器内部持有独立 session——StreamingResponse 跑在线程池，避免跨线程复用
     依赖注入的 session（SQLAlchemy Session 非线程安全）。
     """
+    if body.ensemble_decision:
+        _same_origin(request)
     proj = _require_project(db, body.project_id)
     _require_workflow_ready(db, proj)
     novel_ids = _resolve_novel_ids(proj, body.novel_ids)
@@ -506,15 +606,8 @@ def generate_stream(body: GenerateBody, db: Session = Depends(get_db)):
     # 短篇不走时间线，跳过这层预检。
     from app.llm.provider import get_llm_provider
 
-    if not short:
-        timeline_written, chapter_based = _timeline_progress(db, proj)
-        chapter = _chapter_ordinal(plan["label"])
-        if chapter is None and chapter_based:
-            chapter = timeline_written + 1
-        preflight_timeline_gate(
-            proj, timeline_written, get_llm_provider(), db,
-            chapter=chapter, chapter_based=chapter_based,
-        )
+    if not short and not (body.ensemble_decision and body.ensemble_decision.choice == "cancel"):
+        _preflight(db, proj, plan, get_llm_provider())
     # 在请求线程里先算好：SSE 生成器跑在线程池，不跨线程复用这个 session。
     outline_notice = (
         None if short
@@ -523,13 +616,19 @@ def generate_stream(body: GenerateBody, db: Session = Depends(get_db)):
     # 生成器在依赖会话关闭后才迭代；commit 会 expire 全部字段，连 proj.id
     # 都会触发 DetachedInstanceError，所以这里先取出纯值。
     project_id = proj.id
-    _begin_generation(project_id)
+    _begin_generation(project_id, ensemble=bool(body.ensemble_decision and body.ensemble_decision.choice == "approve_once"))
+    try:
+        approved = _authorize(db, proj, body, plan, theatre_context)
+    except Exception:
+        _end_generation(project_id)
+        raise
 
     def event_stream():
         from app.db import SessionLocal
         from app.generation.engine import generate_next_segment_stream
 
         sdb = SessionLocal()
+        saved = False
         try:
             p = sdb.get(Project, project_id)
             if body.expected_chapter is not None:
@@ -540,9 +639,11 @@ def generate_stream(body: GenerateBody, db: Session = Depends(get_db)):
                 chapter_opening=body.chapter_opening,
                 foreshadow_mode=foreshadow_mode,
                 theatre_context=theatre_context,
+                **approved,
                 **({"instruction": body.instruction} if body.instruction else {}),
             ):
                 if ev.get("type") == "done":
+                    saved = True
                     ev = {**ev, "outline": outline_notice}
                     _maybe_research_after_stream(sdb, project_id, ev.get("segment_no"))
                 yield f"data: {_json.dumps(ev, ensure_ascii=False)}\n\n"
@@ -553,7 +654,10 @@ def generate_stream(body: GenerateBody, db: Session = Depends(get_db)):
         except Exception as exc:  # noqa: BLE001 - 把异常也作为 SSE 事件下发，前端可提示
             yield f"data: {_json.dumps({'type': 'error', 'message': str(exc)}, ensure_ascii=False)}\n\n"
         finally:
+            bind = sdb.get_bind() if approved else None
             sdb.close()
+            if approved:
+                ensemble_consent.finish(bind, approved["ensemble_permit"], saved=saved)
             _end_generation(project_id)
 
     try:
@@ -567,6 +671,8 @@ def generate_stream(body: GenerateBody, db: Session = Depends(get_db)):
             },
         )
     except Exception:
+        if approved:
+            ensemble_consent.finish(db.get_bind(), approved["ensemble_permit"])
         _end_generation(project_id)
         raise
 
@@ -943,16 +1049,104 @@ def list_generations(
     active = plan_progress.active_plan(db, project_id) if has_plan else None
     needs_index = has_plan or any(
         key in (g.quality_json or "")
-        for key in ('"world_state"', '"plot_progress"', '"world_recall"')
+        for key in ('"world_state"', '"plot_progress"', '"world_recall"', '"chapter_state"')
         for g in gens)
     index = plot_progress.index_rows(gens) if needs_index else None
-    return [_to_generation_out(g, preview=preview, index=index, active=active) for g in gens]
+    ledger = (chapter_state.replay(db, project_id, index=index)
+              if any('"chapter_state"' in (g.quality_json or "") for g in gens) else None)
+    return [_to_generation_out(g, preview=preview, index=index, active=active, ledger=ledger) for g in gens]
 
 
 class PlanChoiceBody(StrictRequest):
     target_id: int = Field(strict=True, ge=1)
     revision: str = Field(pattern=r"^[a-f0-9]{64}$")
     choice: replanning.Choice
+
+
+class StateRebuildBody(StrictRequest):
+    expected_text_version: str = Field(pattern=r"^[a-f0-9]{64}$")
+    # 连续补录仍然逐章提交，重开页面后从第一个缺口继续。
+    connected_chapter: int | None = Field(default=None, ge=1, le=9999, strict=True)
+
+
+@router.post("/generations/{project_id}/{generation_id}/chapter-state")
+def rebuild_chapter_state(project_id: int, generation_id: int, body: StateRebuildBody,
+                          db: Session = Depends(get_db), request: Request = None):
+    """只为所选单章补录，不改正文、摘要和其他审校字段。"""
+    from app.llm.provider import OpenAICompatibleChatProvider, get_llm_provider
+
+    _same_origin(request)
+    project = _require_project(db, project_id)
+    gen = db.get(Generation, generation_id)
+    if not gen or gen.project_id != project_id:
+        raise HTTPException(404, "找不到该章")
+    chapter = plot_progress.single_chapter(gen.chapter_range)
+    if not chapter or is_short_project(project):
+        raise HTTPException(422, "只能为单章正文补录状态")
+    provider = get_llm_provider()
+    if not chapter_state.enabled() or not isinstance(provider, OpenAICompatibleChatProvider):
+        raise HTTPException(409, "需启用连续性检查并配置可用的写作模型")
+    _begin_generation(project_id)
+    try:
+        index = plot_progress.index_rows(db.scalars(select(Generation).where(
+            Generation.project_id == project_id).execution_options(populate_existing=True)).all())
+        if index.get(chapter) is not gen:
+            raise HTTPException(409, "本章有多个版本或被章节区间覆盖，无法确定原文")
+        if (text_version(gen.text or "") != body.expected_text_version
+                or (body.connected_chapter is not None and chapter != body.connected_chapter)):
+            raise HTTPException(409, _EDIT_CONFLICT)
+        text, raw, segment, label = gen.text, gen.quality_json, gen.segment_no, gen.chapter_range
+        try:
+            quality = _json.loads(raw or "{}")
+            if not isinstance(quality, dict):
+                raise ValueError
+            blocked = chapter_state.blocked(quality, chapter)
+        except (ValueError, AttributeError, TypeError, RecursionError) as exc:
+            raise HTTPException(409, "无法安全读取原审校记录，未覆盖") from exc
+        if blocked:
+            raise HTTPException(409, "请先处理本章已标记的连续性冲突或截断")
+        before = chapter_state.replay(db, project_id, before=chapter, segment=segment, index=index)
+        if any(n < chapter and row is not None and row.segment_no >= segment for n, row in index.items()):
+            raise HTTPException(409, "章节顺序与正文段落不符")
+        if body.connected_chapter and before.last_gap:
+            raise HTTPException(409, f"第{before.last_gap}章仍未核实，已暂停连续补录")
+        if chapter_state.KEY in quality:
+            # 前一章补录后原有版本链可能已经重新吻合。不要再次调用模型或覆盖有效记录。
+            current = before.fork()
+            current.advance(chapter, gen)
+            existing = current.reports.get(generation_id)
+            if existing and existing["status"] == "recorded":
+                return existing
+        try:
+            report = chapter_state.extract(provider, before, text, chapter, segment)
+        except Exception as exc:
+            raise HTTPException(503, "模型未能完成补录，可稍后再试") from exc
+        if report["status"] != "recorded":
+            detail = report.get("reason") or "仍有冲突或缺少可核验的原文"
+            if report.get("previous_event"):
+                raise HTTPException(409, {"message": detail + "。原记录保持不变。",
+                                          "previous_event": report["previous_event"]})
+            raise HTTPException(409, detail + "，原记录保持不变")
+        db.expire_all()
+        rows = db.scalars(select(Generation).where(Generation.project_id == project_id)
+                          .with_for_update().execution_options(populate_existing=True)).all()
+        latest = plot_progress.index_rows(rows)
+        if (latest.get(chapter) is not gen or
+                chapter_state.replay(db, project_id, before=chapter, segment=segment, index=latest).chain != before.chain):
+            raise HTTPException(409, "补录期间前文已变化，请重新核对")
+        quality[chapter_state.KEY] = report
+        result = db.execute(update(Generation).where(
+            Generation.id == generation_id, Generation.project_id == project_id, Generation.text == text,
+            Generation.chapter_range == label, Generation.segment_no == segment, Generation.quality_json == raw,
+        ).values(quality_json=_json.dumps(quality, ensure_ascii=False)))
+        if result.rowcount != 1:
+            db.rollback()
+            raise HTTPException(409, _EDIT_CONFLICT)
+        db.commit()
+        db.refresh(gen)
+        return _to_generation_out(gen)["quality"]["chapter_state"]
+    finally:
+        _end_generation(project_id)
 
 
 @router.put("/generations/{project_id}/{generation_id}/plan-choice")

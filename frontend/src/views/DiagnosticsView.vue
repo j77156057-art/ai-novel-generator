@@ -2,7 +2,7 @@
 import { computed, onMounted, ref } from "vue";
 import { Activity, CheckCircle2, CircleAlert, Database, Download, Globe2, RefreshCw, Server, TriangleAlert } from "@lucide/vue";
 import { api } from "@/api/client";
-import type { DiagnosticsBackupList, DiagnosticsReport, DiagnosticsRunDetail } from "@/api/types";
+import type { DiagnosticsBackupList, DiagnosticsReport, DiagnosticsRunDetail, EnsembleUsage } from "@/api/types";
 
 const report = ref<DiagnosticsReport | null>(null);
 const loading = ref(false);
@@ -22,7 +22,13 @@ const formatBytes = (value: number | null) => {
   if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`;
   return `${(value / 1024 / 1024).toFixed(1)} MB`;
 };
-const roleName = (key: string) => ({ writer: "正文", assistant: "助手", distiller: "蒸馏" }[key] || key);
+const roleName = (key: string) => ({ writer: "正文", assistant: "助手", distiller: "蒸馏", ensemble: "分角色合演" }[key] || key);
+function receipt(usage: EnsembleUsage) {
+  if (!usage.requests) return "未发起额外请求";
+  const amount = [usage.input_tokens, usage.output_tokens].map(n => n == null ? "未知" : n.toLocaleString());
+  const tip = usage.reported < usage.requests ? " · 部分用量未知" : "";
+  return usage.requests + " 次请求 · " + amount[0] + " 入 / " + amount[1] + " 出" + tip;
+}
 const formatCost = (value: number) => value > 0 ? `$${value.toFixed(4)}` : "—";
 const formatTokens = (value: number) => value >= 1000 ? `${(value / 1000).toFixed(1)}k` : String(value || 0);
 
@@ -121,7 +127,18 @@ onMounted(load);
           <p v-if="!report.agent_runs.recent_failures.length" class="muted">最近没有失败任务。</p>
           <ul v-else class="failure-list"><li v-for="run in report.agent_runs.recent_failures" :key="run.id"><button class="run-link" :disabled="detailBusy" @click="showRun(run.id)">#{{ run.id }} · {{ run.note || run.role }}</button><small>{{ run.model || "未记录模型" }}</small></li></ul>
           <ul v-if="report.agent_runs.stale_runs?.length" class="failure-list stale-list"><li v-for="run in report.agent_runs.stale_runs" :key="`stale-${run.id}`"><button class="run-link" :disabled="detailBusy" @click="showRun(run.id)">#{{ run.id }} · {{ run.note || run.task_type || run.role }}</button><small>超过 {{ report.recovery.stale_after_minutes }} 分钟</small></li></ul>
-          <p v-if="report.agent_runs.stale_running" class="hint">有 {{ report.agent_runs.stale_running }} 条任务超过 30 分钟未结束。可打开任务详情接管租约。</p>
+          <p v-if="report.agent_runs.stale_running" class="hint">有 {{ report.agent_runs.stale_running }} 条任务超过 30 分钟未结束。可打开详情检查。</p>
+          <template v-if="report.agent_runs.recent_ensembles?.length">
+            <h3>最近的单章合演</h3>
+            <ul class="failure-list">
+              <li v-for="run in report.agent_runs.recent_ensembles" :key="run.id">
+                <button class="run-link" :disabled="detailBusy" @click="showRun(run.id)">
+                  #{{ run.id }} · 作品 {{ run.project_id }} · {{ run.status === "approved" ? "合演准备中" : run.active ? "合演中" : run.status === "running" ? "写作中" : run.status === "success" ? "已保存" : "查看异常" }}
+                </button>
+                <small>{{ receipt(run) }}</small>
+              </li>
+            </ul>
+          </template>
         </article>
         <article class="panel wide">
           <div class="panel-title"><Activity :size="17" /><h2>模型实际生效</h2></div>
@@ -130,7 +147,7 @@ onMounted(load);
         <article class="panel wide">
           <div class="panel-title"><Activity :size="17" /><h2>调用遥测</h2><span class="panel-meta">仅统计已写入的 AgentRun</span></div>
           <div v-if="!Object.keys(report.agent_runs.telemetry || {}).length" class="muted">暂无可用遥测。模型未返回 usage 时，token 会保持未知，不会估算。</div>
-          <div v-else class="telemetry-grid"><div v-for="(row, key) in report.agent_runs.telemetry" :key="key" class="telemetry-row"><strong>{{ roleName(String(key)) }}</strong><span>{{ row.calls }} 次调用 · 失败 {{ row.failures }} 次</span><span>{{ formatTokens(row.input_tokens) }} / {{ formatTokens(row.output_tokens) }} tokens · {{ row.avg_duration_ms }} ms</span><b>{{ formatCost(row.cost_usd) }}</b></div></div>
+          <div v-else class="telemetry-grid"><div v-for="(row, key) in report.agent_runs.telemetry" :key="key" class="telemetry-row"><strong>{{ roleName(String(key)) }}</strong><span>{{ row.calls }} 项任务 · 失败 {{ row.failures }} 次</span><span>{{ formatTokens(row.input_tokens) }} / {{ formatTokens(row.output_tokens) }} tokens · {{ row.avg_duration_ms }} ms</span><b>{{ formatCost(row.cost_usd) }}</b></div></div>
         </article>
         <article class="panel">
           <div class="panel-title"><Globe2 :size="17" /><h2>联网搜索</h2></div>
@@ -138,7 +155,36 @@ onMounted(load);
         </article>
       </div>
       <div v-if="backupPreview" class="modal-backdrop" @click.self="backupPreview = null"><section class="run-modal panel"><div class="panel-title"><Database :size="17" /><h2>备份预览</h2><button class="close" @click="backupPreview = null">关闭</button></div><p class="mono">{{ backupPreview.filename }} · {{ backupPreview.integrity }}</p><ul class="backup-list"><li v-for="(count, table) in backupPreview.tables" :key="table"><span>{{ table }}</span><small>{{ count }} 行</small></li></ul></section></div>
-      <div v-if="selectedRun" class="modal-backdrop" @click.self="selectedRun = null"><section class="run-modal panel"><div class="panel-title"><Activity :size="17" /><h2>任务 #{{ selectedRun.id }}</h2><button class="close" @click="selectedRun = null">关闭</button></div><dl><dt>状态</dt><dd>{{ selectedRun.status }}<span v-if="selectedRun.stale" class="bad"> · 疑似卡住</span></dd><dt>类型</dt><dd>{{ selectedRun.task_type || selectedRun.role }}</dd><dt>模型</dt><dd>{{ selectedRun.model || '未记录' }}</dd><dt>证据</dt><dd>{{ selectedRun.evidence_count }} 条</dd><dt>耗时</dt><dd>{{ selectedRun.duration_ms == null ? '仍在运行' : `${selectedRun.duration_ms} ms` }}</dd><dt>尝试</dt><dd>{{ selectedRun.attempt || 1 }} / {{ selectedRun.max_attempts || 1 }}</dd><dt>请求指纹</dt><dd class="mono">{{ selectedRun.request_hash }}</dd></dl><p v-if="selectedRun.error_message" class="hint bad">{{ selectedRun.error_code || '失败' }} · {{ selectedRun.error_message }}</p><p class="hint">{{ selectedRun.recovery.reason }}</p><div class="run-actions"><button v-if="selectedRun.status === 'failed' && selectedRun.recovery.available" class="btn primary" :disabled="actionBusy" @click="runAction('retry')">重试任务</button><button v-if="selectedRun.status === 'running' && selectedRun.stale" class="btn" :disabled="actionBusy" @click="runAction('takeover')">接管租约</button><button v-if="['running','pending','queued'].includes(selectedRun.status) && !selectedRun.cancel_requested" class="btn" :disabled="actionBusy" @click="runAction('cancel')">请求取消</button></div></section></div>
+      <div v-if="selectedRun" class="modal-backdrop" @click.self="selectedRun = null">
+        <section class="run-modal panel">
+          <div class="panel-title">
+            <Activity :size="17" /><h2>任务 #{{ selectedRun.id }}</h2>
+            <button class="close" @click="selectedRun = null">关闭</button>
+          </div>
+          <dl>
+            <dt>状态</dt><dd>{{ selectedRun.status }}<span v-if="selectedRun.stale" class="bad"> · 疑似卡住</span></dd>
+            <dt>类型</dt><dd>{{ selectedRun.ensemble ? "单章合演" : selectedRun.task_type || selectedRun.role }}</dd>
+            <dt>模型</dt><dd>{{ selectedRun.model || '未记录' }}</dd>
+            <template v-if="selectedRun.ensemble">
+              <dt>额外用量</dt><dd>{{ receipt(selectedRun.ensemble) }}</dd>
+            </template>
+            <template v-else><dt>证据</dt><dd>{{ selectedRun.evidence_count }} 条</dd></template>
+            <dt>耗时</dt><dd>{{ selectedRun.duration_ms == null ? '未记录' : selectedRun.duration_ms + ' ms' }}</dd>
+            <dt>尝试</dt><dd>{{ selectedRun.attempt || 1 }} / {{ selectedRun.max_attempts || 1 }}</dd>
+            <dt>请求指纹</dt><dd class="mono">{{ selectedRun.request_hash }}</dd>
+          </dl>
+          <p v-if="selectedRun.error_message" class="hint bad">{{ selectedRun.error_code || '失败' }} · {{ selectedRun.error_message }}</p>
+          <p class="hint">{{ selectedRun.recovery.reason }}</p>
+          <div class="run-actions">
+            <button v-if="selectedRun.status === 'failed' && selectedRun.recovery.available" class="btn primary"
+              :disabled="actionBusy" @click="runAction('retry')">重试任务</button>
+            <button v-if="selectedRun.status === 'running' && selectedRun.stale && selectedRun.recovery.available" class="btn"
+              :disabled="actionBusy" @click="runAction('takeover')">接管租约</button>
+            <button v-if="!selectedRun.cancel_requested && (selectedRun.ensemble?.active ?? ['running','pending','queued'].includes(selectedRun.status))"
+              class="btn" :disabled="actionBusy" @click="runAction('cancel')">请求取消</button>
+          </div>
+        </section>
+      </div>
     </template>
   </section>
 </template>

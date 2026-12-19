@@ -10,7 +10,6 @@ import os
 import hashlib
 import sqlite3
 import shutil
-import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -25,6 +24,7 @@ from app.db import engine
 from app.db import get_db
 from app.llm.registry import ASSISTANT_ROLE, DISTILLER_ROLE, WRITER_ROLE
 from app.models import AgentRun, Evidence
+from app.generation.ensemble_consent import TASK as ENSEMBLE_TASK, request_stop, usage_summary
 from app.agent_run_meta import STALE_SECONDS, payload as run_payload, request_cancel, take_over
 from app.routers.settings import _role_block
 from app.web_search import service as web_search_service
@@ -32,7 +32,13 @@ from app.web_search import service as web_search_service
 router = APIRouter(prefix="/api/diagnostics", tags=["diagnostics"])
 
 _BACKUP_DIR = Path(__file__).resolve().parents[3] / "experiments" / "diagnostics" / "backups"
-_STALE_SECONDS = 30 * 60
+_STALE_SECONDS = STALE_SECONDS
+
+
+def _stale(run: AgentRun) -> bool:
+    started = run.lease_at or run.started_at
+    return bool(run.status == "running" and started and (
+        datetime.now(timezone.utc) - started.replace(tzinfo=timezone.utc)).total_seconds() > STALE_SECONDS)
 
 
 def _now_iso() -> str:
@@ -95,9 +101,11 @@ def _run_status(db: Session) -> dict[str, Any]:
             "available": False,
             "error": "AgentRun 表尚未就绪",
         }
+    # 授权建议信息不能记成一次助手调用。合演按单次授权汇总，明细列出真实请求数。
+    role = case((AgentRun.task_type == ENSEMBLE_TASK, "ensemble"), else_=AgentRun.role)
     telemetry_rows = db.execute(
         select(
-            AgentRun.role,
+            role.label("role"),
             func.count(AgentRun.id).label("calls"),
             func.sum(func.coalesce(AgentRun.input_tokens, 0)).label("input_tokens"),
             func.sum(func.coalesce(AgentRun.output_tokens, 0)).label("output_tokens"),
@@ -105,7 +113,8 @@ def _run_status(db: Session) -> dict[str, Any]:
             func.avg(AgentRun.duration_ms).label("avg_duration_ms"),
             func.sum(case((AgentRun.status == "failed", 1), else_=0)).label("failures"),
         )
-        .group_by(AgentRun.role)
+        .where(AgentRun.status.notin_(("offered", "declined", "approved")))
+        .group_by(role)
     ).all()
     telemetry = {
         str(row.role or "unknown"): {
@@ -118,12 +127,14 @@ def _run_status(db: Session) -> dict[str, Any]:
         }
         for row in telemetry_rows
     }
-    cutoff = datetime.now(timezone.utc).replace(tzinfo=None).timestamp() - _STALE_SECONDS
     running = db.scalars(select(AgentRun).where(AgentRun.status == "running")).all()
-    stale = [run for run in running if run.started_at and run.started_at.timestamp() < cutoff]
+    stale = [run for run in running if _stale(run)]
     recent_failures = db.scalars(
         select(AgentRun).where(AgentRun.status == "failed").order_by(AgentRun.id.desc()).limit(8)
     ).all()
+    recent_ensembles = db.scalars(select(AgentRun).where(
+        AgentRun.task_type == ENSEMBLE_TASK, AgentRun.status.in_(("approved", "running", "success", "failed"))
+    ).order_by(AgentRun.id.desc()).limit(5)).all()
 
     def brief(run: AgentRun) -> dict[str, Any]:
         return {
@@ -152,6 +163,8 @@ def _run_status(db: Session) -> dict[str, Any]:
         "stale_running": len(stale),
         "stale_runs": [brief(run) for run in stale[:8]],
         "recent_failures": [brief(run) for run in recent_failures],
+        "recent_ensembles": [dict(id=run.id, status=run.status, project_id=run.project_id,
+                                  **usage_summary(run)) for run in recent_ensembles],
         "telemetry": telemetry,
         "available": True,
     }
@@ -366,8 +379,7 @@ def diagnostic_run_detail(run_id: int, db: Session = Depends(get_db)) -> dict[st
     if run is None:
         raise HTTPException(status_code=404, detail="任务不存在或已被清理")
     evidence_count = db.scalar(select(func.count(Evidence.id)).where(Evidence.run_id == run.id)) or 0
-    started = run.started_at.timestamp() if run.started_at else None
-    stale = bool(run.status == "running" and started and started < time.time() - STALE_SECONDS)
+    stale = _stale(run)
     task_payload = run_payload(run)
     # 任务 payload 只返回可重放所需的非敏感摘要。query 可能包含作者未发表的
     # 内容，因此仅返回长度与字段名，不把正文/附件内容回显到诊断页。
@@ -379,6 +391,7 @@ def diagnostic_run_detail(run_id: int, db: Session = Depends(get_db)) -> dict[st
         "limit": task_payload.get("limit"),
     }
     replayable = run.task_type in {"assistant.qa", "assistant.analyze_logs"} and run.status == "failed"
+    ensemble = usage_summary(run)
     return {
         "id": run.id,
         "project_id": run.project_id,
@@ -398,12 +411,14 @@ def diagnostic_run_detail(run_id: int, db: Session = Depends(get_db)) -> dict[st
         "error_code": run.error_code,
         "error_message": (run.error_message or "")[:2000] or None,
         "task_type": run.task_type,
-        "idempotency_key": run.idempotency_key,
+        "idempotency_key": None if ensemble else run.idempotency_key,
         "payload_summary": payload_summary,
+        "ensemble": ensemble,
         "recovery": {
-            "available": replayable or stale,
-            "action": "重试" if replayable else ("接管" if stale else "重新发起"),
+            "available": not ensemble and (replayable or stale),
+            "action": "重试" if replayable else ("接管" if stale and not ensemble else "重新发起"),
             "reason": (
+                "合演许可仅对本次写作有效。重新合演需由写作台再次建议并征得作者同意。" if ensemble else
                 "该任务会复用已保存的只读请求参数重新执行。"
                 if replayable else
                 "任务没有安全的统一重放执行器，请从原业务入口重新发起。"
@@ -417,7 +432,11 @@ def cancel_run(run_id: int, db: Session = Depends(get_db)) -> dict[str, Any]:
     run = db.get(AgentRun, run_id)
     if run is None:
         raise HTTPException(status_code=404, detail="任务不存在或已被清理")
-    request_cancel(db, run)
+    if run.task_type == ENSEMBLE_TASK:
+        if not request_stop(db, run):
+            raise HTTPException(409, "本次合演已结束，无法撤回已发出的请求")
+    else:
+        request_cancel(db, run)
     return {"ok": True, "id": run.id, "status": run.status, "cancel_requested": bool(run.cancel_requested)}
 
 
@@ -426,6 +445,8 @@ def takeover_run(run_id: int, db: Session = Depends(get_db)) -> dict[str, Any]:
     run = db.get(AgentRun, run_id)
     if run is None:
         raise HTTPException(status_code=404, detail="任务不存在或已被清理")
+    if run.task_type == ENSEMBLE_TASK:
+        raise HTTPException(409, "合演许可不可接管")
     try:
         take_over(db, run, f"diagnostics:{os.getpid()}")
     except ValueError as exc:

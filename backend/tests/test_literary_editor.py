@@ -200,6 +200,61 @@ def test_compare_candidates_neutralizes_character_axes_without_dialogue():
                for row in report["scores"])
 
 
+@pytest.mark.parametrize("excerpts,count", [
+    (["经理把伞撑开。"], 0),
+    (["回家再说。", "回家再说"], 1),
+    (["回家再说。", "外面有人。"], 1),
+    (["回家再说。", "您也怕雨？"], 2),
+])
+def test_dialogue_axes_require_distinct_locatable_excerpts(excerpts, count):
+    body = "经理把伞撑开。\n“回家再说。”许北顿了顿，“外面有人。”\n“您也怕雨？”"
+    sample = dict(comparison_row(1, 3, excerpts[0]), quotes=excerpts)
+    result, = editor._parse_comparison([sample], [Candidate(body, source_index=1)])
+    assert result["dialogue_evidence"] == count
+    assert result["scores"]["人物声音"] == (3 if count else 2)
+    assert result["scores"]["人物互动"] == (3 if count > 1 else 2)
+    assert result["scores"]["潜台词"] == 3
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("许北对阿芸说：“回家再说。”\n许北又说：“下雨了呀。”", 1),
+    ("许北说：“回家再说。”阿芸问：“下雨了呀。”", 2),
+    ("“回家再说。”许北说。\n“下雨了呀。”阿芸说。", 2),
+    ("“回家再说。”许北说，“下雨了呀。”", 1),
+])
+def test_spoken_evidence_uses_known_speakers_even_when_paragraphing_changes(text, expected):
+    sample = dict(comparison_row(1, 3, "回家再说。"), quotes=["回家再说。", "下雨了呀。"])
+    result, = editor._parse_comparison([sample], [Candidate(text, source_index=1)],
+                                        speaker_names=["许北", "阿芸"])
+    assert result["dialogue_evidence"] == expected
+    assert result["scores"]["人物声音"] == 3
+    assert result["scores"]["人物互动"] == (2 if expected == 1 else 3)
+
+
+def test_literary_judge_gets_blind_numbers_and_only_public_voice_information():
+    first = Candidate("阿芸说：“别关门啊。”\n“哟，您还来？”", source_index=5)
+    second = Candidate("阿芸说：“门要关了。”\n“那就关吧。”", source_index=7)
+    cards = [dict(name="阿芸", voice={"style": "怕事时嘴硬", "private": "底牌"},
+                  known_facts=["内部消息"], forbidden_knowledge=["未知信息"], sample_lines=["您还惦记呢？"]),
+             dict(name="阿莫", personality="尚未出场")]
+    class Blind(Channel):
+        def chat(self, system, payload, **kwargs):
+            data = json.loads(payload)
+            self.calls.append(data)
+            assert [d["id"] for d in data["drafts"]] == [1, 2]
+            assert data["voices"] == [dict(name="阿芸", voice={"style": "怕事时嘴硬"}, sample_lines=["您还惦记呢？"])]
+            return json.dumps([comparison_row(d["id"], 3 if d["text"] == first.text else 1,
+                                               d["text"].splitlines()[0]) for d in data["drafts"]])
+    channel = Blind()
+    for pool in ([first, second], [second, first]):
+        winner, report = editor.compare_blind(
+            channel, pool, scene="阿芸要回钥匙", goal="", preferred_source=7, learned_meta={}, characters=cards)
+        assert winner is first and report["blind"] and report["selected_source_index"] == 5
+        assert [item["source_index"] for item in report["scores"]] == [5, 7]
+        assert "怕事时嘴硬" not in str(report)
+    assert channel.calls[0] == channel.calls[1]
+
+
 @pytest.mark.parametrize("answer", [
     [comparison_row(1, 3, "甲保留细节。")],
     [dict(comparison_row(1, 3, "甲保留细节。"), id=1),

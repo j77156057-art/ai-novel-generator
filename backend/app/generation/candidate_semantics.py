@@ -11,7 +11,28 @@ from collections.abc import Callable, Iterable
 
 _HANZI = re.compile(r"[\u4e00-\u9fff]+")
 _STOP = set("的了是在有和就都而及与着或一个上中也你他她我它这那不没为要会能可到说走看把被从对里还又再")
-_PROGRESS = re.compile(r"(?:决定|答应|拒绝|发现|拿到|失去|离开|抵达|开始|结束|突破|选择|揭开|承认|交换|签下|救出|杀死|失败|成功|改变|转身|追上|赶到|找到|确认|交给|取出|打开|关闭)")
+_PROGRESS = re.compile(r"(?:决定|答应|拒绝|发现|拿到|失去|离开|抵达|开始|结束|突破|选择|揭开|承认|交换|签下|救出|杀死|失败|成功|改变|追上|赶到|找到|确认|交给|取出|打开|关闭)")
+_PENDING = re.compile(r"(?:没(?:有|能)?|尚未|还未|不曾|能否|能不能|要不要|打算|准备|想要|试图|差点|差一点)(?:再|去|真的)?$")
+_CONDITIONAL = re.compile(r"如果|假如|假使|(?<!主)要是|万一|说不定")
+
+
+def _progress_hits(body: str) -> list[str]:
+    """动作词只提供弱信号。转身、追问、假设和未完成的尝试不能单独证明推进。"""
+    hits = []
+    for sentence in re.split(r"(?<=[。！？!?；;\n])", body):
+        if sentence.endswith(("?", "？")):
+            continue
+        hypothetical = False
+        for clause in re.split(r"[，,：:]", sentence):
+            if _CONDITIONAL.search(clause):
+                hypothetical = True
+                continue
+            if hypothetical and re.match(r"(?:那(?:么)?|我(?:们)?|你(?:们)?|[他她]们?)?(?:就|便|也许|会|才|可[以能])", clause):
+                continue
+            for match in _PROGRESS.finditer(clause):
+                if not _PENDING.search(clause[max(0, match.start() - 8):match.start()]):
+                    hits.append(match[0])
+    return hits
 
 
 def _grams(text: str, size: int = 2) -> set[str]:
@@ -80,7 +101,7 @@ def evaluate_candidate(
     prior_terms = _grams(prior_tail)
     repeated = len(text_terms & prior_terms)
     repetition_ratio = repeated / max(1, len(text_terms)) if prior_terms else 0.0
-    progress_hits = _PROGRESS.findall(body)
+    progress_hits = _progress_hits(body)
     progress_density = len(progress_hits) / max(1, len(_HANZI.findall(body)))
 
     runtime = runtime_report or {}

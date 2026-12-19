@@ -599,8 +599,66 @@ export interface PlanProgressItem {
   quote?: string;
 }
 
-/** `GET /generations/{id}` 的 `quality` 字段（与后端 `parse_quality` 同形）。 */
+export type EnsembleBudget = {
+  calls: number;
+  rounds: number;
+  max_output_tokens: number;
+  max_input_chars: number;
+};
+export type EnsembleOffer = {
+  status: "offered";
+  offer_id: number;
+  token: string;
+  chapter: number;
+  model: string;
+  actors: string[];
+  reason: string;
+  expires_at: string;
+  budget: EnsembleBudget;
+};
+export type EnsembleChoice = "approve_once" | "standard" | "cancel";
+export type ChapterEvent = {
+  id: string;
+  kind: "经历" | "约定" | "称呼" | "到达" | "持有" | "交给" | "放置" | "耗尽" | "获知" | "告知" | "后果";
+  actor: string;
+  value: string;
+  other?: string;
+  cause?: string;
+  parent?: string;
+  previous?: string;
+  holder?: string | null;
+  sources: Array<{ chapter: number; paragraph: number; start: number; end: number; quote: string }>;
+};
+export type ChapterState = {
+  status: "recorded" | "stale" | "unavailable" | "invalid_evidence" | "conflict" | "too_long" | "skipped";
+  events?: ChapterEvent[];
+  chapter?: number;
+  version?: string;
+  omitted?: number;
+  last_gap?: number | null;
+  previous_event?: string;
+  reason?: string;
+};
+/** GET /generations/{id} 的 quality 字段。 */
 export interface GenerationQuality {
+  chapter_state?: ChapterState;
+  ensemble?: {
+    status: "completed" | "partial" | "fallback";
+    actors: string[];
+    budget: EnsembleBudget;
+    turns: number;
+    retained?: number | null;
+    draft_source?: "standard" | "ensemble";
+    failed_tasks: string[];
+    calls: Array<{ task: string; actor: string | null; model: string; status: string; ms: number;
+      input_tokens: number | null; output_tokens: number | null }>;
+  };
+  opening_seeds?: {
+    status: "drawn" | "unavailable";
+    seed?: number;
+    pack?: Record<"business" | "snag" | "price", string[]>;
+    picked?: Record<"business" | "snag" | "price", string>;
+  };
   literary_review?: {
     status: string;
     reference?: { scene?: string; source?: string; chapters?: number };
@@ -705,15 +763,19 @@ export interface GenerationQuality {
     selected_rank?: number;
     selected_source_index?: number;
     review?: { status: string; changed?: boolean };
-    /** 独立文学编辑对候选稿的六维比较结果。 */
+    first_pass_tie?: { sources: number[]; picked: number; basis: "complete" | "continuity" | "identical" | "stable" };
+    /** 候选稿的八项评价。证据不足的对白维度取中性分。 */
     literary_adjudication?: {
       status?: "checked" | "disabled" | "unsupported" | "too_long" | "invalid_evidence" | "unavailable" | string;
       changed?: boolean;
       selected_source_index?: number;
+      blind?: boolean;
+      confirmation?: string;
       preference_axes?: string[];
       scores?: Array<{
         source_index?: number;
         score?: number;
+        dialogue_evidence?: number;
         axes?: Record<string, number>;
         quotes?: string[];
         reason?: string;
@@ -1181,6 +1243,7 @@ export interface DiagnosticsReport {
     success: number;
     failed: number;
     stale_running: number;
+    recent_ensembles?: Array<EnsembleUsage & { id: number; project_id: number; status: string }>;
     stale_runs?: Array<{
       id: number;
       project_id: number;
@@ -1238,10 +1301,18 @@ export interface DiagnosticsBackup {
 export interface DiagnosticsBackupList { backups: Array<Pick<DiagnosticsBackup, "filename" | "size_bytes" | "created_at" | "sha256" | "integrity">>; }
 export interface DiagnosticsBackupPreview { filename: string; integrity: "ok" | "failed" | "unknown"; tables: Record<string, number>; }
 export interface DiagnosticsBackupRestoreResult { ok: boolean; source: string; restored: DiagnosticsBackup & { note?: string }; note: string; }
+export interface EnsembleUsage {
+  requests: number;
+  reported: number;
+  input_tokens: number | null;
+  output_tokens: number | null;
+  active: boolean;
+}
 export interface DiagnosticsRunDetail {
   id: number; project_id: number; role: string; status: string; model: string | null;
   note: string; request_hash: string; started_at: string | null; finished_at: string | null;
   evidence_count: number; stale: boolean;
+  ensemble?: EnsembleUsage | null;
   recovery: { available: boolean; action: string; reason: string };
   cancel_requested?: boolean;
   attempt?: number;
@@ -1612,7 +1683,7 @@ export type KgStatus = KgMergeResult | KgRebuildResult;
  */
 export interface GenerationStageEvent {
   type: "stage";
-  stage: "prepare" | "model" | "thinking" | "writing" | "post";
+  stage: "prepare" | "ensemble" | "model" | "thinking" | "writing" | "post";
   label: string;
   /** 服务端给出的真实进度（0–100）；旧后端不带此字段。 */
   percent?: number;

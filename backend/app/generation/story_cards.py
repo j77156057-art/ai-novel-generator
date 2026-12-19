@@ -71,10 +71,14 @@ FIELD_SCHEMA: dict[str, list[dict[str, Any]]] = {
          "hint": "例如，赶在交班前要回寄存单", "multiline": True, "max_chars": 400},
         {"key": "known_facts", "label": "本人已知",
          "hint": "只填这个角色亲历或已经获知的事", "multiline": True, "max_chars": 600},
+        {"key": "forbidden_knowledge", "label": "还不知道的事",
+         "hint": "每行一件，例如「调令是姐姐送来的」。角色演出时看不到此栏。", "multiline": True, "max_chars": 400},
         {"key": "belief", "label": "个人猜测",
          "hint": "例如，她以为船已经离港。猜测可以是错的", "multiline": True, "max_chars": 400},
         {"key": "speech", "label": "说话方式",
          "hint": "口头禅、语气、称呼习惯、句长偏好", "multiline": True, "max_chars": 600},
+        {"key": "sample_lines", "label": "台词示例（只参考语气）",
+         "hint": "写一两句他会说的话，每行一句。示例里的事不会计作亲历。", "multiline": True, "max_chars": 400},
         {"key": "status", "label": "当前状态",
          "hint": "下一次生成开始时他处在什么状态（伤病、情绪、身份暴露程度）",
          "multiline": True, "max_chars": 600},
@@ -254,8 +258,11 @@ def normalize_card_input(
     return normalized_kind, normalized_title, cleaned
 
 
-def render_block(cards: Iterable[StoryCard]) -> str:
+def render_block(cards: Iterable[StoryCard], *, characters=None) -> str:
     """把启用的卡片渲染成提示块；没有任何启用卡片时返回空串。"""
+    from app.generation.narrative_runtime import knowledge, public_fields
+
+    by_name = {c["name"]: c for c in characters or [] if c.get("name")}
     picked: list[tuple[str, int, int, str, StoryCard]] = []
     for card in cards:
         kind = str(getattr(card, "kind", "") or "")
@@ -285,7 +292,16 @@ def render_block(cards: Iterable[StoryCard]) -> str:
         used += len(header) + 1
         for index, (_, _, _, title, card) in enumerate(group, 1):
             entry = [f"{index}. {title}"]
-            fields = getattr(card, "fields", None) or {}
+            fields = public_fields(getattr(card, "fields", None) or {})
+            if not isinstance(fields, dict):
+                continue
+            if kind == "character" and (fields.get("known_facts") or fields.get("forbidden_knowledge")):
+                # 仅投影知识字段，禁止把角色卡原始的「未知」标签覆盖到已收到消息的角色身上。
+                source = by_name.get(title)
+                if not source or not source.get("disclosed"):
+                    source = fields
+                known, unknown = knowledge(source.get("known_facts"), source.get("forbidden_knowledge"))
+                fields = {**fields, "known_facts": "\n".join(known), "forbidden_knowledge": "\n".join(unknown)}
             if kind == "custom":
                 # 自定义卡：字段名就是 label，按用户填写顺序输出。
                 field_items = [
@@ -318,14 +334,14 @@ def render_block(cards: Iterable[StoryCard]) -> str:
     return "\n".join(lines)
 
 
-def render_for_project(db, project_id: int) -> str:
-    """按项目读取卡片并渲染；供 4 个生成/预检调用点使用。"""
-    cards = (
-        db.query(StoryCard)
-        .filter(StoryCard.project_id == project_id)
-        .all()
-    )
-    return render_block(cards)
+def _available_cards(db, project_id, withheld):
+    cards = db.query(StoryCard).filter(StoryCard.project_id == project_id).order_by(StoryCard.id)
+    return [c for c in cards if c.kind != "character" or c.title.strip() not in withheld]
+
+
+def render_for_project(db, project_id: int, *, withheld=(), characters=None) -> str:
+    """设定卡也要遵守本章未登场和暂用别名的限制。"""
+    return render_block(_available_cards(db, project_id, withheld), characters=characters)
 
 
 _RUNTIME_STATE_KEYS = {
@@ -347,6 +363,9 @@ _RUNTIME_TRUTHY = {"1", "true", "yes", "on", "是", "启用", "强制"}
 
 
 def _runtime_value(value: Any, limit: int = 260) -> str:
+    from app.generation.narrative_runtime import public_fields
+
+    value = public_fields(value)
     if isinstance(value, (list, tuple, set)):
         text = "、".join(str(item).strip() for item in value if str(item).strip())
     elif isinstance(value, dict):
@@ -358,6 +377,14 @@ def _runtime_value(value: Any, limit: int = 260) -> str:
     else:
         text = str(value or "").strip()
     return re.sub(r"\s+", " ", text)[:limit]
+
+
+def _card_lines(value: Any, limit: int = 400) -> str:
+    from app.generation.narrative_runtime import public_fields
+
+    value = public_fields(value)
+    lines = value if isinstance(value, list) else str(value or "").splitlines()
+    return "\n".join(_runtime_value(line, limit) for line in lines if line)[:limit]
 
 
 def _runtime_enabled(value: Any) -> bool:
@@ -401,12 +428,16 @@ def runtime_snapshot(cards: Iterable[StoryCard], *, chapter: int | None = None) 
         if kind == "character":
             characters.append({
                 "name": name[:80],
+                "identity": _runtime_value(fields.get("identity")),
+                "personality": _runtime_value(fields.get("personality") or fields.get("traits")),
                 "motivation": _runtime_value(fields.get("motivation"), limit=600),
                 "current_goal": _runtime_value(fields.get("current_goal") or fields.get("goal"), limit=400),
-                "known_facts": _runtime_value(fields.get("known_facts"), limit=600),
+                "known_facts": _card_lines(fields.get("known_facts"), 600),
+                "forbidden_knowledge": _card_lines(fields.get("forbidden_knowledge")).splitlines(),
                 "belief": _runtime_value(fields.get("belief"), limit=400),
                 "boundary": _runtime_value(fields.get("taboo"), limit=600),
                 "voice": {"style": _runtime_value(fields.get("speech"))},
+                "sample_lines": _card_lines(fields.get("sample_lines")).splitlines()[:3],
                 "state": {key: value for key, value in public_state.items()
                           if key in {"status", "attributes", "stats", "traits", "inventory", "resources", "level", "rank", "tier"}},
                 "relationships": _runtime_value(fields.get("relations")),
@@ -442,15 +473,11 @@ def runtime_snapshot(cards: Iterable[StoryCard], *, chapter: int | None = None) 
     }
 
 
-def runtime_snapshot_for_project(db, project_id: int, *, chapter: int | None = None) -> dict[str, Any]:
+def runtime_snapshot_for_project(db, project_id: int, *, chapter: int | None = None, withheld=()) -> dict[str, Any]:
     """Load the same enabled author cards used by prompt rendering."""
     if db is None:
         return runtime_snapshot([], chapter=chapter)
-    cards = (
-        db.query(StoryCard)
-        .filter(StoryCard.project_id == project_id)
-        .all()
-    )
+    cards = _available_cards(db, project_id, withheld)
     return runtime_snapshot(cards, chapter=chapter)
 
 
@@ -495,6 +522,9 @@ def _bible_character_fields(char: dict) -> dict[str, str]:
     旧 persona 的 `voice` 平铺结构作为兜底。这样角色卡生成后，设定卡视图
     能直接看到身份、说话方式、禁忌与量级，而不只是「名字 + 定位」。
     """
+    from app.generation.narrative_runtime import public_fields
+
+    char = public_fields(char)
     card = char.get("card") if isinstance(char.get("card"), dict) else {}
     ident = card.get("身份") if isinstance(card.get("身份"), dict) else {}
     cvoice = card.get("声纹") if isinstance(card.get("声纹"), dict) else {}
@@ -587,12 +617,18 @@ def _bible_character_fields(char: dict) -> dict[str, str]:
         if char.get(key):
             notes.append(f"{label}：{char[key]}")
 
+    persona = char.get("persona") if isinstance(char.get("persona"), dict) else {}
     return {
         "identity": _clip("；".join(x for x in identity_bits if x)),
         "appearance": _clip(appearance),
-        "personality": _clip(personality),
-        "motivation": _clip(char.get("motivation")),
-        "speech": _clip("；".join(speech)),
+        "personality": _clip(char.get("personality") or persona.get("行为倾向") or personality),
+        "motivation": _clip(char.get("motivation") or persona.get("核心动机")),
+        "current_goal": _clip(char.get("current_goal") or char.get("goal") or persona.get("当前目标"), 400),
+        "known_facts": _card_lines(char.get("known_facts") or persona.get("已知信息"), 600),
+        "forbidden_knowledge": _card_lines(char.get("forbidden_knowledge") or persona.get("未知信息")),
+        "belief": _clip(char.get("belief") or persona.get("个人猜测"), 400),
+        "speech": _clip("；".join(speech) or persona.get("说话方式") or char.get("speech")),
+        "sample_lines": _card_lines(char.get("sample_lines") or persona.get("台词示例")),
         "relations": _clip(relations),
         "taboo": _clip("；".join(taboo)),
         "notes": _clip("\n".join(notes)),
@@ -600,7 +636,7 @@ def _bible_character_fields(char: dict) -> dict[str, str]:
 
 
 def character_fields_of(char: dict) -> dict[str, str]:
-    """公开别名：角色卡 → 设定卡八字段（路由用它算同步基线）。"""
+    """角色卡同步到人物设定卡的字段，路由用来计算同步基线。"""
     return _bible_character_fields(char)
 
 

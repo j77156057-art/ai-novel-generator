@@ -65,6 +65,7 @@ from dataclasses import dataclass, field
 
 from app.ai_detection.calibration import calibrate_features
 from app.ai_detection.features import extract
+from app.ai_detection.plot_progress import digest
 
 #: 候选池的默认上限。
 #:
@@ -270,6 +271,7 @@ def rank_candidates(
     profile: dict | None,
     baseline_chars: int | None = None,
     semantic_context: dict | None = None,
+    finish_reasons: list[str | None] | None = None,
 ) -> tuple[Candidate | None, list[Candidate]]:
     """Score a bounded candidate pool and return the best candidate first.
 
@@ -295,12 +297,79 @@ def rank_candidates(
             item.score = round(item.score * 0.65 + semantic["score"] * 0.35, 6)
     if not scored:
         return None, []
-    ordered = sorted(
-        enumerate(scored),
-        key=lambda item: (0 if item[1].ok else 1, item[1].score, item[0]),
-    )
-    ranked = [item[1] for item in ordered]
+
+    def priority(item):
+        i = item.source_index - 1
+        cut = bool(finish_reasons and i < len(finish_reasons) and finish_reasons[i] == "length")
+        signal = item.form.get("semantic") or {}
+        risk = (bool(signal.get("structure_blocking")),
+                {"pass": 0, "warn": 1, "repair": 3, "block": 4}.get(signal.get("runtime_status"), 2))
+        # 同分才比较截断和连续性。仍无差别时固定选择，不能让普通稿或合演稿因采样顺序占优。
+        return (not item.ok, item.score, cut, risk, digest(item.text))
+
+    priorities = {item.source_index: priority(item) for item in scored}
+    ranked = sorted(scored, key=lambda item: priorities[item.source_index])
+    top = priorities[ranked[0].source_index]
+    tied = [item for item in ranked if priorities[item.source_index][:2] == top[:2]]
+    if len(tied) > 1:
+        runner = priorities[tied[1].source_index]
+        basis = ("complete" if top[2] != runner[2] else "continuity" if top[3] != runner[3]
+                 else "identical" if top[4] == runner[4] else "stable")
+        ranked[0].form["first_pass_tie"] = {
+            "sources": sorted(item.source_index for item in tied), "basis": basis,
+            "picked": ranked[0].source_index,
+        }
     return ranked[0], ranked
+
+
+def public_selection(data, text, quality, *, preview=False):
+    """只展示与当前终稿绑定的选稿记录。列表预览不加载其他稿的原文引句。"""
+    selection = data.get("candidate_selection")
+    audit = data.get("candidate_final_audit")
+    if not isinstance(selection, dict) or selection.get("version") != digest(text):
+        return
+    size = selection.get("pool_size")
+    rows = selection.get("candidates")
+    if (type(size) is not int or not 2 <= size <= MAX_POOL_SIZE or not isinstance(rows, list)
+            or len(rows) != size or not all(isinstance(r, dict) and type(r.get("source_index")) is int for r in rows)
+            or sorted(r["source_index"] for r in rows) != list(range(1, size + 1))):
+        return
+    rank = selection.get("selected_rank")
+    if (type(rank) is not int or not 1 <= rank <= size
+            or rows[rank - 1]["source_index"] != selection.get("selected_source_index")):
+        return
+    result = {k: selection[k] for k in ("enabled", "pool_size", "selected_rank", "selected_source_index")
+              if k in selection}
+    result["candidates"] = [
+        dict(source_index=item["source_index"], accepted=item.get("accepted"), semantic={
+            key: item["semantic"].get(key) for key in ("structure_blocking", "runtime_status")
+            if isinstance(item.get("semantic"), dict)
+        }) for item in rows
+    ]
+    review = selection.get("review")
+    if isinstance(review, dict):
+        result["review"] = {key: review.get(key) for key in ("status", "changed")}
+    tie = selection.get("first_pass_tie")
+    if (isinstance(tie, dict) and isinstance(tie.get("sources"), list)
+            and all(type(n) is int and 1 <= n <= size for n in tie["sources"])
+            and len(set(tie["sources"])) >= 2 and tie.get("picked") in tie["sources"]):
+        result["first_pass_tie"] = {k: tie.get(k) for k in ("picked", "sources", "basis")}
+    report = selection.get("literary_adjudication")
+    if isinstance(report, dict):
+        verdict = {k: report.get(k) for k in ("status", "changed", "selected_source_index", "blind", "confirmation")}
+        axes = report.get("preference_axes")
+        if isinstance(axes, list):
+            verdict["preference_axes"] = [axis for axis in axes if isinstance(axis, str)]
+        if not preview and report.get("status") == "checked" and isinstance(report.get("scores"), list):
+            verdict["scores"] = [
+                {key: item.get(key) for key in ("source_index", "score", "axes", "quotes", "reason", "dialogue_evidence")}
+                for item in report["scores"] if isinstance(item, dict) and type(item.get("score")) in (int, float)
+                and isinstance(item.get("quotes"), list) and isinstance(item.get("axes"), dict)
+            ]
+        result["literary_adjudication"] = verdict
+    quality["candidate_selection"] = result
+    if isinstance(audit, dict) and isinstance(audit.get("reasons", []), list):
+        quality["candidate_final_audit"] = dict(status=audit.get("status"), reasons=audit.get("reasons", []))
 
 
 def normalize_pool_size(value: int | None) -> int:

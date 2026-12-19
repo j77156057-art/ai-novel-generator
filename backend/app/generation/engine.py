@@ -25,7 +25,7 @@ from app.generation.chapter_labels import require_label as _require_chapter_labe
 from app.generation.char_set import strip_archaic_selfref as _strip_archaic_selfref
 from app.generation.char_set import strip_embedded_latin as _strip_embedded_latin
 from app.generation.char_set import strip_scene_separators as _strip_scene_separators
-from app.generation import literary_editor, plan_progress, plot_design, plot_fulfillment, plot_progress, recall_revision, scene_rehearsal, world_memory, world_state
+from app.generation import chapter_state, ensemble, literary_editor, opening_seeds, plan_progress, plot_design, plot_fulfillment, plot_progress, recall_revision, scene_rehearsal, world_memory, world_state
 from app.generation.char_set import to_simplified as _to_simplified
 from app.generation.compression import (
     _compression_round,
@@ -91,6 +91,7 @@ from app.generation.narrative_runtime import (
     NarrativeRuntimeBlocked,
     build_repair_instruction as _build_narrative_repair_instruction,
     build_runtime_context as _build_narrative_runtime_context,
+    complete_character,
     run_narrative_runtime as _run_narrative_runtime,
     should_accept_repair as _should_accept_narrative_repair,
 )
@@ -1706,10 +1707,30 @@ def _constraints_from(reminders: dict, project: Project) -> dict:
     }
 
 
+def _chapter_cast(cards, chapter, allowed):
+    """正文、普通人物推演和合演只使用本章有效的角色身份。"""
+    if chapter is None or allowed is None:
+        return cards, set()
+    active, withheld = [], set()
+    names = set(allowed)
+    for card in cards:
+        name = str(card.get("name") or "").strip()
+        display = character_display_name(card, chapter)
+        if name not in names or display != name:
+            withheld.add(name)
+        if display in names:
+            # 本名揭晓前只使用别名和说话特点，防止人物的身世、经历提前出场。
+            if display != name:
+                active.append({"name": display, "voice": card.get("voice") or card.get("speech")})
+            else:
+                active.append(card)
+    return active, withheld
+
+
 def _narrative_runtime_for_generation(
     db, project: Project, ctx: dict, chapter_outline: str | None,
     chapter: int | None, continuity_block: str | None,
-    theatre_context: dict | None = None,
+    theatre_context: dict | None = None, *, memory_scope=None,
 ) -> tuple[dict, str]:
     """构造正文专用的叙事运行时约束。
 
@@ -1721,7 +1742,8 @@ def _narrative_runtime_for_generation(
     try:
         cards, _ = merged_constraint_items(
             ctx.get("reminders") or {}, project.plot_bible)
-        story_state = _story_card_runtime_snapshot(db, project.id, chapter=chapter)
+        cards, withheld = _chapter_cast(cards, chapter, ctx.get("constraints", {}).get("characters"))
+        story_state = _story_card_runtime_snapshot(db, project.id, chapter=chapter, withheld=withheld)
         theatre_context = theatre_context if isinstance(theatre_context, dict) else None
         theatre_scene = (theatre_context or {}).get("scene") or {}
         theatre_characters = []
@@ -1734,13 +1756,15 @@ def _narrative_runtime_for_generation(
                 "current_goal": character.get("goal") or "",
                 "motivation": character.get("goal") or "",
                 "boundary": character.get("boundary") or "",
+                "personality": profile.get("personality") or profile.get("性格") or "",
                 "voice": profile.get("speech") or profile.get("说话方式") or "",
             })
         # A selected performance snapshot is authoritative for the cast it froze.
         # Fall back to current project cards for characters absent from that scene.
         selected_names = {str(c.get("name")) for c in theatre_characters}
+        by_name = {c["name"]: c for c in cards if c.get("name")}
         story_characters = [
-            c for c in story_state.get("characters") or []
+            complete_character(c, by_name.get(c.get("name"))) for c in story_state.get("characters") or []
             if str(c.get("name") or "") not in selected_names
         ]
         story_names = selected_names | {
@@ -1750,7 +1774,8 @@ def _narrative_runtime_for_generation(
             character_cards=theatre_characters + story_characters + [
                 c for c in cards if str(c.get("name") or "") not in story_names
             ],
-            plot_bible=project.plot_bible,
+            plot_bible=({**project.plot_bible, "characters": cards}
+                        if withheld and isinstance(project.plot_bible, dict) else project.plot_bible),
             outline=chapter_outline,
             scene={
                 "place": theatre_scene.get("place") or "",
@@ -1767,6 +1792,11 @@ def _narrative_runtime_for_generation(
             story_cards=story_state.get("constraints") or [],
             world_state=story_state,
         )
+        if memory_scope:
+            # 先将已发生的披露投影到本次角色卡，再渲染所有提示块。保留作者卡的原始值。
+            number, segment, scene = memory_scope
+            ctx["_chapter_hint"] = chapter_state.hint(
+                db, project.id, number, segment, scene, trace=ctx, runtime=runtime)
         if not _narrative_runtime_has_content(runtime):
             return runtime, ""
         runtime["chapter"] = chapter
@@ -1790,18 +1820,37 @@ def _narrative_runtime_for_generation(
             "- 不复用前文完整对白，不让角色偷知秘密或未获得的信息。",
             "- 让出场角色至少做出一个有目标的选择或承担代价。",
         ]
-        for card in chars[:12]:
+        expressive = any(c.get(k) for c in chars for k in (
+            "identity", "personality", "voice", "known_facts", "relationships", "belief", "current_goal", "motivation",
+            "sample_lines", "forbidden_knowledge"))
+        ordered = sorted(chars, key=lambda c: c.get("name", "") not in (chapter_outline or "")) if expressive else chars
+        for card in ordered[:12]:
             name = card.get("name")
             goal = card.get("current_goal") or card.get("motivation")
             voice = card.get("voice") or {}
-            style = voice.get("style") if isinstance(voice, dict) else voice
+            style = (voice.get("style") or _runtime_state_summary(voice)) if isinstance(voice, dict) else voice
             if name:
-                detail = f"- {name}：目标={goal or '遵循既定动机'}"
+                detail = f"- {name}：目标={str(goal or '遵循既定动机')[:180]}"
+                if card.get("personality"):
+                    detail += f"；性格={card['personality'][:180]}"
                 if style:
-                    detail += f"；声纹={style}"
+                    detail += f"；声纹={str(style)[:200]}"
+                for label, key in (("身份", "identity"), ("关系", "relationships"), ("本人知道", "known_facts"),
+                                   ("本人猜测，可能有误", "belief"), ("原先未知，之后以知情变化为准", "forbidden_knowledge"),
+                                   ("语气示例，勿照抄或当成经历", "sample_lines")):
+                    if card.get(key):
+                        detail += f"；{label}={_runtime_state_summary(card[key])[:130]}"
                 lines.append(detail)
+        # 只有名单时，不能因为全书有两个人就让独处、转场也承担多人对白任务。
+        if expressive or sum(c["name"] in (chapter_outline or "") for c in chars) >= 2:
+            lines.append("对白从彼此的上一句话或手头的事里长出来。熟人可以省掉主语、改称呼、答非所问或说到半截改口。"
+                         "语气词跟关系和当下的情绪走，别给每个人都挂同一个尾音。被戳中时允许人说反话或不接话。"
+                         "有人只听进去半句，有人更在意另一件小事。别让大家轮流总结局面，也别在每句对白后都补手势或眼神。")
         for entity in (story_state.get("entities") or [])[:12]:
             state = entity.get("state") if isinstance(entity.get("state"), dict) else {}
+            if entity.get("kind") == "character":
+                # 作者曾标记为未知的信息已在上面按本章投影，不能从原始状态卡再注入。
+                state = {k: v for k, v in state.items() if k not in ("known_facts", "forbidden_knowledge", "knowledge")}
             if state:
                 lines.append(
                     f"- 状态卡 {entity.get('name') or '未命名'}："
@@ -7637,8 +7686,8 @@ def _infer_gender_from_texts(name: str, texts: list[str]) -> str:
     return ""
 
 
-def _backfill_character_cards(db, project: Project, up_to_chapter: int | None) -> None:
-    """从已定稿正文回写角色性别与首次出场章节（修复项 3/4）。
+def _projected_character_cards(db, project: Project, up_to_chapter: int | None) -> dict | None:
+    """从已定稿正文推导缺漏的性别与首次出场章节，供写前核对与正式回写共用。
 
     - 只补空字段，绝不覆盖作者显式写下的 gender / first_chapter；
     - 性别按「名字后 80 字窗口」里的她/他计数，证据不足不写；
@@ -7680,7 +7729,12 @@ def _backfill_character_cards(db, project: Project, up_to_chapter: int | None) -
                     set_character_first_chapter(card, idx)
                     changed = True
                     break
-    if not changed:
+    return new_bible if changed else None
+
+
+def _backfill_character_cards(db, project: Project, up_to_chapter: int | None) -> None:
+    new_bible = _projected_character_cards(db, project, up_to_chapter)
+    if new_bible is None:
         return
     try:
         project.plot_bible = new_bible
@@ -8679,9 +8733,12 @@ def _prepare_generation(
         before_chapter=chapter if chapter_based else None,
         before_segment=None if chapter_based else written + 1,
     )
+    single = not is_short and chapter and plot_progress.single_chapter(chapter_range) == chapter
     narrative_runtime, narrative_runtime_block = _narrative_runtime_for_generation(
         db, project, ctx, chapter_outline, chapter, continuity_block,
         theatre_context=theatre_context,
+        memory_scope=(chapter, written + 1, f"{chapter_context}\n{instruction or ''}")
+        if single and not fresh_start else None,
     )
     memory_block = _attach_character_memory(
         db, project, narrative_runtime, chapter, written + 1,
@@ -8705,7 +8762,7 @@ def _prepare_generation(
         )
     plan = "" if is_short else writer_brief(db, project.id, chapter)
     advance = [] if is_short else [_advance_block(db, project, chapter)]
-    if not is_short and chapter and plot_progress.single_chapter(chapter_range) == chapter:
+    if single:
         scene_memory = ""
         if not fresh_start:
             advance.extend((
@@ -8716,6 +8773,11 @@ def _prepare_generation(
             advance.append(scene_memory)
         if not fast_mode and (not fresh_start or chapter == 1):
             handoff = {}
+            if chapter == 1 and is_opening and written == 0:
+                # 时间线会自动附加「不得提前用后面章节的材料」。抽签只检查作者提供的开篇边界，
+                # 不把生成器自己的越界提醒当成作者锁定首句。完整节点约束仍交给策划和写手。
+                advance.append(opening_seeds.prepare(
+                    provider, project, ctx, goal=instruction, outline=chapter_outline, opening=chapter_opening))
             advance.append(plot_design.prompt(
                 db, project, provider, chapter, written + 1, ctx,
                 goal=instruction, outline=chapter_context, opening=chapter_opening, plan=plan,
@@ -8751,6 +8813,8 @@ def _prepare_generation(
     style_calibration_block = "" if fresh_start else _style_calibration_prompt(
         db, project, before_segment=written + 1,
     )
+    _, withheld = _chapter_cast(merged_constraint_items(ctx["reminders"], project.plot_bible)[0],
+                                chapter, ctx["constraints"].get("characters"))
     user = build_user_prompt(
         ctx["prior_summaries"],
         ctx["rag_context"],
@@ -8770,7 +8834,8 @@ def _prepare_generation(
         chapter_outline=None if is_short else chapter_outline,
         min_chars=prompt_min_chars,
         advance_block=None if is_short else "\n".join(filter(None, advance)),
-        story_cards_block=_render_story_cards(db, project.id),
+        story_cards_block=_render_story_cards(db, project.id, withheld=withheld,
+                                              characters=narrative_runtime.get("characters")),
         author_preferences=feedback_context(db, project.id)[0] + plan + ("\n" + craft if craft else "") + (
             "\n\n" + style_calibration_block if style_calibration_block else ""
         ),
@@ -9370,6 +9435,14 @@ def review_saved_narrative_runtime(
         )
         if not _narrative_runtime_has_content(runtime):
             return None
+        if (segment_no and chapter_state.enabled()
+                and any(c.get("forbidden_knowledge") for c in runtime.get("characters", []))):
+            label = db.scalar(select(Generation.chapter_range).where(
+                Generation.project_id == project.id, Generation.segment_no == segment_no))
+            chapter = plot_progress.single_chapter(label)
+            if chapter:
+                chapter_state.replay(db, project.id, before=chapter, segment=segment_no).update_knowledge(
+                    runtime.get("characters", []))
         prior = _narrative_runtime_prior_texts(
             db, project.id, before_segment=segment_no,
         )
@@ -9775,7 +9848,7 @@ def _assemble_quality(
     )
     _attach_narrative_runtime_report(db, project, text, ctx, quality, warnings)
     if ctx.get("candidate_selection"):
-        quality["candidate_selection"] = ctx["candidate_selection"]
+        quality["candidate_selection"] = dict(ctx["candidate_selection"], version=chapter_state.digest(text))
         try:
             from app.generation.candidate_semantics import audit_selected_candidate
 
@@ -9796,6 +9869,14 @@ def _assemble_quality(
                 "error_type": type(exc).__name__,
             }
     literary_editor.attach(provider, ctx, quality, text)
+    for key in ("opening_seeds", "ensemble"):
+        if ctx.get(key):
+            quality[key] = dict(ctx[key], version=chapter_state.digest(text))
+    if "ensemble" in quality:
+        if quality["ensemble"]["status"] == "fallback":
+            warnings.append("分角色合演中止，本章由普通写手完成。")
+        elif quality["ensemble"]["status"] == "partial":
+            warnings.append("合演的部分补充任务未完成，本章只使用已核对的片段。")
     if ctx.get("plot_design"):
         quality["plot_design"] = ctx["plot_design"]
         plot_fulfillment.attach(quality, ctx, text, warnings)
@@ -9809,6 +9890,8 @@ def _assemble_quality(
                              written + 1, fast_mode=fast_mode)
         world_state.attach(db, project, provider, text, quality, chapter_label,
                            written + 1, fast_mode=fast_mode, trace=ctx)
+        chapter_state.attach(db, project, provider, text, quality, chapter_label,
+                             written + 1, fast_mode=fast_mode, trace=ctx)
     return quality, warnings, repetition
 
 
@@ -10236,6 +10319,7 @@ def generate_next_segment(
     foreshadow_mode: str = "manual",
     instruction: str | None = None,
     theatre_context: dict | None = None,
+    ensemble_permit=None,
 ) -> dict:
     """写下一段正文。短篇会自动按总字数切成连续多段，拼成一篇后返回。
 
@@ -10249,6 +10333,7 @@ def generate_next_segment(
             db, project, novel_ids, provider, max_chars, chapter_range,
             fresh_start, fast_mode, chapter_opening, foreshadow_mode,
             theatre_context=theatre_context,
+            **({"ensemble_permit": ensemble_permit} if ensemble_permit else {}),
             **({"instruction": instruction} if instruction else {}),
         )
     sizes = short_part_sizes(project) or [
@@ -10289,9 +10374,11 @@ def _generate_draft_pool(db, project, provider, system, user, ctx, chapter,
 
     drafts = []
     finishes = []
-    for _ in range(pool_size):
+    # 已经启用多稿时留一份仅带角色卡的对照稿。沿用原来的候选总量与评审，不新增调用。
+    standard = ctx.get("_standard_draft_user") if pool_size > 1 else None
+    for position in range(pool_size):
         drafts.append(_chat_with_retry(
-            provider, system, user, constraints=ctx["constraints"],
+            provider, system, standard if position == 0 and standard else user, constraints=ctx["constraints"],
             stop_sequences=_stop_sequences_for(project),
         ))
         finishes.append(getattr(provider, "last_finish_reason", None))
@@ -10306,7 +10393,7 @@ def _generate_draft_pool(db, project, provider, system, user, ctx, chapter,
         runtime_prior = []
     ctx["candidate_runtime_prior"] = runtime_prior
     selected, ranked = rank_candidates(
-        drafts, profile=_style_profile(db, project), baseline_chars=max_chars,
+        drafts, profile=_style_profile(db, project), baseline_chars=max_chars, finish_reasons=finishes,
         semantic_context={
             "outline": project.outline, "chapter": chapter,
             "prior_texts": ctx.get("prior_summaries"),
@@ -10336,10 +10423,11 @@ def _generate_draft_pool(db, project, provider, system, user, ctx, chapter,
                 scene = literary_context.get("scene") or ""
                 if not scene and chapter and isinstance(project.outline, list) and 1 <= chapter <= len(project.outline):
                     scene = project.outline[chapter - 1]
-                proposed, literary_review = literary_editor.compare_candidates(
+                proposed, literary_review = literary_editor.compare_blind(
                     provider, pool, scene=scene,
                     goal=literary_context.get("goal") or "",
                     learned_meta=literary_context.get("learning") or {},
+                    characters=(ctx.get("narrative_runtime") or {}).get("characters") or [],
                     preferred_source=selected.source_index,
                 )
                 selected, literary_review = literary_editor.confirm_selection(
@@ -10351,6 +10439,7 @@ def _generate_draft_pool(db, project, provider, system, user, ctx, chapter,
         "pool_size": pool_size,
         "review": review,
         "literary_adjudication": literary_review,
+        "first_pass_tie": ranked[0].form.get("first_pass_tie"),
         "selected_rank": ranked.index(selected) + 1,
         "selected_source_index": selected.source_index,
         "candidates": [
@@ -10366,6 +10455,8 @@ def _generate_draft_pool(db, project, provider, system, user, ctx, chapter,
             for rank, item in enumerate(ranked, 1)
         ],
     }
+    if standard:
+        ctx["ensemble"]["draft_source"] = "standard" if selected.source_index == 1 else "ensemble"
     return selected.text, finishes[selected.source_index - 1], selection
 
 
@@ -10384,6 +10475,7 @@ def _generate_next_segment_once(
     is_final: bool = False,
     instruction: str | None = None,
     theatre_context: dict | None = None,
+    ensemble_permit=None,
 ) -> dict:
     """续写下一段（长文单段）：组装上下文 → 调用 LLM → 段级总结 → 落库 → 更新主线摘要链。
 
@@ -10406,6 +10498,13 @@ def _generate_next_segment_once(
     max_chars = prep.max_chars
     ctx = prep.ctx
     system, user = prep.system, prep.user
+    if ensemble_permit:
+        steps = ensemble.prepare(db, project, prep, ensemble_permit)
+        try:
+            while True:
+                next(steps)
+        except StopIteration as done:
+            user += done.value
     # 局部变量保持旧名：后面的流水线与返回值读起来和拆分前一致。
     written = prep.written
     timeline_written = prep.timeline_written
@@ -10453,11 +10552,15 @@ def _generate_next_segment_once(
         logging.getLogger(__name__).warning(
             "本书素材包注入失败，本章按无素材继续", exc_info=True)
     draft_user = user + _material_suffix(brief_blocks)
+    if ensemble_permit and user != prep.user:
+        ctx["_standard_draft_user"] = prep.user + _material_suffix(brief_blocks)
     text, draft_finish_reason, candidate_selection = _generate_draft_pool(
         db, project, provider, system, draft_user, ctx, chapter, max_chars,
         _candidate_pool_size(), fast_mode=fast_mode,
         literary_context=ctx.get("_literary"),
     )
+    if "_standard_draft_user" in ctx and ctx["ensemble"]["draft_source"] == "standard":
+        user, draft_user = prep.user, ctx["_standard_draft_user"]
     # v15：初稿撞 `max_tokens`（finish_reason=length）时**优先重生成**，
     # 不在断头稿上直接压缩——压缩只会按比例缩短，断在半路的剧情不会自己接上。
     # 截断说明思考把输出预算吃掉了；重生成关思考，避免同一条路再撞一次。
@@ -10659,6 +10762,7 @@ def generate_next_segment_stream(
     foreshadow_mode: str = "manual",
     instruction: str | None = None,
     theatre_context: dict | None = None,
+    ensemble_permit=None,
 ):
     """流式写正文。短篇按总字数自动切成多段，事件流看起来仍是连续的一篇。
 
@@ -10671,6 +10775,7 @@ def generate_next_segment_stream(
             db, project, novel_ids, provider, max_chars, chapter_range,
             fast_mode, chapter_opening, foreshadow_mode,
             theatre_context=theatre_context,
+            **({"ensemble_permit": ensemble_permit} if ensemble_permit else {}),
             **({"instruction": instruction} if instruction else {}),
         )
         return
@@ -10713,6 +10818,7 @@ def _generate_next_segment_stream_once(
     is_final: bool = False,
     instruction: str | None = None,
     theatre_context: dict | None = None,
+    ensemble_permit=None,
 ):
     """流式续写生成器：逐 delta 产出 {type:chunk} 事件，完成后落库并返回 {type:done}。
 
@@ -10739,6 +10845,8 @@ def _generate_next_segment_stream_once(
     max_chars = prep.max_chars
     ctx = prep.ctx
     system, user = prep.system, prep.user
+    if ensemble_permit:
+        user += yield from ensemble.prepare(db, project, prep, ensemble_permit)
     written = prep.written
     timeline_written = prep.timeline_written
     chapter_based = prep.chapter_based
@@ -10782,6 +10890,8 @@ def _generate_next_segment_stream_once(
         logging.getLogger(__name__).warning(
             "本书素材包注入失败，本章按无素材继续", exc_info=True)
     draft_user = user + _material_suffix(brief_blocks)
+    if ensemble_permit and user != prep.user:
+        ctx["_standard_draft_user"] = prep.user + _material_suffix(brief_blocks)
     pieces: list[str] = []
     candidate_selection = None
     pool_size = _candidate_pool_size()
@@ -10802,6 +10912,8 @@ def _generate_next_segment_stream_once(
             fast_mode=fast_mode,
             literary_context=ctx.get("_literary"),
         )
+        if "_standard_draft_user" in ctx and ctx["ensemble"]["draft_source"] == "standard":
+            user, draft_user = prep.user, ctx["_standard_draft_user"]
         pieces.append(text)
         yield {"type": "chunk", "text": text}
     yield {"type": "stage", "stage": "post",
@@ -10994,9 +11106,13 @@ def _generate_next_segment_stream_once(
 
 
 def _scene_memory(db, project, chapter, segment, context, instruction, trace):
+    hint = trace.pop("_chapter_hint", None) if trace is not None else None
+    if hint is None:
+        hint = chapter_state.hint(db, project.id, chapter, segment, f"{context or ''}\n{instruction or ''}", trace=trace)
     return "\n".join(filter(None, (
         world_state.next_hint(db, project, chapter, segment),
         world_memory.prompt(db, project, chapter, segment, context=context, instruction=instruction, trace=trace),
+        hint,
     )))
 
 
@@ -11106,25 +11222,34 @@ def _build_generation_prompts(
         before_chapter=chapter if chapter is not None else None,
         before_segment=before_segment if chapter is None else None,
     )
+    constraints = _constraints_from(reminders, project)
+    cards, _ = merged_constraint_items(reminders, project.plot_bible)
+    eligible, _ = filter_available_characters(cards, chapter=chapter, chapter_context=chapter_context,
+                                              appeared_names=appeared_names)
+    constraints["characters"] = [character_display_name(c, chapter) for c in eligible]
+    _, withheld = _chapter_cast(cards, chapter, constraints["characters"])
+    runtime_input = {"reminders": reminders, "constraints": constraints, "prior_blocks": blocks}
     runtime_context, runtime_block = _narrative_runtime_for_generation(
         db,
         project,
-        {
-            "reminders": reminders,
-            "constraints": _constraints_from(reminders, project),
-            "prior_blocks": blocks,
-        },
+        runtime_input,
         chapter_outline,
         chapter,
         continuity_block,
         theatre_context=theatre_context,
+        memory_scope=(world_chapter, before_segment, f"{chapter_context or ''}\n{instruction or ''}")
+        if not short and before_segment and world_chapter else None,
     )
     memory_block = _attach_character_memory(
         db, project, runtime_context, chapter,
         before_segment if before_segment is not None else _next_segment_no(db, project.id),
     )
-    if runtime_context_out is not None:
-        runtime_context_out["context"] = runtime_context
+    if runtime_context_out is None:
+        runtime_context_out = {}
+    runtime_context_out["context"] = runtime_context
+    for key in ("_chapter_hint", "_chapter_chain"):
+        if key in runtime_input:
+            runtime_context_out[key] = runtime_input[key]
     interaction = _interaction_block(project, chapter_outline or chapter_context)
     if runtime_block or memory_block or interaction:
         continuity_block = "\n\n".join(
@@ -11166,7 +11291,8 @@ def _build_generation_prompts(
         rewrite_before_chars=rewrite_before_chars,
         chapter_outline=None if short else chapter_outline,
         min_chars=prompt_min_chars,
-        story_cards_block=_render_story_cards(db, project.id),
+        story_cards_block=_render_story_cards(db, project.id, withheld=withheld,
+                                              characters=runtime_context.get("characters")),
         author_preferences=feedback_context(db, project.id)[0] + (
             "" if short else writer_brief(db, project.id, chapter)) + (
             "\n\n" + style_calibration_block
@@ -11369,6 +11495,8 @@ def regenerate_segment_stream(
     # 只组装这一个 dict，**不跑 build_context**：那条路会为 RAG 与风格样例各加载
     # 一遍全部 NovelChunk，而重生成的 user prompt 不带 RAG 素材，结果全部丢弃。
     constraints = _constraints_from(reminders, project)
+    if eligible_chars is not None:
+        constraints["characters"] = [character_display_name(c, chapter) for c in eligible_chars]
     # 重生成第 1 段 = 首段（此前没有任何已写段落）：与正常生成同口径，
     # 伏笔不进尾部近因提醒，否则 system 里刚藏起来的清单会在 user 末尾漏出。
     if segment_no == 1:
@@ -11953,6 +12081,9 @@ def regenerate_segment_stream(
         "era": {**era_prompt_meta, **era_meta},
         "power": power_meta,
     }
+    if not is_short_project(project):
+        chapter_state.attach(db, project, provider, text, quality, label,
+                             segment_no, fast_mode=fast_mode, trace=runtime_context_out)
 
     # 局部指令 vs 整段重写：只留痕（响应 / done / 快照行），不阻断、不重试。
     # 用户可能真的想整段重写，所以这里绝不据此拒绝落库。

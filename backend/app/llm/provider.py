@@ -712,6 +712,16 @@ class OpenAICompatibleChatProvider(LLMProvider):
         self.model = chain[0]
         self._models = [chain[0]] + [m for m in chain[1:] if m != chain[0]]
 
+    def single_request(self, *, max_tokens: int):
+        """显式计次的辅助任务。仅在独立副本上禁用换模型和传输重试。"""
+        import copy
+
+        child = copy.copy(self.variant(thinking_off=True, max_tokens=max_tokens))
+        child.set_model_chain([self.model])
+        child._single_request = True
+        child.last_model = child.last_usage = child.last_call_stats = None
+        return child
+
     def _complete(self, messages: list[dict], stop_sequences: list[str] | None = None,
                   budget_seconds: float | None = None,
                   temperature: float | None = None) -> str:
@@ -811,7 +821,7 @@ class OpenAICompatibleChatProvider(LLMProvider):
                     )
             body = json.dumps(payload).encode("utf-8")
             rl_attempt = 0
-            max_attempts = max(
+            max_attempts = 1 if getattr(self, "_single_request", False) else max(
                 _RETRIES_PER_MODEL, 1 + len(self._RATE_LIMIT_BACKOFFS)
             )
             for attempt in range(max_attempts):
@@ -916,6 +926,7 @@ class OpenAICompatibleChatProvider(LLMProvider):
                         # MiniMax 等单模型渠道：429 是同模型硬限额，按配置退避后重试同一条。
                         if (
                             _http_code(exc) == 429
+                            and attempt < max_attempts - 1
                             and rl_attempt < len(self._RATE_LIMIT_BACKOFFS)
                         ):
                             wait = self._RATE_LIMIT_BACKOFFS[rl_attempt]

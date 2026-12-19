@@ -30,7 +30,9 @@ import DraftEditor from "@/components/DraftEditor.vue";
 import DecisionTrace from "@/components/DecisionTrace.vue";
 import EditImpact from "@/components/EditImpact.vue";
 import EditReview from "@/components/EditReview.vue";
-import { api, planGateStatus } from "@/api/client";
+import { api, planGateStatus, WritingCancelled } from "@/api/client";
+import { consentForCurrentPage } from "@/utils/ensembleConsent";
+import ChapterLedger from "./ChapterLedger.vue";
 import type { PlanGateStatus } from "@/api/client";
 import { errorText as textOf } from "@/utils/errors";
 import { kgNodeLabel as kgNodeLabelOf } from "@/utils/kgNode";
@@ -263,7 +265,7 @@ function applyAgentStage(stage: string, label: string, percent?: number): void {
   if (typeof percent === "number" && Number.isFinite(percent)) {
     serverPercent.value = Math.max(serverPercent.value, Math.min(99, percent));
   }
-  const key = stage as AgentStageKey;
+  const key = (stage === "ensemble" ? "prepare" : stage) as AgentStageKey;
   const idx = AGENT_STAGE_ORDER.indexOf(key);
   if (idx < 0) return;
   if (!agentSteps.value.length) resetAgentSteps();
@@ -545,6 +547,11 @@ function selectSegment(no: number | null): void {
       : segments.value.length
         ? segments.value[segments.value.length - 1].segment_no
         : null;
+  if (!generating.value && target !== currentSegmentNo.value) {
+    genNote.value = "";
+    genError.value = "";
+    genFix.value = null;
+  }
   currentSegmentNo.value = target;
   const seg = segments.value.find((s) => s.segment_no === target) ?? null;
   draftText.value = seg?.text ?? "";
@@ -1201,6 +1208,7 @@ async function runContinue(instruction = ""): Promise<void> {
   tab.value = "text";
   generating.value = true;
   genMode.value = "continue";
+  saveNote.value = "";
   streamText.value = "";
   reasoningChars.value = 0;
   reasoningText.value = "";
@@ -1240,6 +1248,7 @@ async function runContinue(instruction = ""): Promise<void> {
       instruction,
       props.expectedChapter,
       theatreRoundId.value ? Number(theatreRoundId.value) : null,
+      consentForCurrentPage(),
     );
     finishAgentSteps(false, genNote.value || "生成完成");
     const landed = landedRef.value;
@@ -1254,7 +1263,10 @@ async function runContinue(instruction = ""): Promise<void> {
       genNote.value = "生成结束了，但没拿到保存的段号。";
     }
   } catch (err) {
-    if (isAbort(err)) {
+    if (err instanceof WritingCancelled) {
+      genNote.value = err.message;
+      finishAgentSteps(false, err.message);
+    } else if (isAbort(err)) {
       genError.value = "已停止等待；模型端可能仍在生成，稍后重新打开面板可看到最新段落。";
       finishAgentSteps(true, "已停止等待");
       emit("failed", genError.value);
@@ -1800,7 +1812,7 @@ watch(
 
           <div v-if="saveNote" class="notice ok">{{ saveNote }}</div>
           <div v-if="saveError" class="notice err">{{ saveError }}</div>
-          <div v-if="genNote && !generating" class="notice info">{{ genNote }}</div>
+          <div v-if="genNote && genNote !== saveNote && !generating" class="notice info">{{ genNote }}</div>
           <div v-if="genError" class="notice err">
             <span>{{ genError }}</span>
             <button
@@ -1904,6 +1916,8 @@ watch(
                   </div>
                 </section>
                 <slot v-if="!dirty && !generating && !saving" name="feedback" :segment="currentSegment" />
+                <ChapterLedger v-if="!dirty && !generating && !saving" :key="currentSegment.id" :project-id="projectId"
+                  :segment="currentSegment" :manuscript="segments" @open="selectSegment" @refresh="loadSegments" />
                 <!-- 章节素材脚注：这段正文参考了哪些素材。默认收起，不抢正文版面。 -->
                 <div v-if="currentSegment.materials?.length" class="wp-footnote">
                   <button

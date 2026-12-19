@@ -24,6 +24,13 @@ const statusText = computed(() => {
   }[status ?? ""] ?? "文学仲裁未完成";
 });
 const isChecked = computed(() => adjudication.value?.status === "checked");
+const tie = computed(() => props.selection.first_pass_tie);
+const tieText = computed(() => ({
+  complete: "优先保留未被截断的稿件",
+  continuity: "优先保留结构与连续性疑点较少的稿件",
+  identical: "初稿内容相同",
+  stable: "现有证据难分高下，按正文指纹固定选择",
+})[tie.value?.basis ?? "stable"]);
 const axes = computed(() => ["人物声音", "人物互动", "潜台词", "视角", "信息", "情绪", "留白", "细节"]
   .filter(axis => scores.value.some(item => typeof item.axes?.[axis] === "number")));
 
@@ -39,9 +46,16 @@ function scoreFor(item: Score, axis: string) {
       <span>文学仲裁</span>
       <span class="status" :class="{ checked: isChecked, changed: adjudication.changed }">{{ statusText }}</span>
     </summary>
+    <p v-if="tie" class="summary">
+      第 {{ tie.sources.join("、") }} 稿初筛同分。{{ tieText }}，暂选第 {{ tie.picked }} 稿。
+    </p>
     <p class="summary">
       <template v-if="isChecked">
-        {{ adjudication.changed ? "文学编辑改选了候选稿，展开查看评分与原文。" : "文学编辑核对后保留了原选稿。" }}
+        <template v-if="adjudication.blind">评审时已隐藏初稿来源。</template>
+        {{ adjudication.changed ? "文学编辑改选了候选稿。" : "文学编辑核对后保留了原选稿。" }}
+        <template v-if="adjudication.confirmation === 'causal_risk'">改选稿的行动因果存疑。</template>
+        <template v-else-if="adjudication.confirmation && adjudication.confirmation !== 'confirmed'">改选稿未通过因果复核。</template>
+        <template v-if="scores.length">以下引文来自初稿。</template>
       </template>
       <template v-else>{{ statusText }}，本轮保留结构筛选的结果。</template>
     </p>
@@ -61,6 +75,8 @@ function scoreFor(item: Score, axis: string) {
           </div>
         </dl>
         <div class="evidence">
+          <p v-if="item.dialogue_evidence === 0">缺少可核对的对白，人物声音和互动均取中性分。</p>
+          <p v-else-if="item.dialogue_evidence === 1">引文不足以确认两人接话，人物互动取中性分。</p>
           <p v-if="item.reason">{{ item.reason }}</p>
           <blockquote v-for="quote in item.quotes ?? []" :key="quote">{{ quote }}</blockquote>
         </div>

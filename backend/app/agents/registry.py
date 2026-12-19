@@ -2937,13 +2937,25 @@ def _operation_payload(db: Any, project: Any, key: str,
                 "path_params": {"project_id": pid},
             }
 
-        try:
-            card_id = int(params.get("card_id"))
-        except (TypeError, ValueError):
-            return {"note": "要改哪一张设定卡？请给出卡片 id"}
+        name = str(params.get("character_name") or "").strip()
+        if key == "story_card_update" and name and params.get("card_id") is None:
+            if set(params) - {"character_name", "fields"}:
+                return {"note": "按姓名只能修改人物设定字段，重命名或停用需要指定卡片编号。"}
+            matches = db.query(StoryCard).filter_by(project_id=pid, kind="character", title=name).limit(2).all()
+            if len(matches) != 1:
+                return {"note": "找不到这名人物的设定卡，请先提议新增。" if not matches
+                        else "存在同名人物卡，请指定要改的卡片编号。"}
+            card_id = matches[0].id
+        else:
+            try:
+                card_id = int(params.get("card_id"))
+            except (TypeError, ValueError):
+                return {"note": "要改哪一张设定卡？请给出卡片 id"}
         card = db.get(StoryCard, card_id)
         if card is None or card.project_id != pid:
             return {"note": "这张设定卡不存在或不属于本项目"}
+        if name and (card.kind != "character" or name != card.title):
+            return {"note": "卡片编号与人物姓名不匹配。"}
 
         if key == "story_card_delete":
             return {
@@ -2967,6 +2979,35 @@ def _operation_payload(db: Any, project: Any, key: str,
             return {"note": "要改什么？请给出标题 / 字段 / 启用状态"}
         if "title" in card_patch and not str(card_patch["title"]).strip():
             return {"note": "卡片标题不能改成空"}
+        if "fields" in card_patch and card.kind == "character":
+            from app.generation.story_cards import FIELD_SCHEMA
+            from app.routers.story_cards import _card_version
+
+            changes = card_patch.pop("fields")
+            if (not isinstance(changes, dict) or not changes or card_patch.get("kind", card.kind) != card.kind
+                    or any(not isinstance(v, str) for v in changes.values())):
+                return {"note": "请只提供要修改的人物卡字段，每项用文本表示。"}
+            try:
+                _, _, checked = normalize_card_input(card.kind, card.title, changes)
+            except ValueError as exc:
+                return {"note": f"人物卡字段无效。{exc}"}
+            delta = {s["key"]: checked.get(s["key"], "") for s in FIELD_SCHEMA["character"]
+                     if s["key"] in changes and checked.get(s["key"]) != (card.fields or {}).get(s["key"])}
+            if not delta:
+                return {"note": "这些字段与现有人物卡一致。"}
+            labels = {s["key"]: s["label"] for s in FIELD_SCHEMA["character"]}
+            preview = "\n".join(f"{labels[k]} · {v or '（清空）'}" for k, v in delta.items())
+            if "title" in card_patch:
+                preview += "\n卡片名 · " + str(card_patch["title"])
+            if "enabled" in card_patch:
+                preview += "\n" + ("启用" if card_patch["enabled"] else "停用")
+            return {
+                "kind": "story_card_update", "title": f"修改人物卡「{card.title}」",
+                "detail": {"character": card.title, "new_value": preview,
+                           "risk_hint": "仅更新列出的内容，保留其余设定与已写正文。"},
+                "body": dict(card_patch, field_patch=delta, expected_version=_card_version(card)),
+                "path_params": {"project_id": pid, "card_id": card.id},
+            }
         try:
             _kind, _title, normalized_fields = normalize_card_input(
                 card_patch.get("kind", card.kind),

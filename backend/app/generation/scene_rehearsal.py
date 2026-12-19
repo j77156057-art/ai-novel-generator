@@ -9,7 +9,7 @@ from typing import Annotated, Literal
 from pydantic import Field, StringConstraints, ValidationError
 
 from app.config import settings
-from app.generation import plot_design, world_state
+from app.generation import chapter_state, plot_design, world_state
 from app.llm.provider import OpenAICompatibleChatProvider
 
 log = logging.getLogger(__name__)
@@ -266,6 +266,12 @@ def prepare(db, project, provider, chapter, segment, trace, *, goal, outline, ca
         if previous is None:
             status["status"] = "insufficient_history"
             return ""
+        ledger = None
+        if chapter > 1 and chapter_state.enabled():
+            ledger = chapter_state.replay(db, project.id, before=chapter, segment=segment)
+            if trace.get("_chapter_chain", ledger.chain) != ledger.chain:
+                status["status"] = "stale"
+                return ""
         # 只接受已经公开给本章写手的资料，不读取整本设定、后文或被替换的稿件。
         materials = dict(previous=[text for _, text in previous], author=goal or "",
                          outline=outline or "", cards=cards or "", memory=memory or "")
@@ -275,6 +281,9 @@ def prepare(db, project, provider, chapter, segment, trace, *, goal, outline, ca
             return ""
         data = dict(materials, proposal=proposal)
         system = PLAN
+        if ledger and ledger.history:
+            system += ("\n跨章记忆中 holder 是最后的持有人，放置时 other 是最新地点。已耗尽物件不可复用。"
+                       "持有权变化、消息传播都要在 steps 中完成，不得把计划提前写成初始条件。")
         if re.search(r"钥匙|上锁|锁着|换了锁", materials["author"] + materials["outline"]):
             system += ("\n优先推演实物与进出。忽略普通谈话，没有明确知情要求时省略知道、告知和据此行动。"
                        "钥匙名称请逐字取自交付或持有原句，不得自行增加新旧修饰词。"
@@ -299,6 +308,8 @@ def prepare(db, project, provider, chapter, segment, trace, *, goal, outline, ca
                 if fixed is not None and fixed != plan.initial:
                     raise Impossible("修正时改动了已核对的初始条件")
                 state = initial_state(plan, sources)
+                if ledger:
+                    ledger.check_initial(plan.initial)
                 fixed = plan.initial
                 changes = _execute(plan.steps, sources, *state)
             except ValidationError:
@@ -306,7 +317,7 @@ def prepare(db, project, provider, chapter, segment, trace, *, goal, outline, ca
                     raise
                 data["error"] = "格式错误，initial 每项恰好四个字符串，含连续原文。steps 每项三个或四个字符串。"
                 continue
-            except Impossible as error:
+            except (Impossible, chapter_state.Conflict) as error:
                 if attempt:
                     raise
                 data.update(error=str(error) + ("。保持 initial 原样，只改 steps。" if fixed else ""),
@@ -326,7 +337,9 @@ def prepare(db, project, provider, chapter, segment, trace, *, goal, outline, ca
         else:
             status["status"] = "declined"
             return ""
-        if previous != plot_design._recent(db, project.id, chapter, segment):
+        if (previous != plot_design._recent(db, project.id, chapter, segment)
+                or (ledger and ledger.chain != chapter_state.replay(
+                        db, project.id, before=chapter, segment=segment).chain)):
             status["status"] = "stale"
             return ""
         status.update(status="simulated", steps=len(changes), retried=bool(attempt))

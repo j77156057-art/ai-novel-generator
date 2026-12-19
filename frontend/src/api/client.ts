@@ -2,6 +2,9 @@
 // 走相对路径 /api，由 Vite dev proxy 转发到 FastAPI :8000。
 
 import type {
+  EnsembleChoice,
+  EnsembleOffer,
+  ChapterState,
   PlanChoice,
   ActionProposalCreateRequest,
   ActionProposalListResponse,
@@ -203,6 +206,12 @@ import type {
 } from "./types";
 
 const BASE = "/api";
+
+export class WritingCancelled extends Error {
+  constructor() {
+    super("已取消本次写作");
+  }
+}
 
 export class ApiError extends Error {
   status: number;
@@ -1024,7 +1033,7 @@ export const api = {
     }),
 
   // 流式续写：SSE 逐块回调 onChunk，结束回调 onDone。流结束时 Promise resolve。
-  generateStream: (
+  generateStream: async (
     projectId: number,
     maxChars: number | null,
     onChunk: (text: string) => void,
@@ -1038,31 +1047,91 @@ export const api = {
     instruction?: string | null,
     expectedChapter?: number | null,
     theatreRoundId?: number | null,
-  ): Promise<void> =>
-    streamSse(
-      `${BASE}/generate-stream`,
-      {
-        ...jsonInit("POST", {
-          project_id: projectId,
-          max_chars: maxChars ?? null,
-          chapter_opening: chapterOpening ?? null,
-          foreshadow_mode: foreshadowMode ?? "auto",
-          fast: fast ?? false,
-          ...(instruction?.trim() ? { instruction } : {}),
-          ...(expectedChapter ? { expected_chapter: expectedChapter } : {}),
-          ...(Number.isInteger(theatreRoundId) && (theatreRoundId ?? 0) > 0
-            ? { theatre_round_id: theatreRoundId }
-            : {}),
-        }),
-        ...(signal ? { signal } : {}),
-      },
-      (ev) => {
-        if (ev.type === "chunk") onChunk(ev.text);
-        else if (ev.type === "reasoning") onReasoning?.(ev.chars, ev.text);
-        else if (ev.type === "stage") onStage?.(ev as GenerationStageEvent);
-        else if (ev.type === "done") onDone(ev);
-      },
-      "生成失败",
+    confirmEnsemble?: (offer: EnsembleOffer, signal?: AbortSignal) => Promise<EnsembleChoice>,
+  ): Promise<void> => {
+    const writing = {
+      project_id: projectId,
+      max_chars: maxChars ?? null,
+      chapter_opening: chapterOpening ?? null,
+      foreshadow_mode: foreshadowMode ?? "auto",
+      fast: fast ?? false,
+      ...(instruction?.trim() ? { instruction } : {}),
+      ...(expectedChapter ? { expected_chapter: expectedChapter } : {}),
+      ...(Number.isInteger(theatreRoundId) && (theatreRoundId ?? 0) > 0
+        ? { theatre_round_id: theatreRoundId }
+        : {}),
+    };
+    let decision: { choice: EnsembleChoice; offer_id: number; token: string } | undefined;
+    if (confirmEnsemble && !fast) {
+      onStage?.({ type: "stage", stage: "prepare", label: "判断本章是否需要分角色合演" });
+      const proposal = await request<EnsembleOffer | { status: "standard" | "unavailable" }>(
+        "/generation/ensemble-proposal", { ...jsonInit("POST", writing), signal },
+      );
+      signal?.throwIfAborted();
+      if (proposal.status === "offered") {
+        const choice = await confirmEnsemble(proposal, signal);
+        decision = { choice, offer_id: proposal.offer_id, token: proposal.token };
+        if (choice === "cancel" || signal?.aborted) {
+          void request("/generation/ensemble-dismiss", jsonInit("POST", {
+            ...writing, ensemble_decision: { ...decision, choice: "cancel" },
+          })).catch(() => { /* 取消时不再发起创作，未消费的凭据自动过期。 */ });
+          throw new WritingCancelled();
+        }
+      } else if (proposal.status === "unavailable") {
+        onStage?.({ type: "stage", stage: "prepare", label: "合演建议暂不可用，沿用普通写作" });
+      }
+    }
+    const approved = decision?.choice === "approve_once" ? decision : null;
+    let pending = !!approved;
+    let saved = false;
+    const stop = () => {
+      if (!approved || !pending) return;
+      pending = false;
+      // 只撤回原建议，交由服务端区分等待确认、写前准备和合演中。
+      void request("/generation/ensemble-dismiss", {
+        ...jsonInit("POST", { project_id: projectId, ensemble_decision: { ...approved, choice: "cancel" } }),
+        keepalive: true,
+      }).catch(() => { /* 断网或已结束时，不能保证已发请求停止。 */ });
+    };
+    if (approved) {
+      signal?.addEventListener("abort", stop, { once: true });
+      window.addEventListener("pagehide", stop, { once: true });
+    }
+    try {
+      await streamSse(
+        `${BASE}/generate-stream`,
+        {
+          ...jsonInit("POST", { ...writing, ...(decision ? { ensemble_decision: decision } : {}) }),
+          ...(signal ? { signal } : {}),
+        },
+        (ev) => {
+          if (ev.type === "chunk" || ev.type === "done" || ev.stage === "model") pending = false;
+          if (ev.type === "chunk") onChunk(ev.text);
+          else if (ev.type === "reasoning") onReasoning?.(ev.chars, ev.text);
+          else if (ev.type === "stage") onStage?.(ev as GenerationStageEvent);
+          else if (ev.type === "done") {
+            saved = true;
+            onDone(ev);
+          }
+        },
+        "生成失败",
+      );
+      if (approved && !saved) throw new ApiError(503, "连接已中断，未确认正文是否保存。请核对本章和诊断中心的用量。");
+    } catch (err) {
+      stop();
+      throw err;
+    } finally {
+      if (approved) {
+        signal?.removeEventListener("abort", stop);
+        window.removeEventListener("pagehide", stop);
+      }
+    }
+  },
+
+  rebuildChapterState: (projectId: number, generationId: number, version: string, connectedChapter?: number) =>
+    request<ChapterState>(
+      `/generations/${projectId}/${generationId}/chapter-state`,
+      jsonInit("POST", { expected_text_version: version, connected_chapter: connectedChapter }),
     ),
 
   // 重生成单段：与 generateStream 同协议，额外带 segment_no

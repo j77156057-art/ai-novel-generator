@@ -6,6 +6,7 @@ import { api } from "@/api/client";
 import type { ProjectSummary } from "@/api/types";
 import { lastProjectId, rememberProject } from "@/utils/lastProject";
 import { useAppTheme } from "./theme";
+import EnsembleConsent from "@/components/EnsembleConsent.vue";
 
 const route = useRoute();
 const router = useRouter();
@@ -185,6 +186,7 @@ watch(() => route.path, async () => {
         </keep-alive>
       </router-view>
     </main>
+    <EnsembleConsent />
   </div>
 </template>
 

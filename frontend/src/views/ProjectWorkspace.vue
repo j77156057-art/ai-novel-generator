@@ -5,7 +5,8 @@ import { narrativeRuntimeReview } from "@/utils/narrativeRuntimeReview";
 import { coverName } from "@/utils/bookBindings";
 import { computed, nextTick, watch, onActivated, onDeactivated, onMounted, onUnmounted, provide, reactive, ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
-import { api, ApiError, planGateStatus } from "@/api/client";
+import { api, ApiError, planGateStatus, WritingCancelled } from "@/api/client";
+import { consentForCurrentPage } from "@/utils/ensembleConsent";
 import type { PlanGateStatus } from "@/api/client";
 import type { DimensionCandidate, VoiceCard, SceneType, GenerationQuality, NarrativeRuntimeReport, PlanProgressItem } from "@/api/types";
 import { errorText } from "@/utils/errors";
@@ -20,6 +21,7 @@ import LiteraryReading from "@/components/LiteraryReading.vue";
 import CandidateAdjudication from "@/components/CandidateAdjudication.vue";
 import WorldEvidence from "@/components/WorldEvidence.vue";
 import WorldMemory from "@/components/WorldMemory.vue";
+import ChapterLedger from "@/components/ChapterLedger.vue";
 import type { WorldConflict } from "@/api/types";
 import WritingPanel from "@/components/WritingPanel.vue";
 import CreativeFeedbackPanel from "@/components/CreativeFeedbackPanel.vue";
@@ -3308,10 +3310,12 @@ async function runGenerate() {
         undefined,
         undefined,
         foreshadowMode.value,
+        false, null, null, null,
+        chaptersPerGen.value === 1 ? consentForCurrentPage() : undefined,
       );
     }
   } catch (err) {
-    showActionError("正文生成失败", err);
+    if (!(err instanceof WritingCancelled)) showActionError("正文生成失败", err);
   } finally {
     streaming.value = false;
   }
@@ -5219,6 +5223,8 @@ onUnmounted(() => {
               :generation-id="activeReview.segment.id" :latest="activeReview.segment.id === latestGeneration?.id"
               @refresh="loadGenerations" @discuss="reviewInAssistant" @revise="tryPlanRevision" />
           </div>
+          <ChapterLedger v-if="readingSegment" :key="'ledger-' + readingSegment.id" :project-id="projectId"
+            :segment="readingSegment" :manuscript="readingList" @open="selectReadingSegment" @refresh="loadGenerations" />
           <LiteraryReading v-if="readingSegment?.quality?.literary_review" :key="'reading-' + readingSegment.id"
             :report="readingSegment.quality.literary_review" :segment="readingSegment.segment_no"
             @discuss="reviewInAssistant" />

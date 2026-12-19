@@ -4,12 +4,13 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from dataclasses import replace
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, StringConstraints
 
 from app.config import settings
-from app.generation.dialogue_dynamics import QUOTE_RE
+from app.generation.dialogue_dynamics import QUOTE_RE, extract_attributed_dialogue
 from app.generation.plot_design import unwrap_json
 from app.llm.provider import OpenAICompatibleChatProvider
 from app.style.scene_prose import DIALOGUE
@@ -56,7 +57,9 @@ COMPARE = """你是匿名文学选稿编辑。候选稿都来自同一章纲和�
 逐稿比较潜台词、视角、信息揭示、情绪递进、留白、细节选择、人物声音辨识度和人物互动感。每项给0至3分，再给一至三条逐字引文作为证据。
 作者校准只表示已经多次确认的倾向。满足倾向是加分项，不能牺牲人物事实、行动因果或章纲完成度。
 人物声音辨识度看角色的用词、句式、称呼、停顿和回避方式是否有区别，不以语气词越多越好。人物互动感看回应是否受对方影响、关系是否进入行动，避免轮流问答。对白不足以判断时，这两项给中性分2，不参与候选区分。
-没有作者校准时仍需评价各项，但平局时保留输入给出的原排序。不要根据自己的写作习惯补标准。
+voices 仅是人物说话和相处的参考。对不同的人可以有不同口气，不要奖励照搬示例、反复念口头禅或泄露人物底牌。
+判断人物声音须在引文里给出实际台词。人物互动须引出两处相互回应的台词，允许被旁白隔开。缺少对应证据时该项给2分。
+没有作者校准时仍需评价各项，平局如实给同分。不要根据自己的写作习惯补标准。
 每条引文必须来自对应候选，不能重复引用，不能包含换行。只输出 JSON 数组。
 每项格式为 {"id":整数,"scores":{"潜台词":整数,"视角":整数,"信息":整数,"情绪":整数,"留白":整数,"细节":整数,"人物声音":整数,"人物互动":整数},"quotes":["4至100字连续原文"],"reason":"60字内，说明最高影响"}。
 """ + COMMON
@@ -227,7 +230,33 @@ def _parse(rows, text, *, planning):
     return result
 
 
-def _parse_comparison(rows, candidates):
+def _dialogue_evidence(text, quotes, speaker_names=()):
+    """只数可唯一定位到直接引语的证据，不能用同一处的两段摘录冒充互动。"""
+    spoken = list(QUOTE_RE.finditer(text))
+    supported = set()
+    for excerpt in quotes:
+        start = text.find(excerpt)
+        if start < 0 or text.find(excerpt, start + 1) >= 0:
+            continue
+        for i, turn in enumerate(spoken):
+            fragment = text[max(start, turn.start(1)):min(start + len(excerpt), turn.end(1))]
+            if len(re.sub(r"[\W_]+", "", fragment)) >= 2:
+                supported.add(i)
+    if len(supported) < 2:
+        return len(supported)
+    # 有明确说话标签时以人物为准。独白分段不能算互动，同段中两人接话也不必拆段。
+    tags = extract_attributed_dialogue(text, list(speaker_names), include_addressee=True)
+    speakers = {next((t["speaker"] for t in tags if t["start"] <= spoken[i].start() < t["end"]), None)
+                for i in supported}
+    if len(speakers - {None}) > 1:
+        return 2
+    if None not in speakers:
+        return 1
+    # 缺少标签时只限制同段重复摘录，由评审判断是否真的构成回应。
+    return min(2, len({text.rfind("\n", 0, spoken[i].start()) for i in supported}))
+
+
+def _parse_comparison(rows, candidates, *, speaker_names=()):
     if not isinstance(rows, list) or len(rows) != len(candidates):
         raise ValueError("invalid comparison coverage")
     by_id = {int(item.source_index): item for item in candidates}
@@ -251,16 +280,63 @@ def _parse_comparison(rows, candidates):
         if any(type(q) is not str or not 4 <= len(q.strip()) <= 100 or "\n" in q
                or q not in text for q in quotes) or len(set(quotes)) != len(quotes):
             raise ValueError("invalid comparison evidence")
-        if len(QUOTE_RE.findall(text)) < 2:
-            scores = dict(scores, 人物声音=2, 人物互动=2)
+        evidence = _dialogue_evidence(text, quotes, speaker_names)
+        if evidence < 2:
+            scores = dict(scores, 人物互动=2)
+        if not evidence:
+            scores["人物声音"] = 2
         seen.add(key)
         result.append({"source_index": key, "scores": scores, "quotes": quotes,
-                       "reason": str(row["reason"])[:60]})
+                       "dialogue_evidence": evidence, "reason": str(row["reason"])[:60]})
     return result
 
 
+def _voice_profiles(characters, scene, candidates):
+    """仅传出场人物的表达信息，排除知情表、未发表的台词与试演过程。"""
+    from app.generation.narrative_runtime import public_fields
+
+    result = []
+    for card in characters:
+        if not isinstance(card, dict):
+            continue
+        name = card.get("name")
+        if (not isinstance(name, str) or not name or len(name) > 24
+                or not (name in scene or any(name in item.text for item in candidates))):
+            continue
+        record = {"name": name}
+        for key in ("voice", "personality", "sample_lines"):
+            value = public_fields(card.get(key))
+            if value and len(json.dumps(value, ensure_ascii=False)) <= 240:
+                record[key] = value
+        if len(record) > 1 and len(json.dumps([*result, record], ensure_ascii=False)) <= 2200:
+            result.append(record)
+        if len(result) == 8:
+            break
+    return result
+
+
+def compare_blind(provider, candidates, *, scene, goal, learned_meta, preferred_source, characters):
+    """使用与初筛无关的顺序和临时稿号。校验引文之后才将结论映射回真实来源。"""
+    ordered = sorted(candidates, key=lambda item: hashlib.sha256(b"literary\0" + item.text.encode()).digest())
+    sources = dict(enumerate(ordered, 1))
+    blind = [replace(item, source_index=i) for i, item in sources.items()]
+    preferred = next(i for i, item in sources.items() if item.source_index == preferred_source)
+    voices = _voice_profiles(characters, scene or "", candidates)
+    selected, report = compare_candidates(
+        provider, blind, scene=scene, goal=goal, learned_meta=learned_meta,
+        preferred_source=preferred, voices=voices,
+        speaker_names=[c["name"] for c in characters if isinstance(c, dict)
+                       and isinstance(c.get("name"), str) and 1 <= len(c["name"]) <= 24],
+    )
+    if report.get("status") == "checked":
+        for score in report["scores"]:
+            score["source_index"] = sources[score["source_index"]].source_index
+        report.update(selected_source_index=sources[selected.source_index].source_index, blind=True)
+    return sources[selected.source_index], report
+
+
 def compare_candidates(provider, candidates, *, scene, goal, learned_meta=None,
-                        preferred_source: int | None = None):
+                        preferred_source: int | None = None, voices=None, speaker_names=()):
     """仅在第一名明显领先时改选。证据不足或调用失败时保留结构复审选稿。"""
     if not candidates:
         return None, {"status": "unsupported"}
@@ -271,11 +347,13 @@ def compare_candidates(provider, candidates, *, scene, goal, learned_meta=None,
     rows = [{"id": int(item.source_index), "text": item.text} for item in candidates]
     payload = {"scene": (scene or "")[:5000], "goal": (goal or "")[:2000],
                "learned_preferences": learned_meta or {"signals": []}, "drafts": rows}
+    if voices and len(json.dumps(dict(payload, voices=voices), ensure_ascii=False)) <= 40000:
+        payload["voices"] = voices
     if len(json.dumps(payload, ensure_ascii=False)) > 40000:
         return baseline, {"status": "too_long"}
     try:
         raw = _ask(provider, COMPARE, payload)
-        checked = _parse_comparison(raw, candidates)
+        checked = _parse_comparison(raw, candidates, speaker_names=speaker_names)
     except (ValueError, TypeError, RecursionError):
         return baseline, {"status": "invalid_evidence"}
     except Exception:
@@ -300,6 +378,7 @@ def compare_candidates(provider, candidates, *, scene, goal, learned_meta=None,
                     "selected_source_index": winner.source_index,
                     "scores": [{"source_index": row["source_index"], "score": round(score, 3),
                                 "axes": row["scores"], "quotes": row["quotes"],
+                                "dialogue_evidence": row["dialogue_evidence"],
                                 "reason": row["reason"]} for score, row in scored],
                     "preference_axes": [s.get("axis") for s in (learned_meta or {}).get("signals", [])
                                         if s.get("direction") == "keep"]}

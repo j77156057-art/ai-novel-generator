@@ -37,11 +37,12 @@ class StoryCardCreate(StrictRequest):
 
 
 class StoryCardPatch(StrictRequest):
-    """部分更新：只改传了的字段；`fields` 传 `{}` 表示清空全部字段。"""
+    """fields 保留原来的整卡替换语义。助手只改人物卡的一部分时走带版本的 field_patch。"""
 
     kind: str | None = None
     title: str | None = None
     fields: dict[str, str] | None = None
+    field_patch: dict[str, str] | None = None
     enabled: bool | None = None
     sort_order: int | None = None
     expected_version: str | None = None
@@ -217,6 +218,11 @@ def update_story_card(
     target_kind = body.kind if body.kind is not None else card.kind
     target_title = body.title if body.title is not None else card.title
     target_fields = body.fields if body.fields is not None else (card.fields or {})
+    if body.field_patch is not None:
+        if (not body.expected_version or card.kind != "character" or target_kind != card.kind
+                or body.fields is not None or not body.field_patch):
+            raise HTTPException(422, "局部修改需要当前人物卡版本和变动字段，不能同时替换整张卡。")
+        target_fields = {**(card.fields or {}), **body.field_patch}
     try:
         kind, title, fields = normalize_card_input(
             target_kind, target_title, target_fields

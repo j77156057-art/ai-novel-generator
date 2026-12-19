@@ -5,6 +5,7 @@
 """
 
 import json
+import logging
 import re
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -173,6 +174,17 @@ def propose_premise(project_id: int, db: Session = Depends(get_db)) -> dict:
         "{\"proposals\": [\"方案文本1\", \"方案文本2\", \"方案文本3\"]}，不要多余解释。"
     )
     user_p = _genre_style_text(proj)
+    if (settings.plot_design_enabled and not getattr(proj, "continuation_novel_id", None)
+            and not (getattr(proj, "premise", "") or "").strip()):
+        from app.generation import opening_seeds
+
+        try:
+            report = opening_seeds.generate(get_llm_provider(), proj.genre, user_p)
+            if report:
+                user_p += "\n只在一个方案中尝试以下组合，另外两个从不同角度独立构思。\n"
+                user_p += opening_seeds.prompt(report)
+        except Exception:
+            logging.getLogger(__name__).info("开篇种子暂不可用，沿用原构思流程")
     try:
         txt = get_llm_provider().chat(sys_p, user_p)
     except Exception:  # noqa: BLE001 - 真实模型调用失败（如免费档 429 限流）：降级本地模板

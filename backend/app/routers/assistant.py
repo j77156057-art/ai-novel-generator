@@ -2478,6 +2478,12 @@ def _build_chat_context(
         sections.append("【章纲】\n" + "\n".join(lines))
 
     seg_lines, seg_rows, seg_meta = _chat_recent_segments(db, project, query, run_id)
+    from app.generation import chapter_state
+
+    state = chapter_state.hint(db, project.id, context=query)
+    if state:
+        sections.append(state)
+        steps.append({"name": "核对跨章状态", "meta": "按终稿版本重放", "detail": state})
     if seg_lines:
         sections.append("【已写正文（只读）】\n" + "\n\n".join(seg_lines))
         evidence.extend(seg_rows)

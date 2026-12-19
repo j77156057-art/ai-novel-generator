@@ -32,7 +32,8 @@ import {useStoryCheck} from "@/composables/useStoryCheck";
  */
 import { computed, provide, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, reactive, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
-import { ApiError, api } from "@/api/client";
+import { ApiError, api, WritingCancelled } from "@/api/client";
+import { consentForCurrentPage } from "@/utils/ensembleConsent";
 import AssistantActionCard from "@/components/AssistantActionCard.vue";
 import AssistantDataChips from "@/components/AssistantDataChips.vue";
 import AssistantDataDetail from "@/components/AssistantDataDetail.vue";
@@ -3408,8 +3409,11 @@ async function startInlineGeneration(): Promise<void> {
         inline.stage = stage.label || stage.stage || "生成中";
       },
       inline.opening || null,
+      null, false, null, null, null,
+      consentForCurrentPage(),
     );
   } catch (err) {
+    if (err instanceof WritingCancelled) return;
     inline.error = textOf(err);
   } finally {
     inline.busy = false;

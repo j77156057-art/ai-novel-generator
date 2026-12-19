@@ -33,4 +33,20 @@ describe("候选稿文学仲裁", () => {
     expect(wrapper.text()).toContain("文学仲裁暂不可用");
     expect(wrapper.text()).toContain("保留结构筛选的结果");
   });
+
+  it("区分同分初筛、匿名评审、对白缺证和因果复核的结论", () => {
+    const wrapper = mount(CandidateAdjudication, { props: {
+      selection: {
+        enabled: true, pool_size: 2, selected_source_index: 2,
+        first_pass_tie: { sources: [1, 2], picked: 2, basis: "stable" },
+        literary_adjudication: {
+          status: "checked", blind: true, changed: false, confirmation: "causal_risk",
+          scores: [{ source_index: 2, dialogue_evidence: 1, score: 2, axes: { "人物互动": 2 } }],
+        },
+      },
+    } });
+    for (const note of ["第 1、2 稿初筛同分", "暂选第 2 稿", "隐藏初稿来源", "行动因果存疑", "人物互动取中性分"]) {
+      expect(wrapper.text()).toContain(note);
+    }
+  });
 });

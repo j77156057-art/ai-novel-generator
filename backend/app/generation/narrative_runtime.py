@@ -11,7 +11,7 @@ import re
 from copy import deepcopy
 from typing import Any, Iterable
 
-from .dialogue_dynamics import QUOTE_RE as _QUOTE_RE, dialogue_checks
+from .dialogue_dynamics import QUOTE_RE as _QUOTE_RE, dialogue_checks, extract_attributed_dialogue
 
 
 VERSION = "narrative-runtime-v1"
@@ -67,6 +67,29 @@ def _items(value: Any) -> list[str]:
     return [_text(x) for x in value if _text(x)]
 
 
+def _lines(value: Any) -> list[str]:
+    return [line.strip() for item in _items(value) for line in item.splitlines() if line.strip()]
+
+
+def message_key(text: str) -> str:
+    """只消除分行和句号的差异，保留疑问、否定和消息的原始写法。"""
+    return text.strip().removesuffix("。").strip()
+
+
+def knowledge(known, unknown):
+    """旧版在「本人已知」中逐行写未知项。先分开，再送给角色和写手。"""
+    allowed, restricted = [], _lines(unknown)
+    for line in _lines(known):
+        mark = re.match(r"未知\s*[:：]\s*(.*)", line)
+        if not mark:
+            allowed.append(line)
+        elif mark[1]:
+            restricted.append(mark[1])
+    # 冲突时先保留限制，之后由有来源的正文知情记录解除。
+    denied = {message_key(v) for v in restricted}
+    return ([v for v in dict.fromkeys(allowed) if message_key(v) not in denied], list(dict.fromkeys(restricted)))
+
+
 def _first(mapping: dict[str, Any], *keys: str) -> Any:
     for key in keys:
         value = mapping.get(key)
@@ -75,31 +98,66 @@ def _first(mapping: dict[str, Any], *keys: str) -> Any:
     return ""
 
 
+def public_fields(value: Any, depth=0) -> Any:
+    """过滤嵌套声纹、关系和状态中的导演字段，不能先把整个字典转成字符串。"""
+    if depth >= 6:
+        return None
+    if isinstance(value, dict):
+        return {k: public_fields(v, depth + 1) for k, v in value.items()
+                if not re.search(r"secret|private|hidden|director|私密|秘密|隐藏|幕后|主持人|未选选项", str(k), re.I)}
+    if isinstance(value, (list, tuple, set)):
+        return [public_fields(v, depth + 1) for v in value]
+    return value
+
+
 def _public_character(card: Any) -> dict[str, Any]:
     """投影角色卡，过滤 secret/private/hidden 等只供导演使用的字段。"""
     if isinstance(card, str):
         return {"name": card}
     if not isinstance(card, dict):
         return {}
+    card = public_fields(card)
     name = _text(_first(card, "name", "姓名", "角色名", "人物"))
     if not name:
         return {}
-    voice = _first(card, "voice", "声纹", "speech", "说话方式")
+    persona = card.get("persona") if isinstance(card.get("persona"), dict) else {}
+    profile = card.get("card") if isinstance(card.get("card"), dict) else {}
+    voice = (_first(persona, "说话方式", "speech") or _first(card, "voice", "声纹", "speech", "说话方式")
+             or profile.get("声纹"))
     if not isinstance(voice, dict):
         voice = {"style": _text(voice)} if voice else {}
+    identity = profile.get("身份") if isinstance(profile.get("身份"), dict) else {}
+    known, unknown = knowledge(
+        _first(card, "known_facts", "knowledge", "已知信息") or persona.get("已知信息"),
+        _first(card, "forbidden_knowledge", "未知信息", "不可知") or persona.get("未知信息"),
+    )
     return {
         "name": name,
-        "motivation": _text(_first(card, "motivation", "动机", "核心动机")),
-        "current_goal": _text(_first(card, "current_goal", "goal", "当前目标", "目标")),
-        "boundary": _items(_first(card, "boundary", "boundaries", "底线", "禁忌")),
+        "identity": _text(_first(card, "identity", "身份") or identity.get("身份职业")),
+        "personality": _text(_first(card, "personality", "性格", "traits", "特性")
+                             or _first(persona, "行为倾向", "性格") or voice.get("语气底色")),
+        "motivation": _text(_first(card, "motivation", "动机", "核心动机") or _first(persona, "动机", "核心动机")),
+        "current_goal": _text(_first(card, "current_goal", "goal", "当前目标", "目标") or persona.get("当前目标")),
+        "boundary": _items(_first(persona, "性格底线") or _first(card, "boundary", "boundaries", "底线", "禁忌")),
         "voice": deepcopy(voice),
-        "relationships": deepcopy(_first(card, "relationships", "关系", "关系网") or {}),
-        "recent_actions": _items(_first(card, "recent_actions", "recent", "近期行动")),
+        "sample_lines": _lines(_first(card, "sample_lines", "台词示例", "代表台词") or persona.get("台词示例"))[:3],
+        "relationships": deepcopy(_first(card, "relationships", "关系", "关系网") or profile.get("关系") or {}),
+        "recent_actions": _items(_first(card, "recent_actions", "recent", "近期行动") or persona.get("关键经历")),
         "state": deepcopy(_first(card, "state", "状态") or {}),
-        "known_facts": _items(_first(card, "known_facts", "knowledge", "已知信息")),
-        "belief": _text(_first(card, "belief", "个人猜测", "误判")),
-        "forbidden_knowledge": _items(_first(card, "forbidden_knowledge", "未知信息", "不可知")),
+        "known_facts": known,
+        "belief": _text(_first(card, "belief", "个人猜测", "误判") or persona.get("个人猜测")),
+        "forbidden_knowledge": unknown,
     }
+
+
+def complete_character(card, base):
+    """按字段合并，作者本次写下的非空值优先。稀疏设定卡不能擦掉角色原有的个性。"""
+    result = _public_character(base)
+    for key, value in _public_character(card).items():
+        if not value or (isinstance(value, dict) and not any(value.values())):
+            continue
+        result[key] = value
+    return result
 
 
 def build_narrative_runtime_context(
@@ -122,7 +180,7 @@ def build_narrative_runtime_context(
     """
     cards = [_public_character(c) for c in (character_cards or [])]
     cards = [c for c in cards if c]
-    raw_scene = dict(scene or {})
+    raw_scene = public_fields(dict(scene or {}))
     scene_public = {
         "place": _text(_first(raw_scene, "place", "地点", "location")),
         "time": _text(_first(raw_scene, "time", "时间", "时刻")),
@@ -138,19 +196,18 @@ def build_narrative_runtime_context(
     for card in story_cards or []:
         if not isinstance(card, dict):
             continue
-        item = {k: deepcopy(v) for k, v in card.items()
-                if str(k).lower() not in {"secret", "private", "hidden", "director_note", "主持人信息"}}
+        item = public_fields(card)
         if item:
             public_cards.append(item)
     return {
         "version": VERSION,
         "characters": cards,
         "scene": scene_public,
-        "plot_bible": _text(plot_bible),
+        "plot_bible": _text(public_fields(plot_bible)),
         "outline": deepcopy(outline),
         "continuity": deepcopy(continuity or {}),
         "story_cards": public_cards,
-        "world_state": deepcopy(world_state or {}),
+        "world_state": public_fields(world_state or {}),
         "kg_state": deepcopy(kg_state),
         "prior_summary": deepcopy(prior_summary),
         "rules": {
@@ -262,14 +319,38 @@ def _dialogue_check(text: str, prior_texts: Iterable[str]) -> dict[str, Any]:
 
 def _knowledge_check(text: str, characters: list[dict[str, Any]]) -> dict[str, Any]:
     leaks = []
+    names = [c["name"] for c in characters]
+    turns = None
     for card in characters:
         name = card["name"]
-        for fact in card.get("known_facts") or []:
-            if fact.startswith("未知:") and fact[3:].strip() in text:
-                leaks.append({"character": name, "fact": fact[3:].strip()})
-        for fact in card.get("forbidden_knowledge") or []:
-            if _text(fact) and _text(fact) in text:
-                leaks.append({"character": name, "fact": _text(fact)})
+        _, unknown = knowledge(card.get("known_facts"), card.get("forbidden_knowledge"))
+        for fact in dict.fromkeys(map(message_key, unknown)):
+            if not fact or fact not in text or name not in text:
+                continue
+            if turns is None:
+                turns = extract_attributed_dialogue(text, names, include_addressee=True)
+            # 不能把知情者的发言或旁白算作另一个人的知识。只认明确归属的断言。
+            reveals = [t for t in turns if fact in t["quote"] and not re.search(
+                r"[?？]|不知道|不清楚|没听说|不知情|假如|要是|如果|到底是谁", t["quote"])]
+            learned = min((t["end"] for t in reveals if t["listener"] == name), default=len(text) + 1)
+            used = any(t["speaker"] == name and t["start"] < learned for t in reveals)
+            if not used:
+                # 叙述必须把本人、知情动作和消息连起来。引号内的内容绝不借给邻近的人名。
+                narration = _QUOTE_RE.sub("\n", text[:learned])
+                for sentence in re.split(r"[。！？!?\n；;]", narration):
+                    if name not in sentence or fact not in sentence:
+                        continue
+                    prefix = sentence.split(fact, 1)[0]
+                    if name not in prefix:
+                        continue
+                    action = prefix.rsplit(name, 1)[1]
+                    if (len(action) <= 42 and not any(n != name and n in action for n in names)
+                            and not re.search(r"并不|没有|没能|尚未|不知|不曾|如果|假如|刚刚得知|才知道", action)
+                            and re.search(r"(?:说出|道出|透露|泄露|说破|指出|早就知道|早已知道|清楚|熟知)了?$", action)):
+                        used = True
+                        break
+            if used:
+                leaks.append({"character": name, "fact": fact})
     return _result("repair" if leaks else "pass", score=0.3 if leaks else 1.0,
                    reasons=["角色使用了尚未获得的信息"] if leaks else [], evidence=leaks)
 

@@ -20,25 +20,37 @@ _FILLER = re.compile(r"^[嗯啊哦唉哎呃喂哈呀嘛呐](?=[，,、。！？!
 _PUNCT = re.compile(r"[\s，,。！？!?、…：:；;—]")
 
 
-def extract_attributed_dialogue(text: str, names: list[str]) -> list[dict[str, Any]]:
+def extract_attributed_dialogue(text: str, names: list[str], *, include_addressee=False) -> list[dict[str, Any]]:
     """Only direct speech tags. Do not infer speakers from turn order or nearby names."""
     roster = sorted({name.strip() for name in names if name and name.strip()}, key=lambda n: (-len(n), n))
     if not roster:
         return []
-    tag = r"(?P<who>" + "|".join(map(re.escape, roster)) + r")" + _TAG
+    choices = "|".join(map(re.escape, roster))
+    direction = (rf"(?:(?:向|朝着?|对着?|冲着?|转向)(?P<to>{choices})[，,]?)?" if include_addressee else "")
+    tag = rf"(?P<who>{choices})" + direction + _TAG
     before = re.compile(r'(?:^|[。！？!?；;，,：:」』”"\s])' + tag + r"[：:，, \t]*$")
     after = re.compile(r"[ \t]*" + tag + r"(?=[。，！？!?；;,\r\n]|$)")
     lines = []
     for m in QUOTE_RE.finditer(text):
-        lead = before.search(text, max(0, m.start() - 64), m.start())
+        lead = before.search(text, max(0, m.start() - 80), m.start())
         tail = after.match(text, m.end())
         if not (lead or tail) or (lead and tail and lead["who"] != tail["who"]):
             continue
         line = m[1].strip()
         if line:
-            lines.append(dict(speaker=(lead or tail)["who"], quote=line,
-                              start=lead.start("who") if lead else m.start(),
-                              end=tail.end() if tail else m.end()))
+            row = dict(speaker=(lead or tail)["who"], quote=line,
+                       start=lead.start("who") if lead else m.start(),
+                       end=tail.end() if tail else m.end())
+            if include_addressee:
+                targets = {match["to"] for match in (lead, tail) if match and match["to"]}
+                if len(targets) > 1 or row["speaker"] in targets:
+                    continue
+                row["listener"] = next(iter(targets), None)
+                # “明早，”甲对乙说，“九点。” 两截共用一处标签，不能算两次独立观察。
+                if lines and lines[-1]["end"] > row["start"] and lines[-1]["speaker"] == row["speaker"]:
+                    lines[-1].update(quote=lines[-1]["quote"] + line, end=row["end"])
+                    continue
+            lines.append(row)
     return lines
 
 

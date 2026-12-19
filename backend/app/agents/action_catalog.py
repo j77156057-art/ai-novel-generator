@@ -426,16 +426,16 @@ ACTIONS: tuple[ActionSpec, ...] = (
         policy="propose_write",
         endpoint="/api/projects/{project_id}/story-cards",
         method="POST",
-        frontend_entry="项目资产 → 设定卡「新增」（或交给助手提卡）",
+        frontend_entry="项目设置 → 生成控制台 → 设定卡",
         params_schema={
             "kind": {"type": "string",
                      "enum": ["character", "faction", "scene", "item", "rule", "custom"]},
             "title": {"type": "string"},
             "fields": {
                 "type": "object",
-                "description": "字段名用 schema 的英文 key（人物卡 identity / appearance / "
-                               "personality…；场景卡 scene_type / location / time…），"
-                               "不是中文标签。",
+                "description": "字段名用英文，值为文本。人物卡可填 identity、personality、motivation、"
+                               "current_goal、speech、sample_lines、known_facts、forbidden_knowledge、"
+                               "belief、relations。场景卡可填 scene_type、location、time。",
             },
         },
         triggers=("加设定卡", "新增设定卡", "添加设定卡", "加个角色卡",
@@ -450,15 +450,18 @@ ACTIONS: tuple[ActionSpec, ...] = (
         policy="propose_write",
         endpoint="/api/projects/{project_id}/story-cards/{card_id}",
         method="PATCH",
-        frontend_entry="项目资产 → 设定卡条目编辑（或交给助手提卡）",
+        frontend_entry="项目设置 → 生成控制台 → 设定卡",
         params_schema={
             "card_id": {"type": "integer", "minimum": 1},
+            "character_name": {"type": "string", "description": "只改人物卡字段时可用唯一的原名代替 card_id。"},
             "title": {"type": "string"},
-            "fields": {"type": "object"},
+            "fields": {"type": "object", "description": "人物卡只给要改的文本字段。speech 写说话方式及对谁怎样称呼，"
+                       "sample_lines 写台词示例，known_facts 写本人已知，forbidden_knowledge 写还不知道的事，"
+                       "每行一项。belief 写个人猜测，current_goal 写眼下打算。只将作者明确认可的事实放入已知。"},
             "enabled": {"type": "boolean"},
         },
         triggers=("改设定卡", "修改设定卡", "更新设定卡", "改角色卡", "把这张卡",
-                  "改张卡"),
+                  "改张卡", "说话方式", "台词示例", "人物声口", "还不知道的事", "称呼习惯"),
         requires_confirmation=True,
     ),
     ActionSpec(
