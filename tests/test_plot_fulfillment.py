@@ -110,11 +110,38 @@ def test_scene_recheck_requires_new_dialogue_trigger(run, trigger):
     issue = dict(paragraph=2, quote="肯定就是白鹭", basis="船名还没确认", ok=False)
     edit = dict(edits=[dict(paragraph=2, quote=issue["quote"], replacement=PATCH)])
     reaction = dict(trigger=trigger, basis="追问应有来源", ok=bool(trigger))
-    model.replies = [audit(), issue, edit, reaction, edit, reaction]
+    tail = dict(checks=[dict(id=i, quote=row, basis="前因没有改变", ok=True)
+                        for i, row in enumerate(body.splitlines()[-2:], 3)])
+    model.replies = [audit(), issue, edit, tail, reaction, edit, tail, reaction]
     assert review(run, body) == body
-    assert model.calls[3] == (pf.REACTION, dict(lead=FIRST, before=PATCH, reply="“真的是白鹭？”", after="“我得再去问问。”"))
-    assert "第3段追问" in model.calls[4][1]["rejected"]
+    assert model.calls[4] == (pf.REACTION, dict(lead=FIRST, before=PATCH, reply="“真的是白鹭？”", after="“我得再去问问。”"))
+    assert "第3段追问" in model.calls[5][1]["rejected"]
     assert trace["plot_fulfillment"]["failed"] == ["scene"]
+
+
+@pytest.mark.parametrize("broken", ["conflict", "quote", "missing", "order"])
+def test_spent_item_cannot_survive_in_following_action(run, broken):
+    _, _, model, handoff, trace = run
+    handoff["scene_conditions"] = dict(initial=[])
+    body = "她缠好手指，把余下的半卷递还。\n他接过来，扯开，往手上缠。\n她转身回去。"
+    issue = dict(paragraph=1, quote="余下的半卷", basis="要求一卷用尽", ok=False)
+    patch = "她把绷带全部用尽，递回空纸筒。"
+    edit = dict(edits=[dict(paragraph=1, quote=issue["quote"], replacement=patch)])
+    checks = [dict(id=2, quote="他接过来" if broken != "quote" else "抓起纸筒",
+                   basis="没有余量可缠", ok=broken != "conflict"),
+              dict(id=3, quote="她转身回去", basis="可自行回去", ok=True)]
+    if broken == "order":
+        checks.reverse()
+    if broken == "missing":
+        checks.pop()
+    other = {axis: dict(issue, ok=True) for axis in pf.AXES}
+    model.replies = [other, issue, edit, dict(checks=checks), edit, dict(checks=checks)]
+    assert review(run, body) == body
+    assert model.calls[3][1]["action"]["text"] == patch
+    assert model.calls[3][1]["following"][0]["text"] == body.splitlines()[1]
+    if broken == "conflict":
+        assert "第2段" in model.calls[4][1]["rejected"]
+    assert trace["plot_fulfillment"]["status"] == "reported"
 
 
 @pytest.mark.parametrize("outcome", ["conflict", "wrong_chapter", "wrong_quote", "timeout", "consistent", "disputed"])

@@ -473,6 +473,7 @@ def _candidate(provider, handoff, text, issues, budget, limits, feedback=None, r
                        "用出发前真实可做的动作代替提前取物，不新增道具或前史，不重复出门。"
                        "禁止把物件直接改到手边或脚边，不能靠换一个原文没有的道具来修复。"
                        "优先让人物做准备或示意，必要时同步改掉以原错误动作为前提的问句。"
+                       "若物件被用尽，须同时修改下文仍使用余量的动作，检查省略宾语的接过、扯开、递还等动词。"
                        "若起身或示意不足以引出下句反问，可把错误动作改为一句表达意愿的对白，"
                        "让下句有明确的回应对象。先看末段如何使用物品，修改前段使其仍处于末段所需的位置，"
                        "不要将下一刻要使用的物品收起来。")
@@ -528,13 +529,18 @@ def _candidate(provider, handoff, text, issues, budget, limits, feedback=None, r
             or {v["metric"] for v in after["violations"]} - {v["metric"] for v in before["violations"]}):
         return None
     if joint:
-        if followup:
-            lines = {row["id"]: row["text"] for row in _body(candidate)}
-            exchange = dict(lead=lines.get(action-1, ""), before=lines[action],
-                            reply=lines[action+1], after=lines.get(action+2, ""))
-            reaction = _ask(provider, REACTION, exchange, Reaction)
-            if not reaction.ok or len(reaction.trigger) < 2 or reaction.trigger not in exchange["before"]:
-                raise PatchRejected(f"第{action+1}段追问未通过衔接核对，请联动修改。{reaction.basis}")
+        if action is not None:
+            revised = _body(candidate)
+            problems = scene_rehearsal.aftermath(provider, revised, action)
+            if problems:
+                raise PatchRejected("改后动作的后果未处理，请联动修改相关段落。" + " ".join(problems))
+            if followup:
+                lines = {row["id"]: row["text"] for row in revised}
+                exchange = dict(lead=lines.get(action-1, ""), before=lines[action],
+                                reply=lines[action+1], after=lines.get(action+2, ""))
+                reaction = _ask(provider, REACTION, exchange, Reaction)
+                if not reaction.ok or len(reaction.trigger) < 2 or reaction.trigger not in exchange["before"]:
+                    raise PatchRejected(f"第{action+1}段追问未通过衔接核对，请联动修改。{reaction.basis}")
         request = dict(body=data["body"], issues=issues, author=handoff["context"].get("author"),
                        edits=result.model_dump()["edits"])
         if route:
