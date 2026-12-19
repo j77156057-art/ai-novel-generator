@@ -643,6 +643,7 @@ class Settings(BaseSettings):
     #: `block` 不做模型改写，命中 high 直接阻断。
     continuity_guard_enabled: bool = True
     world_state_enabled: bool = True
+    scene_rehearsal_enabled: bool = True
     world_memory_enabled: bool = True
     recall_revision_enabled: bool = True
     recall_revision_candidates: int = Field(default=4, ge=1, le=4)

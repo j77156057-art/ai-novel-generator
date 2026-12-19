@@ -168,7 +168,8 @@ def recall(db, project_id, chapter, segment_no, focus):
                         if key[1] == "location":
                             blocked_names[key[0]] = max(blocked_names.get(key[0], 0), n)
             continue
-        reviewed.add(n)
+        if checked.get("rehearsal", {}).get("check") != "issue":
+            reviewed.add(n)
         for link in checked.get("links", []):
             key, pos = _link_key(link), _position(link["after"])
             if key not in events or pos > events[key][0]:

@@ -557,6 +557,13 @@ export interface WorldConflict {
 export interface WorldReport {
   status: string;
   signature?: string;
+  rehearsal?: {
+    status: string;
+    steps?: number;
+    retried?: boolean;
+    check?: "clear" | "issue" | "unavailable";
+    source?: WorldSource;
+  };
   conflicts?: WorldConflict[];
   facts?: { kind: string; subject: string; source: WorldSource }[];
   links?: {

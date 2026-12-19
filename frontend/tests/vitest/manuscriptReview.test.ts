@@ -52,6 +52,21 @@ describe("稿本审阅", () => {
     expect(wrapper.find("button").exists()).toBe(false);
     wrapper.unmount();
   });
+  it("动作疑点进入讨论，推演通过不替代终稿复核", () => {
+    const source = { chapter: 4, start: 0, quote: "她在门外拎起了柜里的药箱。" };
+    const rehearsal = { status: "simulated", steps: 4, check: "issue" as const, source };
+    const world = { status: "reviewed", facts: [], conflicts: [], rehearsal };
+    const review = report({ world_state: world });
+    expect(review.issues[0].detail).toContain("动作前提待核实");
+    expect(manuscriptDiscussionHints(review)).toContain(source.quote);
+    const wrapper = mount(WorldEvidence, { props: { report: world } });
+    expect(wrapper.text()).toContain(source.quote);
+    wrapper.unmount();
+    const unknown = report({ world_state: { ...world,
+      rehearsal: { status: "simulated", steps: 4, check: "unavailable" } } });
+    expect(unknown.results.find(c => c.label === "场记")?.state).toBe("unknown");
+    expect(manuscriptDiscussionHints(report({ world_state: { ...world, status: "stale" } }))).toBe("");
+  });
   it("转折展示两章原文，过期场记隐藏关系证据", async () => {
     const before = { chapter: 4, start: 0, quote: "林柯变卖了遗物。" };
     const after = { chapter: 6, start: 0, quote: "沈遥收回了印章。" };

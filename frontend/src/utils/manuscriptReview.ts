@@ -26,10 +26,18 @@ function worldCheck(world: WorldReport): Check {
       ? messages[world.status] : "场记证据未通过核验" };
   }
   const count = world.conflicts.length;
-  const detail = [count ? `${count} 处疑点` : "未发现明确冲突", `${world.facts.length} 条原文记录`,
+  const scene = world.rehearsal;
+  const issue = scene?.check === "issue" && !!scene.source?.quote;
+  const skipped = scene && scene.status !== "not_applicable"
+    && (scene.status !== "simulated" || !issue && scene.check !== "clear");
+  const detail = [count ? `${count} 处疑点` : issue ? "动作前提待核实" : "未发现明确冲突",
+    `${world.facts.length} 条原文记录`,
+    scene?.steps && `写前推演 ${scene.steps} 步`,
+    scene?.check === "unavailable" ? "动作复核未完成" : skipped ? "写前推演未采用" : "",
+    count && issue && "动作前提待核实",
     world.links?.length && `${world.links.length} 处转折`,
     world.rejected && `${world.rejected} 项未核实`].filter(Boolean).join(" · ");
-  return { label, detail, world, state: count ? "issue" : world.rejected ? "unknown" : "ok" };
+  return { label, detail, world, state: count || issue ? "issue" : world.rejected || skipped ? "unknown" : "ok" };
 }
 
 function planCheck(plan: NonNullable<GenerationQuality["plan_progress"]>): Check {
@@ -278,11 +286,13 @@ export function manuscriptDiscussionHints(
   const remaining = review.issues.filter(item => item.label !== "角色与场景");
   return [...runtime, ...remaining]
     .map(item => [`${item.label}：${item.detail}`,
+      item.world?.rehearsal?.check === "issue" && item.world.rehearsal.source
+        ? `请核对「${item.world.rehearsal.source.quote}」发生前人物是否到场、持有物件并已获知所需信息。` : null,
       ...(item.world?.conflicts ?? []).slice(0, 2).map(c =>
         `第${c.before.chapter}章「${c.before.quote}」与第${c.after.chapter}章「${c.after.quote}」。${c.reason}`),
       ...(item.targets ?? []).filter(t => t.status === "blocked").slice(0, 3)
         .map(t => `原定第${t.due}章${t.kind}「${t.goal.slice(0, 120)}」，第${t.chapter}章仍有阻碍「${t.quote}」。`),
-      ...(item.evidence ?? []).map(e => `第${e.chapter}章「${e.quote}」`)].join("\n"))
+      ...(item.evidence ?? []).map(e => `第${e.chapter}章「${e.quote}」`)].filter(Boolean).join("\n"))
     .join("\n")
     .slice(0, 1600);
 }

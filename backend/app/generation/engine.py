@@ -25,7 +25,7 @@ from app.generation.chapter_labels import require_label as _require_chapter_labe
 from app.generation.char_set import strip_archaic_selfref as _strip_archaic_selfref
 from app.generation.char_set import strip_embedded_latin as _strip_embedded_latin
 from app.generation.char_set import strip_scene_separators as _strip_scene_separators
-from app.generation import literary_editor, plan_progress, plot_design, plot_fulfillment, plot_progress, recall_revision, world_memory, world_state
+from app.generation import literary_editor, plan_progress, plot_design, plot_fulfillment, plot_progress, recall_revision, scene_rehearsal, world_memory, world_state
 from app.generation.char_set import to_simplified as _to_simplified
 from app.generation.compression import (
     _compression_round,
@@ -7030,6 +7030,8 @@ def _rewrite_rounds(
         gate_before, reasons_in = gate, list(reasons)
         # 只在已有的首轮整稿返修里带本稿的建议。下一轮不能沿用过期引文。
         notes = research_notes
+        if ctx.get("_scene_hint"):
+            notes = "\n".join(filter(None, (notes, ctx["_scene_hint"])))
         if round_no == 1 and not style_only:
             reading = literary_editor.revision_notes(provider, ctx, text)
             if reading:
@@ -8704,14 +8706,14 @@ def _prepare_generation(
     plan = "" if is_short else writer_brief(db, project.id, chapter)
     advance = [] if is_short else [_advance_block(db, project, chapter)]
     if not is_short and chapter and plot_progress.single_chapter(chapter_range) == chapter:
+        scene_memory = ""
         if not fresh_start:
             advance.extend((
                 plot_progress.next_hint(db, project, chapter, written + 1),
                 plan_progress.next_hint(db, project, chapter, written + 1),
-                world_state.next_hint(db, project, chapter, written + 1),
-                world_memory.prompt(db, project, chapter, written + 1, context=chapter_context,
-                                    instruction=instruction, trace=ctx),
             ))
+            scene_memory = _scene_memory(db, project, chapter, written + 1, chapter_context, instruction, ctx)
+            advance.append(scene_memory)
         if not fast_mode and (not fresh_start or chapter == 1):
             handoff = {}
             advance.append(plot_design.prompt(
@@ -8724,7 +8726,18 @@ def _prepare_generation(
                          if eligible_chars or (isinstance(project.plot_bible, dict)
                                                and "characters" in project.plot_bible) else None),
             ))
+            scene_hint = scene_rehearsal.prepare(
+                db, project, provider, chapter, written + 1, ctx, goal=instruction,
+                outline="\n".join(filter(None, (chapter_opening, chapter_context or chapter_outline,
+                                               project.premise if chapter == 1 else None))),
+                cards="\n".join(filter(None, (narrative_runtime_block, ctx.get("item_holding_block")))),
+                memory=scene_memory, proposal=handoff.get("proposal"),
+                expected_previous=handoff.get("context", {}).get("previous"))
+            if scene_hint:
+                advance.append(scene_hint)
             if handoff:
+                if scene_hint:
+                    handoff["scene_conditions"] = ctx["_scene_conditions"]
                 ctx["_plot_handoff"] = handoff
     craft = ""
     if is_short or (chapter and plot_progress.single_chapter(chapter_range) == chapter):
@@ -9795,7 +9808,7 @@ def _assemble_quality(
         plan_progress.attach(db, project, provider, text, quality, chapter_label,
                              written + 1, fast_mode=fast_mode)
         world_state.attach(db, project, provider, text, quality, chapter_label,
-                           written + 1, fast_mode=fast_mode)
+                           written + 1, fast_mode=fast_mode, trace=ctx)
     return quality, warnings, repetition
 
 
@@ -10980,6 +10993,13 @@ def _generate_next_segment_stream_once(
     }
 
 
+def _scene_memory(db, project, chapter, segment, context, instruction, trace):
+    return "\n".join(filter(None, (
+        world_state.next_hint(db, project, chapter, segment),
+        world_memory.prompt(db, project, chapter, segment, context=context, instruction=instruction, trace=trace),
+    )))
+
+
 def _build_generation_prompts(
     db,
     project: Project,
@@ -10999,6 +11019,7 @@ def _build_generation_prompts(
     runtime_context_out: dict | None = None,
     theatre_context: dict | None = None,
     world_chapter: int | None = None,
+    fast_mode: bool = False,
 ):
     """组装提示词；`before_segment` 给定时的前情**只取该段之前**（重生成用）。
 
@@ -11111,6 +11132,21 @@ def _build_generation_prompts(
     style_calibration_block = _style_calibration_prompt(
         db, project, before_segment=before_segment,
     )
+    holdings = _item_holding_text(db, project, before_segment if before_segment is not None
+                                  else (_next_segment_no(db, project.id) - 1))
+    advance = []
+    if not short and before_segment and world_chapter:
+        scene_memory = _scene_memory(db, project, world_chapter, before_segment, chapter_context,
+                                     instruction, runtime_context_out)
+        advance = [plot_progress.next_hint(db, project, world_chapter, before_segment), scene_memory]
+        if not fast_mode and not (instruction and declared_local(instruction.strip())):
+            advance.append(scene_rehearsal.prepare(
+                db, project, provider, world_chapter, before_segment,
+                runtime_context_out if runtime_context_out is not None else {}, goal=instruction,
+                outline="\n".join(filter(None, (chapter_context or chapter_outline,
+                                               project.premise if world_chapter == 1 else None))),
+                cards="\n".join(filter(None, (runtime_block, holdings))),
+                memory=scene_memory))
     user = build_user_prompt(
         l1_chain(tree),
         [],  # 重生成不带 RAG 素材：避免把「参考语料」的语感混进重写，保持与原段同源
@@ -11121,19 +11157,10 @@ def _build_generation_prompts(
         prior_blocks=blocks,
         directive_suffix=overrides[PromptKey.DIRECTIVE],
         node_prompt=node_prompt,
-        item_holding_block=_item_holding_text(
-            db, project,
-            before_segment if before_segment is not None
-            else (_next_segment_no(db, project.id) - 1),
-        ) or None,
+        item_holding_block=holdings or None,
         continuity_block=continuity_block or None,
         instruction_suffix=instruction,
-        advance_block="\n".join(filter(None, (
-            plot_progress.next_hint(db, project, world_chapter, before_segment),
-            world_state.next_hint(db, project, world_chapter, before_segment),
-            world_memory.prompt(db, project, world_chapter, before_segment, context=chapter_context,
-                                instruction=instruction, trace=runtime_context_out),
-        ))) if not short and before_segment and world_chapter else None,
+        advance_block="\n".join(filter(None, advance)) or None,
         # 重写：用原文长度替换续写预算（80%–120%），避免「续写 ≥max_chars*0.8」
         # 与「重写要贴近原文篇幅」两条预算互相打架。
         rewrite_before_chars=rewrite_before_chars,
@@ -11332,6 +11359,7 @@ def regenerate_segment_stream(
         runtime_context_out=runtime_context_out,
         theatre_context=theatre_context,
         world_chapter=plot_progress.single_chapter(label),
+        fast_mode=fast_mode,
     )
     # 指令是否**真的**出现在发出的 user prompt 里（只看渲染后的文本，不看入参）。
     # 空/纯空白指令一律 False，与改动前「不注入」行为一致。
@@ -11645,6 +11673,7 @@ def regenerate_segment_stream(
         text, summary, _round_info, rewrite_rounds, length_path = _rewrite_rounds(
             db, project,
             {"constraints": constraints, "item_holding_block": _item_holding,
+             "_scene_hint": runtime_context_out.get("_scene_hint"),
              "_literary": runtime_context_out.get("_literary")},
             provider, text, summary, _regen_forbidden, {},
             max_chars=max_chars,
@@ -11866,7 +11895,7 @@ def regenerate_segment_stream(
         plan_progress.attach(db, project, provider, text, quality, label,
                              segment_no, fast_mode=fast_mode)
         world_state.attach(db, project, provider, text, quality, label,
-                           segment_no, fast_mode=fast_mode)
+                           segment_no, fast_mode=fast_mode, trace=runtime_context_out)
     _attach_narrative_runtime_report(
         db, project, text, runtime_ctx, quality, warnings)
     quality["style_gate"] = generation_gate(

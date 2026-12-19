@@ -18,7 +18,29 @@ def enabled():
     return settings.world_state_enabled and settings.continuity_guard_enabled
 
 
-def attach(db, project, provider, text, quality, label, segment_no, *, fast_mode=False):
+def _rehearsal(provider, texts, trace):
+    from app.generation import scene_rehearsal
+
+    state = trace["scene_rehearsal"]
+    if state["status"] != "simulated":
+        return state
+    if any(n not in texts or texts[n][-1500:] != prior for n, prior in trace["_scene_previous"]):
+        return {"status": "stale"}
+    text = texts[max(texts)]
+    review = trace.get("plot_fulfillment") or {}
+    ev = review.get("evidence", {}).get("scene") if review.get("version") == audit.digest(text) else None
+    if ev is None:
+        # 重生成或没有入选构思时仍复核终稿，不沿用被后处理改写的旧结论。
+        try:
+            item, start = scene_rehearsal.inspect(provider, trace["_scene_conditions"], text)
+            ev = dict(ok=item.ok, start=start, end=start + len(item.quote))
+        except Exception:
+            return dict(state, check="unavailable")
+    return dict(state, check="clear" if ev["ok"] else "issue", source=dict(
+        chapter=max(texts), start=ev["start"], quote=text[ev["start"]:ev["end"]]))
+
+
+def attach(db, project, provider, text, quality, label, segment_no, *, fast_mode=False, trace=None):
     if fast_mode or not enabled() or not isinstance(provider, OpenAICompatibleChatProvider):
         return
     try:
@@ -33,6 +55,16 @@ def attach(db, project, provider, text, quality, label, segment_no, *, fast_mode
         texts = dict(plot_progress._texts(rows))
         texts[chapter] = text
         quality["world_state"] = audit.review(texts, provider)
+        if trace and trace.get("scene_rehearsal") and quality["world_state"].get("status") == "reviewed":
+            report = quality["world_state"]
+            try:
+                report["rehearsal"] = _rehearsal(provider, texts, trace)
+            except Exception:
+                report["rehearsal"] = {"status": "unavailable"}
+            if report["rehearsal"].get("check") == "issue":
+                # 出错动作及其后果不作为后续章节的确定事实。
+                report["facts"] = []
+                report["links"] = []
     except Exception:
         log.warning("场记复核不可用 project=%s", project.id)
         quality["world_state"] = {"status": "unavailable"}

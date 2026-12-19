@@ -11,6 +11,13 @@ const effects = { delegated: "独立托付", revoked: "收回授权" };
 
 <template>
   <section class="world-evidence" aria-label="场记原文">
+    <article v-if="report.status === 'reviewed' && report.rehearsal?.check === 'issue' && report.rehearsal.source">
+      <header>动作前提待核实</header>
+      <blockquote>
+        <small>第{{ report.rehearsal.source.chapter }}章</small>{{ report.rehearsal.source.quote }}
+      </blockquote>
+      <p>核对当时的人物位置、物件归属和知情途径。本章场记已暂停供后续写作引用。</p>
+    </article>
     <article v-for="(c, i) in report.conflicts" :key="i">
       <header>{{ labels[c.kind] }} · {{ c.subject }}</header>
       <blockquote v-for="side in [c.before, c.after]" :key="side.chapter + '-' + side.start">

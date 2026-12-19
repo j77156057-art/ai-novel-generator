@@ -77,6 +77,46 @@ def finish(run, text=SAFE):
     return pf.finish(db, p, model, text, SUMMARY, handoff, trace)
 
 
+@pytest.mark.parametrize("outcome", ["accepted", "unverified", "missing"])
+def test_scene_repair_and_memory_require_same_version(run, outcome):
+    _, _, model, handoff, trace = run
+    handoff["scene_conditions"] = dict(initial=[["知道", "方陶", "白鹭", PRIOR]])
+    issue = dict(paragraph=2, quote="肯定就是白鹭", basis="当事人尚未得知船名", ok=False)
+    fixed = dict(paragraph=2, quote="却未必是白鹭", basis="保留船名疑问", ok=True)
+    model.replies = [audit(), None if outcome == "missing" else issue,
+                     dict(edits=[dict(paragraph=2, quote=issue["quote"], replacement=PATCH)]),
+                     dict(checks=[fixed]), audit(), fixed if outcome == "accepted" else None, memory()]
+    text = review(run)
+    report = trace["plot_fulfillment"]
+    if outcome != "missing":
+        assert model.calls[2][0].startswith(pf.JOINT)
+        assert model.calls[3][0].startswith(pf.RECHECK)
+        assert model.calls[5][1]["original"] == DRAFT
+    if outcome == "accepted":
+        assert text == SAFE and report["fixed"] == ["scene"]
+        assert report["evidence"]["scene"]["start"] == SAFE.index(fixed["quote"])
+        assert finish(run, text) == SUMMARY
+    else:
+        assert text == DRAFT and finish(run, text) == MISSING_L1
+        assert report["memory"] == "unconfirmed" and "personal" not in report
+        assert len(model.calls) == (2 if outcome == "missing" else 6)
+
+
+@pytest.mark.parametrize("trigger", ["改稿中没有的动作", "", "方陶查单"])
+def test_scene_recheck_requires_new_dialogue_trigger(run, trigger):
+    _, _, model, handoff, trace = run
+    handoff["scene_conditions"] = dict(initial=[])
+    body = DRAFT + "\n“真的是白鹭？”\n“我得再去问问。”"
+    issue = dict(paragraph=2, quote="肯定就是白鹭", basis="船名还没确认", ok=False)
+    edit = dict(edits=[dict(paragraph=2, quote=issue["quote"], replacement=PATCH)])
+    reaction = dict(trigger=trigger, basis="追问应有来源", ok=bool(trigger))
+    model.replies = [audit(), issue, edit, reaction, edit, reaction]
+    assert review(run, body) == body
+    assert model.calls[3] == (pf.REACTION, dict(lead=FIRST, before=PATCH, reply="“真的是白鹭？”", after="“我得再去问问。”"))
+    assert "第3段追问" in model.calls[4][1]["rejected"]
+    assert trace["plot_fulfillment"]["failed"] == ["scene"]
+
+
 @pytest.mark.parametrize("outcome", ["conflict", "wrong_chapter", "wrong_quote", "timeout", "consistent", "disputed"])
 def test_independent_comparison_is_grounded_and_blocks_memory(run, monkeypatch, outcome):
     monkeypatch.setattr(settings, "character_memory_enabled", True)
