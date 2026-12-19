@@ -30,6 +30,9 @@ def test_uses_real_fixed_hints_without_project_database(monkeypatch):
         assert not hints["baseline"]
         assert "前三章" in hints["ordinary"]
         assert "连续2次" in hints["escalated"]
+        for mode in ("ordinary", "escalated"):
+            assert "分线承接" in hints[mode]
+            assert case["history"][-1] in hints[mode]
 
 
 def test_blind_orders_are_really_swapped_and_disagreement_is_not_a_win(tmp_path, monkeypatch):

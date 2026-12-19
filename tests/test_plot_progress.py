@@ -32,7 +32,10 @@ class Reviewer(OpenAICompatibleChatProvider):
         return self
 
     def chat(self, system, user, **kwargs):
-        self.calls.append(json.loads(user))
+        data = json.loads(user)
+        self.calls.append(data)
+        if isinstance(data, dict) and "claims" in data:
+            return json.dumps([{"id": c["id"], "quote": data["text"]} for c in data["claims"]])
         return json.dumps(self.payload, ensure_ascii=False)
 
 
@@ -318,3 +321,202 @@ def test_duplicate_labels_invalidate_detail_and_list_together(db):
     assert _to_generation_out(rows[-1], index=index)["quality"]["plot_progress"] == {"status": "stale"}
     assert _segment_out(rows[-1])["quality"]["plot_progress"] == {"status": "stale"}
     assert not plot_progress.next_hint(db, SimpleNamespace(id=1), 6, 5)
+
+
+def thread(name, event, chapters, *, axis="investigation", repeated=False):
+    return {"thread": name, "axis": axis, "event": event, "repeated": repeated,
+            "reason": "分析不能直接注入写手",
+            "evidence": [{"chapter": n, "quote": t, "state": "阶段变化"} for n, t in chapters]}
+
+
+@pytest.mark.parametrize("event,dimension", [
+    ("eliminated", "character"), ("boundary", "character"), ("knowledge", "character"),
+    ("choice", "character"), ("resource", "world"), ("action", "world"),
+    ("cost", "world"), ("reader", "reader"), ("plan", None), ("uncertain", None),
+])
+def test_thread_changes_derived_from_observed_event(event, dimension):
+    p = Reviewer()
+    p.payload = {"threads": [thread("寻找信使", event, CHAPTERS)]}
+    report = review(CHAPTERS, p)
+    assert report["status"] == ("advanced" if dimension else "uncertain")
+    assert [k for k, changed in report["changes"].items() if changed] == ([dimension] if dimension else [])
+    assert verified(report, CHAPTERS)
+    report["threads"][0]["event_label"] = "伪造的变化"
+    assert not verified(report, CHAPTERS)
+
+
+def test_gap_in_a_thread_does_not_count_as_failure_and_edits_in_gap_invalidate_it():
+    p = Reviewer()
+    p.payload = {"threads": [thread("寻找信使", "repeat", CHAPTERS[::2], repeated=True)]}
+    result = review(CHAPTERS, p)
+    assert result["status"] == "uncertain" and not result["suggestion"]
+    assert verified(result, CHAPTERS)
+    changed = [CHAPTERS[0], (4, "信使离开了茶铺。"), CHAPTERS[2]]
+    assert not verified(result, changed)
+
+
+@pytest.mark.parametrize("fault", ["duplicate", "bad_quote", "order", "missing_last", "contradiction",
+                                    "bad_event", "not_bool", "too_many"])
+def test_invalid_secondary_thread_prevents_untrusted_report(fault):
+    p = Reviewer()
+    line = thread("归还钥匙", "boundary", CHAPTERS, axis="relationship")
+    p.payload = {"threads": [thread("寻找信使", "repeat", CHAPTERS, repeated=True), line]}
+    if fault == "duplicate":
+        line["thread"] = "寻找信使"
+    elif fault == "bad_quote":
+        line["evidence"][0]["quote"] = "这句话并不在这一章"
+    elif fault == "order":
+        line["evidence"].reverse()
+    elif fault == "missing_last":
+        line["evidence"].pop()
+    elif fault == "contradiction":
+        line["repeated"] = True
+    elif fault == "bad_event":
+        line["event"] = "assumed"
+    elif fault == "not_bool":
+        line["repeated"] = 0
+    elif fault == "too_many":
+        p.payload["threads"].extend([dict(line, thread="第三条"), dict(line, thread="第四条")])
+    assert review(CHAPTERS, p)["status"] == "invalid_evidence"
+
+
+def test_parallel_threads_keep_independent_streaks_across_reordering_and_rewrites(db):
+    project = SimpleNamespace(id=1)
+    p = Reviewer()
+    rows = [row(i, i, f"第{i}天他仍在找信使。第{i}天仓库钥匙被转交。") for i in range(1, 5)]
+    for n, current in enumerate(rows, 1):
+        if n >= 3:
+            search = thread("求证邮路", "repeat", [
+                (k, f"第{k}天他仍在找信使。") for k in range(n - 2, n + 1)
+            ], repeated=True)
+            transfer = thread("仓库保管权", "resource", [(n, f"第{n}天仓库钥匙被转交。")], axis="decision")
+            p.payload = {"threads": [search, transfer] if n == 3 else [transfer, search]}
+            quality = {"repetition": {"verdict": "ok"}}
+            plot_progress.attach(db, project, p, current.text, quality, current.chapter_range, n)
+            current.quality_json = json.dumps(quality)
+        db.add(current)
+        db.commit()
+    assert len(p.calls) == 2
+    for serialize in (_segment_out, _to_generation_out):
+        result = serialize(rows[-1])["quality"]["plot_progress"]
+        assert [line["status"] for line in result["threads"]] == ["advanced", "stalled"]
+    hint = plot_progress.next_hint(db, project, 5, 5)
+    assert "求证邮路" not in hint and "分析不能直接注入写手" not in hint
+    refs = json.loads(hint.split("\n", 1)[1])
+    assert len(refs) == 2
+    assert "资源或权限转移" == refs[0]["状态"] and "仅在续接此线时" not in refs[0]
+    assert "连续2次" in refs[1]["仅在续接此线时"]
+    assert "找信使" in refs[1]["原文"] and HINTS["investigation"] in refs[1]["仅在续接此线时"]
+    rows[0].text += "旧稿变化"
+    db.commit()
+    assert "连续2次" not in plot_progress.next_hint(db, project, 5, 5)
+    rows[1].text += "又改一章"
+    db.commit()
+    assert not plot_progress.next_hint(db, project, 5, 5)
+    assert _segment_out(rows[-1])["quality"]["plot_progress"] == {"status": "stale"}
+
+
+def test_dormant_reader_knowledge_carried_as_history_without_replaying_stale_warnings(db):
+    p = Reviewer()
+    rows = [row(i, i, text) for i, text in enumerate([
+        "顾平依然没有找到家印。", "顾平还在找家印。", "舅舅偷偷把家印锁进铁柜。", "姐姐交出了铺子的钥匙。",
+    ], 1)]
+    db.add_all(rows)
+    for i, name, event in [(3, "遗失的家印", "reader"), (4, "借用钥匙", "resource")]:
+        p.payload = {"threads": [thread(name, event, [(i, rows[i-1].text)])]}
+        result = review(plot_progress._texts(rows[i-3:i]), p)
+        rows[i-1].quality_json = json.dumps({"plot_progress": result})
+    db.commit()
+    hint = plot_progress.next_hint(db, SimpleNamespace(id=1), 5, 5)
+    refs = json.loads(hint.split("\n", 1)[1])
+    assert [r["章"] for r in refs] == [3, 4]
+    assert refs[0]["状态"] == "仅读者知情" and refs[0]["原文"] == rows[2].text
+    assert "停滞" not in hint
+    rows[0].text += "已修改"
+    db.commit()
+    assert "铁柜" not in plot_progress.next_hint(db, SimpleNamespace(id=1), 5, 5)
+
+
+@pytest.mark.parametrize("proof", [None, [], [{"id": False, "quote": "家印仍在顾平手中"}],
+                                   [{"id": 0, "quote": "信使其实早已上船"}]])
+def test_failed_proof_abstains_only_on_affected_line(proof):
+    p = Reviewer()
+    p.payload = {"threads": [thread("信使下落", "reader", CHAPTERS),
+                             thread("保管钥匙", "plan", CHAPTERS, repeated=True)]}
+    first = p.chat
+
+    def respond(system, user, **kwargs):
+        if isinstance(json.loads(user), list):
+            return first(system, user, **kwargs)
+        if proof is None:
+            raise TimeoutError
+        return json.dumps(proof)
+
+    p.chat = respond
+    report = review(CHAPTERS, p)
+    assert verified(report, CHAPTERS)
+    assert [line["status"] for line in report["threads"]] == ["uncertain", "stalled"]
+    hint = plot_progress._thread_hint([report])
+    assert "仅读者知情" not in hint and "仅在续接此线时" in hint
+
+
+def test_claim_check_uses_direct_quote_and_does_not_export_unsupported_deductions():
+    quote = "信封没有折痕，门下的缝根本塞不进去。"
+    chapters = CHAPTERS[:2] + [(5, quote + "他猜肯定有人拿了钥匙。")]
+    line = thread("信封的来路", "eliminated", [(5, "他猜肯定有人拿了钥匙。")])
+    line["reason"] = "送信人肯定有钥匙"
+    p = Reviewer()
+
+    def respond(system, user, **kwargs):
+        data = json.loads(user)
+        if isinstance(data, list):
+            return json.dumps({"threads": [line]})
+        assert "肯定有钥匙" not in user
+        return json.dumps([{"id": 0, "quote": quote}])
+
+    p.chat = respond
+    result = review(chapters, p)
+    assert verified(result, chapters) and result["status"] == "advanced"
+    assert result["evidence"][-1]["quote"] == quote
+    assert "钥匙" not in json.dumps(result, ensure_ascii=False)
+
+
+@pytest.mark.parametrize("previous_quote,expected", [
+    ("家印锁进铁柜", "uncertain"), ("这是伪造的", "stalled"),
+])
+def test_recent_reader_change_reconciled_only_with_grounded_shared_evidence(db, previous_quote, expected):
+    p = Reviewer()
+    project = SimpleNamespace(id=1)
+    rows = [row(i, i, text) for i, text in enumerate([
+        "顾平在家中寻找家印。", "顾平出门寻找家印。",
+        "顾平不知家印的下落。舅舅偷偷把家印锁进铁柜。", "顾平仍在街上寻找家印。",
+    ], 1)]
+    db.add_all(rows)
+    db.commit()
+    p.payload = {"threads": [thread("家印下落", "reader", [(3, rows[2].text)])]}
+    quality = {}
+    plot_progress.attach(db, project, p, rows[2].text, quality, "第3章", 3)
+    rows[2].quality_json = json.dumps(quality)
+    db.commit()
+    p.payload = {"threads": [thread("寻找家印", "repeat", [
+        (2, rows[1].text), (3, "顾平不知家印的下落。"), (4, rows[3].text)
+    ], repeated=True)]}
+    first = p.chat
+
+    def respond(system, user, **kwargs):
+        if isinstance(json.loads(user), list):
+            return first(system, user, **kwargs)
+        return json.dumps([{"id": 0, "previous": previous_quote, "current": "寻找家印"}])
+
+    p.chat = respond
+    quality = {}
+    plot_progress.attach(db, project, p, rows[3].text, quality, "第4章", 4)
+    report = quality["plot_progress"]
+    assert verified(report, plot_progress._texts(rows[1:]))
+    assert report["status"] == expected
+    assert ("铁柜" in report["evidence"][1]["quote"]) == (expected == "uncertain")
+    rows[3].quality_json = json.dumps(quality)
+    db.commit()
+    hint = plot_progress.next_hint(db, project, 5, 5)
+    assert "仅读者知情" in hint
+    assert ("仅在续接此线时" in hint) == (expected == "stalled")

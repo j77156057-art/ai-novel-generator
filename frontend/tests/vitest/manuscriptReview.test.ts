@@ -133,6 +133,30 @@ describe("稿本审阅", () => {
         .toBe(status === "advanced" ? "ok" : "unknown");
     }
   });
+  it("主线推进时仍单列停滞支线，只有该线的证据进入返修讨论", () => {
+    const plot: NonNullable<GenerationQuality["plot_progress"]> = {
+      status: "advanced", threads: [
+        { thread: "保管钥匙", axis: "decision", event: "resource", event_label: "资源或权限转移",
+          reason: "她已经接过钥匙", status: "advanced", suggestion: "",
+          evidence: [{ chapter: 3, state: "钥匙由她保管", quote: "她把钥匙收进口袋" }] },
+        { thread: "寻找信使", axis: "investigation", event: "repeat", event_label: "局面未变",
+          reason: "连续三章没有新线索", status: "stalled", suggestion: "检查能否排除一种可能",
+          evidence: [1, 2, 3].map(chapter => ({ chapter, state: "没有消息", quote: "依然没人见过信使" })) },
+      ],
+    };
+    const review = report({ plot_progress: plot });
+    const transfer = review.results.find(c => c.label === "剧情线 1 · 抉择")!;
+    expect(transfer.state).toBe("ok");
+    const wrapper = mount(PlotEvidence, { props: { items: transfer.evidence! } });
+    expect(wrapper.get("summary").text()).toBe("查看本线原文");
+    wrapper.unmount();
+    expect(review.issues.map(c => c.label)).toEqual(["剧情线 2 · 调查"]);
+    expect(manuscriptDiscussionHints(review)).toContain("依然没人见过信使");
+    expect(manuscriptDiscussionHints(review)).not.toContain("钥匙");
+    expect(manuscriptDiscussionHints(report({ plot_progress: { ...plot, status: "stale" } }))).toBe("");
+    plot.threads![1].evidence.splice(1, 1);
+    expect(manuscriptDiscussionHints(report({ plot_progress: plot }))).toBe("");
+  });
   it("只关闭完全匹配的稿本，改稿和其他生成记录必须重新决定", () => {
     const history = { [target]: decision };
     expect(manuscriptReview(segment, history).pending).toBe(false);

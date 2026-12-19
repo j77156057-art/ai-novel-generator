@@ -11129,6 +11129,7 @@ def _build_generation_prompts(
         continuity_block=continuity_block or None,
         instruction_suffix=instruction,
         advance_block="\n".join(filter(None, (
+            plot_progress.next_hint(db, project, world_chapter, before_segment),
             world_state.next_hint(db, project, world_chapter, before_segment),
             world_memory.prompt(db, project, world_chapter, before_segment, context=chapter_context,
                                 instruction=instruction, trace=runtime_context_out),

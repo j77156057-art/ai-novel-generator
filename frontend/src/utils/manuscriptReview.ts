@@ -131,7 +131,33 @@ function checks(q?: GenerationQuality | null): Check[] {
   if (plot) {
     const label = "三章推进";
     const evidence = plot.evidence;
-    if (["stalled", "advanced"].includes(plot.status) && plot.reason && plot.thread
+    if (Array.isArray(plot.threads) && plot.threads.length > 0 && plot.threads.length <= 3
+        && ["stalled", "advanced", "uncertain"].includes(plot.status)
+        && plot.threads[0]?.status === plot.status) {
+      const labels = { investigation: "调查", relationship: "关系", decision: "抉择", scene: "场景" };
+      plot.threads.forEach((line, i) => {
+        const name = "剧情线 " + (i + 1);
+        const items = line?.evidence;
+        if (!line?.thread || !line.reason || !line.event_label || !Object.hasOwn(labels, line.axis)
+            || !["stalled", "advanced", "uncertain"].includes(line.status)
+            || !Array.isArray(items) || !items.length || items.length > 3
+            || (line.status === "stalled" && items.length !== 3)
+            || !items.every((e, j) => Number.isInteger(e?.chapter) && e.chapter > 0
+              && (!j || e.chapter > items[j - 1].chapter)
+              && typeof e.quote === "string" && e.quote.trim() && typeof e.state === "string" && e.state.trim())
+            || items[items.length - 1].chapter - items[0].chapter > 2) {
+          results.push({ label: name, state: "unknown", detail: "本线证据不足，暂不判断" });
+          return;
+        }
+        const stalled = line.status === "stalled";
+        results.push({
+          label: name + " · " + labels[line.axis],
+          state: stalled ? "issue" : line.status === "advanced" ? "ok" : "unknown",
+          detail: [line.thread, line.event_label, line.reason, stalled && line.suggestion].filter(Boolean).join(" · "),
+          evidence: items,
+        });
+      });
+    } else if (!plot.threads && ["stalled", "advanced"].includes(plot.status) && plot.reason && plot.thread
       && Array.isArray(evidence) && evidence.length === 3
       && evidence.every((e, i) => Number.isInteger(e?.chapter) && e.chapter === evidence[0].chapter + i
         && typeof e.quote === "string" && e.quote.trim() && typeof e.state === "string" && e.state.trim())) {

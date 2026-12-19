@@ -96,7 +96,7 @@ def fixed_hints(case):
     from types import SimpleNamespace
     from sqlalchemy import create_engine
     from sqlalchemy.orm import Session
-    from app.ai_detection.plot_progress import VERSION, _validate
+    from app.ai_detection.plot_progress import THREAD_VERSION, _validate
     from app.generation.plot_progress import next_hint
     from app.models import Generation
 
@@ -113,13 +113,13 @@ def fixed_hints(case):
                 if end:
                     window = chapters[end - 3:end]
                     payload = {
-                        "axis": case["axis"], "thread": case["thread"], "verdict": "stalled",
-                        "changes": dict.fromkeys(("world", "character", "reader"), False),
+                        "axis": case["axis"], "thread": case["thread"], "event": "repeat", "repeated": True,
                         "reason": "同一目标未推进",
                         "evidence": [{"chapter": n, "quote": text, "state": "未解决"}
                                      for n, text in window],
                     }
-                    report = {"version": VERSION, "mode": "report", **_validate(payload, window)}
+                    report = {"version": THREAD_VERSION, "mode": "report",
+                              **_validate({"threads": [payload]}, window)}
                     rows[end - 1].quality_json = json.dumps({"plot_progress": report})
                 db.flush()
                 hints[mode] = next_hint(db, SimpleNamespace(id=1), 5, 5)

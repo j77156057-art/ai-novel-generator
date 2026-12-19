@@ -6,7 +6,7 @@ defineProps<{ items: PlotEvidenceItem[] }>();
 
 <template>
   <details class="plot-evidence">
-    <summary>对照三章原文</summary>
+    <summary>{{ items.length === 3 ? "对照三章原文" : "查看本线原文" }}</summary>
     <ol>
       <li v-for="item in items" :key="item.chapter">
         <strong>第{{ item.chapter }}章</strong>

@@ -535,6 +535,17 @@ export interface PlotEvidenceItem {
   state: string;
 }
 
+export interface PlotThread {
+  thread: string;
+  axis: "investigation" | "relationship" | "decision" | "scene";
+  status: "advanced" | "stalled" | "uncertain";
+  event: string;
+  event_label: string;
+  reason: string;
+  suggestion: string;
+  evidence: PlotEvidenceItem[];
+}
+
 export interface WorldSource { chapter: number; quote: string; start: number }
 export interface WorldRecall {
   items: { kind: string; source: WorldSource; source_id: number }[];
@@ -611,6 +622,7 @@ export interface GenerationQuality {
   };
   plot_progress?: {
     status: string;
+    threads?: PlotThread[];
     thread?: string;
     reason?: string;
     suggestion?: string;
