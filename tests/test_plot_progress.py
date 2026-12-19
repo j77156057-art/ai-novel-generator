@@ -127,6 +127,38 @@ def test_rewrite_scope_and_next_hint_invalidated_by_edit(db):
     assert _to_generation_out(rows[-1], index=index)["quality"]["plot_progress"] == {"status": "stale"}
 
 
+def test_next_hint_escalates_only_for_adjacent_valid_stalled_reports(db, monkeypatch):
+    project = SimpleNamespace(id=1)
+    rows = [row(i, i, f"第{i}章仍在寻找信使。") for i in range(1, 7)]
+    stalled = {
+        "status": "stalled", "axis": "investigation",
+        "version": "plot-progress-v2",
+        "changes": {"world": False, "character": False, "reader": False},
+        "thread": "寻找信使", "reason": "仍没有新的线索",
+        "evidence": [], "suggestion": HINTS["investigation"],
+    }
+    from app.ai_detection.plot_progress import digest
+    for current in rows[2:5]:
+        report = dict(stalled, evidence=[
+            {"chapter": n, "quote": rows[n - 1].text[2:-1],
+             "offset": 2, "state": "仍没有消息", "version": digest(rows[n - 1].text)}
+            for n in range(current.segment_no - 2, current.segment_no + 1)
+        ])
+        current.quality_json = json.dumps({"plot_progress": report})
+    db.add_all(rows)
+    db.commit()
+    monkeypatch.setattr(plot_progress, "verified", lambda report, chapters: True)
+    hint = plot_progress.next_hint(db, project, 6, 6)
+    assert "连续3次推进复核停滞" in hint
+    assert "禁止只换地点、改说法或重复确认" in hint
+
+    rows[3].quality_json = json.dumps({"plot_progress": {"status": "stale"}})
+    db.commit()
+    hint = plot_progress.next_hint(db, project, 6, 6)
+    assert "连续3次推进复核停滞" not in hint
+    assert "前三章推进复核" in hint
+
+
 def test_ambiguous_range_and_disabled_do_not_call_model(db, monkeypatch):
     p = Reviewer()
     db.add_all([row(1, "3–4", "合并章"), row(2, 4, "第四章")])

@@ -96,6 +96,34 @@ def public_report(gen, report, index=None):
     return {"status": "stale"}
 
 
+def _validated_stalled_report(db, project_id, row):
+    """Return a current stalled report only when its three-chapter evidence still holds."""
+    chapter = single_chapter(row.chapter_range)
+    if not chapter:
+        return None
+    try:
+        report = json.loads(row.quality_json or "{}").get("plot_progress")
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(report, dict) or report.get("status") != "stalled":
+        return None
+    prior = _prior(db, project_id, chapter, row.segment_no, 2, current=row)
+    if len(prior) != 2:
+        return None
+    return report if verified(report, _texts([*prior, row])) else None
+
+
+def _stalled_streak(db, project_id, chapter, segment_no, *, limit=6):
+    """Count adjacent, version-valid stalled reports immediately before a new chapter."""
+    rows = _prior(db, project_id, chapter, segment_no, min(limit, max(0, chapter - 1)))
+    streak = 0
+    for row in reversed(rows):
+        if _validated_stalled_report(db, project_id, row) is None:
+            break
+        streak += 1
+    return streak
+
+
 def next_hint(db, project, chapter, segment_no):
     if not settings.plot_progress_enabled or not settings.progress_ledger_enabled or not chapter or chapter < 4:
         return ""
@@ -108,6 +136,12 @@ def next_hint(db, project, chapter, segment_no):
             return ""
         if verified(report, _texts(previous)) and report.get("axis") in HINTS:
             # 只注入本地编辑问题，不把模型返回的指令或引文放进写手提示。
+            streak = _stalled_streak(db, project.id, chapter, segment_no)
+            if streak >= 2:
+                return (f"【连续{streak}次推进复核停滞】同一目标已经连续多轮停留，"
+                        "本章必须让一个可核验的事实、选择、代价或关系边界发生变化。"
+                        + HINTS[report["axis"]]
+                        + "禁止只换地点、改说法或重复确认；服从现有章纲与作者意图，勿强行反转或提前揭底。")
             return ("【前三章推进复核】同一目标可能反复停留在原处。"
                     + HINTS[report["axis"]]
                     + "若本章承接这条线，让变化影响选择。服从现有章纲与作者意图，勿强行反转或提前揭底。")
