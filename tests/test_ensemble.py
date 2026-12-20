@@ -606,6 +606,31 @@ def test_team_rejects_pending_or_misaligned_resume_calls():
         team.Team.from_checkpoint(Model(), CAST, payload)
 
 
+def test_team_replays_a_verified_prefix_then_continues_with_one_new_call():
+    model = Model()
+    first = {"task": "编排", "actor": None, "stage": "编排本章冲突", "status": "ok"}
+    second = {"task": "世界", "actor": None, "stage": "核对现场和世界规则", "status": "ok"}
+    payload = {
+        "calls": [first, second],
+        "resume": [
+            {"call": 1, "task": "编排", "actor": None, "stage": first["stage"],
+             "result": {"pressure": "门要关了", "pivot": "谁先走", "wants": [{"name": n, "want": "等答复"} for n in CAST]}},
+            {"call": 2, "task": "世界", "actor": None, "stage": second["stage"],
+             "result": {"limits": [], "texture": "风吹动旧海报"}},
+        ],
+    }
+    replayed = team.Team.from_checkpoint(model, CAST, payload)
+    replayed.stage = first["stage"]
+    replayed.ask("编排", team.DIRECT, {}, team.Direction)
+    replayed.stage = second["stage"]
+    replayed.ask("世界", team.WORLD, {}, team.World)
+    assert model.seen == []
+    replayed.stage = "协调"
+    replayed.ask("协调", team.COORDINATE, {}, team.Coordination)
+    assert len(model.seen) == 1
+    assert replayed.resume_cursor == 2
+
+
 def test_public_report_rejects_unknown_failure_type_and_validation_detail():
     raw = dict(status="fallback", actors=list(CAST), calls=[], turns=0, failed_tasks=["场记"],
                failure_details=[dict(task="场记", error_type="SecretProviderError")],

@@ -188,6 +188,7 @@ onMounted(load);
             <strong>可从快照继续</strong>
             <span>已核对 {{ selectedRun.recovery.resume.completed_calls }} / {{ selectedRun.recovery.resume.total_calls }} 个阶段调用</span>
             <span v-if="selectedRun.recovery.resume.next_stage">下一步：{{ selectedRun.recovery.resume.next_stage }}</span>
+            <span v-if="selectedRun.recovery.resume.completed_stages.length">已完成：{{ selectedRun.recovery.resume.completed_stages.slice(-3).join(" · ") }}</span>
           </div>
           <div class="run-actions">
             <button v-if="selectedRun.recovery.action === 'resume_ensemble'" class="btn primary"

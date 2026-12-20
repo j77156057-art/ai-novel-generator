@@ -226,6 +226,24 @@ def test_diagnostics_handoff_resumes_verified_stages_without_repeating_calls(app
         assert len(json.loads(run.payload_json)["calls"]) == 19
 
 
+def test_diagnostics_rejects_a_truncated_snapshot(app):
+    client, sessions, model = app
+    model.whisper = False
+    model.crash = True
+    request = authorize(client)
+    client.post("/api/generate-stream", json=request)
+    run_id = request["ensemble_decision"]["offer_id"]
+    with sessions() as db:
+        run = db.get(AgentRun, run_id)
+        payload = json.loads(run.payload_json)
+        payload["resume"] = payload["resume"][:-1]
+        run.payload_json = json.dumps(payload, ensure_ascii=False)
+        db.commit()
+        detail = diagnostics.diagnostic_run_detail(run_id, db)
+        assert detail["recovery"]["available"] is False
+        assert "完整调用记录" in detail["recovery"]["reason"]
+
+
 def test_no_browser_cross_origin_or_direct_escalation(app):
     client, _, model = app
     for headers in [{"Origin": "https://outside.invalid"}, {"Sec-Fetch-Site": "same-site"}]:

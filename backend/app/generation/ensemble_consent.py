@@ -280,13 +280,14 @@ def resume_capability(db: Session, run: AgentRun) -> dict:
             or any(not isinstance(name, str) or not name.strip() for name in actors)):
         base["reason"] = "快照缺少可验证的演员名单"
         return base
-    if not isinstance(calls, list) or not isinstance(resume, list) or not calls:
+    if (not isinstance(calls, list) or not isinstance(resume, list) or not calls
+            or len(resume) != len(calls)):
         base["reason"] = "快照缺少完整调用记录"
         return base
     base["total_calls"] = len(calls)
     base["completed_calls"] = len(resume)
     base["completed_stages"] = list(dict.fromkeys(
-        str(row.get("stage"))[:120] for row in calls
+        str(row.get("stage"))[:120] for row in resume
         if isinstance(row, dict) and row.get("stage")))
     for index, row in enumerate(calls, 1):
         item = resume[index - 1] if index <= len(resume) else None
