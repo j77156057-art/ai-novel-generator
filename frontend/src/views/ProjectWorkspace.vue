@@ -4145,6 +4145,14 @@ const writingBoard = computed(() => {
   };
 });
 
+const orchestrationState = computed(() => {
+  if (streaming.value) return { label: "正文 Agent 正在合成", detail: "角色、场景与审校结果会在本段完成后汇合", tone: "live" };
+  if (distillActive.value) return { label: "蒸馏 Agent 正在后台整理", detail: writingBoard.value.distillText || "文风档案会自动注入下一次生成", tone: "busy" };
+  if (feedbackLoading.value) return { label: "审阅 Agent 正在读取", detail: "正在检查当前段的连续性、伏笔与文风", tone: "busy" };
+  if (writingRisks.value.length) return { label: `${writingRisks.value.length} 项写作提醒`, detail: "先处理右侧待办，再决定是否继续生成", tone: "warn" };
+  return { label: "创作链路已就绪", detail: "正文在中心，角色、世界和审阅在两侧协同", tone: "ready" };
+});
+
 /** 待处理条目上的就地动作：按钮文案 + 点击后的调用（不跳隐藏页）。 */
 interface RiskAction {
   label: string;
@@ -5179,6 +5187,12 @@ onUnmounted(() => {
       <router-link :to="'/projects/'+projectId+'/story-plan?view=threads'">查看伏笔</router-link>
     </div>
     <div v-if="generationsError" role="alert">{{ generationsError }} <button class="btn" @click="loadGenerations">重试</button></div>
+    <div class="orchestration-strip" :class="`tone-${orchestrationState.tone}`" role="status">
+      <span class="orchestration-pulse" aria-hidden="true"></span>
+      <strong>{{ orchestrationState.label }}</strong>
+      <span>{{ orchestrationState.detail }}</span>
+      <span class="orchestration-count">{{ generations.length }} 段正文 · {{ pendingReviews.length }} 段待审</span>
+    </div>
     <div class="reader" :class="{ focused: focusReading }">
       <nav v-show="!focusReading" class="reader-toc" aria-label="正文章节目录">
         <div class="reader-toc-head"><List :size="16" />正文目录</div>
@@ -8473,6 +8487,16 @@ button.more-pages-item {
 .workspace-head .title-block { gap: 12px; }
 .workspace-head .title-block .title-click { font-size: 24px; letter-spacing: 0; }
 .book-info { color: var(--fg-muted); font-size: 13px; margin-right: auto; }
+.orchestration-strip { display: flex; align-items: center; gap: 9px; min-height: 40px; margin: 0 0 13px; padding: 8px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg-elev); color: var(--fg-muted); font-size: 12px; }
+.orchestration-strip strong { color: var(--fg); font-size: 12px; }
+.orchestration-strip > span:not(.orchestration-pulse):not(.orchestration-count) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.orchestration-count { margin-left: auto; color: var(--fg-faint); font-size: 11px; white-space: nowrap; }
+.orchestration-pulse { width: 7px; height: 7px; flex: none; border-radius: 50%; background: var(--ok); box-shadow: 0 0 0 3px var(--ok-soft); }
+.orchestration-strip.tone-live { border-color: var(--accent-line); background: var(--accent-soft); }
+.orchestration-strip.tone-live .orchestration-pulse, .orchestration-strip.tone-busy .orchestration-pulse { background: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); animation: orchestration-pulse 1.2s ease-in-out infinite; }
+.orchestration-strip.tone-warn { border-color: color-mix(in srgb, var(--warn) 35%, var(--border)); background: var(--warn-soft); }
+.orchestration-strip.tone-warn .orchestration-pulse { background: var(--warn); box-shadow: 0 0 0 3px var(--warn-soft); }
+@keyframes orchestration-pulse { 50% { opacity: .35; transform: scale(.72); } }
 .more-pages .more-pages-menu { right: 0; left: auto; max-height: 65dvh; overflow: auto; }
 .reader { display: grid; grid-template-columns: 156px minmax(0,1fr) 280px; gap: 24px; height: max(470px, calc(100dvh - 176px)); }
 .reader.focused { grid-template-columns: minmax(0, 900px); justify-content: center; }
@@ -8501,13 +8525,14 @@ button.more-pages-item {
 .review-line strong { color: var(--accent-ink); }
 .review-queue .discuss { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
 .review-queue .discuss:hover { background: var(--accent-hover); }
-.reader-body { padding: 0 clamp(20px, 3.6vw, 60px) 40px; background: var(--bg-elev); border: 1px solid var(--border); border-radius: 8px; }
+.reader-body { padding: 0 clamp(20px, 3.6vw, 60px) 40px; background: var(--bg-elev); border: 1px solid var(--border); border-radius: 12px; box-shadow: var(--shadow-sm); }
 .reader-body-head { z-index: 1; position: sticky; top: 0; background: var(--bg-elev); border-bottom: 1px solid var(--border); display: flex; align-items: center; gap: 5px; padding: 14px 0; font-size: 13px; }
 .reader-body-head strong { margin-right: auto; font-size: 16px; }
 .reader-body-head span { margin-right: 10px; }
 .reader-text { margin: 26px auto; max-width: 38em; font-family: var(--font-serif); line-height: 2.05; white-space: pre-wrap; overflow-wrap: anywhere; }
 .blank { text-align: center; margin: 12vh auto; display: grid; gap: 20px; justify-items: center; color: var(--fg-muted); overflow-wrap: anywhere; }
-.review-rail { padding: 16px 8px 20px 0; font-size: 13px; overflow-wrap: anywhere; }
+.review-rail { padding: 12px 8px 20px 0; font-size: 13px; overflow-wrap: anywhere; }
+.reader-toc { border-right: 1px solid var(--border); padding-right: 12px; }
 .rail-heading, .desk-todo-head { font-size: 14px; }
 .rail-heading span { margin-left: auto; font-size: 12px; font-weight: 400; color: var(--fg-muted); }
 .review-line { display: flex; justify-content: space-between; margin-bottom: 10px; }
@@ -8527,6 +8552,8 @@ button.more-pages-item {
 @keyframes page-in { from { opacity: .1; transform: translateY(4px); } }
 @media(max-width: 1100px) { .reader { grid-template-columns: 110px minmax(0,1fr) 230px; gap: 14px; } }
 @media(max-width: 880px) {
+  .orchestration-strip { flex-wrap: wrap; }
+  .orchestration-count { width: 100%; margin-left: 16px; }
   .reader { grid-template-columns: minmax(0,1fr); height: auto; }
   .reader-toc { display: flex; padding: 0; overflow-x: auto; }
   .reader-toc-head, .reader-body-head span { display: none; }

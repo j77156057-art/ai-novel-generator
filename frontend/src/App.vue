@@ -143,12 +143,26 @@ function goBack(): void {
 
 // 书架有增删时更新导航目标。
 const projects = ref<ProjectSummary[]>([]);
+const currentProject = ref<ProjectSummary | null>(null);
 watch(() => route.path, async () => {
   if (route.params.id) return;
   try {
     projects.value = await api.listProjects();
   } catch {
     /* 离线时继续使用上次的导航目标。 */
+  }
+}, { immediate: true });
+
+watch(() => route.params.id, async (id) => {
+  if (typeof id !== "string" || !/^\d+$/.test(id)) {
+    currentProject.value = null;
+    return;
+  }
+  try {
+    const project = await api.getProject(Number(id));
+    currentProject.value = project;
+  } catch {
+    currentProject.value = null;
   }
 }, { immediate: true });
 </script>
@@ -170,6 +184,9 @@ watch(() => route.path, async () => {
         </router-link>
       </nav>
       <div class="utilities">
+        <span v-if="currentProject" class="project-context" :title="currentProject.title">
+          <span class="context-dot" aria-hidden="true"></span><span>{{ currentProject.title }}</span><small>{{ currentProject.segment_count || 0 }} 段</small>
+        </span>
         <router-link to="/diagnostics" title="运行诊断" aria-label="运行诊断" :class="{ current: active === '诊断' }">
           <Activity :size="18" aria-hidden="true" />
         </router-link>
@@ -192,7 +209,7 @@ watch(() => route.path, async () => {
 
 <style scoped>
 .mast { height: 58px; display: grid; align-items: center; grid-template-columns: 1fr auto 1fr; padding: 0 3%;
-  position: sticky; top: 0; z-index: 20; background: var(--bg-elev); border-bottom: 1px solid var(--border); }
+  position: sticky; top: 0; z-index: 20; background: color-mix(in srgb, var(--bg-elev) 92%, transparent); backdrop-filter: blur(14px); border-bottom: 1px solid var(--border); }
 .identity, .wordmark, .nav, .nav a, .mast button { display: flex; align-items: center; gap: 9px; }
 .wordmark { color: var(--fg); font: bold 18px var(--font-serif); }
 .wordmark svg { color: var(--accent); }
@@ -200,6 +217,10 @@ watch(() => route.path, async () => {
 .mast button:hover, .nav a:hover { background: var(--bg-sunken); color: var(--fg); }
 .mast .back-btn { gap: 3px; margin-left: 12px; }
 .utilities { display: flex; justify-self: end; align-items: center; }
+.project-context { display: inline-flex; align-items: center; gap: 7px; max-width: 210px; margin-right: 7px; padding: 5px 9px; border: 1px solid var(--border); border-radius: 99px; color: var(--fg-muted); font-size: 11px; }
+.project-context > span:not(.context-dot) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.project-context small { color: var(--fg-faint); white-space: nowrap; }
+.context-dot { width: 6px; height: 6px; flex: none; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
 .utilities a { display: flex; color: var(--fg-muted); padding: 8px; border-radius: 6px; }
 .utilities a:is(:hover, .current) { color: var(--accent); background: var(--accent-soft); }
 .nav { height: 100%; gap: 14px; }
@@ -208,6 +229,8 @@ watch(() => route.path, async () => {
 .nav a.current::after { content: ""; position: absolute; inset: auto 12px 0; height: 2px; background: currentColor; }
 @media(max-width: 760px) {
   .identity span, .nav svg { display: none; }
+  .project-context { max-width: 110px; }
+  .project-context small { display: none; }
   .identity, .nav { gap: 0; }
   .mast .back-btn { margin: 0; }
   .nav a { padding: 0 12px; }

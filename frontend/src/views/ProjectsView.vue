@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Search, Plus, LibraryBig, LayoutGrid, List, MessagesSquare, Trash2, X, Ellipsis, ArrowRight, Bookmark, Check, PenLine } from "@lucide/vue";
+import { Search, Plus, LibraryBig, LayoutGrid, List, MessagesSquare, Trash2, X, Ellipsis, ArrowRight, Bookmark, Check, PenLine, Sparkles, BookOpen, Clock3 } from "@lucide/vue";
 import { computed, nextTick, onMounted, reactive, ref } from "vue";
 import { useRouter } from "vue-router";
 import { api } from "@/api/client";
@@ -70,7 +70,14 @@ function progress(book: ProjectSummary) {
 }
 
 const activeCount = computed(() => projects.value.filter((p) => p.status !== "completed").length);
+const completedCount = computed(() => projects.value.filter((p) => p.status === "completed").length);
 const segmentCount = computed(() => projects.value.reduce((sum, p) => sum + (p.segment_count || 0), 0));
+const referencedCount = computed(() => projects.value.filter((p) => (p.reference_novel_ids?.length ?? 0) > 0).length);
+const latestProject = computed(() => [...projects.value].sort((a, b) => {
+  const left = a.created_at ? Date.parse(a.created_at) : 0;
+  const right = b.created_at ? Date.parse(b.created_at) : 0;
+  return right - left;
+})[0] ?? null);
 const filteredProjects = computed(() => {
   const keyword = query.value.trim().toLocaleLowerCase();
   return projects.value.filter((p) => {
@@ -180,15 +187,47 @@ function formatDate(value: string | null) {
   return fmtDateTime(value, "创建时间未知");
 }
 
+function stateLabel(book: ProjectSummary) {
+  return book.status === "completed" ? "已完成" : book.segment_count ? "创作中" : "准备中";
+}
+
+function stateClass(book: ProjectSummary) {
+  return book.status === "completed" ? "done" : book.segment_count ? "active" : "draft";
+}
+
 </script>
 
 <template>
   <section class="shelf">
-    <header>
-      <h1>我的书架</h1>
-      <router-link class="corpus" to="/corpus"><LibraryBig :size="16" />语料库</router-link>
-      <button v-if="projects.length || loading || loadError" class="btn primary" @click="focusCreate"><Plus :size="17" />新建书稿</button>
+    <header class="shelf-head">
+      <div>
+        <p class="eyebrow"><Sparkles :size="13" />创作总览</p>
+        <h1>我的书架</h1>
+        <p class="shelf-lede">从一个想法开始，把正文、角色和世界设定放在同一条创作主线上。</p>
+      </div>
+      <div class="head-actions">
+        <router-link class="corpus btn ghost" to="/corpus"><LibraryBig :size="16" />参考语料</router-link>
+        <button class="btn primary" @click="focusCreate"><Plus :size="17" />新建书稿</button>
+      </div>
     </header>
+    <section v-if="!loading && !loadError && projects.length" class="overview-grid" aria-label="作品概览">
+      <article class="overview-card overview-primary">
+        <div class="overview-icon"><BookOpen :size="18" /></div>
+        <div><span>正在创作</span><strong>{{ activeCount }}</strong><small>{{ completedCount }} 部已完成</small></div>
+      </article>
+      <article class="overview-card">
+        <div class="overview-icon muted-icon"><PenLine :size="18" /></div>
+        <div><span>已写段落</span><strong>{{ segmentCount }}</strong><small>来自 {{ projects.length }} 部作品</small></div>
+      </article>
+      <article class="overview-card">
+        <div class="overview-icon muted-icon"><LibraryBig :size="18" /></div>
+        <div><span>已接入语料</span><strong>{{ referencedCount }}</strong><small>作品已绑定参考语料</small></div>
+      </article>
+      <article v-if="latestProject" class="overview-card latest-card">
+        <div class="overview-icon muted-icon"><Clock3 :size="18" /></div>
+        <div><span>最近创建</span><strong class="latest-title" :title="latestProject.title">{{ latestProject.title }}</strong><small>{{ latestProject.created_at ? formatDate(latestProject.created_at) : "时间未知" }}</small></div>
+      </article>
+    </section>
     <div v-if="deleteReceipt" class="notice ok" role="status">
       {{ deleteReceipt }} <button aria-label="关闭提示" @click="deleteReceipt = null"><X :size="15" /></button>
     </div>
@@ -231,7 +270,7 @@ function formatDate(value: string | null) {
     </div>
     <div v-else-if="!filteredProjects.length" class="empty">没有匹配的书稿<button class="btn" @click="resetFilters">清除筛选</button></div>
     <div v-else class="books" :class="{ compact }">
-      <article v-for="p in filteredProjects" :key="p.id" class="project-card">
+      <article v-for="p in filteredProjects" :key="p.id" class="project-card" :class="`state-${stateClass(p)}`">
         <router-link class="book" :to="`/projects/${p.id}`" :aria-label="`打开书稿 ${p.title}`" :title="p.title">
           <div class="binding" :class="{ light: coverOf(p).paper }" aria-hidden="true">
             <img :src="`/bindings/${coverOf(p).name}.webp`" alt="" loading="lazy" />
@@ -241,7 +280,10 @@ function formatDate(value: string | null) {
           <div class="info">
             <h2>{{ p.title }}</h2>
             <p v-if="compact && p.premise" :title="p.premise">{{ p.premise }}</p>
-            <p><span v-if="p.id === recentProjectId" class="recent">最近打开 · </span>{{ p.status === 'completed' ? '已完成' : '创作中' }} · {{ p.segment_count || 0 }} 段</p>
+            <p><span v-if="p.id === recentProjectId" class="recent">最近打开 · </span>{{ stateLabel(p) }} · {{ p.segment_count || 0 }} 段</p>
+            <div v-if="!compact" class="card-meta">
+              <span v-if="p.genre">{{ p.genre }}</span><span v-if="p.style">{{ p.style }}</span><span v-if="p.reference_novel_ids?.length">已接入语料</span>
+            </div>
           </div>
           <time v-if="compact && p.created_at">{{ formatDate(p.created_at) }} 创建</time>
         </router-link>
@@ -249,7 +291,7 @@ function formatDate(value: string | null) {
           aria-haspopup="dialog" @click="chooseCover(p)"><Ellipsis :size="19" /></button>
       </article>
     </div>
-    <footer v-if="projects.length">{{ filteredProjects.length }} 部作品 · 全书架共 {{ segmentCount }} 段</footer>
+    <footer v-if="projects.length"><span>{{ filteredProjects.length }} 部作品</span><span>全书架共 {{ segmentCount }} 段</span><span class="footer-next">继续创作时，正文会优先保持在中心位置</span></footer>
 
     <dialog ref="coverDialog" class="cover-dialog" aria-labelledby="cover-title" @close="coverBook = null">
       <form v-if="coverBook" @submit.prevent="saveCover">
@@ -311,11 +353,25 @@ function formatDate(value: string | null) {
 .plan-start { display:grid; gap:6px; width:100%; margin:16px 0; padding:16px; text-align:left; color:var(--accent-ink); background:var(--accent-soft); border:1px solid var(--accent-line); border-radius:var(--radius); cursor:pointer }
 .plan-start:hover { border-color:var(--accent) }
 .plan-start span { font-size:13px; line-height:1.6 }
-.shelf { max-width: 1160px; margin: 6px auto; }
+.shelf { max-width: 1240px; margin: 6px auto; }
 header, .tools, .filters, .view, .corpus, .search, .return-label, .return-actions, .book-links, .dialog-head, .book-links a {
   display: flex; align-items: center; gap: 12px;
 }
-h1 { margin-right: auto; font: bold 30px var(--font-display); }
+.shelf-head { justify-content: space-between; align-items: flex-end; gap: 30px; padding: 12px 0 26px; border-bottom: 1px solid var(--border); }
+.shelf-head h1 { margin-top: 4px; font: bold clamp(32px, 5vw, 48px)/1.1 var(--font-display); letter-spacing: -.035em; }
+.eyebrow { display: flex; align-items: center; gap: 6px; margin: 0; color: var(--accent-ink); font-size: 11px; font-weight: 750; letter-spacing: .15em; text-transform: uppercase; }
+.shelf-lede { max-width: 520px; margin: 10px 0 0; color: var(--fg-muted); font-size: 14px; }
+.head-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+.head-actions .corpus { margin: 0; }
+.overview-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin: 22px 0 28px; }
+.overview-card { display: flex; align-items: center; gap: 12px; min-width: 0; padding: 15px 16px; border: 1px solid var(--border); border-radius: 12px; background: var(--bg-elev); box-shadow: var(--shadow-sm); }
+.overview-card > div:last-child { min-width: 0; }
+.overview-card span, .overview-card small { display: block; color: var(--fg-muted); font-size: 11px; }
+.overview-card strong { display: block; margin-top: 2px; color: var(--fg); font: 650 25px/1.2 var(--font-display); }
+.overview-card small { margin-top: 3px; color: var(--fg-faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.overview-icon { display: grid; place-items: center; width: 34px; height: 34px; flex: none; border-radius: 10px; color: var(--accent-ink); background: var(--accent-soft); }
+.muted-icon { color: var(--fg-muted); background: var(--bg-sunken); }
+.latest-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 17px !important; }
 .corpus { gap: 6px; font-size: 14px; color: var(--fg-muted); margin-right: 10px; }
 .corpus:hover, .book-links a:hover { color: var(--accent); }
 button:not(.btn) {
@@ -334,7 +390,7 @@ button:not(.btn) {
 .return-actions { margin-top: 17px; }
 .return-actions .btn:not(.primary) { border-color: #bacdc3; color: #153b35; background: #ffffff8c; }
 .return-actions .btn:not(.primary):hover { background: white; }
-.tools { margin: 24px 0 28px; padding-bottom: 10px; border-bottom: 1px solid var(--border); }
+.tools { margin: 0 0 24px; padding: 12px 0 10px; border-bottom: 1px solid var(--border); }
 .filters { margin-right: auto; gap: 24px; }
 .filters button { padding-inline: 0; position: relative; }
 .filters span { color: var(--fg-faint); font-size: 12px; }
@@ -373,6 +429,9 @@ button:not(.btn) {
 .info h2 { margin-right: 37px; font-size: 16px; }
 .info h2, .info p { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .info p, time, footer { color: var(--fg-muted); font-size: 12px; margin: 5px 0 0; }
+.card-meta { display: flex; gap: 6px; margin-top: 9px; overflow: hidden; }
+.card-meta span { padding: 3px 7px; border-radius: 99px; color: var(--fg-muted); background: var(--bg-sunken); font-size: 10px; white-space: nowrap; }
+.state-done .binding { filter: saturate(.72); }
 .recent { color: var(--accent); }
 .project-card .manage { position: absolute; bottom: 17px; right: -5px; min-width: 38px; height: 36px; padding: 0; }
 .danger, .cover-dialog .delete { color: var(--danger); }
@@ -384,7 +443,8 @@ button:not(.btn) {
 .compact .info { flex: 1; margin: 0; }
 .compact .info h2 { margin-right: 0; }
 .compact .manage { position: static; }
-footer { margin-top: 38px; }
+footer { display: flex; gap: 16px; align-items: center; margin-top: 38px; }
+footer .footer-next { margin-left: auto; color: var(--fg-faint); }
 dialog { background: var(--bg-elev); color: var(--fg); border: 1px solid var(--border); border-radius: 8px; width: min(440px, 92%); padding: 26px; box-shadow: var(--shadow-lg); }
 dialog::backdrop { background: #071e1a66; }
 dialog h2 { margin-bottom: 20px; font-size: 19px; }
@@ -420,6 +480,7 @@ html[data-theme="ink"] .shelf :is(.return-label,.return-book p) { color: #cfdbd0
 }
 @keyframes reveal { from { transform: translateY(10px); opacity: 0; } }
 @media(max-width: 840px) {
+  .overview-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .return-book, .first-book {
     background-image: linear-gradient(90deg,#ecefe6 16%,#ecefe6d9 47%,transparent 82%),url("/bindings/lake.webp");
     background-position: 0 0, 90% center;
@@ -429,6 +490,12 @@ html[data-theme="ink"] .shelf :is(.return-label,.return-book p) { color: #cfdbd0
 }
 @media(max-width: 720px) {
   .shelf { margin: 0 auto; }
+  .shelf-head { align-items: flex-start; flex-direction: column; padding-bottom: 18px; }
+  .head-actions { width: 100%; justify-content: flex-start; }
+  .overview-grid { gap: 8px; margin-block: 16px 20px; }
+  .overview-card { padding: 12px; }
+  .overview-icon { width: 30px; height: 30px; }
+  .overview-card strong { font-size: 22px; }
   header { gap: 8px; }
   h1 { font-size: 22px; }
   .corpus { margin: 0; font-size: 13px; }
@@ -463,6 +530,7 @@ html[data-theme="ink"] .shelf :is(.return-label,.return-book p) { color: #cfdbd0
   .books { grid-template-columns: repeat(3,minmax(0,1fr)); }
 }
 @media(max-width: 360px) {
+  .overview-grid { grid-template-columns: 1fr; }
   .return-actions .btn svg { display: none; }
   .return-book h2 { max-width: 100%; }
   header .btn { padding-inline: 8px; }
