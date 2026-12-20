@@ -1345,7 +1345,21 @@ export interface DiagnosticsRunDetail {
   note: string; request_hash: string; started_at: string | null; finished_at: string | null;
   evidence_count: number; stale: boolean;
   ensemble?: EnsembleUsage | null;
-  recovery: { available: boolean; action: string; reason: string };
+  recovery: {
+    available: boolean;
+    action: string;
+    reason: string;
+    resume?: {
+      available: boolean;
+      reason: string;
+      completed_calls: number;
+      total_calls: number;
+      completed_stages: string[];
+      next_stage: string | null;
+      actors: string[];
+      chapter: number | null;
+    } | null;
+  };
   cancel_requested?: boolean;
   attempt?: number;
   max_attempts?: number;
@@ -1365,6 +1379,11 @@ export interface DiagnosticsRunActionResult {
   retried_from?: number;
   agent_run_id?: number | null;
   result?: unknown;
+  action?: string;
+  project_id?: number;
+  writing_url?: string;
+  message?: string;
+  resume?: DiagnosticsRunDetail["recovery"]["resume"];
 }
 
 /**

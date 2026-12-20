@@ -73,6 +73,9 @@ class WritingRequest(StrictRequest):
 
 class GenerateBody(WritingRequest):
     ensemble_decision: ensemble_consent.Decision | None = None
+    # 诊断中心交回的安全合演快照。只接受服务端签发的任务 ID，不能由客户端
+    # 选择演员、预算或注入任意阶段结果。
+    resume_run_id: int | None = Field(default=None, gt=0, strict=True)
 
 
 class GenerateLoopBody(StrictRequest):
@@ -425,6 +428,14 @@ def ensemble_proposal(body: WritingRequest, db: Session = Depends(get_db), reque
 def _authorize(db, project, body, plan, theatre):
     from app.llm.provider import get_llm_provider
 
+    if body.resume_run_id is not None:
+        if body.ensemble_decision:
+            raise HTTPException(409, "续跑合演不能同时提交新的授权决定")
+        try:
+            permit = ensemble_consent.resume(db, project, body, plan, theatre, get_llm_provider())
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        return {"ensemble_permit": permit}
     if not body.ensemble_decision:
         return {}
     try:
@@ -467,7 +478,8 @@ def generate(body: GenerateBody, db: Session = Depends(get_db), request: Request
         db, proj, body.theatre_round_id, plan["chapter"],
     )
     foreshadow_mode = _foreshadow_mode(body.foreshadow_mode)
-    _begin_generation(proj.id, ensemble=bool(body.ensemble_decision and body.ensemble_decision.choice == "approve_once"))
+    _begin_generation(proj.id, ensemble=bool(body.resume_run_id or
+                                             (body.ensemble_decision and body.ensemble_decision.choice == "approve_once")))
     approved = {}
     saved = False
     try:
@@ -616,7 +628,8 @@ def generate_stream(body: GenerateBody, db: Session = Depends(get_db), request: 
     # 生成器在依赖会话关闭后才迭代；commit 会 expire 全部字段，连 proj.id
     # 都会触发 DetachedInstanceError，所以这里先取出纯值。
     project_id = proj.id
-    _begin_generation(project_id, ensemble=bool(body.ensemble_decision and body.ensemble_decision.choice == "approve_once"))
+    _begin_generation(project_id, ensemble=bool(body.resume_run_id or
+                                               (body.ensemble_decision and body.ensemble_decision.choice == "approve_once")))
     try:
         approved = _authorize(db, proj, body, plan, theatre_context)
     except Exception:

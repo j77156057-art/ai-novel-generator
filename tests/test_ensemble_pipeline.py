@@ -122,6 +122,7 @@ def app(tmp_path, monkeypatch):
     local = FastAPI()
     local.include_router(generation.router)
     local.include_router(story_cards.router)
+    local.include_router(diagnostics.router)
     with TestClient(local) as client:
         yield client, sessions, model
     sql.dispose()
@@ -171,7 +172,10 @@ def test_http_generation_and_billing(app, mode, stream):
             assert all("actor" not in r and "line" not in r for r in calls)
         if mode in ("failed", "crash"):
             assert run.error_code == ("fallback" if mode == "failed" else "interrupted")
-            assert diagnostics.diagnostic_run_detail(run.id, db)["recovery"]["available"] is False
+            detail = diagnostics.diagnostic_run_detail(run.id, db)
+            assert detail["recovery"]["available"] is False
+            if mode == "crash":
+                assert detail["recovery"]["action"] == "重新发起"
             with pytest.raises(HTTPException, match="没有安全"):
                 diagnostics.retry_run(run.id, db)
     rows = client.get("/api/generations/91").json()
@@ -190,6 +194,36 @@ def test_http_generation_and_billing(app, mode, stream):
     previous = len(model.seen)
     assert client.post(route, json=request).status_code == 409
     assert len(model.seen) == previous
+
+
+def test_diagnostics_handoff_resumes_verified_stages_without_repeating_calls(app):
+    client, sessions, model = app
+    model.whisper = False
+    model.crash = True
+    request = authorize(client)
+    failed = client.post("/api/generate-stream", json=request)
+    assert failed.status_code == 200
+    run_id = request["ensemble_decision"]["offer_id"]
+    with sessions() as db:
+        detail = diagnostics.diagnostic_run_detail(run_id, db)
+        assert detail["recovery"]["available"] is True
+        assert detail["recovery"]["resume"]["completed_calls"] == 19
+    handoff = client.post(f"/api/diagnostics/runs/{run_id}/resume")
+    assert handoff.status_code == 200, handoff.text
+    assert handoff.json()["writing_url"].endswith(f"resume_run={run_id}")
+    calls_before = len(model.seen)
+    model.crash = False
+    resume_request = {key: value for key, value in request.items() if key != "ensemble_decision"}
+    resume_request["resume_run_id"] = run_id
+    resumed = client.post("/api/generate-stream", json=resume_request)
+    assert resumed.status_code == 200, resumed.text
+    frames = [json.loads(line[6:]) for line in resumed.text.splitlines() if line.startswith("data: ")]
+    assert frames[-1]["type"] == "done"
+    assert len(model.seen) == calls_before  # 已完成的合演调用从快照回放
+    with sessions() as db:
+        run = db.get(AgentRun, run_id)
+        assert run.status == "success", (run.error_code, run.error_message, run.note)
+        assert len(json.loads(run.payload_json)["calls"]) == 19
 
 
 def test_no_browser_cross_origin_or_direct_escalation(app):

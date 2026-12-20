@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue";
+import { useRouter } from "vue-router";
 import { Activity, CheckCircle2, CircleAlert, Database, Download, Globe2, RefreshCw, Server, TriangleAlert } from "@lucide/vue";
 import { api } from "@/api/client";
 import type { DiagnosticsBackupList, DiagnosticsReport, DiagnosticsRunDetail, EnsembleUsage } from "@/api/types";
@@ -14,6 +15,7 @@ const selectedRun = ref<DiagnosticsRunDetail | null>(null);
 const detailBusy = ref(false);
 const actionBusy = ref(false);
 const backupPreview = ref<{ filename: string; integrity: string; tables: Record<string, number> } | null>(null);
+const router = useRouter();
 
 const modelRows = computed(() => report.value ? Object.entries(report.value.models).map(([key, value]) => ({ key, ...value })) : []);
 const formatBytes = (value: number | null) => {
@@ -45,7 +47,7 @@ async function showRun(runId: number): Promise<void> {
   catch (err) { notice.value = err instanceof Error ? err.message : String(err); }
   finally { detailBusy.value = false; }
 }
-async function runAction(action: "cancel" | "takeover" | "retry"): Promise<void> {
+async function runAction(action: "cancel" | "takeover" | "retry" | "resume"): Promise<void> {
   const run = selectedRun.value;
   if (!run || actionBusy.value) return;
   actionBusy.value = true;
@@ -55,7 +57,14 @@ async function runAction(action: "cancel" | "takeover" | "retry"): Promise<void>
       ? await api.cancelDiagnosticsRun(run.id)
       : action === "takeover"
         ? await api.takeoverDiagnosticsRun(run.id)
-        : await api.retryDiagnosticsRun(run.id);
+        : action === "retry"
+          ? await api.retryDiagnosticsRun(run.id)
+          : await api.resumeDiagnosticsRun(run.id);
+    if (action === "resume" && result.writing_url) {
+      notice.value = result.message || "已核对快照，正在打开写作台。";
+      await router.push(result.writing_url);
+      return;
+    }
     notice.value = action === "retry"
       ? `任务已重新发起${result.agent_run_id ? ` · 新任务 #${result.agent_run_id}` : ""}`
       : action === "cancel" ? "已请求取消任务。" : "已接管任务租约。";
@@ -175,9 +184,16 @@ onMounted(load);
           </dl>
           <p v-if="selectedRun.error_message" class="hint bad">{{ selectedRun.error_code || '失败' }} · {{ selectedRun.error_message }}</p>
           <p class="hint">{{ selectedRun.recovery.reason }}</p>
+          <div v-if="selectedRun.recovery.resume?.available" class="resume-summary">
+            <strong>可从快照继续</strong>
+            <span>已核对 {{ selectedRun.recovery.resume.completed_calls }} / {{ selectedRun.recovery.resume.total_calls }} 个阶段调用</span>
+            <span v-if="selectedRun.recovery.resume.next_stage">下一步：{{ selectedRun.recovery.resume.next_stage }}</span>
+          </div>
           <div class="run-actions">
+            <button v-if="selectedRun.recovery.action === 'resume_ensemble'" class="btn primary"
+              :disabled="actionBusy" @click="runAction('resume')">继续合演</button>
             <button v-if="selectedRun.status === 'failed' && selectedRun.recovery.available" class="btn primary"
-              :disabled="actionBusy" @click="runAction('retry')">重试任务</button>
+              :disabled="actionBusy || selectedRun.recovery.action === 'resume_ensemble'" @click="runAction('retry')">重试任务</button>
             <button v-if="selectedRun.status === 'running' && selectedRun.stale && selectedRun.recovery.available" class="btn"
               :disabled="actionBusy" @click="runAction('takeover')">接管租约</button>
             <button v-if="!selectedRun.cancel_requested && (selectedRun.ensemble?.active ?? ['running','pending','queued'].includes(selectedRun.status))"
@@ -194,6 +210,7 @@ onMounted(load);
 .diagnostics-hero{display:flex;justify-content:space-between;gap:24px;align-items:end;margin-bottom:28px}.eyebrow{color:var(--accent);font-size:12px;letter-spacing:.12em;text-transform:uppercase;margin:0 0 8px}.diagnostics-hero h1{font:700 clamp(30px,5vw,48px) var(--font-serif);margin:0 0 10px}.lede{max-width:600px;color:var(--fg-muted);line-height:1.7;margin:0}.hero-actions{display:flex;gap:8px;flex-wrap:wrap}.status-banner{display:flex;gap:12px;align-items:center;padding:16px 18px;border:1px solid var(--border);border-radius:var(--radius-md);margin-bottom:16px}.status-banner.good{background:color-mix(in srgb,#247b5a 10%,var(--bg-elev));color:#237354}.status-banner.warn{background:color-mix(in srgb,#b36b16 12%,var(--bg-elev));color:#9a5b12}.status-banner strong,.status-banner span{display:block}.status-banner span{font-size:12px;color:var(--fg-muted);margin-top:3px}.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}.panel{border:1px solid var(--border);border-radius:var(--radius-md);background:var(--bg-elev);padding:18px;min-width:0}.panel.wide{grid-column:span 2}.panel-title{display:flex;align-items:center;gap:8px;margin-bottom:16px;color:var(--accent-ink)}.panel-title h2{font-size:15px;margin:0}.panel-meta{margin-left:auto;color:var(--fg-muted);font-size:12px}.panel dl{display:grid;grid-template-columns:62px 1fr;gap:10px 12px;margin:0;font-size:13px}.panel dt{color:var(--fg-muted)}.panel dd{margin:0;overflow:hidden;text-overflow:ellipsis}.mono{font-family:ui-monospace,monospace}.ok{color:#237354}.bad,.danger{color:#b04b3f}.metrics{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}.metrics div{background:var(--bg-sunken);border-radius:10px;padding:13px}.metrics b,.metrics span{display:block}.metrics b{font-size:23px}.metrics span{color:var(--fg-muted);font-size:12px;margin-top:3px}.failure-list{list-style:none;padding:0;margin:15px 0 0;border-top:1px solid var(--border)}.failure-list li{display:flex;justify-content:space-between;gap:10px;padding:9px 0;border-bottom:1px solid var(--border);font-size:12px}.failure-list small{color:var(--fg-muted)}.model-list{display:grid;gap:8px}.model-row{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:10px 12px;background:var(--bg-sunken);border-radius:9px}.model-row strong,.model-row span{display:block}.model-row span{font-size:12px;color:var(--fg-muted);margin-top:3px}.pill{padding:4px 8px;border-radius:99px;font-size:11px!important;white-space:nowrap}.pill.live{background:#d9eee4;color:#237354}.pill.fallback{background:#f8e8d2;color:#9a5b12}.text-action{border:0;background:none;color:var(--accent);padding:14px 0 0;cursor:pointer;font-size:12px}.muted{font-size:12px;color:var(--fg-muted)}.notice{display:flex;align-items:center;gap:7px;color:#237354;font-size:13px}.notice.error{color:#b04b3f}.spin{animation:spin .8s linear infinite}@keyframes spin{to{transform:rotate(360deg)}}
 .run-link{border:0;background:none;color:var(--fg);padding:0;cursor:pointer;text-align:left}.run-link:hover{color:var(--accent)}.backup-list{list-style:none;padding:0;margin:12px 0 0;border-top:1px solid var(--border)}.backup-list li{display:flex;justify-content:space-between;gap:8px;padding:7px 0;border-bottom:1px solid var(--border);font-size:11px}.backup-list small{display:block;margin-top:3px;color:var(--fg-muted)}.hint{font-size:12px;color:var(--fg-muted);line-height:1.5}.close{margin-left:auto;border:0;background:none;color:var(--fg-muted);cursor:pointer}.modal-backdrop{position:fixed;inset:0;z-index:40;background:rgba(20,25,24,.35);display:grid;place-items:center;padding:20px}.run-modal{width:min(560px,100%);box-shadow:0 18px 55px rgba(0,0,0,.2)}
 .run-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:18px}
+.resume-summary{display:grid;gap:4px;margin-top:14px;padding:12px;border:1px solid color-mix(in srgb,var(--accent) 32%,var(--border));border-radius:10px;background:color-mix(in srgb,var(--accent) 8%,var(--bg-elev));font-size:12px}.resume-summary span{color:var(--fg-muted)}
 .backup-actions{display:flex;align-items:center;gap:8px}.backup-actions .text-action{padding:0}
 .telemetry-grid{display:grid;gap:8px}.telemetry-row{display:grid;grid-template-columns:72px 1fr 1.4fr auto;gap:10px;align-items:center;padding:10px 12px;background:var(--bg-sunken);border-radius:9px;font-size:12px}.telemetry-row span{color:var(--fg-muted)}.telemetry-row b{font-variant-numeric:tabular-nums}@media(max-width:720px){.telemetry-row{grid-template-columns:1fr 1fr}.telemetry-row b{grid-column:2}}
 @media(max-width:720px){.diagnostics-hero{display:block}.hero-actions{margin-top:18px}.grid{grid-template-columns:1fr}.panel.wide{grid-column:auto}.metrics{grid-template-columns:repeat(2,1fr)}}

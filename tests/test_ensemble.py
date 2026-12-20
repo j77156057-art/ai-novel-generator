@@ -31,6 +31,7 @@ class Model(provider.OpenAICompatibleChatProvider):
         super().__init__("fixture", "https://writer.invalid", "flash", models=["other"])
         self.seen = []
         self.fail_at = ""
+        self.whisper = True
         self.choice = dict(recommend=True, reason="挽留必须避开第三人。", actors=list(CAST))
 
     def chat(self, system, user, **kwargs):
@@ -53,7 +54,7 @@ class Model(provider.OpenAICompatibleChatProvider):
             me = data["self"]["name"]
             result = dict(to=CAST[(CAST.index(me) + 1) % len(CAST)],
                           line="低声暗号" if me == CAST[0] else "等等。",
-                          private=f"{me}的私念", action="扶门", whisper=me == CAST[0])
+                          private=f"{me}的私念", action="扶门", whisper=self.whisper and me == CAST[0])
         elif system.startswith(team.RECORD):
             result = dict(keep=[1, 3], cut=[4], change="她回头了")
         elif system.startswith(tuple(team.NOTES.values())):

@@ -227,6 +227,7 @@ const writingSegmentNo = ref<number | null>(null);
 const writingRunKey = ref(0);
 const writingInstruction = ref("");
 const writingExpectedChapter = ref<number | null>(null);
+const writingResumeRunId = ref<number | null>(null);
 
 /**
  * 设定抽屉是否打开。
@@ -252,11 +253,12 @@ function openSettings(target: number): void {
 }
 
 /** 主按钮：先开面板，由作者确认参数后再生成（不直接烧 token）。 */
-function openWritingPanel(mode: "view" | "continue" = "view", instruction = "", expectedChapter: number | null = null): void {
+function openWritingPanel(mode: "view" | "continue" = "view", instruction = "", expectedChapter: number | null = null, resumeRunId: number | null = null): void {
   writingMode.value = mode;
   writingSegmentNo.value = mode === "view" ? readingSegment.value?.segment_no ?? null : null;
   writingInstruction.value = instruction;
   writingExpectedChapter.value = expectedChapter;
+  writingResumeRunId.value = resumeRunId;
   writingRunKey.value += 1;
   writingOpen.value = true;
 }
@@ -4943,6 +4945,17 @@ async function initialize() {
     if (!project.value) return;
     kgSourceOptions.value = buildSourceOptions();
     await loadGenerations();
+    const resumeRun = Number(route.query.resume_run);
+    if (Number.isInteger(resumeRun) && resumeRun > 0) {
+      openWritingPanel("continue", "", null, resumeRun);
+      actionNotice.value = {
+        kind: "ok",
+        text: `已接回合演任务 #${resumeRun}。写作台会复用已完成阶段，确认当前章节后继续。`,
+      };
+      const query = { ...route.query };
+      delete query.resume_run;
+      void router.replace({ query });
+    }
     // 档 3 两个入口的数据（只读列表），与正文一起加载；失败各自降级，不阻塞工作台。
     void loadSnapshots();
     void loadProposals();
@@ -8208,6 +8221,7 @@ onUnmounted(() => {
     :run-key="writingRunKey"
     :instruction="writingInstruction"
     :expected-chapter="writingExpectedChapter"
+    :resume-run-id="writingResumeRunId"
     @close="closeWritingPanel"
     @updated="onWritingUpdated"
   />

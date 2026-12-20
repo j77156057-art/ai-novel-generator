@@ -1048,6 +1048,7 @@ export const api = {
     expectedChapter?: number | null,
     theatreRoundId?: number | null,
     confirmEnsemble?: (offer: EnsembleOffer, signal?: AbortSignal) => Promise<EnsembleChoice>,
+    resumeRunId?: number | null,
   ): Promise<void> => {
     const writing = {
       project_id: projectId,
@@ -1060,9 +1061,12 @@ export const api = {
       ...(Number.isInteger(theatreRoundId) && (theatreRoundId ?? 0) > 0
         ? { theatre_round_id: theatreRoundId }
         : {}),
+      ...(Number.isInteger(resumeRunId) && (resumeRunId ?? 0) > 0
+        ? { resume_run_id: resumeRunId }
+        : {}),
     };
     let decision: { choice: EnsembleChoice; offer_id: number; token: string } | undefined;
-    if (confirmEnsemble && !fast) {
+    if (confirmEnsemble && !fast && !resumeRunId) {
       onStage?.({ type: "stage", stage: "prepare", label: "判断本章是否需要分角色合演" });
       const proposal = await request<EnsembleOffer | { status: "standard" | "unavailable" }>(
         "/generation/ensemble-proposal", { ...jsonInit("POST", writing), signal },
@@ -1411,6 +1415,7 @@ export const api = {
   cancelDiagnosticsRun: (runId: number) => request<DiagnosticsRunActionResult>(`/diagnostics/runs/${runId}/cancel`, jsonInit("POST")),
   takeoverDiagnosticsRun: (runId: number) => request<DiagnosticsRunActionResult>(`/diagnostics/runs/${runId}/takeover`, jsonInit("POST")),
   retryDiagnosticsRun: (runId: number) => request<DiagnosticsRunActionResult>(`/diagnostics/runs/${runId}/retry`, jsonInit("POST")),
+  resumeDiagnosticsRun: (runId: number) => request<DiagnosticsRunActionResult>(`/diagnostics/runs/${runId}/resume`, jsonInit("POST")),
   downloadDiagnosticsBackup: () => {
     const a = document.createElement("a");
     a.href = `${BASE}/diagnostics/backup/download`;

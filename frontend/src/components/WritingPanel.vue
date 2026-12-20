@@ -67,6 +67,7 @@ const props = withDefaults(
     runKey?: number;
     instruction?: string;
     expectedChapter?: number | null;
+    resumeRunId?: number | null;
   }>(),
   {
     open: true,
@@ -75,6 +76,7 @@ const props = withDefaults(
     runKey: 0,
     instruction: "",
     expectedChapter: null,
+    resumeRunId: null,
   },
 );
 
@@ -1249,6 +1251,7 @@ async function runContinue(instruction = ""): Promise<void> {
       props.expectedChapter,
       theatreRoundId.value ? Number(theatreRoundId.value) : null,
       consentForCurrentPage(),
+      props.resumeRunId,
     );
     finishAgentSteps(false, genNote.value || "生成完成");
     const landed = landedRef.value;

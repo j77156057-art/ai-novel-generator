@@ -13,6 +13,7 @@ from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from app.ai_detection.plot_progress import digest
+from app.agent_run_meta import payload
 from app.config import settings
 from app.generation import ensemble
 from app.generation.plot_design import Record
@@ -102,7 +103,7 @@ def _context(db, project, body, plan, theatre, provider):
         cast = set(names) if names else None
     binding = _binding(db, project, provider, story_cards, chapter)
     source = _fingerprint(dict(
-        params=body.model_dump(exclude={"ensemble_decision"}), chapter=chapter, theatre=theatre,
+        params=body.model_dump(exclude={"ensemble_decision", "resume_run_id"}), chapter=chapter, theatre=theatre,
         binding=binding, timeline=project.plot_timeline, persona=project.plot_bible,
         roster=sorted(cast) if cast is not None else None,
     ))
@@ -251,6 +252,130 @@ def usage_summary(run):
                 resume_available=resume_available)
 
 
+_RESUME_BLOCKED = "这份合演快照不能安全续跑，请回到写作台重新发起"
+
+
+def resume_capability(db: Session, run: AgentRun) -> dict:
+    """验证诊断中心是否可以把合演交回写作台。
+
+    诊断路由只负责交接，绝不在这里直接写正文。续跑的前提是每一个已发出
+    的供应商请求都有确定的成功回报，并且公开快照与调用顺序完全一致。任何
+    pending、失败、缺少演员绑定或项目/模型/资料指纹漂移都会关闭续跑入口。
+    """
+    base = dict(available=False, reason=_RESUME_BLOCKED, completed_calls=0,
+                total_calls=0, completed_stages=[], next_stage=None, actors=[], chapter=None)
+    if run.task_type != TASK:
+        base["reason"] = "这不是分角色合演任务"
+        return base
+    if run.status != "failed" or run.error_code != "interrupted":
+        base["reason"] = "只有未收到保存回执的中断任务可以续跑"
+        return base
+    data = payload(run)
+    actors = data.get("actors")
+    calls = data.get("calls")
+    resume = data.get("resume")
+    base["chapter"] = data.get("chapter") if type(data.get("chapter")) is int else None
+    base["actors"] = list(actors) if isinstance(actors, list) else []
+    if (not isinstance(actors, list) or len(actors) < 2 or len(set(actors)) != len(actors)
+            or any(not isinstance(name, str) or not name.strip() for name in actors)):
+        base["reason"] = "快照缺少可验证的演员名单"
+        return base
+    if not isinstance(calls, list) or not isinstance(resume, list) or not calls:
+        base["reason"] = "快照缺少完整调用记录"
+        return base
+    base["total_calls"] = len(calls)
+    base["completed_calls"] = len(resume)
+    base["completed_stages"] = list(dict.fromkeys(
+        str(row.get("stage"))[:120] for row in calls
+        if isinstance(row, dict) and row.get("stage")))
+    for index, row in enumerate(calls, 1):
+        item = resume[index - 1] if index <= len(resume) else None
+        if (not isinstance(row, dict) or row.get("status") != "ok"
+                or not isinstance(item, dict) or item.get("call") != index
+                or item.get("task") != row.get("task")
+                or (row.get("actor") is not None and item.get("actor") != row.get("actor"))
+                or (row.get("actor_digest") and digest(str(item.get("actor") or "")) != row.get("actor_digest"))
+                or item.get("stage") != row.get("stage")
+                or not isinstance(item.get("result"), dict)):
+            base["reason"] = "快照包含 pending、失败或顺序不一致的调用"
+            return base
+        if _contains_private_snapshot(item.get("result")):
+            base["reason"] = "快照包含私密或原始模型字段"
+            return base
+    expected = ensemble.budget(len(actors))
+    if data.get("budget") != expected:
+        base["reason"] = "合演预算与演员名单不一致"
+        return base
+    if data.get("model") != run.model:
+        base["reason"] = "快照模型与任务记录不一致"
+        return base
+    project = db.get(Project, run.project_id)
+    if project is None or type(data.get("binding")) is not str or not data.get("binding"):
+        base["reason"] = "项目或资料指纹缺失"
+        return base
+    try:
+        from app.llm.provider import get_llm_provider
+
+        provider = get_llm_provider()
+        current = _binding(db, project, provider, _cards(db, project.id), int(data["chapter"]))
+    except Exception:  # noqa: BLE001 - 诊断页不泄漏 provider 细节
+        base["reason"] = "当前模型或项目资料无法核对"
+        return base
+    if provider.model != run.model or current != data["binding"]:
+        base["reason"] = "项目资料或模型已经变化，请重新发起合演"
+        return base
+    base["available"] = True
+    base["reason"] = "快照已核对。继续操作会回到写作台，并复用已完成阶段。"
+    base["next_stage"] = "写手整合本章" if len(calls) >= expected["calls"] else "继续合演"
+    return base
+
+
+def resume(db: Session, project, body, plan, theatre, provider) -> Permit:
+    """把已核对的中断快照重新挂回一次新的写作执行窗口。"""
+    run = db.get(AgentRun, int(body.resume_run_id), populate_existing=True)
+    if not run or run.project_id != project.id or run.task_type != TASK:
+        raise ValueError(_RESUME_BLOCKED)
+    capability = resume_capability(db, run)
+    if not capability["available"]:
+        raise ValueError(capability["reason"])
+    context = _context(db, project, body, plan, theatre, provider)
+    data = payload(run)
+    if not context or run.model != provider.model or data.get("binding") != context[3]:
+        raise ValueError(EXPIRED)
+    if int(data.get("chapter") or 0) != int(plan.get("chapter") or 0):
+        raise ValueError(EXPIRED)
+    actors = tuple(data.get("actors") or ())
+    if tuple(capability.get("actors") or ()) != actors:
+        raise ValueError(EXPIRED)
+    permit = Permit(run.id, project.id, plan["chapter"], run.model, actors, context[0],
+                    context[3], secrets.token_hex(32))
+    result = db.execute(update(AgentRun).where(
+        AgentRun.id == run.id, AgentRun.project_id == project.id,
+        AgentRun.task_type == TASK, AgentRun.status == "failed",
+        AgentRun.error_code == "interrupted", AgentRun.cancel_requested.is_(False),
+    ).values(status="approved", finished_at=None, error_code=None, error_message=None,
+             request_hash=_fingerprint(asdict(permit)),
+             idempotency_key=_fingerprint(["resume", run.id, run.request_hash]),
+             note="合演快照已核对，等待写作台续跑"))
+    if result.rowcount != 1:
+        db.rollback()
+        raise ValueError(_RESUME_BLOCKED)
+    db.commit()
+    return permit
+
+
+def _contains_private_snapshot(value) -> bool:
+    """递归拒绝恢复快照中的私密字段和原始请求/回报。"""
+    forbidden = {"private", "secret", "prompt", "input", "output", "raw", "forbidden_knowledge"}
+    if isinstance(value, dict):
+        return value.get("whisper") is True or any(
+            str(key).lower() in forbidden or _contains_private_snapshot(item)
+            for key, item in value.items())
+    if isinstance(value, list):
+        return any(_contains_private_snapshot(item) for item in value)
+    return False
+
+
 def _stop_key(project_id, decision):
     return _fingerprint(["stop", project_id, decision.offer_id, decision.token])
 
@@ -299,8 +424,10 @@ def request_stop(db, run):
 
 def checkpoint(bind, permit, calls, status="running", resume=None):
     """独立事务记下每次调用前后的用量。正文回滚、断流均不抹掉已经发生的消耗。"""
-    record = dict(chapter=permit.chapter, budget=ensemble.budget(len(permit.actors)), status=status,
-                  calls=[{k: v for k, v in row.items() if k != "actor"} for row in calls],
+    record = dict(chapter=permit.chapter, actors=list(permit.actors), model=permit.model,
+                  binding=permit.source, budget=ensemble.budget(len(permit.actors)), status=status,
+                  calls=[dict({k: v for k, v in row.items() if k != "actor"},
+                              actor_digest=digest(str(row.get("actor") or ""))) for row in calls],
                   resume=list(resume or []))
     with Session(bind) as audit:
         statement = _run(permit).where(AgentRun.status == "running")

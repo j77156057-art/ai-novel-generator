@@ -24,7 +24,12 @@ from app.db import engine
 from app.db import get_db
 from app.llm.registry import ASSISTANT_ROLE, DISTILLER_ROLE, WRITER_ROLE
 from app.models import AgentRun, Evidence
-from app.generation.ensemble_consent import TASK as ENSEMBLE_TASK, request_stop, usage_summary
+from app.generation.ensemble_consent import (
+    TASK as ENSEMBLE_TASK,
+    request_stop,
+    resume_capability,
+    usage_summary,
+)
 from app.agent_run_meta import STALE_SECONDS, payload as run_payload, request_cancel, take_over
 from app.routers.settings import _role_block
 from app.web_search import service as web_search_service
@@ -392,6 +397,7 @@ def diagnostic_run_detail(run_id: int, db: Session = Depends(get_db)) -> dict[st
     }
     replayable = run.task_type in {"assistant.qa", "assistant.analyze_logs"} and run.status == "failed"
     ensemble = usage_summary(run)
+    resume = resume_capability(db, run) if run.task_type == ENSEMBLE_TASK else None
     return {
         "id": run.id,
         "project_id": run.project_id,
@@ -415,15 +421,45 @@ def diagnostic_run_detail(run_id: int, db: Session = Depends(get_db)) -> dict[st
         "payload_summary": payload_summary,
         "ensemble": ensemble,
         "recovery": {
-            "available": not ensemble and (replayable or stale),
-            "action": "重试" if replayable else ("接管" if stale and not ensemble else "重新发起"),
+            "available": bool(resume and resume["available"]) or (not ensemble and (replayable or stale)),
+            "action": ("resume_ensemble" if resume and resume["available"] else
+                       ("重试" if replayable else ("接管" if stale and not ensemble else "重新发起"))),
             "reason": (
-                "合演许可仅对本次写作有效。重新合演需由写作台再次建议并征得作者同意。" if ensemble else
+                resume["reason"] if resume else
                 "该任务会复用已保存的只读请求参数重新执行。"
                 if replayable else
                 "任务没有安全的统一重放执行器，请从原业务入口重新发起。"
             ),
+            "resume": resume,
         },
+    }
+
+
+@router.post("/runs/{run_id}/resume")
+def resume_run(run_id: int, db: Session = Depends(get_db)) -> dict[str, Any]:
+    """核对合演快照并签发写作台交接结果。
+
+    诊断中心不能绕过作者授权直接落正文。这里不重新调用模型，只返回经过
+    校验的续跑摘要与写作台地址。写作台接手后会重新装配当前上下文，并由原
+    有的正文保存链决定是否继续，因此重复点击不会重复计费或重复写入。
+    """
+    run = db.get(AgentRun, run_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail="任务不存在或已被清理")
+    if run.task_type != ENSEMBLE_TASK:
+        raise HTTPException(status_code=409, detail="只有分角色合演任务可以续跑")
+    capability = resume_capability(db, run)
+    if not capability["available"]:
+        raise HTTPException(status_code=409, detail=capability["reason"])
+    return {
+        "ok": True,
+        "id": run.id,
+        "status": "handoff",
+        "action": "resume_ensemble",
+        "project_id": run.project_id,
+        "resume": capability,
+        "writing_url": f"/projects/{run.project_id}?resume_run={run.id}",
+        "message": "快照已核对。请在写作台确认当前章节后继续，已完成阶段会复用，不会再次调用模型。",
     }
 
 

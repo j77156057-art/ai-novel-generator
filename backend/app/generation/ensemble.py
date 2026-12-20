@@ -10,10 +10,12 @@ from typing import Annotated, Callable, Literal
 from pydantic import Field, StringConstraints, ValidationError
 
 from app.config import settings
+from app.ai_detection.plot_progress import digest
 from app.generation import chapter_state
 from app.generation.narrative_runtime import public_fields
 from app.generation.plot_design import Record, unwrap_json
 from app.llm.provider import OpenAICompatibleChatProvider
+from app.models import AgentRun
 
 Name = Annotated[str, StringConstraints(min_length=1, max_length=24, pattern=r"^[\w·一-鿿]+$")]
 # 在场演员数由场景和模型可承载上下文决定，不设置产品级人数配额。
@@ -779,12 +781,16 @@ class Team:
             raise ValueError("恢复快照包含未完成调用")
         if any(not isinstance(item, dict) or item.get("call") != index
                or item.get("task") != calls[index - 1].get("task")
-               or item.get("actor") != calls[index - 1].get("actor")
+               or (calls[index - 1].get("actor") is not None
+                   and item.get("actor") != calls[index - 1].get("actor"))
+               or (calls[index - 1].get("actor_digest")
+                   and digest(str(item.get("actor") or "")) != calls[index - 1].get("actor_digest"))
                or not isinstance(item.get("result"), dict)
                for index, item in enumerate(resume, 1)):
             raise ValueError("恢复快照序号或任务不匹配")
-        return cls(provider, tuple(cast), calls=[dict(row) for row in calls],
-                   checkpoint=checkpoint, replay=[dict(item) for item in resume])
+        restored = [dict(item) for item in resume]
+        return cls(provider, tuple(cast), calls=[dict(row) for row in calls], resume=restored,
+                   checkpoint=checkpoint, replay=restored)
 
     def record(self, status="running"):
         if self.checkpoint:
@@ -803,8 +809,12 @@ class Team:
         if self.resume_cursor < len(self.replay):
             item = self.replay[self.resume_cursor]
             expected = self.calls[self.resume_cursor] if self.resume_cursor < len(self.calls) else {}
+            expected_actor = expected.get("actor", item.get("actor"))
             if (item.get("task") != task or item.get("actor") != actor
-                    or expected.get("task") != task or expected.get("actor") != actor
+                    or expected.get("task") != task
+                    or (expected.get("actor") is not None and expected_actor != actor)
+                    or (expected.get("actor_digest")
+                        and digest(str(actor or "")) != expected.get("actor_digest"))
                     or item.get("stage") != self.stage):
                 raise Interrupted("恢复快照与当前创作阶段不一致，已停止续跑。")
             try:
@@ -1224,8 +1234,17 @@ def prepare(db, project, prep, permit):
                                    speakers=permit.actors if settings.character_memory_enabled else None)
               if chapter_state.enabled() else chapter_state.Ledger(project.id))
     ctx = prep.ctx
-    team = Team(prep.provider, permit.actors, checkpoint=lambda calls, status, resume:
-                ensemble_consent.checkpoint(db.get_bind(), permit, calls, status, resume))
+    checkpoint = lambda calls, status, resume: ensemble_consent.checkpoint(
+        db.get_bind(), permit, calls, status, resume)
+    stored = None
+    try:
+        from app.agent_run_meta import payload as run_payload
+        stored = run_payload(db.get(AgentRun, permit.offer_id))
+    except Exception:  # noqa: BLE001 - 旧任务没有可恢复载荷时走普通路径
+        stored = None
+    team = (Team.from_checkpoint(prep.provider, permit.actors, stored, checkpoint=checkpoint)
+            if isinstance(stored, dict) and stored.get("resume") else
+            Team(prep.provider, permit.actors, checkpoint=checkpoint))
     block, report = yield from perform(
         team, permit.scene, ctx.get("narrative_runtime") or {}, ledger,
         design=(ctx.get("_plot_handoff") or {}).get("proposal"),
