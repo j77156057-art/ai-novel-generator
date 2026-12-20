@@ -322,7 +322,7 @@ def test_writer_instruction_inside_scene_cannot_replace_the_director_schema():
         team.Team(model, CAST), "写成一整章，写到最后一段。", {}, chapter_state.Ledger(1)))
     assert not block and report["status"] == "fallback"
     assert report["failure_details"] == [
-        {"task": "编排", "error_type": "ValidationError",
+        {"task": "编排", "error_type": "模型响应校验失败",
          "reason": "模型未返回规定格式",
          "fields": [{"field": "", "type": "json_invalid"}]}]
     assert "没有回头" not in str(report)
@@ -350,7 +350,7 @@ def test_public_report_keeps_safe_failure_details_and_drops_raw_exception_text()
                draft_source="standard")
     visible = team.public_report(raw)
     assert visible["failure_details"] == [
-        dict(task="场记", error_type="ValueError", reason="场记选择了不存在的回应")]
+        dict(task="场记", error_type="阶段输入校验失败", reason="场记选择了不存在的回应")]
     assert "exception" not in str(visible) and "密钥" not in str(visible)
 
 
@@ -364,7 +364,7 @@ def test_public_report_rejects_unknown_failure_type_and_validation_detail():
     raw["failure_details"] = [dict(task="场记", error_type="ValidationError",
                                    fields=[{"field": "turns", "type": "secret_exception"}])]
     visible = team.public_report(raw)
-    assert visible["failure_details"] == [{"task": "场记", "error_type": "ValidationError", "fields": []}]
+    assert visible["failure_details"] == [{"task": "场记", "error_type": "模型响应校验失败", "fields": []}]
 
     raw["failed_tasks"] = ["SecretInternalStage"]
     with pytest.raises(ValueError, match="合演回执"):

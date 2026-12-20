@@ -21,10 +21,17 @@ ROUNDS = 2
 CREW = ("编排", "世界", "协调", "场记", "对白背景", "动作", "事务")
 OUTPUT_LIMIT = 1600
 INPUT_CHARS = 7800
-SAFE_ERROR_TYPES = {
-    "ValidationError", "ValueError", "TypeError", "Interrupted", "TimeoutError",
-    "RuntimeError", "JSONDecodeError", "AgentError",
+ERROR_LABELS = {
+    "ValidationError": "模型响应校验失败",
+    "ValueError": "阶段输入校验失败",
+    "TypeError": "阶段输入类型错误",
+    "Interrupted": "合演已中止",
+    "TimeoutError": "模型请求超时",
+    "RuntimeError": "模型运行失败",
+    "JSONDecodeError": "模型响应格式错误",
+    "AgentError": "合演阶段失败",
 }
+SAFE_ERROR_TYPES = set(ERROR_LABELS) | set(ERROR_LABELS.values())
 SAFE_VALIDATION_TYPES = {
     "json_invalid", "missing", "extra_forbidden", "string_type", "string_too_long",
     "string_too_short", "literal_error", "list_type", "list_too_long", "int_type",
@@ -222,7 +229,8 @@ def public_report(raw):
         if (not isinstance(row, dict) or row.get("task") not in allowed_tasks
                 or row.get("error_type") not in SAFE_ERROR_TYPES):
             raise ValueError("无效的失败记录")
-        detail = {"task": row["task"], "error_type": row["error_type"]}
+        detail = {"task": row["task"],
+                  "error_type": ERROR_LABELS.get(row["error_type"], row["error_type"])}
         reason = row.get("reason")
         if reason in {
             "模型输出达到上限", "在场人物与名单不一致", "角色回应格式不合格",
@@ -249,7 +257,7 @@ def public_report(raw):
 def _failure_detail(task, error):
     """只保留阶段、异常类别和白名单原因，不保存模型输出、输入或异常文本。"""
     error_type = type(error).__name__
-    detail = {"task": task, "error_type": error_type if error_type in SAFE_ERROR_TYPES else "AgentError"}
+    detail = {"task": task, "error_type": ERROR_LABELS.get(error_type, ERROR_LABELS["AgentError"])}
     if isinstance(error, ValidationError):
         issues = error.errors(include_input=False)
         if any(issue.get("type") == "json_invalid" for issue in issues):
