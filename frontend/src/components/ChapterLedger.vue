@@ -217,6 +217,7 @@ async function rebuild(continuous = false) {
         </div>
         <p>{{ team.calls.length }} 次额外请求 · {{ usage }}</p>
         <p v-if="team.current_stage" class="agent-stage">运行锚点 · {{ team.current_stage }}</p>
+        <p v-if="team.resume_available" class="agent-stage">已保留 {{ team.resume_calls ?? 0 }} 个安全阶段快照，可在诊断中心继续处理。</p>
         <p v-for="failure in team.failure_details ?? []" :key="failure.task + failure.error_type" class="attention">
           未采用 · {{ failure.task }} · {{ failure.reason ?? failure.error_type }}
         </p>

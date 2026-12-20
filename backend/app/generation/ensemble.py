@@ -355,10 +355,25 @@ def public_report(raw):
             "last_public": {key: str(public.get(key) or "")[:100] for key in
                             ("to", "line", "action", "intent", "mode") if public.get(key)},
         })
+    resume = raw.get("resume", [])
+    if not isinstance(resume, list) or len(resume) > len(calls):
+        raise ValueError("无效的合演恢复快照")
+    clean_resume = []
+    for item in resume:
+        if (not isinstance(item, dict) or type(item.get("call")) is not int
+                or not 1 <= item["call"] <= len(calls)
+                or item.get("task") not in allowed_tasks
+                or item.get("actor") not in (None, *cast)
+                or not isinstance(item.get("stage"), str)
+                or not isinstance(item.get("result"), dict)):
+            raise ValueError("无效的合演恢复快照")
+        if any(key in str(item.get("result")) for key in ("private", "secret", "prompt", "output")):
+            raise ValueError("恢复快照包含敏感字段")
+        clean_resume.append({key: item[key] for key in ("call", "task", "actor", "stage", "result")})
     return dict(status=raw["status"], actors=cast, calls=cleaned, turns=raw["turns"], retained=retained,
                 called_actors=called, responded_actors=responded, speaking_actors=spoken,
                 retained_actors=retained_actors, **counts,
-                agents=clean_agents,
+                agents=clean_agents, resume=clean_resume,
                 budget=budget(len(cast)), failed_tasks=list(dict.fromkeys(raw["failed_tasks"])),
                 failure_details=safe_failures,
                 draft_source=raw["draft_source"])
@@ -711,6 +726,30 @@ class Interrupted(RuntimeError):
     """无法确认授权或用量时，不再调用任何模型。"""
 
 
+def _resume_value(value, *, depth=0):
+    """把阶段结果压成可恢复的公开快照，不保存 prompt、私念或原始输出。"""
+    if depth > 3:
+        return None
+    if isinstance(value, dict):
+        result = {}
+        private_turn = value.get("whisper") is True
+        private_keys = {"line", "action", "to", "object", "object_action", "object_location", "handoff_to"}
+        for key, item in value.items():
+            if key in {"private", "secret", "forbidden_knowledge", "raw", "prompt", "input", "output"}:
+                continue
+            if private_turn and key in private_keys:
+                continue
+            clean = _resume_value(item, depth=depth + 1)
+            if clean not in (None, "", [], {}):
+                result[str(key)[:40]] = clean
+        return result
+    if isinstance(value, list):
+        return [_resume_value(item, depth=depth + 1) for item in value[:32]]
+    if isinstance(value, (str, int, float, bool)):
+        return str(value)[:240] if isinstance(value, str) else value
+    return None
+
+
 @dataclass
 class Team:
     provider: OpenAICompatibleChatProvider
@@ -719,11 +758,18 @@ class Team:
     checkpoint: Callable | None = field(default=None, repr=False)
     action_ledger: ActionLedger = field(default_factory=ActionLedger, repr=False)
     stage: str = "准备合演"
+    resume: list[dict] = field(default_factory=list, repr=False)
 
     def record(self, status="running"):
         if self.checkpoint:
             try:
-                self.checkpoint(self.calls, status)
+                self.checkpoint(self.calls, status, list(self.resume))
+            except TypeError:
+                # 兼容旧的测试/调用方回调。正式授权路径使用三参数版本。
+                try:
+                    self.checkpoint(self.calls, status)
+                except Exception as error:
+                    raise Interrupted("合演已取消或无法记录本次消耗，写作已停止。") from error
             except Exception as error:
                 raise Interrupted("合演已取消或无法记录本次消耗，写作已停止。") from error
 
@@ -747,6 +793,10 @@ class Team:
                 raise ValueError("结构化响应达到 token 上限，已舍弃不完整结果")
             result = schema.model_validate_json(unwrap_json(answer))
             call["status"] = "ok"
+            self.resume.append({
+                "call": len(self.calls), "task": task, "actor": actor, "stage": self.stage,
+                "result": _resume_value(result.model_dump()),
+            })
             return result
         finally:
             usage = child.last_usage or {}
@@ -773,7 +823,7 @@ class Team:
                     silent_turns=sum(row.get("mode") in ("silent", "observe") for row in turns),
                     directed_replies=sum(row.get("reply_to_id") is not None for row in turns),
                     object_actions=sum(row.get("object_action", "none") != "none" for row in turns),
-                    calls=self.calls, failed_tasks=failures,
+                    calls=self.calls, resume=list(self.resume), failed_tasks=failures,
                     failure_details=list(failure_details or []), budget=budget(len(self.cast)))
 
 
@@ -1135,8 +1185,8 @@ def prepare(db, project, prep, permit):
                                    speakers=permit.actors if settings.character_memory_enabled else None)
               if chapter_state.enabled() else chapter_state.Ledger(project.id))
     ctx = prep.ctx
-    team = Team(prep.provider, permit.actors, checkpoint=lambda calls, status:
-                ensemble_consent.checkpoint(db.get_bind(), permit, calls, status))
+    team = Team(prep.provider, permit.actors, checkpoint=lambda calls, status, resume:
+                ensemble_consent.checkpoint(db.get_bind(), permit, calls, status, resume))
     block, report = yield from perform(
         team, permit.scene, ctx.get("narrative_runtime") or {}, ledger,
         design=(ctx.get("_plot_handoff") or {}).get("proposal"),

@@ -561,6 +561,26 @@ def test_public_report_exposes_actual_actor_participation_and_silence_safely():
         team.public_report(raw)
 
 
+def test_resume_snapshot_keeps_only_public_stage_result():
+    snapshot = team._resume_value({
+        "line": "等等。", "action": "按住门把", "private": "我其实想逃走",
+        "prompt": "不应保存", "nested": {"secret": "不应保存", "mode": "speak"},
+    })
+    assert snapshot == {
+        "line": "等等。", "action": "按住门把", "nested": {"mode": "speak"}
+    }
+    raw = dict(status="partial", actors=list(CAST), calls=[
+        dict(task="角色", actor=CAST[0], stage="甲 · 现场回应1", status="ok", model="flash", ms=20,
+             input_tokens=10, output_tokens=8),
+    ], turns=1, failed_tasks=["角色"], draft_source="ensemble", resume=[
+        dict(call=1, task="角色", actor=CAST[0], stage="甲 · 现场回应1",
+             result={"line": "等等。", "action": "按住门把"}),
+    ])
+    visible = team.public_report(raw)
+    assert visible["resume"][0]["stage"] == "甲 · 现场回应1"
+    assert "private" not in str(visible) and "prompt" not in str(visible)
+
+
 def test_public_report_rejects_unknown_failure_type_and_validation_detail():
     raw = dict(status="fallback", actors=list(CAST), calls=[], turns=0, failed_tasks=["场记"],
                failure_details=[dict(task="场记", error_type="SecretProviderError")],

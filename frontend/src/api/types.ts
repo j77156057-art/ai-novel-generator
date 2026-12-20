@@ -681,6 +681,8 @@ export interface GenerationQuality {
       input_tokens: number | null; output_tokens: number | null }>;
     current_stage?: string | null;
     completed_stages?: string[];
+    resume_calls?: number;
+    resume_available?: boolean;
     agents?: EnsembleAgent[];
   };
   opening_seeds?: {

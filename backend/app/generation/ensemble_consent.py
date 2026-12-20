@@ -237,10 +237,18 @@ def usage_summary(run):
                 and type(row.get("output_tokens")) is int for row in calls)
     stages = [str(row.get("stage"))[:120] for row in calls
               if isinstance(row, dict) and row.get("stage")]
+    resume = data.get("resume")
+    resume_available = (
+        run.status == "failed" and run.error_code == "interrupted"
+        and isinstance(resume, list) and bool(resume)
+        and all(isinstance(item, dict) and isinstance(item.get("result"), dict) for item in resume)
+    )
     return dict(requests=len(calls), reported=count, input_tokens=run.input_tokens, output_tokens=run.output_tokens,
                 active=run.status in ("approved", "running") and data.get("status", "running") == "running",
                 current_stage=stages[-1] if stages else None,
-                completed_stages=list(dict.fromkeys(stages)))
+                completed_stages=list(dict.fromkeys(stages)),
+                resume_calls=len(resume) if isinstance(resume, list) else 0,
+                resume_available=resume_available)
 
 
 def _stop_key(project_id, decision):
@@ -289,10 +297,11 @@ def request_stop(db, run):
     return row.rowcount == 1
 
 
-def checkpoint(bind, permit, calls, status="running"):
+def checkpoint(bind, permit, calls, status="running", resume=None):
     """独立事务记下每次调用前后的用量。正文回滚、断流均不抹掉已经发生的消耗。"""
     record = dict(chapter=permit.chapter, budget=ensemble.budget(len(permit.actors)), status=status,
-                  calls=[{k: v for k, v in row.items() if k != "actor"} for row in calls])
+                  calls=[{k: v for k, v in row.items() if k != "actor"} for row in calls],
+                  resume=list(resume or []))
     with Session(bind) as audit:
         statement = _run(permit).where(AgentRun.status == "running")
         if calls and calls[-1]["status"] == "pending":
