@@ -165,9 +165,9 @@ def test_http_generation_and_billing(app, mode, stream):
         assert run.status == {"ordinary": "declined", "approved": "success"}.get(mode, "failed")
         if mode != "ordinary":
             calls = json.loads(run.payload_json)["calls"]
-            assert len(calls) == (4 if mode == "failed" else 13)
-            assert run.input_tokens == (30 if mode == "failed" else 130)
-            assert run.output_tokens == (24 if mode == "failed" else 104)
+            assert len(calls) == (4 if mode == "failed" else 19)
+            assert run.input_tokens == (30 if mode == "failed" else 190)
+            assert run.output_tokens == (24 if mode == "failed" else 152)
             assert all("actor" not in r and "line" not in r for r in calls)
         if mode in ("failed", "crash"):
             assert run.error_code == ("fallback" if mode == "failed" else "interrupted")
@@ -325,7 +325,7 @@ def test_pool_retains_card_only_draft_and_reports_winning_source(app, monkeypatc
         report = json.loads(row.quality_json)["ensemble"]
         assert report["draft_source"] == ("standard" if pick == 1 else "ensemble")
         assert report["retained"] == 3
-        assert len(report["calls"]) == 13
+        assert len(report["calls"]) == 19
         assert (ensemble.WRITER in json.loads(row.prompt_json)["user"]) == (pick == 2)
     quality = client.get("/api/generations/91").json()[-1]["quality"]
     assert quality["candidate_selection"]["selected_source_index"] == pick
@@ -387,7 +387,7 @@ def test_disclosure_updates_writer_actor_and_rewrite_but_never_author_cards(app,
     response = client.post("/api/generate", json=request)
     assert response.status_code == 200, response.text
     actors = [data for task, data in model.seen if task.startswith(ensemble.PERFORM)]
-    assert len(actors) == 6
+    assert len(actors) == 12
     for data in actors:
         name = data["self"]["name"]
         assert (fact in str(data)) == (name != "林未")
@@ -438,7 +438,7 @@ def test_confirmed_character_voice_patch_survives_until_writer_and_only_reaches_
     assert response.status_code == 200, response.text
     assert "还要我等到几点" in model.written[0] and "检票员" in model.written[0]
     payloads = [data for system, data in model.seen if system.startswith(ensemble.PERFORM)]
-    assert len(payloads) == 6
+    assert len(payloads) == 12
     for data in payloads:
         assert ("还要我等到几点" in str(data)) == (data["self"]["name"] == "沈郁")
         assert "戏票是假的" not in str(data)
