@@ -581,6 +581,30 @@ def test_resume_snapshot_keeps_only_public_stage_result():
     assert "private" not in str(visible) and "prompt" not in str(visible)
 
 
+def test_team_replays_verified_calls_without_requesting_provider():
+    model = Model()
+    payload = {
+        "calls": [{"task": "编排", "actor": None, "stage": "编排本章冲突", "status": "ok"}],
+        "resume": [{"call": 1, "task": "编排", "actor": None, "stage": "编排本章冲突",
+                    "result": {"pressure": "门要关了", "pivot": "谁先走", "wants": [
+                        {"name": name, "want": "等答复"} for name in CAST]}}],
+    }
+    team_instance = team.Team.from_checkpoint(model, CAST, payload)
+    team_instance.stage = "编排本章冲突"
+    result = team_instance.ask("编排", team.DIRECT, {}, team.Direction)
+    assert result.pressure == "门要关了"
+    assert model.seen == []
+    assert team_instance.resume_cursor == 1
+
+
+def test_team_rejects_pending_or_misaligned_resume_calls():
+    payload = {"calls": [{"task": "编排", "actor": None, "status": "pending"}],
+               "resume": [{"call": 1, "task": "编排", "actor": None, "stage": "编排",
+                            "result": {}}]}
+    with pytest.raises(ValueError, match="未完成"):
+        team.Team.from_checkpoint(Model(), CAST, payload)
+
+
 def test_public_report_rejects_unknown_failure_type_and_validation_detail():
     raw = dict(status="fallback", actors=list(CAST), calls=[], turns=0, failed_tasks=["场记"],
                failure_details=[dict(task="场记", error_type="SecretProviderError")],

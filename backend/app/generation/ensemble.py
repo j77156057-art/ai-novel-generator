@@ -759,6 +759,32 @@ class Team:
     action_ledger: ActionLedger = field(default_factory=ActionLedger, repr=False)
     stage: str = "准备合演"
     resume: list[dict] = field(default_factory=list, repr=False)
+    replay: list[dict] = field(default_factory=list, repr=False)
+    resume_cursor: int = field(default=0, repr=False)
+
+    @classmethod
+    def from_checkpoint(cls, provider, cast, payload, *, checkpoint=None):
+        """从已完成阶段的公开快照创建回放队列。
+
+        只接受调用列表与快照一一对应、全部为成功调用的记录。任何 pending
+        或失败调用都意味着供应商是否已计费无法确定，必须回到原入口重新发起。
+        """
+        if not isinstance(payload, dict):
+            raise ValueError("恢复快照不是对象")
+        calls = payload.get("calls")
+        resume = payload.get("resume")
+        if not isinstance(calls, list) or not isinstance(resume, list) or len(calls) != len(resume):
+            raise ValueError("恢复快照包含未完成调用")
+        if any(not isinstance(row, dict) or row.get("status") != "ok" for row in calls):
+            raise ValueError("恢复快照包含未完成调用")
+        if any(not isinstance(item, dict) or item.get("call") != index
+               or item.get("task") != calls[index - 1].get("task")
+               or item.get("actor") != calls[index - 1].get("actor")
+               or not isinstance(item.get("result"), dict)
+               for index, item in enumerate(resume, 1)):
+            raise ValueError("恢复快照序号或任务不匹配")
+        return cls(provider, tuple(cast), calls=[dict(row) for row in calls],
+                   checkpoint=checkpoint, replay=[dict(item) for item in resume])
 
     def record(self, status="running"):
         if self.checkpoint:
@@ -774,6 +800,19 @@ class Team:
                 raise Interrupted("合演已取消或无法记录本次消耗，写作已停止。") from error
 
     def ask(self, task, system, data, schema, *, actor=None):
+        if self.resume_cursor < len(self.replay):
+            item = self.replay[self.resume_cursor]
+            expected = self.calls[self.resume_cursor] if self.resume_cursor < len(self.calls) else {}
+            if (item.get("task") != task or item.get("actor") != actor
+                    or expected.get("task") != task or expected.get("actor") != actor
+                    or item.get("stage") != self.stage):
+                raise Interrupted("恢复快照与当前创作阶段不一致，已停止续跑。")
+            try:
+                result = schema.model_validate(item["result"])
+            except Exception as error:
+                raise Interrupted("恢复快照结构已失效，已停止续跑。") from error
+            self.resume_cursor += 1
+            return result
         if len(self.calls) >= budget(len(self.cast))["calls"]:
             raise ValueError("已达本章授权上限")
         system += INERT
