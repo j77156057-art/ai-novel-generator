@@ -293,6 +293,33 @@ def test_fifty_chapters_survive_restart_and_do_not_revive_spent_item(book):
     assert not state.replay(db, 1).items
 
 
+def test_relationship_state_survives_physical_sqlite_reopen(tmp_path):
+    database = tmp_path / "chapter-state.sqlite"
+    url = f"sqlite:///{database.as_posix()}"
+    first_engine = create_engine(url)
+    Base.metadata.create_all(first_engine)
+    text = "林榆把写着道歉的信放在季云面前，说这次不再等他开口。"
+    event = state.Event(kind="欲求", actor="林榆", other="季云",
+                        value="这次不再等他开口", state="resolved", topic="道歉", paragraphs=[1])
+    ledger = state.Ledger(1)
+    changes = state.Changes(events=[event])
+    ledger.apply(changes, text, 1)
+    quality = {"chapter_state": ledger.pack(changes, state.digest(text), 1, 1)}
+    with Session(first_engine) as db:
+        db.add(Project(id=1, title="重启测试", reference_novel_ids=[]))
+        db.add(Generation(project_id=1, text=text, chapter_range="第1章", segment_no=1,
+                          quality_json=json.dumps(quality, ensure_ascii=False)))
+        db.commit()
+    first_engine.dispose()
+
+    second_engine = create_engine(url)
+    with Session(second_engine) as db:
+        restored = state.replay(db, 1)
+        memory = restored.personal("林榆")["relationship_memory"]
+        assert [(row["topic"], row["state"]) for row in memory] == [("道歉", "resolved")]
+    second_engine.dispose()
+
+
 @pytest.mark.parametrize("value,owner,receiver,kind,text", [
     ("铜钥匙", "阿诺", "季云", "交给", "阿诺把铜钥匙交给季云。"),
     (SECRET, "林榆", "阿诺", "告知", "林榆告诉阿诺车票是假的。"),
