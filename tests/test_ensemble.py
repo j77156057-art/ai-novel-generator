@@ -253,6 +253,22 @@ def test_actor_isolation_two_rounds_and_writer_boundary(book):
     assert model._model_chain() == ["flash","other"]
 
 
+def test_each_actor_keeps_private_intent_history_and_dynamic_roster_is_not_eight_person_limited():
+    assert team.MAX_CAST >= 64
+    assert "超过八人" not in team.SELECT
+    actor = team.Actor("沈郁", {"voice": "短句"}, {}, "问清楚",)
+    model = Model()
+    dispatch = team.Team(model, ("沈郁", "裴宜"))
+    first = actor.respond(dispatch, "裴宜把门打开，问沈郁要不要进去。")
+    assert first["intent"] == "回答"
+    assert actor.intent_history == ["回答"]
+    second = actor.respond(dispatch, "裴宜等着沈郁回答，没有催。")
+    assert second["intent"] == "回答"
+    assert actor.intent_history == ["回答", "回答"]
+    payloads = [data for system, data in model.seen if system.startswith(team.PERFORM)]
+    assert payloads[1]["self"]["recent_intents"] == ["回答"]
+
+
 @pytest.mark.parametrize("task,status", [(team.PERFORM,"fallback"),(team.RECORD,"fallback"),
                                            (team.NOTES["动作"],"partial")])
 def test_no_stealth_retries_or_exception_spill(task, status):
