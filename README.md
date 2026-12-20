@@ -215,6 +215,30 @@ Every segment also receives the author-side layer: `plot_bible.background`（一
 
 ## 🚀 Quick start
 
+### 启动前环境自检
+
+这是只读检查，不会写入数据库，也不会输出 `.env` 中的密钥：
+
+```bash
+python scripts/doctor.py
+python scripts/doctor.py --json       # 给 CI 或诊断工具读取
+python scripts/doctor.py --strict     # warning 也作为失败
+```
+
+Windows 用户也可以运行 `scripts\\doctor.cmd`。它会检查 Python、Node.js、npm、
+虚拟环境、前端依赖、`.env`、SQLite 文件、端口和正在运行的后端健康状态。
+缺少 `backend/.env` 属于警告，因为离线模板仍可启动。检查通过后再运行
+`start-dev.bat`，遇到启动问题先保存自检输出和后端日志。
+
+首次安装可以运行 Windows PowerShell 脚本：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/setup.ps1
+```
+
+脚本会创建缺失的 `backend/venv`，安装后端依赖，按 `package-lock.json` 安装前端依赖，
+并且只在 `backend/.env` 不存在时从示例复制。已有配置和数据库不会被覆盖。
+
 ```bash
 # 0) 环境要求
 #    Python 3.11–3.13（3.13 实测）；requirements.txt 会装 psycopg2-binary==2.9.13（带 cp313 wheel）
@@ -333,6 +357,13 @@ README 行号；同时检查 `data/seed`、`requirements.txt`、`package-lock.js
 ---
 
 ## 🔬 Engineering rigor (the part I'm proudest of)
+
+### 发布门禁
+
+仓库自带 `.github/workflows/quality.yml`。每次 push 或 pull request 会分别执行前端
+类型检查、前端测试、生产构建，以及后端 2658 口径 pytest、Python 编译检查。
+后端门禁始终生成 `gate.xml` 并作为构建产物上传，发布说明只引用 XML 中的
+`tests`、`failures`、`errors` 和 `skipped` 数字，不使用终端最后一行代替证据。
 
 This project treats **evidence** as a deliverable:
 
