@@ -235,8 +235,12 @@ def usage_summary(run):
         calls = []
     count = sum(isinstance(row, dict) and type(row.get("input_tokens")) is int
                 and type(row.get("output_tokens")) is int for row in calls)
+    stages = [str(row.get("stage"))[:120] for row in calls
+              if isinstance(row, dict) and row.get("stage")]
     return dict(requests=len(calls), reported=count, input_tokens=run.input_tokens, output_tokens=run.output_tokens,
-                active=run.status in ("approved", "running") and data.get("status", "running") == "running")
+                active=run.status in ("approved", "running") and data.get("status", "running") == "running",
+                current_stage=stages[-1] if stages else None,
+                completed_stages=list(dict.fromkeys(stages)))
 
 
 def _stop_key(project_id, decision):

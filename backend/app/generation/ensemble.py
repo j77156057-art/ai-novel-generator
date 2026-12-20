@@ -290,7 +290,9 @@ def public_report(raw):
                 or (type(row["output_tokens"]) is int
                     and row["output_tokens"] > output_limit(row["task"], len(cast)))):
             raise ValueError("无效的合演计量")
-        cleaned.append({k: row[k] for k in ("task", "actor", "status", "ms", "model", "input_tokens", "output_tokens")})
+        cleaned.append({k: row.get(k) for k in (
+            "task", "actor", "stage", "status", "ms", "model", "input_tokens", "output_tokens"
+        )})
     retained = raw.get("retained")
     if retained is not None and (type(retained) is not int or not 0 <= retained <= raw["turns"]):
         raise ValueError("无效的试演片段数量")
@@ -716,6 +718,7 @@ class Team:
     calls: list = field(default_factory=list)
     checkpoint: Callable | None = field(default=None, repr=False)
     action_ledger: ActionLedger = field(default_factory=ActionLedger, repr=False)
+    stage: str = "准备合演"
 
     def record(self, status="running"):
         if self.checkpoint:
@@ -733,7 +736,7 @@ class Team:
             raise ValueError("超出本次授权的输入长度")
         limit = output_limit(task, len(self.cast))
         child = self.provider.single_request(max_tokens=limit)
-        call = dict(task=task, status="pending", actor=actor, model=child.model)
+        call = dict(task=task, actor=actor, stage=self.stage, status="pending", model=child.model)
         self.calls.append(call)
         self.record()
         call["status"] = "failed"
@@ -988,20 +991,23 @@ def perform(team, scene, runtime, ledger, *, design=None, simulation=None, seeds
         history = _limited(ledger.recall(scene, limit=12), 1500)
         agent_scene = _agent_scene(scene)
         foundation = dict(scene=scene_brief(agent_scene, 1800), cast=cast, history=history)
-        yield _stage("编排本章冲突", 4)
+        team.stage = "编排本章冲突"
+        yield _stage(team.stage, 4)
         direction = team.ask(current, DIRECT, dict(foundation, design=_limited(design, 700),
             opening=_limited(seeds, 360), needs={n: _limited(c.get("current_goal"), 64) for n, c in cards.items()}),
             Direction)
         _check_cast(direction.wants, cast)
         current = "世界"
-        yield _stage("核对现场和世界规则", 4)
+        team.stage = "核对现场和世界规则"
+        yield _stage(team.stage, 4)
         world_state = runtime.get("world_state") or {}
         world_facts = _limited([r for r in world_state.get("entities", []) if r.get("kind") != "character"], 1050)
         world = team.ask(current, WORLD, dict(foundation, simulation=_limited(simulation, 850),
             world=world_facts, staging=direction.model_dump()), World).model_dump()
         world["limits"] = [s for s in world["limits"] if any(s in t for t in (scene, history, world_facts))]
         current = "协调"
-        yield _stage("划分在场人物的知情范围", 4)
+        team.stage = "划分在场人物的知情范围"
+        yield _stage(team.stage, 4)
         cues = team.ask(current, COORDINATE, dict(foundation, world=world, staging=direction.model_dump(),
                         has_voice=[n for n in cast if cards[n].get("voice")]), Coordination)
         _check_cast(cues.order, cast)
@@ -1043,7 +1049,8 @@ def perform(team, scene, runtime, ledger, *, design=None, simulation=None, seeds
                 followup_counts[name] = followup_counts.get(name, 0) + 1
             else:
                 visited.add(name)
-            yield _stage(f"{name} · 现场回应{len(turns) + 1}", 5)
+            team.stage = f"{name} · 现场回应{len(turns) + 1}"
+            yield _stage(team.stage, 5)
             turn = dict(id=len(turns) + 1, **actors[name].respond(team, cues.visible))
             if reply_to is not None:
                 turn["reply_to_id"] = reply_to
@@ -1069,7 +1076,8 @@ def perform(team, scene, runtime, ledger, *, design=None, simulation=None, seeds
                 next_name = next((candidate for candidate in order if candidate not in visited), None)
                 reply_to = None
         current = "场记"
-        yield _stage("核对回应、私语和行动结果", 6)
+        team.stage = "核对回应、私语和行动结果"
+        yield _stage(team.stage, 6)
         transcript = dict(scene=scene_brief(agent_scene, 1200), turns=_stage_turns(turns))
         record = team.ask(current, RECORD, transcript, SelectionNotes)
         usable = _moments(turns, record)
@@ -1078,7 +1086,8 @@ def perform(team, scene, runtime, ledger, *, design=None, simulation=None, seeds
             raise ValueError("剩余片段无法构成人物互动")
         notes = {}
         for current, purpose in NOTES.items():
-            yield _stage("补充" + current, 6)
+            team.stage = "补充" + current
+            yield _stage(team.stage, 6)
             try:
                 result = team.ask(current, purpose + SUPPORT,
                                   dict(scene=transcript["scene"], turns=_stage_turns(usable), world=world,
@@ -1101,7 +1110,8 @@ def perform(team, scene, runtime, ledger, *, design=None, simulation=None, seeds
                       notes={k: v[:1] for k, v in notes.items() if v})
         if record.unfinished and record.unfinished in scene and record.unfinished in transcript["scene"]:
             packet["unfinished"] = record.unfinished
-        yield _stage("写手整合本章", 6)
+        team.stage = "写手整合本章"
+        yield _stage(team.stage, 6)
         report = team.report("partial" if failures else "completed", failures, turns,
                              failure_details, retained=usable)
         return "\n\n" + WRITER + "\n" + _json(packet), dict(report, retained=len(usable))
@@ -1110,7 +1120,8 @@ def perform(team, scene, runtime, ledger, *, design=None, simulation=None, seeds
     except Exception as error:
         failures.append(current)
         failure_details.append(_failure_detail(current, error))
-        yield _stage(f"合演在{current}阶段中止，改用普通写作", 6)
+        team.stage = f"合演在{current}阶段中止，改用普通写作"
+        yield _stage(team.stage, 6)
         return "", team.report("fallback", failures, turns, failure_details)
 
 

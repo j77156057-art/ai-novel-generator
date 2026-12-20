@@ -216,6 +216,7 @@ async function rebuild(continuous = false) {
           </div>
         </div>
         <p>{{ team.calls.length }} 次额外请求 · {{ usage }}</p>
+        <p v-if="team.current_stage" class="agent-stage">运行锚点 · {{ team.current_stage }}</p>
         <p v-for="failure in team.failure_details ?? []" :key="failure.task + failure.error_type" class="attention">
           未采用 · {{ failure.task }} · {{ failure.reason ?? failure.error_type }}
         </p>
@@ -276,6 +277,7 @@ blockquote { margin: 8px 0; padding-left: 12px; border-left: 2px solid var(--acc
 .agent-chip span { color: var(--accent-ink); }
 .agent-chip small { margin-left: auto; }
 .agent-chip .agent-choice { flex-basis: 100%; margin-left: 0; color: var(--fg-muted); font-family: var(--font-serif); }
+.agent-stage { color: var(--accent-ink); }
 small { display: block; font: 12px/1.65 var(--font-sans); color: var(--fg-faint); }
 .receipt { border-top: 1px solid var(--border); padding: 8px 0; margin-top: 6px; }
 button { display: inline-flex; gap: 5px; align-items: center; text-align: left; white-space: normal; }

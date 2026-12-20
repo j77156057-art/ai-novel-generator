@@ -677,8 +677,10 @@ export interface GenerationQuality {
       reason?: string;
       fields?: Array<{ field: string; type: string }>;
     }>;
-    calls: Array<{ task: string; actor: string | null; model: string; status: string; ms: number;
+    calls: Array<{ task: string; actor: string | null; stage?: string; model: string; status: string; ms: number;
       input_tokens: number | null; output_tokens: number | null }>;
+    current_stage?: string | null;
+    completed_stages?: string[];
     agents?: EnsembleAgent[];
   };
   opening_seeds?: {

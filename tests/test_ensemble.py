@@ -230,6 +230,8 @@ def test_each_character_has_an_isolated_actor_and_writer_boundary(book):
     assert len(report["calls"]) == 19 and report["turns"] == 12
     assert {c["task"] for c in report["calls"]} == {"角色", *team.CREW}
     assert all(c["input_tokens"] == 10 and c["output_tokens"] == 8 for c in report["calls"])
+    assert all(c.get("stage") for c in report["calls"])
+    assert any("现场回应" in c["stage"] for c in report["calls"])
     payloads = [d for s, d in model.seen if s.startswith(team.PERFORM)]
     assert len(payloads) == 12
     for i, data in enumerate(payloads):
