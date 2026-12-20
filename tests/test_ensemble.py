@@ -111,7 +111,7 @@ def test_once_only_does_not_store_token_or_autoapprove(book):
     assert len(model.seen) == 1 and model.seen[0][0] == team.SELECT
     run = db.get(AgentRun, out["offer_id"])
     assert out["token"] not in str(vars(run)) and SCENE not in str(vars(run))
-    assert out["budget"] == dict(calls=13, max_output_tokens=20800, max_input_chars=101400, rounds=2)
+    assert out["budget"] == dict(calls=13, max_output_tokens=12480, max_input_chars=101400, rounds=2)
     assert api._authorize(db, project, api.GenerateBody(project_id=11, instruction="确认授权"), PLAN, None) == {}
     granted = api._authorize(db, project, approve(out), PLAN, None)["ensemble_permit"]
     assert granted.actors == CAST and granted.model == "flash"

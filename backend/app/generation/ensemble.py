@@ -19,7 +19,7 @@ Name = Annotated[str, StringConstraints(min_length=1, max_length=24, pattern=r"^
 MAX_CAST = 8
 ROUNDS = 2
 CREW = ("编排", "世界", "协调", "场记", "对白背景", "动作", "事务")
-OUTPUT_LIMIT = 1600
+OUTPUT_LIMIT = 960
 INPUT_CHARS = 7800
 ERROR_LABELS = {
     "ValidationError": "模型响应校验失败",
