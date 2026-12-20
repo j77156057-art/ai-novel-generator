@@ -33,6 +33,18 @@ function receipt(usage: EnsembleUsage) {
 }
 const formatCost = (value: number) => value > 0 ? `$${value.toFixed(4)}` : "—";
 const formatTokens = (value: number) => value >= 1000 ? `${(value / 1000).toFixed(1)}k` : String(value || 0);
+const healthCards = computed(() => {
+  const current = report.value;
+  if (!current) return [];
+  const liveModels = modelRows.value.filter((row) => !row.is_fallback).length;
+  const modelCount = modelRows.value.length;
+  return [
+    { label: "服务", value: current.version.fresh ? "已同步" : "需重启", detail: current.version.git_sha || "版本未知", tone: current.version.fresh ? "ok" : "warn" },
+    { label: "数据库", value: current.database.ok ? "已连接" : "连接失败", detail: current.database.dialect, tone: current.database.ok ? "ok" : "bad" },
+    { label: "模型", value: modelCount ? `${liveModels}/${modelCount} 真实` : "未配置", detail: liveModels ? "有真实调用渠道" : "当前使用回落", tone: liveModels ? "ok" : "warn" },
+    { label: "联网", value: current.web_search.enabled && current.web_search.configured ? "已启用" : "未就绪", detail: current.web_search.provider || "未配置渠道", tone: current.web_search.enabled && current.web_search.configured ? "ok" : "warn" },
+  ];
+});
 
 async function load(): Promise<void> {
   loading.value = true;
@@ -119,6 +131,12 @@ onMounted(load);
         <CheckCircle2 v-if="report.ok" :size="20" /><TriangleAlert v-else :size="20" />
         <div><strong>{{ report.ok ? "系统状态正常" : "需要留意" }}</strong><span>检查于 {{ report.generated_at }} · {{ report.version.git_sha || "未识别版本" }}</span></div>
       </div>
+      <section class="health-strip" aria-label="运行状态摘要">
+        <article v-for="card in healthCards" :key="card.label" class="health-card" :class="`health-${card.tone}`">
+          <span class="health-dot" aria-hidden="true"></span>
+          <div><small>{{ card.label }}</small><strong>{{ card.value }}</strong><em>{{ card.detail }}</em></div>
+        </article>
+      </section>
       <div class="grid">
         <article class="panel">
           <div class="panel-title"><Server :size="17" /><h2>代码版本</h2></div>
@@ -215,4 +233,6 @@ onMounted(load);
 .backup-actions{display:flex;align-items:center;gap:8px}.backup-actions .text-action{padding:0}
 .telemetry-grid{display:grid;gap:8px}.telemetry-row{display:grid;grid-template-columns:72px 1fr 1.4fr auto;gap:10px;align-items:center;padding:10px 12px;background:var(--bg-sunken);border-radius:9px;font-size:12px}.telemetry-row span{color:var(--fg-muted)}.telemetry-row b{font-variant-numeric:tabular-nums}@media(max-width:720px){.telemetry-row{grid-template-columns:1fr 1fr}.telemetry-row b{grid-column:2}}
 @media(max-width:720px){.diagnostics-hero{display:block}.hero-actions{margin-top:18px}.grid{grid-template-columns:1fr}.panel.wide{grid-column:auto}.metrics{grid-template-columns:repeat(2,1fr)}}
+.health-strip{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:0 0 16px}.health-card{display:flex;align-items:flex-start;gap:10px;padding:13px 14px;border:1px solid var(--border);border-radius:12px;background:var(--bg-elev);box-shadow:var(--shadow-sm)}.health-dot{width:8px;height:8px;flex:none;margin-top:5px;border-radius:50%;background:var(--ok);box-shadow:0 0 0 3px var(--ok-soft)}.health-card small,.health-card strong,.health-card em{display:block}.health-card small{color:var(--fg-muted);font-size:11px}.health-card strong{margin-top:2px;font-size:15px}.health-card em{margin-top:2px;color:var(--fg-faint);font-size:11px;font-style:normal;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.health-warn .health-dot{background:var(--warn);box-shadow:0 0 0 3px var(--warn-soft)}.health-bad .health-dot{background:var(--danger);box-shadow:0 0 0 3px var(--danger-soft)}
+@media(max-width:720px){.health-strip{grid-template-columns:repeat(2,minmax(0,1fr))}}
 </style>
