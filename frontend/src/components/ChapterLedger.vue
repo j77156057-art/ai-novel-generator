@@ -198,6 +198,23 @@ async function rebuild(continuous = false) {
       <details v-if="team" class="receipt">
         <summary>合演记录 · {{ team.status === 'completed' ? '完成' : team.status === 'partial' ? '部分完成' : '回到普通写作' }}</summary>
         <p>{{ team.actors.join("、") }} · {{ team.turns }} 次回应<span v-if="team.retained != null">，交给写手 {{ team.retained }} 段</span></p>
+        <p v-if="team.responded_actors?.length">实际回应 · {{ team.responded_actors.join("、") }}</p>
+        <p>真正发言 · {{ team.speaking_actors?.length ? team.speaking_actors.join("、") : "无人出声" }}
+          <span v-if="team.silent_turns"> · 沉默 {{ team.silent_turns }} 次</span>
+          <span v-if="team.directed_replies"> · 接话 {{ team.directed_replies }} 次</span>
+          <span v-if="team.object_actions"> · 物件操作 {{ team.object_actions }} 次</span>
+        </p>
+        <p v-if="team.retained_actors?.length">采用到正文 · {{ team.retained_actors.join("、") }}</p>
+        <div v-if="team.agents?.length" class="agent-roster">
+          <small>角色代理 · 每人独立记忆与决策</small>
+          <div v-for="agent in team.agents" :key="agent.id" class="agent-chip">
+            <b>{{ agent.name }}</b><span>{{ agent.last_intent || "观察" }}</span>
+            <small>{{ agent.turns }} 次回应 · {{ agent.last_mode === "silent" || agent.last_mode === "observe" ? "保留沉默" : "已发言" }}</small>
+            <small v-if="agent.last_public?.line || agent.last_public?.action" class="agent-choice">
+              上次公开选择 · {{ agent.last_public?.line || agent.last_public?.action }}
+            </small>
+          </div>
+        </div>
         <p>{{ team.calls.length }} 次额外请求 · {{ usage }}</p>
         <p v-for="failure in team.failure_details ?? []" :key="failure.task + failure.error_type" class="attention">
           未采用 · {{ failure.task }} · {{ failure.reason ?? failure.error_type }}
@@ -251,6 +268,14 @@ blockquote { margin: 8px 0; padding-left: 12px; border-left: 2px solid var(--acc
 .trail details { padding-left: 18px; color: var(--fg-muted); font-size: 12px; }
 .trail .earlier { border-left: 1px solid var(--accent-line); padding: 4px 9px; border-radius: 0; display: block; }
 .rebuild { margin: 8px 0; }
+.agent-roster { margin: 10px 0; padding: 9px; border: 1px solid var(--border); border-radius: 9px; background: var(--bg-sunken); }
+.agent-roster > small { display: block; margin-bottom: 5px; color: var(--accent-ink); }
+.agent-chip { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px 9px; padding: 5px 0; border-top: 1px solid var(--border); }
+.agent-chip:first-of-type { border-top: 0; }
+.agent-chip b { min-width: 3em; color: var(--fg); }
+.agent-chip span { color: var(--accent-ink); }
+.agent-chip small { margin-left: auto; }
+.agent-chip .agent-choice { flex-basis: 100%; margin-left: 0; color: var(--fg-muted); font-family: var(--font-serif); }
 small { display: block; font: 12px/1.65 var(--font-sans); color: var(--fg-faint); }
 .receipt { border-top: 1px solid var(--border); padding: 8px 0; margin-top: 6px; }
 button { display: inline-flex; gap: 5px; align-items: center; text-align: left; white-space: normal; }

@@ -1912,6 +1912,18 @@ def _attach_character_memory(
     }
     if not names:
         return ""
+    agent_states = {}
+    try:
+        from app.generation import character_agent_state
+
+        agent_states = character_agent_state.recall(db, project.id, segment, names)
+        if agent_states:
+            runtime["character_agents"] = agent_states
+    except Exception:  # noqa: BLE001 - agent continuity must never block writing
+        logging.getLogger(__name__).warning(
+            "角色代理状态回读失败 project=%s chapter=%s", getattr(project, "id", None), chapter,
+            exc_info=True,
+        )
     try:
         from app.generation import character_memory
 
@@ -1921,10 +1933,13 @@ def _attach_character_memory(
             "人物记忆写前注入失败 project=%s chapter=%s", getattr(project, "id", None), chapter,
             exc_info=True,
         )
+        # 角色代理连续性和正文核验记忆是两条独立来源。前者已经成功
+        # 回读时，不能因为后者暂时不可用而把角色代理状态一并丢掉。
+        recalled = {}
+    if not recalled and not agent_states:
         return ""
-    if not recalled:
-        return ""
-    runtime["character_memory"] = recalled
+    if recalled:
+        runtime["character_memory"] = recalled
     lines = [
         "【跨章节人物记忆】以下只包含已核验正文中的原句，按姓名隔离，不是旁白全知信息。",
         "人物可以依据自己的记忆行动，但不能把别人的记忆、猜测或未亲历事实当成自己的知识。",
@@ -1946,7 +1961,11 @@ def _attach_character_memory(
             if quote:
                 lines.append(f"  · [{state}] {quote}")
                 rendered += 1
-    return "\n".join(lines) if rendered else ""
+    from app.generation import character_agent_state
+    agent_block = character_agent_state.render(agent_states)
+    if agent_block:
+        lines.append(agent_block)
+    return "\n".join(lines) if rendered or agent_block else ""
 
 
 def _theatre_context_prompt_lines(snapshot: dict) -> list[str]:

@@ -35,11 +35,12 @@ watch(current, async offer => {
       <div class="cast">
         <span v-for="(name, i) in current.actors" :key="name"><i>{{ String(i + 1).padStart(2, "0") }}</i>{{ name }}</span>
       </div>
-      <p>每人独立回应 {{ current.budget.rounds }} 轮。写手参考现场对白、动作和场记整合成章。试演不会写入人物记忆。</p>
+      <p>{{ current.budget.actors }} 位角色各有独立演员。角色先按现场需要回应，之后由点名、递物和对话对象触发接话；没有必要时可以保持沉默。写手再结合现场和章节记忆整合成章。</p>
       <section>
         <b>额外消耗</b><strong>最多 {{ current.budget.calls }} 次请求</strong>
+        <small>包括每位角色各自判断，以及最多 {{ current.budget.follow_up_calls }} 次由现场回应触发的接话机会。</small>
         <small>{{ current.model }} · 合计输入不超过 {{ current.budget.max_input_chars.toLocaleString() }} 字符，输出上限 {{ current.budget.max_output_tokens.toLocaleString() }} token。</small>
-        <small>仅本章一次。普通写作另计，合演中止仍可能计费。</small>
+        <small>仅本章一次。现场未被场记保留的反应不会强塞进正文。普通写作另计，合演中止仍可能计费。</small>
       </section>
       <footer>
         <button class="link-btn" type="button" @click="cancel">取消写作</button>

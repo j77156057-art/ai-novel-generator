@@ -65,6 +65,26 @@ def test_writer_receives_owner_scoped_verified_character_memory(monkeypatch):
     assert "改变选择、语气或关系边界" in block
 
 
+def test_agent_continuity_survives_verified_memory_failure(monkeypatch):
+    project = SimpleNamespace(id=7)
+    runtime = {"characters": [{"name": "林砚"}]}
+    monkeypatch.setattr(
+        "app.generation.character_agent_state.recall",
+        lambda *args: {"林砚": {"id": "character:林砚", "history": [{
+            "chapter": 2, "last_intent": "拒绝", "last_mode": "speak", "turns": 1,
+            "last_public": {"line": "我不去。", "intent": "拒绝", "mode": "speak"},
+        }]}},
+    )
+    def fail_memory(*args):
+        raise RuntimeError("fixture memory unavailable")
+    monkeypatch.setattr("app.generation.character_memory.recall", fail_memory)
+
+    block = engine._attach_character_memory(object(), project, runtime, 3, 9)
+
+    assert runtime["character_agents"]["林砚"]["id"] == "character:林砚"
+    assert "角色代理连续性" in block and "我不去。" in block
+
+
 def test_writer_memory_is_empty_for_opening_or_missing_database(monkeypatch):
     project = SimpleNamespace(id=7)
     runtime = {"characters": [{"name": "林砚"}]}

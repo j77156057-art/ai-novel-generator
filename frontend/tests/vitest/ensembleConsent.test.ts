@@ -13,7 +13,8 @@ function offer(): EnsembleOffer {
   return {
     status: "offered", offer_id: 12, token: "c".repeat(64), chapter: 3,
     model: "flash", actors: ["小乔", "许桥"], reason: "两人各有隐瞒。",
-    budget: { calls: 11, rounds: 2, max_output_tokens: 10560, max_input_chars: 85800 },
+    budget: { calls: 15, actors: 2, follow_up_calls: 6,
+      max_output_tokens: 14400, max_input_chars: 180000 },
     expires_at: new Date(Date.now() + 60_000).toISOString(),
   };
 }
@@ -132,7 +133,7 @@ describe("本章单次合演", () => {
     await nextTick();
     await nextTick();
     expect(el.showModal).toHaveBeenCalled();
-    for (const term of ["flash", "小乔", "许桥", "11 次请求", "仅本次同意合演"]) {
+    for (const term of ["flash", "小乔", "许桥", "15 次请求", "独立演员", "仅本次同意合演"]) {
       expect(wrapper.text()).toContain(term);
     }
     expect(wrapper.html()).not.toContain(offer().token);
@@ -150,6 +151,8 @@ describe("正文中的记忆和合演回执", () => {
     const segment = { id: 3, segment_no: 9, chapter_range: "第2章",
       quality: { chapter_state: { status: "recorded" as const, events: [event] },
         ensemble: { status: "partial" as const, actors: offer().actors, turns: 4, budget: offer().budget,
+          called_actors: ["小乔", "许桥"], responded_actors: ["小乔", "许桥"], speaking_actors: ["小乔"],
+          retained_actors: ["小乔"], silent_turns: 1, directed_replies: 2, object_actions: 1,
           failed_tasks: ["动作"], calls: [{ ms: 50, task: "动作", model: "flash", status: "failed",
             actor: null, input_tokens: null, output_tokens: null }] } } };
     const earlier = { id: 2, segment_no: 8, chapter_range: "第1章", quality: {
@@ -158,6 +161,9 @@ describe("正文中的记忆和合演回执", () => {
     const wrapper = mount(ChapterLedger, { props: { projectId: 4, segment, manuscript: [earlier, segment] } });
     expect(wrapper.text()).toContain("小乔接过了铜钥匙。");
     expect(wrapper.text()).toContain("未返回用量");
+    expect(wrapper.text()).toContain("实际回应 · 小乔、许桥");
+    expect(wrapper.text()).toContain("真正发言 · 小乔");
+    expect(wrapper.text()).toContain("接话 2 次");
     await wrapper.get("button.parent").trigger("click");
     expect(wrapper.emitted("open")).toEqual([[8]]);
   });

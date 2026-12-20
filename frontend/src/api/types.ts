@@ -601,7 +601,8 @@ export interface PlanProgressItem {
 
 export type EnsembleBudget = {
   calls: number;
-  rounds: number;
+  actors: number;
+  follow_up_calls: number;
   max_output_tokens: number;
   max_input_chars: number;
 };
@@ -617,6 +618,15 @@ export type EnsembleOffer = {
   budget: EnsembleBudget;
 };
 export type EnsembleChoice = "approve_once" | "standard" | "cancel";
+export type EnsembleAgent = {
+  id: string;
+  name: string;
+  turns: number;
+  decisions: number;
+  last_intent?: string | null;
+  last_mode?: "speak" | "silent" | "observe";
+  last_public?: { to?: string; line?: string; action?: string; intent?: string; mode?: string };
+};
 export type ChapterEvent = {
   id: string;
   kind: "经历" | "约定" | "称呼" | "到达" | "持有" | "交给" | "放置" | "耗尽" | "获知" | "告知" | "后果"
@@ -651,6 +661,13 @@ export interface GenerationQuality {
     actors: string[];
     budget: EnsembleBudget;
     turns: number;
+    called_actors?: string[];
+    responded_actors?: string[];
+    speaking_actors?: string[];
+    retained_actors?: string[];
+    silent_turns?: number;
+    directed_replies?: number;
+    object_actions?: number;
     retained?: number | null;
     draft_source?: "standard" | "ensemble";
     failed_tasks: string[];
@@ -662,6 +679,7 @@ export interface GenerationQuality {
     }>;
     calls: Array<{ task: string; actor: string | null; model: string; status: string; ms: number;
       input_tokens: number | null; output_tokens: number | null }>;
+    agents?: EnsembleAgent[];
   };
   opening_seeds?: {
     status: "drawn" | "unavailable";

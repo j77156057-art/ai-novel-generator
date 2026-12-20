@@ -67,6 +67,42 @@ def test_unavailable_and_invented_intentions():
     assert report["agency"]["valid"] == 1 and result[0]["actor"]["name"] == "丙"
 
 
+def test_plot_agency_receives_only_each_roles_public_agent_history(monkeypatch):
+    monkeypatch.setattr("app.generation.character_memory.recall", lambda *args: {})
+    monkeypatch.setattr(
+        "app.generation.character_agent_state.recall",
+        lambda db, project_id, segment, names: {
+            name: {
+                "id": f"character:{name}",
+                "history": [{
+                    "chapter": 1, "last_intent": "试探", "last_mode": "speak", "turns": 2,
+                    "last_public": {"line": f"{name}上一章说的话", "action": "退半步",
+                                    "private": "不应进入这里"},
+                }],
+            }
+            for name in names
+        },
+    )
+    seen = []
+
+    def chat(provider, system, data):
+        seen.append(data)
+        return propose(data)
+
+    report = {}
+    result = agency.propose(
+        None, chat, cast(),
+        dict(chapter=2, outline="丁丙乙甲"), None, report,
+        source=(object(), 7, 2),
+    )
+    assert len(result) == 4 and report["agent_recalled"] == 4
+    for data in seen:
+        name = data["name"]
+        assert data["agent_history"]["id"] == "character:" + name
+        assert name + "上一章说的话" in str(data["agent_history"])
+        assert "不应进入这里" not in str(data)
+
+
 def test_actor_knowledge_cannot_be_masked_by_global_pass(monkeypatch):
     text = "杜平用指头按住那张空白收据。"
     handoff = dict(context=dict(intentions=[dict(actor=dict(name=n)) for n in ("杜平", "林秋")]),

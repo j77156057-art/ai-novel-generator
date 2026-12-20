@@ -111,7 +111,8 @@ def test_once_only_does_not_store_token_or_autoapprove(book):
     assert len(model.seen) == 1 and model.seen[0][0] == team.SELECT
     run = db.get(AgentRun, out["offer_id"])
     assert out["token"] not in str(vars(run)) and SCENE not in str(vars(run))
-    assert out["budget"] == dict(calls=13, max_output_tokens=12480, max_input_chars=101400, rounds=2)
+    assert out["budget"] == dict(calls=19, max_output_tokens=18240, max_input_chars=228000,
+                                  actors=3, follow_up_calls=9)
     assert api._authorize(db, project, api.GenerateBody(project_id=11, instruction="确认授权"), PLAN, None) == {}
     granted = api._authorize(db, project, approve(out), PLAN, None)["ensemble_permit"]
     assert granted.actors == CAST and granted.model == "flash"
@@ -214,7 +215,7 @@ def test_model_failure_is_not_permission(book):
     assert not db.query(AgentRun).count()
 
 
-def test_actor_isolation_two_rounds_and_writer_boundary(book):
+def test_each_character_has_an_isolated_actor_and_writer_boundary(book):
     db, project, model = book
     out = offer(book)
     permit = consent.consume(db, project, approve(out), PLAN, None, model)
@@ -226,20 +227,20 @@ def test_actor_isolation_two_rounds_and_writer_boundary(book):
     stages, block = finish(team.prepare(db, project, prep, permit))
     report = prep.ctx["ensemble"]
     assert report["status"] == "completed"
-    assert len(report["calls"]) == 13 and report["turns"] == 6
+    assert len(report["calls"]) == 19 and report["turns"] == 12
     assert {c["task"] for c in report["calls"]} == {"角色", *team.CREW}
     assert all(c["input_tokens"] == 10 and c["output_tokens"] == 8 for c in report["calls"])
     payloads = [d for s, d in model.seen if s.startswith(team.PERFORM)]
-    assert len(payloads) == 6
+    assert len(payloads) == 12
     for i, data in enumerate(payloads):
         name = data["self"]["name"]
         for n in set(CAST) - {name}:
             assert n+"的声口" not in str(data) and n+"的过去" not in str(data) and n+"的私念" not in str(data)
-        assert (name+"的私念" in str(data)) == (i >= 3)
+        assert (name+"的私念" in str(data)) == (sum(p["self"]["name"] == name for p in payloads[:i]) > 0)
         assert name+"的性格" in str(data)
         assert ("沈郁的午餐" in str(data)) == (name == "沈郁")
         assert "不传" not in str(data) and "旁白谜底" not in str(data) and SCENE not in str(data)
-        assert len(data["heard"]) == i
+        assert len(data["heard"]) == min(i, 8)
     assert payloads[1]["heard"][0]["line"] == "低声暗号"
     assert payloads[1]["heard"][0]["action"] == "扶门"
     assert payloads[2]["heard"][0]["line"] == ""
@@ -253,8 +254,12 @@ def test_actor_isolation_two_rounds_and_writer_boundary(book):
     assert model._model_chain() == ["flash","other"]
 
 
-def test_each_actor_keeps_private_intent_history_and_dynamic_roster_is_not_eight_person_limited():
-    assert team.MAX_CAST >= 64
+def test_actor_intent_does_not_force_artificial_variation_and_roster_has_no_product_cap():
+    assert "MAX_CAST" not in vars(team)
+    assert team.selection_output_limit(1000) > team.selection_output_limit(100)
+    roster = [f"角色{i}" for i in range(2500)]
+    assert len(team.Selection(recommend=True, actors=roster, reason="群像相互影响，必须按反应组织行动。").actors) == 2500
+    assert team.budget(2500)["calls"] == 10007
     assert "超过八人" not in team.SELECT
     actor = team.Actor("沈郁", {"voice": "短句"}, {}, "问清楚",)
     model = Model()
@@ -266,7 +271,83 @@ def test_each_actor_keeps_private_intent_history_and_dynamic_roster_is_not_eight
     assert second["intent"] == "回答"
     assert actor.intent_history == ["回答", "回答"]
     payloads = [data for system, data in model.seen if system.startswith(team.PERFORM)]
-    assert payloads[1]["self"]["recent_intents"] == ["回答"]
+    assert "recent_intents" not in payloads[1]["self"]
+    assert "回答" not in str(payloads[1]["self"])
+
+
+def test_unlisted_model_intent_is_normalized_without_falling_back():
+    assert team._normalize_intent("质疑") == "追问"
+    assert team._normalize_intent("等待", mode="observe") == "沉默"
+    assert team._normalize_intent("奇怪标签", line="我先听听") == "回答"
+    assert team._normalize_intent("奇怪标签", action="把门关上") == "行动"
+
+
+def test_silent_observer_is_not_forced_into_a_second_round():
+    class Quiet(Model):
+        def chat(self, system, user, **kwargs):
+            data = json.loads(user)
+            self.seen.append((system, data))
+            self.last_usage = {"prompt_tokens": 10, "completion_tokens": 8}
+            if system.startswith(team.DIRECT):
+                return json.dumps(dict(pressure="雨要停了", pivot="谁先走", wants=CUES), ensure_ascii=False)
+            if system.startswith(team.WORLD):
+                return json.dumps(dict(limits=[], texture="雨声"), ensure_ascii=False)
+            if system.startswith(team.COORDINATE):
+                return json.dumps(dict(visible="门檐下", order=CUES), ensure_ascii=False)
+            if system.startswith(team.PERFORM):
+                me = data["self"]["name"]
+                return json.dumps(dict(to="", line="", action="", private="先听着", intent="沉默",
+                                      mode="observe", object="", handoff_to="", whisper=False), ensure_ascii=False)
+            if system.startswith(team.RECORD):
+                return json.dumps(dict(keep=[], cut=[], change="没有人先走"), ensure_ascii=False)
+            if system.startswith(tuple(team.NOTES.values())):
+                return json.dumps(dict(notes=[]), ensure_ascii=False)
+            raise AssertionError(system)
+
+    model = Quiet()
+    stages, (block, report) = finish(team.perform(team.Team(model, CAST), SCENE, {}, chapter_state.Ledger(1)))
+    assert report["status"] == "completed"
+    assert report["turns"] == len(CAST)
+    assert sum(1 for system, _ in model.seen if system.startswith(team.PERFORM)) == len(CAST)
+
+
+def test_object_ledger_rejects_unfounded_retake_without_failing_the_chapter():
+    class Objects(Model):
+        def chat(self, system, user, **kwargs):
+            data = json.loads(user)
+            self.seen.append((system, data))
+            self.last_usage = {"prompt_tokens": 10, "completion_tokens": 8}
+            if system.startswith(team.DIRECT):
+                return json.dumps(dict(pressure="关门", pivot="谁拿走钥匙", wants=CUES), ensure_ascii=False)
+            if system.startswith(team.WORLD):
+                return json.dumps(dict(limits=[], texture="钥匙碰到门板"), ensure_ascii=False)
+            if system.startswith(team.COORDINATE):
+                return json.dumps(dict(visible="门口", order=CUES), ensure_ascii=False)
+            if system.startswith(team.PERFORM):
+                me = data["self"]["name"]
+                if me == CAST[0]:
+                    answer = dict(to=CAST[1], line="拿着。", action="把钥匙递给她", private="试探", intent="行动",
+                                  mode="speak", object="钥匙", object_action="offer",
+                                  handoff_to=CAST[1], whisper=False)
+                elif me == CAST[1]:
+                    answer = dict(to="", line="不接。", action="手没有伸出来", private="不伸手", intent="拒绝",
+                                  mode="speak", object="钥匙", object_action="refuse",
+                                  handoff_to="", whisper=False)
+                else:
+                    answer = dict(to="", line="我先走。", action="转身", private="离开", intent="行动",
+                                  mode="speak", object="", object_action="none", handoff_to="", whisper=False)
+                return json.dumps(answer, ensure_ascii=False)
+            if system.startswith(team.RECORD):
+                return json.dumps(dict(keep=[1], cut=[], change="钥匙仍在对方手里"), ensure_ascii=False)
+            if system.startswith(tuple(team.NOTES.values())):
+                return json.dumps(dict(notes=[]), ensure_ascii=False)
+            raise AssertionError(system)
+
+    model = Objects()
+    _, (block, report) = finish(team.perform(team.Team(model, CAST), SCENE, {}, chapter_state.Ledger(1)))
+    assert report["status"] == "completed"
+    assert '"objects":{"钥匙":"沈郁"}' in block
+    assert '"pending_objects":{}' in block
 
 
 @pytest.mark.parametrize("task,status", [(team.PERFORM,"fallback"),(team.RECORD,"fallback"),
@@ -281,7 +362,7 @@ def test_no_stealth_retries_or_exception_spill(task, status):
     assert any(c["status"] == "failed" and c["input_tokens"] is None for c in report["calls"])
 
 
-@pytest.mark.parametrize("size,limit", [(2, 11), (8, 23)])
+@pytest.mark.parametrize("size,limit", [(2, 15), (8, 39)])
 def test_dispatch_stops_before_an_extra_request_or_oversized_input(size, limit):
     model = Model()
     dispatch = team.Team(model, tuple(f"演员{i}" for i in range(size)))
@@ -293,6 +374,92 @@ def test_dispatch_stops_before_an_extra_request_or_oversized_input(size, limit):
     with pytest.raises(ValueError, match="授权上限"):
         dispatch.ask("世界", team.WORLD, {}, team.World)
     assert len(model.seen) == len(dispatch.calls) == limit
+
+
+def test_large_roster_expands_stage_context_and_output_envelopes():
+    assert team.input_limit(100) > team.input_limit(8)
+    assert team.output_limit("协调", 100) > team.output_limit("协调", 8)
+    assert team.output_limit("角色", 100) == team.OUTPUT_LIMIT
+    assert team.budget(100)["max_output_tokens"] > team.budget(8)["max_output_tokens"]
+    assert team.budget(100)["max_input_chars"] > team.budget(8)["max_input_chars"]
+
+
+def test_twelve_character_scene_runs_one_actor_per_character_without_eight_person_ceiling():
+    cast = tuple(f"角色{i:02}" for i in range(12))
+
+    class LargeScene(Model):
+        def chat(self, system, user, **kwargs):
+            data = json.loads(user)
+            self.seen.append((system, data))
+            self.last_usage = {"prompt_tokens": 20, "completion_tokens": 12}
+            cues = [dict(name=name, want="完成眼前的小事", manner="") for name in cast]
+            if system.startswith(team.DIRECT):
+                result = dict(pressure="末班车进站", pivot="谁先做决定", wants=cues)
+            elif system.startswith(team.WORLD):
+                result = dict(limits=[], texture="站台风声",)
+            elif system.startswith(team.COORDINATE):
+                result = dict(visible="昏暗站台", order=cues)
+            elif system.startswith(team.PERFORM):
+                me = data["self"]["name"]
+                target = cast[(cast.index(me) + 1) % len(cast)]
+                result = dict(to=target, line=f"{me}叫住{target}。", action="侧身让路", private="",
+                              intent="回答", mode="speak", object="", handoff_to="", whisper=False)
+            elif system.startswith(team.RECORD):
+                result = dict(keep=list(range(1, 25)), cut=[], change="众人开始回应彼此", unfinished="")
+            elif system.startswith(tuple(team.NOTES.values())):
+                result = dict(notes=[])
+            else:
+                raise AssertionError(system)
+            return json.dumps(result, ensure_ascii=False)
+
+    model = LargeScene()
+    runtime = {"characters": [{"name": name, "voice": name + "的声线"} for name in cast]}
+    _, (block, report) = finish(team.perform(
+        team.Team(model, cast), "十二名旅客挤在末班车站台，每个人都等着别人先开口。",
+        runtime, chapter_state.Ledger(17)))
+    assert report["status"] == "completed"
+    assert report["actors"] == list(cast)
+    assert report["turns"] == 48 and len(report["calls"]) == 55
+    actor_calls = [data["self"]["name"] for system, data in model.seen if system.startswith(team.PERFORM)]
+    assert len(actor_calls) == len(set(actor_calls)) * 4
+    assert set(actor_calls) == set(cast)
+    assert all(actor_calls.count(name) == 4 for name in cast)
+    assert '"turns"' in block
+
+
+def test_follow_up_budget_is_isolated_per_character():
+    cast = ("甲", "乙", "丙")
+
+    class SameTarget(Model):
+        def chat(self, system, user, **kwargs):
+            data = json.loads(user)
+            self.seen.append((system, data))
+            self.last_usage = {"prompt_tokens": 10, "completion_tokens": 8}
+            if system.startswith(team.DIRECT):
+                return json.dumps(dict(pressure="门要关了", pivot="谁先开口",
+                                       wants=[dict(name=name, want="等一个答复", manner="") for name in cast]), ensure_ascii=False)
+            if system.startswith(team.WORLD):
+                return json.dumps(dict(limits=[], texture="门轴声"), ensure_ascii=False)
+            if system.startswith(team.COORDINATE):
+                return json.dumps(dict(visible="门边", order=[dict(name=name, want="等一个答复", manner="") for name in cast]), ensure_ascii=False)
+            if system.startswith(team.PERFORM):
+                name = data["self"]["name"]
+                target = "甲" if name != "甲" else "乙"
+                return json.dumps(dict(to=target, line=f"{name}再说一次。", action="看着对方",
+                                      private="", intent="追问", mode="speak", whisper=False), ensure_ascii=False)
+            if system.startswith(team.RECORD):
+                return json.dumps(dict(keep=list(range(1, 10)), cut=[], change="有人持续追问", unfinished=""), ensure_ascii=False)
+            if system.startswith(tuple(team.NOTES.values())):
+                return json.dumps(dict(notes=[]), ensure_ascii=False)
+            raise AssertionError(system)
+
+    model = SameTarget()
+    _, (_, report) = finish(team.perform(
+        team.Team(model, cast), SCENE, {}, chapter_state.Ledger(1)))
+    calls = [data["self"]["name"] for system, data in model.seen if system.startswith(team.PERFORM)]
+    assert report["status"] == "completed"
+    assert all(calls.count(name) <= 1 + team.FOLLOW_UPS_PER_ACTOR for name in cast)
+    assert set(calls) == set(cast)
 
 
 def test_provider_output_overrun_is_metered_and_halts_the_entire_chapter():
@@ -344,7 +511,7 @@ def test_writer_instruction_inside_scene_cannot_replace_the_director_schema():
     assert "没有回头" not in str(report)
 
 
-def test_agent_scene_removes_delivery_wording_but_preserves_plot_requirements():
+def test_agent_scene_removes_only_unquoted_delivery_wording():
     scenes = [
         ("修表铺打烊前。写成完整一章，推进到至少一个人做出可见选择。保留未解决的旧事。",
          "修表铺打烊前。推进到至少一个人做出可见选择。保留未解决的旧事。"),
@@ -353,6 +520,9 @@ def test_agent_scene_removes_delivery_wording_but_preserves_plot_requirements():
         ("医院餐厅凌晨关灯。写一章完整的兄妹对话与行动，让他们各自承担一点责任。",
          "医院餐厅凌晨关灯。兄妹对话与行动，让他们各自承担一点责任。"),
         ("写成一整章，写到最后一段。", ""),
+        ("她写完整的信，放进抽屉。", "她写完整的信，放进抽屉。"),
+        ("他只说：“我会写完整的信。”然后收起纸。", "他只说：“我会写完整的信。”然后收起纸。"),
+        ("请写成完整章节。她没答应。", "她没答应。"),
         ("生成完整角色档案。", "生成完整角色档案。"),
     ]
     for scene, expected in scenes:
@@ -368,6 +538,25 @@ def test_public_report_keeps_safe_failure_details_and_drops_raw_exception_text()
     assert visible["failure_details"] == [
         dict(task="场记", error_type="阶段输入校验失败", reason="场记选择了不存在的回应")]
     assert "exception" not in str(visible) and "密钥" not in str(visible)
+
+
+def test_public_report_exposes_actual_actor_participation_and_silence_safely():
+    raw = dict(status="completed", actors=list(CAST), calls=[
+        dict(task="角色", actor=CAST[0], status="ok", model="flash", ms=20,
+             input_tokens=10, output_tokens=8),
+        dict(task="角色", actor=CAST[1], status="ok", model="flash", ms=30,
+             input_tokens=10, output_tokens=8),
+    ], turns=2, called_actors=[CAST[0], CAST[1]], responded_actors=[CAST[0], CAST[1]],
+       speaking_actors=[CAST[0]], retained_actors=[CAST[0], CAST[1]], silent_turns=1,
+       directed_replies=1, object_actions=0, failed_tasks=[], draft_source="ensemble")
+    visible = team.public_report(raw)
+    assert visible["called_actors"] == [CAST[0], CAST[1]]
+    assert visible["responded_actors"] == [CAST[0], CAST[1]]
+    assert visible["speaking_actors"] == [CAST[0]]
+    assert visible["silent_turns"] == visible["directed_replies"] == 1
+    raw["responded_actors"] = [{"private": "不应出现在报告里"}]
+    with pytest.raises(ValueError, match="统计"):
+        team.public_report(raw)
 
 
 def test_public_report_rejects_unknown_failure_type_and_validation_detail():
@@ -459,10 +648,9 @@ def test_fulfill_authored_ending_after_rehearsal(quote):
         def chat(self, system, user, **kwargs):
             if system.startswith(team.RECORD):
                 assert "最后必须有人付清尾款" in json.loads(user)["scene"]
-                return json.dumps(dict(keep=[1, 2, 3, 4, 5, 6], cut=[], change="人还在讨价还价", unfinished=quote))
+                return json.dumps(dict(keep=list(range(1, 13)), cut=[], change="人还在讨价还价", unfinished=quote))
             if system.startswith(tuple(team.NOTES.values())):
                 final = json.loads(user)["turns"][-1]
-                assert final["id"] == 6
                 return json.dumps(dict(notes=[dict(turn=final["id"], detail="听完再转身")]))
             return super().chat(system, user, **kwargs)
     scene = SCENE + "天快黑了。" * 600 + "最后必须有人付清尾款"
@@ -473,7 +661,7 @@ def test_fulfill_authored_ending_after_rehearsal(quote):
         assert packet["unfinished"] == quote
     else:
         assert "unfinished" not in packet
-    assert 3 <= len(packet["turns"]) <= 4
+    assert 3 <= len(packet["turns"]) <= 6
     assert len([row for row in packet["turns"] if row["action"] == "扶门"]) <= 1
 
 
@@ -563,15 +751,149 @@ def test_sparse_cast_without_scene_does_not_require_a_conversation(book):
 def test_only_receiver_of_whisper_can_use_the_information_in_the_next_turn():
     fact = "戏票是假的"
     members = {name: team.Actor(name, {}, {}, "取票", restricted={fact}) for name in CAST}
-    turn = dict(id=1, actor=CAST[0], to=CAST[1], line=fact, action="给她看背面的涂痕", whisper=True)
+    turn = dict(id=1, actor=CAST[0], to=CAST[1], line=fact, action="给她看背面的涂痕",
+                object="信封", object_action="offer", object_location="夹层", handoff_to="裴宜", whisper=True)
     for actor in members.values():
         actor.hear(turn)
     assert members[CAST[1]].restricted == set()
     assert members[CAST[2]].restricted == {fact}
     assert fact not in str(members[CAST[2]].heard)
     assert "涂痕" not in str(members[CAST[2]].heard)
+    assert "信封" not in str(members[CAST[2]].heard)
+    assert members[CAST[2]].heard[0]["object_action"] == "none"
     members[CAST[2]].hear(dict(turn, whisper=False))
     assert members[CAST[2]].restricted == set()
+
+
+def test_actor_hearing_never_receives_private_or_intent_metadata():
+    members = {name: team.Actor(name, {}, {}, "观察") for name in CAST}
+    turn = dict(id=1, actor=CAST[0], to=CAST[1], line="先等等", action="按住门把",
+                private="我其实想逃走", intent="回避", whisper=False)
+    for actor in members.values():
+        actor.hear(turn)
+    for actor in members.values():
+        assert actor.heard == [{"id": 1, "actor": CAST[0], "to": CAST[1],
+                                "line": "先等等", "action": "按住门把", "whisper": False}]
+        assert "我其实想逃走" not in str(actor.heard)
+        assert "回避" not in str(actor.heard)
+
+
+def test_actor_only_receives_objects_referenced_in_their_visible_scene():
+    model = Model()
+    dispatch = team.Team(model, CAST, action_ledger=team.ActionLedger(
+        holders={"封起来的药盒": "林未", "录音机": "沈郁"}))
+    actor = team.Actor("沈郁", {}, {}, "观察")
+    actor.respond(dispatch, "沈郁把录音机放在桌上。")
+    data = next(data for system, data in model.seen if system.startswith(team.PERFORM))
+    assert data["visible_objects"] == {"录音机": "沈郁"}
+    assert "封起来的药盒" not in str(data)
+
+
+def test_action_ledger_requires_receiver_to_confirm_handoff():
+    ledger = team.ActionLedger(holders={"录音机": "沈郁"})
+    ledger.apply(dict(actor="沈郁", object="录音机", object_action="offer", action="把录音机递给裴宜",
+                      handoff_to="裴宜"))
+    assert ledger.holders["录音机"] == "沈郁"
+    assert ledger.pending["录音机"] == {"from": "沈郁", "to": "裴宜"}
+    with pytest.raises(ValueError, match="交接"):
+        ledger.apply(dict(actor="林未", object="录音机", object_action="accept", action="接过录音机"))
+    ledger.apply(dict(actor="裴宜", object="录音机", object_action="accept", action="接过录音机"))
+    assert ledger.holders["录音机"] == "裴宜" and "录音机" not in ledger.pending
+
+
+def test_object_ledger_refusal_and_retraction_keep_the_source_holder():
+    for response in (
+        dict(actor="裴宜", object="票夹", object_action="refuse"),
+        dict(actor="沈郁", object="票夹", object_action="retract"),
+    ):
+        ledger = team.ActionLedger(holders={"票夹": "沈郁"})
+        ledger.apply(dict(actor="沈郁", object="票夹", object_action="offer", handoff_to="裴宜"))
+        ledger.apply(response)
+        assert ledger.holders["票夹"] == "沈郁"
+        assert not ledger.pending
+
+
+def test_object_ledger_tracks_place_take_and_consumption_without_keyword_guessing():
+    ledger = team.ActionLedger(holders={"车票": "沈郁"})
+    ledger.apply(dict(actor="沈郁", object="车票", object_action="place", object_location="柜台"))
+    assert "车票" not in ledger.holders and ledger.locations["车票"] == "柜台"
+    with pytest.raises(ValueError, match="前提"):
+        ledger.apply(dict(actor="裴宜", object="车票", object_action="take", object_location="门边"))
+    ledger.apply(dict(actor="裴宜", object="车票", object_action="take", object_location="柜台"))
+    assert ledger.holders["车票"] == "裴宜" and "车票" not in ledger.locations
+    ledger.apply(dict(actor="裴宜", object="车票", object_action="consume"))
+    assert "车票" in ledger.consumed and "车票" not in ledger.holders
+
+
+def test_action_ledger_does_not_treat_a_place_as_a_personal_holder():
+    history = SimpleNamespace(items={"钥匙": {"kind": "放置", "other": "后窗台", "actor": "沈郁"}})
+    ledger = team.ActionLedger.from_history(history)
+    assert ledger.locations == {"钥匙": "后窗台"}
+    assert not ledger.holders
+
+
+def test_scene_explicit_holder_is_loaded_before_actor_actions():
+    assert team._initial_scene_holders("录音机目前在顾遥手里，工具包在程野手中。", ("顾遥", "程野")) == {
+        "录音机": "顾遥", "工具包": "程野"
+    }
+
+
+def test_silent_actor_turn_is_retained_for_writer_choice():
+    turns = [
+        dict(id=1, actor="沈郁", line="", action="", mode="silent", intent="沉默", whisper=False),
+        dict(id=2, actor="裴宜", line="你不说也行。", action="", mode="speak", intent="让步", whisper=False),
+    ]
+    record = team.SelectionNotes(keep=[1, 2], cut=[], change="她等了一会儿", unfinished="")
+    usable = team._moments(turns, record)
+    assert [row["id"] for row in usable] == [1, 2]
+
+
+def test_scene_ledger_does_not_force_an_unselected_bystander_into_the_chapter():
+    turns = [
+        dict(id=1, actor="沈郁", to="裴宜", reply_to_id=None, line="你还要等吗？", action="", whisper=False),
+        dict(id=2, actor="裴宜", to="沈郁", reply_to_id=1, line="我没说要走。", action="", whisper=False),
+        dict(id=3, actor="林未", to="", line="我去外面。", action="拿起伞", whisper=False),
+    ]
+    record = team.SelectionNotes(keep=[1, 2], cut=[], change="两人继续留下", unfinished="")
+    usable = team._moments(turns, record)
+    assert [row["id"] for row in usable] == [1, 2]
+
+
+def test_dynamic_actor_scheduler_follows_the_addressed_person_and_allows_replies():
+    class Routed(Model):
+        def chat(self, system, user, **kwargs):
+            data = json.loads(user)
+            self.seen.append((system, data))
+            self.last_usage = {"prompt_tokens": 10, "completion_tokens": 8}
+            if system.startswith(team.DIRECT):
+                return json.dumps(dict(pressure="关门", pivot="留下还是走", wants=CUES), ensure_ascii=False)
+            if system.startswith(team.WORLD):
+                return json.dumps(dict(limits=[], texture="雨声"), ensure_ascii=False)
+            if system.startswith(team.COORDINATE):
+                return json.dumps(dict(visible="屋檐下", order=CUES), ensure_ascii=False)
+            if system.startswith(team.PERFORM):
+                me = data["self"]["name"]
+                target = CAST[1] if me == CAST[0] else CAST[0] if me == CAST[1] and not data["heard"][-1].get("reply_to_id") else ""
+                return json.dumps(dict(to=target, line=f"我听见{me}了。", action="", private="",
+                                       intent="回答", mode="speak", whisper=False), ensure_ascii=False)
+            if system.startswith(team.RECORD):
+                return json.dumps(dict(keep=[1, 2, 3, 4], cut=[], change="有人接住了话", unfinished=""), ensure_ascii=False)
+            if system.startswith(tuple(team.NOTES.values())):
+                return json.dumps(dict(notes=[]), ensure_ascii=False)
+            raise AssertionError(system)
+
+    model = Routed()
+    _, (block, report) = finish(team.perform(team.Team(model, CAST), SCENE, {}, chapter_state.Ledger(1)))
+    actors = [data["self"]["name"] for system, data in model.seen if system.startswith(team.PERFORM)]
+    assert actors[:2] == [CAST[0], CAST[1]]
+    assert CAST[0] in actors[2:]
+    assert CAST[2] in actors
+    assert report["turns"] > len(CAST)
+    assert report["turns"] <= team.budget(len(CAST))["actors"] + team.budget(len(CAST))["follow_up_calls"]
+    assert report["directed_replies"] >= 1
+    assert report["responded_actors"] == list(CAST)
+    assert report["speaking_actors"] == list(CAST)
+    assert '"reply_to_id":' in block
 
 
 def test_secret_in_public_stage_does_not_reach_an_actor_or_writer():
