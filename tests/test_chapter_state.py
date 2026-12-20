@@ -122,6 +122,115 @@ def test_forms_of_address_follow_the_pair_and_not_the_audience(book):
     assert api.list_generations(1, db=db)[1]["quality"]["chapter_state"]["events"][0]["previous"] == "小榆"
 
 
+def test_relationship_memories_are_directional_replayable_and_authored_as_context(book):
+    db, _ = book
+    first = [
+        dict(kind="欲求", actor="林榆", other="季云", value="林榆仍想听季云亲口说一次道歉",
+             state="active", topic="道歉", paragraphs=[1]),
+        dict(kind="欲求", actor="林榆", other="季云", value="林榆还希望季云以后不要一声不响地离开",
+             state="active", topic="继续同行", paragraphs=[2]),
+        dict(kind="隐瞒", actor="林榆", other="季云", value="林榆没有告诉季云，那封信是她寄的",
+             state="active", topic="信件来源", paragraphs=[3]),
+        dict(kind="误解", actor="季云", other="林榆", value="季云认定林榆只是可怜他",
+             state="active", topic="资助动机", paragraphs=[4]),
+    ]
+    add(book, 1, "林榆仍想听季云亲口说一次道歉。\n林榆还希望季云以后不要一声不响地离开。\n林榆没有告诉季云，那封信是她寄的。\n季云认定林榆只是可怜他。", first)
+    second = [
+        dict(kind="欲求", actor="林榆", other="季云", value="林榆不再等季云道歉",
+             state="resolved", topic="道歉", paragraphs=[1]),
+        dict(kind="隐瞒", actor="林榆", other="季云", value="林榆亲口说了“那封信是我寄的”",
+             state="resolved", topic="信件来源", paragraphs=[2]),
+        dict(kind="误解", actor="季云", other="林榆", value="季云终于知道信是林榆寄的",
+             state="resolved", topic="资助动机", paragraphs=[3]),
+    ]
+    add(book, 2, "林榆不再等季云道歉。\n林榆亲口说了“那封信是我寄的”。\n季云终于知道信是林榆寄的。", second)
+    db.expunge_all()
+    ledger = state.replay(db, 1)
+
+    lin = ledger.personal("林榆")["relationship_memory"]
+    ji = ledger.personal("季云")["relationship_memory"]
+    assert {(r["kind"], r.get("topic"), r.get("state")) for r in lin} == {
+        ("欲求", "道歉", "resolved"), ("欲求", "继续同行", "active"), ("隐瞒", "信件来源", "resolved")}
+    assert [(r["kind"], r["state"]) for r in ji] == [("误解", "resolved")]
+    assert ledger.history["#2.1"]["parent"] == "#1.1"
+    assert ledger.history["#2.1"]["previous_state"] == "active"
+    assert {row["topic"] for row in ledger.relationship_context("林榆在车站等候")} == {
+        "道歉", "继续同行", "信件来源", "资助动机"}
+    assert "季云认定林榆只是可怜他" not in str(ledger.personal("林榆"))
+    assert "林榆没有告诉季云" not in str(ledger.personal("季云"))
+    assert not any(r["kind"] in state.RELATION_MEMORY for r in ledger.recall("林榆和季云"))
+
+    from app.generation import ensemble
+    lin_actor = ensemble._memory(ledger, {}, "林榆", ("林榆", "季云"), scene="林榆回去")
+    ji_actor = ensemble._memory(ledger, {}, "季云", ("林榆", "季云"), scene="季云回去")
+    assert any(r["kind"] == "隐瞒" for r in lin_actor["relationship_memory"])
+    assert not any(r["kind"] == "隐瞒" for r in ji_actor["relationship_memory"])
+
+    lin_context = ledger.hint("林榆一个人回去")
+    ji_context = ledger.hint("季云一个人回到屋里")
+    assert "【人物关系与内在驱动】" in lin_context and "欲求" in lin_context
+    assert '"kind":"误解"' not in lin_context
+    assert '"kind":"误解"' in ji_context and '"kind":"欲求"' not in ji_context
+    shared_context = ledger.hint("林榆和季云在车站")
+    shared_rows = json.loads(shared_context.splitlines()[-1])
+    assert shared_context == ledger.hint("林榆和季云在车站")
+    assert [row["id"] for row in shared_rows] == sorted(
+        (row["id"] for row in shared_rows), key=lambda ref: tuple(map(int, ref[1:].split("."))))
+    assert ledger.relationship_context("林榆和季云", limit=0) == []
+    extractor = Model([])
+    state.extract(extractor, ledger, "林榆坐在候车室里等季云。", 3, 3)
+    supplied = extractor.calls[0][1]["relationship_prior"]
+    assert {row["topic"] for row in supplied} == {"道歉", "继续同行", "信件来源", "资助动机"}
+
+
+def test_relation_state_requires_explicit_target_and_status():
+    text = "林榆仍想听季云亲口说一次道歉。"
+    missing_status = dict(kind="欲求", actor="林榆", other="季云",
+                          value="林榆仍想听季云亲口说一次道歉", topic="道歉", paragraphs=[1])
+    report = state.extract(Model([missing_status]), state.Ledger(1), text, 1, 1)
+    assert report["status"] == "invalid_evidence"
+
+
+def test_relationship_context_uses_numeric_event_order_and_keeps_scene_relevant_state():
+    ledger = state.Ledger(1)
+    rows = []
+    for number in range(1, 13):
+        topic = "眼前的约定" if number == 2 else f"旧线{number}"
+        text = f"林榆记得季云的第{number}件事。"
+        event = state.Event(kind="欲求", actor="林榆", other="季云", value=text,
+                            state="active", topic=topic, paragraphs=[1])
+        row = ledger._apply(event, f"#1.{number}",
+                            [dict(chapter=1, paragraph=number, start=0, end=len(text), quote=text)])
+        rows.append(row)
+    assert [row["id"] for row in ledger._relationship_events(limit=None)] == [f"#1.{n}" for n in range(1, 13)]
+    selected = ledger.relationship_context("季云和林榆谈眼前的约定", limit=3)
+    assert {row["topic"] for row in selected} == {"眼前的约定", "旧线11", "旧线12"}
+    assert [row["id"] for row in selected] == sorted(
+        (row["id"] for row in selected), key=lambda ref: tuple(map(int, ref[1:].split("."))))
+
+
+def test_resolved_relationship_state_requires_new_chapter_evidence_and_keeps_its_parent():
+    old_text = "周谦没有告诉叶棠，他拿到外地工作了。"
+    old_event = state.Event(kind="隐瞒", actor="周谦", other="叶棠", value=old_text,
+                            state="active", topic="外地工作", paragraphs=[1])
+    ledger = state.Ledger(9)
+    ledger.apply(state.Changes(events=[old_event]), old_text, 1)
+    new_text = "周谦把录取通知推到叶棠面前：“我已经拿到了。”"
+    resolved = dict(kind="隐瞒", actor="周谦", other="叶棠", value="我已经拿到了",
+                    state="resolved", topic="外地工作", paragraphs=[1])
+    stale_quote = dict(resolved, value=old_text)
+    assert state.extract(Model([stale_quote]), ledger, new_text, 2, 2)["status"] == "invalid_evidence"
+    report = state.extract(Model([resolved]), ledger, new_text, 2, 2)
+    assert report["status"] == "recorded"
+    generation = SimpleNamespace(id=2, project_id=9, segment_no=2, chapter_range="第2章",
+                                 text=new_text, quality_json=json.dumps({"chapter_state": report}))
+    ledger.advance(2, generation)
+    applied = ledger.reports[2]["events"][0]
+    assert applied["parent"] == "#1.1"
+    assert applied["previous_state"] == "active"
+    assert "不得把 relationship_prior 中的旧 value 复制成新证据" in state.EXTRACT
+
+
 @pytest.mark.parametrize("text", [
     "林榆对季云说：“小榆，等我。”",
     "季云碰见林榆。“小榆，等我。”",

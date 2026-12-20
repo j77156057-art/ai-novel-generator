@@ -619,13 +619,17 @@ export type EnsembleOffer = {
 export type EnsembleChoice = "approve_once" | "standard" | "cancel";
 export type ChapterEvent = {
   id: string;
-  kind: "经历" | "约定" | "称呼" | "到达" | "持有" | "交给" | "放置" | "耗尽" | "获知" | "告知" | "后果";
+  kind: "经历" | "约定" | "称呼" | "到达" | "持有" | "交给" | "放置" | "耗尽" | "获知" | "告知" | "后果"
+    | "欲求" | "顾虑" | "隐瞒" | "误解" | "关系变化";
   actor: string;
   value: string;
   other?: string;
   cause?: string;
+  state?: "active" | "resolved";
+  topic?: string;
   parent?: string;
   previous?: string;
+  previous_state?: "active" | "resolved" | null;
   holder?: string | null;
   sources: Array<{ chapter: number; paragraph: number; start: number; end: number; quote: string }>;
 };
@@ -650,6 +654,12 @@ export interface GenerationQuality {
     retained?: number | null;
     draft_source?: "standard" | "ensemble";
     failed_tasks: string[];
+    failure_details?: Array<{
+      task: string;
+      error_type: string;
+      reason?: string;
+      fields?: Array<{ field: string; type: string }>;
+    }>;
     calls: Array<{ task: string; actor: string | null; model: string; status: string; ms: number;
       input_tokens: number | null; output_tokens: number | null }>;
   };

@@ -59,6 +59,17 @@ const explanation = computed(() => {
   }
 });
 function describe(e: ChapterEvent) {
+  const states: Record<string, string> = {
+    欲求: e.state === "resolved" ? "已满足或放下" : "仍期待",
+    顾虑: e.state === "resolved" ? "已放下顾虑" : "仍担心",
+    隐瞒: e.state === "resolved" ? "已不再隐瞒" : "尚未告知",
+    误解: e.state === "resolved" ? "误会已纠正" : "仍有误会",
+  };
+  if (e.kind === "欲求" || e.kind === "顾虑" || e.kind === "隐瞒" || e.kind === "误解") {
+    const target = e.other ? "「" + e.other + "」" : "对方";
+    return e.actor + " → " + target + " · " + states[e.kind] + (e.topic ? " · " + e.topic : "");
+  }
+  if (e.kind === "关系变化") return e.actor + " → " + (e.other ?? "对方") + " · " + e.value;
   if (e.kind === "称呼") return e.previous
     ? e.actor + "对" + e.other + "的称呼从「" + e.previous + "」变成了「" + e.value + "」"
     : e.actor + "称" + e.other + "为「" + e.value + "」";
@@ -188,7 +199,12 @@ async function rebuild(continuous = false) {
         <summary>合演记录 · {{ team.status === 'completed' ? '完成' : team.status === 'partial' ? '部分完成' : '回到普通写作' }}</summary>
         <p>{{ team.actors.join("、") }} · {{ team.turns }} 次回应<span v-if="team.retained != null">，交给写手 {{ team.retained }} 段</span></p>
         <p>{{ team.calls.length }} 次额外请求 · {{ usage }}</p>
-        <p v-if="team.failed_tasks.length" class="attention">未采用 · {{ team.failed_tasks.join("、") }}</p>
+        <p v-for="failure in team.failure_details ?? []" :key="failure.task + failure.error_type" class="attention">
+          未采用 · {{ failure.task }} · {{ failure.reason ?? failure.error_type }}
+        </p>
+        <p v-if="team.failed_tasks.length && !team.failure_details?.length" class="attention">
+          未采用 · {{ team.failed_tasks.join("、") }}
+        </p>
         <p v-if="team.draft_source">入选初稿 · {{ team.draft_source === 'standard' ? '普通写作' : '分角色合演' }}</p>
         <small v-if="team.calls.length">{{ team.calls[0].model }}</small>
         <div v-for="(call, i) in team.calls" :key="i" class="call">

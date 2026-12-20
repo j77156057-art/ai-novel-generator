@@ -111,7 +111,7 @@ def test_once_only_does_not_store_token_or_autoapprove(book):
     assert len(model.seen) == 1 and model.seen[0][0] == team.SELECT
     run = db.get(AgentRun, out["offer_id"])
     assert out["token"] not in str(vars(run)) and SCENE not in str(vars(run))
-    assert out["budget"] == dict(calls=13, max_output_tokens=12480, max_input_chars=101400, rounds=2)
+    assert out["budget"] == dict(calls=13, max_output_tokens=20800, max_input_chars=101400, rounds=2)
     assert api._authorize(db, project, api.GenerateBody(project_id=11, instruction="确认授权"), PLAN, None) == {}
     granted = api._authorize(db, project, approve(out), PLAN, None)["ensemble_permit"]
     assert granted.actors == CAST and granted.model == "flash"
@@ -292,7 +292,83 @@ def test_provider_output_overrun_is_metered_and_halts_the_entire_chapter():
         finish(team.perform(dispatch, SCENE, {}, chapter_state.Ledger(1)))
     assert len(dispatch.provider.seen) == len(dispatch.calls) == 1
     assert [row["status"] for row in receipts] == ["pending", "failed"]
-    assert receipts[-1]["output_tokens"] == 961
+    assert receipts[-1]["output_tokens"] == team.OUTPUT_LIMIT + 1
+
+
+def test_truncated_structured_output_is_rejected_and_falls_back():
+    class Truncated(Model):
+        def chat(self, system, user, **kwargs):
+            answer = super().chat(system, user, **kwargs)
+            self.last_finish_reason = "length"
+            return answer
+
+    dispatch = team.Team(Truncated(), CAST)
+    _, (block, report) = finish(team.perform(dispatch, SCENE, {}, chapter_state.Ledger(1)))
+    assert not block and report["status"] == "fallback"
+    assert report["failed_tasks"] == ["编排"]
+    assert len(report["calls"]) == 1 and report["calls"][0]["status"] == "failed"
+
+
+def test_writer_instruction_inside_scene_cannot_replace_the_director_schema():
+    class ProseInsteadOfJson(Model):
+        def chat(self, system, user, **kwargs):
+            data = json.loads(user)
+            self.seen.append((system, data))
+            self.last_usage = {"prompt_tokens": 10, "completion_tokens": 80}
+            return "她把门关上了，没有回头。"
+
+    model = ProseInsteadOfJson()
+    _, (block, report) = finish(team.perform(
+        team.Team(model, CAST), "写成一整章，写到最后一段。", {}, chapter_state.Ledger(1)))
+    assert not block and report["status"] == "fallback"
+    assert report["failure_details"] == [
+        {"task": "编排", "error_type": "ValidationError",
+         "reason": "模型未返回规定格式",
+         "fields": [{"field": "", "type": "json_invalid"}]}]
+    assert "没有回头" not in str(report)
+
+
+def test_agent_scene_removes_delivery_wording_but_preserves_plot_requirements():
+    scenes = [
+        ("修表铺打烊前。写成完整一章，推进到至少一个人做出可见选择。保留未解决的旧事。",
+         "修表铺打烊前。推进到至少一个人做出可见选择。保留未解决的旧事。"),
+        ("天刚亮，渡船收缆。写一章完整的告别或改变去向的场景，让话语和动作共同推动选择，不急着和解。",
+         "天刚亮，渡船收缆。告别或改变去向的场景，让话语和动作共同推动选择，不急着和解。"),
+        ("医院餐厅凌晨关灯。写一章完整的兄妹对话与行动，让他们各自承担一点责任。",
+         "医院餐厅凌晨关灯。兄妹对话与行动，让他们各自承担一点责任。"),
+        ("写成一整章，写到最后一段。", ""),
+        ("生成完整角色档案。", "生成完整角色档案。"),
+    ]
+    for scene, expected in scenes:
+        assert team._agent_scene(scene) == expected
+
+
+def test_public_report_keeps_safe_failure_details_and_drops_raw_exception_text():
+    raw = dict(status="fallback", actors=list(CAST), calls=[], turns=0, failed_tasks=["场记"],
+               failure_details=[dict(task="场记", error_type="ValueError", reason="场记选择了不存在的回应",
+                                     exception="包含虚构正文和密钥")],
+               draft_source="standard")
+    visible = team.public_report(raw)
+    assert visible["failure_details"] == [
+        dict(task="场记", error_type="ValueError", reason="场记选择了不存在的回应")]
+    assert "exception" not in str(visible) and "密钥" not in str(visible)
+
+
+def test_public_report_rejects_unknown_failure_type_and_validation_detail():
+    raw = dict(status="fallback", actors=list(CAST), calls=[], turns=0, failed_tasks=["场记"],
+               failure_details=[dict(task="场记", error_type="SecretProviderError")],
+               draft_source="standard")
+    with pytest.raises(ValueError, match="失败记录"):
+        team.public_report(raw)
+
+    raw["failure_details"] = [dict(task="场记", error_type="ValidationError",
+                                   fields=[{"field": "turns", "type": "secret_exception"}])]
+    visible = team.public_report(raw)
+    assert visible["failure_details"] == [{"task": "场记", "error_type": "ValidationError", "fields": []}]
+
+    raw["failed_tasks"] = ["SecretInternalStage"]
+    with pytest.raises(ValueError, match="合演回执"):
+        team.public_report(raw)
 
 
 def test_pinned_client_no_transport_retry(monkeypatch):
