@@ -4,6 +4,7 @@ import { useRouter } from "vue-router";
 import { Activity, CheckCircle2, CircleAlert, Database, Download, Globe2, RefreshCw, Server, TriangleAlert } from "@lucide/vue";
 import { api } from "@/api/client";
 import type { DiagnosticsBackupList, DiagnosticsReport, DiagnosticsRunDetail, EnsembleUsage } from "@/api/types";
+import LoadingState from "@/components/LoadingState.vue";
 
 const report = ref<DiagnosticsReport | null>(null);
 const loading = ref(false);
@@ -120,11 +121,12 @@ onMounted(load);
       </div>
       <div class="hero-actions">
         <button class="btn ghost" :disabled="loading" @click="load"><RefreshCw :size="15" :class="{ spin: loading }" />刷新状态</button>
-        <button class="btn primary" :disabled="backupBusy" @click="backup(true)"><Download :size="15" />下载诊断备份</button>
+        <button class="btn primary" :disabled="backupBusy" @click="backup(true)"><span v-if="backupBusy" class="button-spinner" aria-hidden="true"></span><Download v-else :size="15" />{{ backupBusy ? "正在准备备份" : "下载诊断备份" }}</button>
       </div>
     </header>
 
     <p v-if="error" class="notice error"><CircleAlert :size="16" />{{ error }}</p>
+    <LoadingState v-if="loading && !report" variant="panel" label="正在检查系统" detail="正在读取数据库、模型、联网和后台任务状态" :rows="4" />
     <p v-if="notice" class="notice"><CheckCircle2 :size="16" />{{ notice }}</p>
     <template v-if="report">
       <div class="status-banner" :class="report.ok ? 'good' : 'warn'">
@@ -234,5 +236,6 @@ onMounted(load);
 .telemetry-grid{display:grid;gap:8px}.telemetry-row{display:grid;grid-template-columns:72px 1fr 1.4fr auto;gap:10px;align-items:center;padding:10px 12px;background:var(--bg-sunken);border-radius:9px;font-size:12px}.telemetry-row span{color:var(--fg-muted)}.telemetry-row b{font-variant-numeric:tabular-nums}@media(max-width:720px){.telemetry-row{grid-template-columns:1fr 1fr}.telemetry-row b{grid-column:2}}
 @media(max-width:720px){.diagnostics-hero{display:block}.hero-actions{margin-top:18px}.grid{grid-template-columns:1fr}.panel.wide{grid-column:auto}.metrics{grid-template-columns:repeat(2,1fr)}}
 .health-strip{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:0 0 16px}.health-card{display:flex;align-items:flex-start;gap:10px;padding:13px 14px;border:1px solid var(--border);border-radius:12px;background:var(--bg-elev);box-shadow:var(--shadow-sm)}.health-dot{width:8px;height:8px;flex:none;margin-top:5px;border-radius:50%;background:var(--ok);box-shadow:0 0 0 3px var(--ok-soft)}.health-card small,.health-card strong,.health-card em{display:block}.health-card small{color:var(--fg-muted);font-size:11px}.health-card strong{margin-top:2px;font-size:15px}.health-card em{margin-top:2px;color:var(--fg-faint);font-size:11px;font-style:normal;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.health-warn .health-dot{background:var(--warn);box-shadow:0 0 0 3px var(--warn-soft)}.health-bad .health-dot{background:var(--danger);box-shadow:0 0 0 3px var(--danger-soft)}
+.button-spinner{width:13px;height:13px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;animation:button-spin .7s linear infinite}@keyframes button-spin{to{transform:rotate(360deg)}}
 @media(max-width:720px){.health-strip{grid-template-columns:repeat(2,minmax(0,1fr))}}
 </style>

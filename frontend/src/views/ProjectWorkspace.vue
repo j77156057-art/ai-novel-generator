@@ -24,6 +24,7 @@ import WorldMemory from "@/components/WorldMemory.vue";
 import ChapterLedger from "@/components/ChapterLedger.vue";
 import type { WorldConflict } from "@/api/types";
 import WritingPanel from "@/components/WritingPanel.vue";
+import LoadingState from "@/components/LoadingState.vue";
 import CreativeFeedbackPanel from "@/components/CreativeFeedbackPanel.vue";
 import { creativeFeedbackKey, useCreativeFeedback } from "@/composables/useCreativeFeedback";
 import type {
@@ -5165,10 +5166,7 @@ onUnmounted(() => {
     <button class="link-btn" @click="actionNotice = null">关闭</button>
   </div>
 
-  <div v-if="projectLoading" class="card workspace-loading" aria-label="正在加载项目" aria-busy="true">
-    <span class="skeleton-line loading-title" />
-    <div class="skeleton-stack"><span v-for="i in 5" :key="i" class="skeleton-line" /></div>
-  </div>
+  <LoadingState v-if="projectLoading" variant="panel" label="正在打开写作台" detail="正在读取作品、章节状态和 Agent 协同信息" :rows="5" />
   <div v-else-if="loadError" class="state-panel" role="alert">
     <strong class="state-title">项目加载失败</strong>
     <span class="state-description">{{ loadError }}</span>

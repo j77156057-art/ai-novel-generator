@@ -8,6 +8,7 @@ import { errorText } from "@/utils/errors";
 import { fmtDateTime } from "@/utils/datetime";
 import { bindings, coverKey } from "@/utils/bookBindings";
 import { lastProjectId, rememberProject } from "@/utils/lastProject";
+import LoadingState from "@/components/LoadingState.vue";
 
 const router = useRouter();
 const projects = ref<ProjectSummary[]>([]);
@@ -262,7 +263,7 @@ function stateClass(book: ProjectSummary) {
         <button title="列表视图" aria-label="列表视图" :aria-pressed="compact" @click="layout(true)"><List :size="18" /></button>
       </div>
     </div>
-    <div v-if="loading" class="empty" role="status"><span class="spinner" />正在读取书架</div>
+    <LoadingState v-if="loading" variant="page" label="正在读取书架" detail="正在同步作品、段落和创作状态" :rows="4" />
     <div v-else-if="loadError" class="empty" role="alert">{{ loadError }}<button class="btn" @click="refresh">重新加载</button></div>
     <div v-else-if="!projects.length" class="first-book">
       <h2>书架上还没有作品</h2>
@@ -333,7 +334,7 @@ function stateClass(book: ProjectSummary) {
         </button>
         <div class="row">
           <button class="btn ghost" type="button" :disabled="submitting" @click="creator?.close()">取消</button>
-          <button class="btn primary" type="submit" :disabled="submitting">{{ submitting ? "正在创建" : "创建并进入写作台" }}</button>
+          <button class="btn primary" type="submit" :disabled="submitting"><span v-if="submitting" class="button-spinner" aria-hidden="true"></span>{{ submitting ? "正在创建" : "创建并进入写作台" }}</button>
         </div>
       </form>
     </dialog>
@@ -343,7 +344,7 @@ function stateClass(book: ProjectSummary) {
       <div v-if="deleteErr" class="notice err" role="alert">{{ deleteErr }}</div>
       <div class="row">
         <button class="btn ghost" autofocus :disabled="deleteBusy" @click="closeDelete">取消</button>
-        <button class="btn danger" :disabled="deleteBusy" @click="submitDelete">{{ deleteBusy ? "正在删除" : "确认删除" }}</button>
+        <button class="btn danger" :disabled="deleteBusy" @click="submitDelete"><span v-if="deleteBusy" class="button-spinner" aria-hidden="true"></span>{{ deleteBusy ? "正在删除" : "确认删除" }}</button>
       </div>
     </dialog>
   </section>
@@ -352,6 +353,8 @@ function stateClass(book: ProjectSummary) {
 <style scoped>
 .plan-start { display:grid; gap:6px; width:100%; margin:16px 0; padding:16px; text-align:left; color:var(--accent-ink); background:var(--accent-soft); border:1px solid var(--accent-line); border-radius:var(--radius); cursor:pointer }
 .plan-start:hover { border-color:var(--accent) }
+.button-spinner { width: 13px; height: 13px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: button-spin .7s linear infinite; }
+@keyframes button-spin { to { transform: rotate(360deg); } }
 .plan-start span { font-size:13px; line-height:1.6 }
 .shelf { max-width: 1240px; margin: 6px auto; }
 header, .tools, .filters, .view, .corpus, .search, .return-label, .return-actions, .book-links, .dialog-head, .book-links a {

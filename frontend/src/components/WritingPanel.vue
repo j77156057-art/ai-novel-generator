@@ -30,6 +30,7 @@ import DraftEditor from "@/components/DraftEditor.vue";
 import DecisionTrace from "@/components/DecisionTrace.vue";
 import EditImpact from "@/components/EditImpact.vue";
 import EditReview from "@/components/EditReview.vue";
+import LoadingState from "@/components/LoadingState.vue";
 import { api, planGateStatus, WritingCancelled } from "@/api/client";
 import { consentForCurrentPage } from "@/utils/ensembleConsent";
 import ChapterLedger from "./ChapterLedger.vue";
@@ -1648,7 +1649,7 @@ watch(
         </header>
 
         <div v-if="loadError" class="notice err wp-load-error">{{ loadError }}</div>
-        <div v-else-if="loading" class="wp-loading faint">读取正文与设定…</div>
+        <LoadingState v-else-if="loading" variant="inline" label="正在读取正文与设定" detail="同步章节和写作上下文" />
 
         <template v-else>
           <!-- 段 / 章切换 -->
