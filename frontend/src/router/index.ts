@@ -1,9 +1,9 @@
 import { createRouter, createWebHistory, type RouteLocationGeneric } from "vue-router";
 
 const routes = [
-  // 打开应用直接进入助手对话：/assistant 会自动挑一个项目落到它的助手页，
-  // 不再先弹项目列表（产品决策：助手是对话框，打开即聊）。
-  { path: "/", redirect: "/assistant" },
+  // 书架是应用入口。先让作者确认当前作品，再进入正文、助手或文游，
+  // 避免启动时静默挑选一个项目作为对话上下文。
+  { path: "/", redirect: "/projects" },
   {
     path: "/corpus",
     name: "corpus",

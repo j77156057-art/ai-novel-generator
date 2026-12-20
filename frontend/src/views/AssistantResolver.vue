@@ -1,11 +1,10 @@
 <script setup lang="ts">
 /**
- * 顶层助手入口（/assistant）。
+ * 顶层助手入口（/assistant）。它用于全局导航和深链接，应用根路径现在进入书架。
  *
- * 助手是项目级资源（/projects/:id/assistant），但产品决策要求「打开应用就
- * 进入对话」—— 不能先弹项目列表。这里负责在顶层自动选一个项目作为对话
- * 上下文：优先挑「已挂参考语料」的项目（最近建的往往是空壳，需要跳过），
- * 然后 replace 到它的助手页。一个项目都没有时退回 /projects 让用户先建一个。
+ * 助手是项目级资源（/projects/:id/assistant）。这里负责在没有项目参数时
+ * 选择一个已有项目作为对话上下文，优先使用用户最近打开的作品。一个项目
+ * 都没有时退回 /projects 让用户先建一个。
  */
 import { onMounted, ref } from "vue";
 import { useRouter } from "vue-router";

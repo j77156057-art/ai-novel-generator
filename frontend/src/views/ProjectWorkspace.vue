@@ -25,6 +25,7 @@ import ChapterLedger from "@/components/ChapterLedger.vue";
 import type { WorldConflict } from "@/api/types";
 import WritingPanel from "@/components/WritingPanel.vue";
 import LoadingState from "@/components/LoadingState.vue";
+import ProjectNav from "@/components/ProjectNav.vue";
 import CreativeFeedbackPanel from "@/components/CreativeFeedbackPanel.vue";
 import { creativeFeedbackKey, useCreativeFeedback } from "@/composables/useCreativeFeedback";
 import type {
@@ -5031,6 +5032,8 @@ onUnmounted(() => {
 
 <template>
   <div class="workspace-page">
+
+  <ProjectNav :project-id="projectId" />
 
   <header class="page-head workspace-head">
     <div class="title-block">

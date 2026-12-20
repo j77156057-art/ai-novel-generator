@@ -8,6 +8,7 @@ import {groupCards, profileLabels} from "@/utils/theatre";
 import {errorText} from "@/utils/errors";
 import TheatreExcerpt from "@/components/TheatreExcerpt.vue";
 import TheatreMemory from "@/components/TheatreMemory.vue";
+import ProjectNav from "@/components/ProjectNav.vue";
 import {matchingCard, memoryKinds} from "@/utils/theatreMemory";
 
 const route = useRoute();
@@ -375,6 +376,7 @@ const ideas=[
 
 <template>
 <div class="theatre">
+  <ProjectNav :project-id="pid" />
   <header class="topline">
     <router-link :to="'/projects/'+pid" class="back"><ChevronLeft :size="16"/>{{room?.title || "写作台"}}</router-link>
     <div class="title-lockup"><h1>文游</h1><small>让角色自己活起来</small></div>

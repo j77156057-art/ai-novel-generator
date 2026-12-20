@@ -24,7 +24,9 @@ const items = computed(() => [
 ]);
 
 const activeKey = computed(() => {
-  const path = route.path;
+  // 测试挂载、嵌入式预览和首次路由解析期间，route 可能暂时没有 path。
+  // 缺少路径时默认落在写作，不能让项目导航阻断整页渲染。
+  const path = typeof route.path === "string" ? route.path : "";
   if (path.startsWith(`${base.value}/assistant`)) return "assistant";
   if (path.startsWith(`${base.value}/play`) || path.startsWith(`${base.value}/theatre`)) return "play";
   // 隐藏页（章纲 / 图谱 / 素材 / 资产及其子页）统一归到「写作」：

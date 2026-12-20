@@ -58,6 +58,7 @@ import WizardStepCard from "@/components/WizardStepCard.vue";
 import WizardPlanDebug from "@/components/WizardPlanDebug.vue";
 import WritingProgressAside from "@/components/WritingProgressAside.vue";
 import WritingPanel from "@/components/WritingPanel.vue";
+import ProjectNav from "@/components/ProjectNav.vue";
 import { useLlmConfig } from "@/composables/useLlmConfig";
 import { useDistillPolling } from "@/composables/useDistillPolling";
 import { useProposalApproval } from "@/composables/useProposalApproval";
@@ -4435,6 +4436,7 @@ onMounted(async () => {
 
 <template>
   <div class="asst-root">
+  <ProjectNav :project-id="projectId" />
   <div
     class="desk"
     :class="{ 'sessions-collapsed': sessionsCollapsed, 'ctx-collapsed': ctxCollapsed }"
