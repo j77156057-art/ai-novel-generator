@@ -40,6 +40,7 @@ from app.models import (
     KgCharacterState, KgForeshadow, KgEntityKnowledge, KgIngestQuarantine,
     KgMention, Project,
 )
+from app.agent_run_meta import attach_task
 
 _log = logging.getLogger(__name__)
 
@@ -249,6 +250,12 @@ def enqueue_segment(db: Session, project_id: int, segment_no: int, text: str,
             request_hash=hashlib.sha256(
                 f"{project_id}:{segment_no}".encode("utf-8")).hexdigest(),
             note=payload,
+        )
+        attach_task(
+            row,
+            task_type="kg.batch_extract",
+            payload=json.loads(payload),
+            idempotency_key=row.request_hash,
         )
         db.add(row)
         db.commit()  # 入队行自己落库：不依赖后续调用方的 commit

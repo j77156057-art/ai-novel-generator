@@ -43,6 +43,7 @@ from typing import Any, Callable
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
+from app.agent_run_meta import attach_task
 
 from app.agents.audit import run_corpus_audit, run_generation_audit, run_kg_audit
 from app.db import get_db
@@ -173,6 +174,12 @@ def _run_audit(
         request_hash=request_hash,
         model="",
         note=note,
+    )
+    attach_task(
+        run,
+        task_type="assistant.audit",
+        payload={"request": body.model_dump(mode="json"), "note": note},
+        idempotency_key=request_hash,
     )
     db.add(run)
     db.flush()

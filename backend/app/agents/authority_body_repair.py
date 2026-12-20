@@ -7,6 +7,7 @@ from app.agents.body_consistency import (candidate_observation, candidate_ranges
                                          supported_citations, dimension_of, BODY_SYSTEM)
 from app.agents.closed_inventory import explicit_closure
 from app.models import AgentRun, Evidence
+from app.agent_run_meta import attach_task
 
 
 def validate_authority_request(db, project_id, run, g, report, start, end,
@@ -200,6 +201,10 @@ def verify_authority_candidate(db, project_id, previous, candidate, generation_i
     report['unresolved']=list(dict.fromkeys(report['unresolved']))
     row=AgentRun(project_id=project_id,role='assistant',status='success' if report['status']=='completed' else 'failed',
         request_hash=digest([previous['run_id'],candidate['after_hash']]),model=report['model'],finished_at=datetime.now(timezone.utc))
+    attach_task(row, task_type="assistant.authority_body_repair",
+                payload={"project_id": project_id, "source_run_id": previous['run_id'],
+                         "after_hash": candidate['after_hash']},
+                idempotency_key=row.request_hash)
     db.add(row);db.flush();report['run_id']=row.id;row.note=json.dumps(report,ensure_ascii=False)
     db.add(Evidence(run_id=row.id,kind='run',source='diagnostic',ref_id=str(row.id),score=1.0,
         snippet=json.dumps({'input_fingerprint':report['input_fingerprint'],'contract_hash':report['contract_hash']})))

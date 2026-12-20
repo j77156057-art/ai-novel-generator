@@ -40,6 +40,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session
+from app.agent_run_meta import attach_task
 
 from app.agents import proposals as proposal_lib
 from app.agents import text_clean
@@ -560,6 +561,12 @@ def assistant_clean_corpus(
         request_hash=_request_hash(body),
         model="",
         note="语料清洗（检测+复核）",
+    )
+    attach_task(
+        run,
+        task_type="assistant.clean_corpus",
+        payload=body.model_dump(mode="json"),
+        idempotency_key=run.request_hash,
     )
     db.add(run)
     db.flush()

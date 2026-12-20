@@ -64,6 +64,7 @@ from fastapi.responses import JSONResponse
 from pydantic import model_validator
 from sqlalchemy import select
 from sqlalchemy.orm import Session
+from app.agent_run_meta import attach_task
 
 from app.agents import ai_flavor_memory
 from app.creative_feedback import text_version
@@ -734,6 +735,13 @@ def _run_clarification(
             f"这次是助手发起的澄清（segment_no={target.segment_no}"
             f", round={round_no}）：{instruction[:120]}"
         ),
+    )
+    attach_task(
+        run,
+        task_type="assistant.clarify_generation",
+        payload={"project_id": project.id, "segment_no": target.segment_no,
+                 "instruction": instruction, "round": round_no, "note": note},
+        idempotency_key=request_hash,
     )
     db.add(run)
     db.flush()

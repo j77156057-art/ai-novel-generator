@@ -18,6 +18,7 @@ from datetime import datetime, timezone
 from sqlalchemy import select
 
 from app.models import AgentRun, Evidence, Generation
+from app.agent_run_meta import attach_task
 from app.agents.body_evidence import paragraph_sources, safe_response, text_hash
 from app.agents.diagnostic import digest
 
@@ -499,6 +500,13 @@ def run_body_acceptance(db, project_id, *, base_content_hash, provider=None):
                    status='success' if report['status'] == 'completed' else 'failed',
                    request_hash=report['input_fingerprint'],
                    model=report['model'], finished_at=datetime.now(timezone.utc))
+    attach_task(
+        row,
+        task_type="assistant.body_acceptance",
+        payload={"project_id": project_id, "input_fingerprint": report['input_fingerprint'],
+                 "body_fingerprint": report['body_fingerprint']},
+        idempotency_key=row.request_hash,
+    )
     db.add(row)
     db.flush()
     report['run_id'] = row.id

@@ -54,6 +54,7 @@ from typing import Any, Literal
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import select
 from sqlalchemy.orm import Session
+from app.agent_run_meta import attach_task
 
 from app.agents import approval_graph
 from app.agents import proposals as proposal_lib
@@ -241,6 +242,12 @@ def _open_run(db: Session, project_id: int, payload: dict[str, Any]) -> int:
         finished_at=proposal_lib._now_utc(),
         request_hash=proposal_lib.request_hash(payload),
         model="(proposal_authoring)",
+    )
+    attach_task(
+        run,
+        task_type="assistant.proposal_authoring",
+        payload=payload,
+        idempotency_key=run.request_hash,
     )
     db.add(run)
     db.flush()

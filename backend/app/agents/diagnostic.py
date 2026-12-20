@@ -6,6 +6,7 @@ import uuid
 from datetime import datetime, timezone
 from sqlalchemy import select
 from app.models import Project, NovelChunk, AgentRun, Evidence
+from app.agent_run_meta import attach_task
 from app.agents.diagnostic_skills import CAPABILITIES, load_skill, ROLES
 
 
@@ -518,6 +519,13 @@ def run_diagnostic_task(db, project_id: int, *, task_type: str = 'foundation_dia
     run=AgentRun(project_id=project_id,role='assistant',status='success' if report['status']=='completed' else 'failed',
                  request_hash=digest({'task_type':task_type,'scope':scope,'question':question}),
                  model=report.get('model',''),finished_at=datetime.now(timezone.utc))
+    attach_task(
+        run,
+        task_type=f"diagnostic.{task_type}",
+        payload={"project_id": project_id, "task_type": task_type,
+                 "scope": scope, "question": question},
+        idempotency_key=run.request_hash,
+    )
     db.add(run)
     db.flush()
     report['run_id']=run.id
