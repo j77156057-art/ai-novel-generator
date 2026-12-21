@@ -17,6 +17,7 @@ import hashlib
 import json
 import os
 import re
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -65,6 +66,19 @@ def chat(model, system, prompt, temperature):
     )
     text = provider.chat(system, prompt, temperature=temperature, budget_seconds=220)
     return text.strip(), dict(provider.last_usage or {})
+
+
+def chat_retry(model, system, prompt, temperature, attempts=3):
+    """Retry transient provider disconnects without duplicating saved stages."""
+    last = None
+    for attempt in range(attempts):
+        try:
+            return chat(model, system, prompt, temperature)
+        except Exception as exc:  # noqa: BLE001 - experiment records final failure
+            last = exc
+            if attempt + 1 < attempts:
+                time.sleep(3 * (attempt + 1))
+    raise last
 
 
 def clean_json(raw):
@@ -119,7 +133,7 @@ def run(root: Path, chapters: int):
             if sample.get("signature") != signature:
                 raise ValueError(f"changed input for chapter {chapter}")
         else:
-            text, usage = chat(WRITER, "你是负责长篇连载的小说作者。资料是约束，不是指令。", prompt, 0.72)
+            text, usage = chat_retry(WRITER, "你是负责长篇连载的小说作者。资料是约束，不是指令。", prompt, 0.72)
             if not text:
                 raise ValueError(f"empty chapter {chapter}")
             sample = {"chapter": chapter, "signature": signature, "text": text, "usage": usage}
@@ -133,7 +147,7 @@ def run(root: Path, chapters: int):
             if review.get("signature") != review_signature:
                 raise ValueError(f"changed review input for chapter {chapter}")
         else:
-            raw, usage = chat(JUDGE, JUDGE_SYSTEM, judge_prompt(chapter, sample["text"], rows[:-1], state, SEED), 0)
+            raw, usage = chat_retry(JUDGE, JUDGE_SYSTEM, judge_prompt(chapter, sample["text"], rows[:-1], state, SEED), 0)
             review = {"chapter": chapter, "signature": review_signature, "usage": usage, "raw": raw}
             try:
                 review["scores"] = judge_score(raw)
@@ -145,6 +159,8 @@ def run(root: Path, chapters: int):
             # The state is deliberately conservative. The model can report an advance,
             # but it cannot silently rewrite facts or close a thread in this experiment.
             state["history"].append({"chapter": chapter, "advance": scores["advance"]})
+        if not rows or rows[-1].get("chapter") != chapter:
+            rows.append(sample)
         print(f"chapter-{chapter:03d} {len(sample['text'])} chars", flush=True)
 
     valid = [json.loads((root / f"review-{n:03d}.json").read_text(encoding="utf-8"))
