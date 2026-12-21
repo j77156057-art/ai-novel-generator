@@ -1273,6 +1273,9 @@ def _segment_out(gen: Generation) -> dict:
     chapter_state.present(gen, quality)
     if "plot_progress" in quality:
         quality["plot_progress"] = public_report(gen, quality["plot_progress"])
+    if "cross_chapter" in quality:
+        from app.generation.plot_progress import public_cross_chapter_report
+        quality["cross_chapter"] = public_cross_chapter_report(gen, quality["cross_chapter"])
     if "plan_progress" in quality:
         quality["plan_progress"] = plan_progress.public_report(gen, quality["plan_progress"])
     if "world_state" in quality:

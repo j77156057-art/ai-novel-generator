@@ -3301,6 +3301,7 @@ async function runGenerate() {
             meta.segment_no,
           );
           applyGenerationWarnings(meta.warnings, meta.segment_no);
+          applyCrossChapterReport(meta.cross_chapter, meta.segment_no);
           applyCoherenceReport(meta.coherence, meta.segment_no, meta.id);
           applyNarrativeRuntimeReport(meta.narrative_runtime, meta.segment_no);
           applyOutlineNotice(meta.outline);
@@ -3423,6 +3424,7 @@ async function runRegenerate(g: { id: number; segment_no: number }) {  actionNot
           meta.segment_no,
         );
         applyGenerationWarnings(meta.warnings, meta.segment_no);
+        applyCrossChapterReport(meta.cross_chapter, meta.segment_no);
         applyCoherenceReport(meta.coherence, meta.segment_no, meta.id);
         applyNarrativeRuntimeReport(meta.narrative_runtime, meta.segment_no);
         applyOutlineNotice(meta.outline);
@@ -4742,6 +4744,39 @@ function applyGenerationWarnings(warnings: unknown, segmentNo: number): void {
     facts: [`第 ${segmentNo} 段`, `${items.length} 条`],
     detailLabel: "告警明细",
     details: items,
+  });
+}
+
+/** Cross chapter quality signals from the saved backend report. */
+function applyCrossChapterReport(
+  report: GenerationQuality["cross_chapter"] | null | undefined,
+  segmentNo: number,
+): void {
+  if (!report || report.status === "clear" || report.status === "stale" || !report.findings?.length) return;
+  const blocked = report.status === "blocked";
+  const details = report.findings.flatMap((finding) => {
+    const lines = [`${finding.id} · ${finding.suggestion || "请复核最近章节的剧情推进和对白变化。"}`];
+    if (typeof finding.evidence === "string") lines.push(finding.evidence);
+    else if (Array.isArray(finding.evidence)) {
+      lines.push(...finding.evidence.slice(0, 3).map((item) => {
+        const previous = typeof item.previous === "string" ? item.previous : "";
+        const current = typeof item.current === "string" ? item.current : "";
+        return previous && current ? `前章「${previous}」／本章「${current}」` : JSON.stringify(item);
+      }));
+    }
+    return lines;
+  });
+  pushQuality({
+    key: `cross-${segmentNo}`,
+    level: blocked ? "err" : "warn",
+    title: blocked ? "跨章节推进受阻" : "跨章节质量复核",
+    body: blocked
+      ? "连续章节出现重复对白或剧情停滞信号。正文已保存，继续写作前请让相关剧情线产生可核实变化。"
+      : "最近章节出现可能的重复或推进不足，建议先复核角色目标和场景状态。",
+    facts: [`第 ${segmentNo} 段`, `停滞复核 ${report.stalled_streak ?? 0} 次`,
+      `对白重复 ${(100 * (report.dialogue_repetition_ratio ?? 0)).toFixed(0)}%`],
+    detailLabel: "跨章节证据与建议",
+    details,
   });
 }
 

@@ -7,6 +7,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
 from app.ai_detection.plot_progress import HINTS, review, verified
+from app.ai_detection.cross_chapter import audit as cross_audit
 from app.config import settings
 from app.generation import plot_progress
 from app.llm.provider import OpenAICompatibleChatProvider
@@ -133,6 +134,8 @@ def test_rewrite_scope_and_next_hint_invalidated_by_edit(db):
     q = {"repetition": {"verdict": "ok"}}
     plot_progress.attach(db, project, p, CHAPTERS[-1][1], q, "第5章", 3)
     assert p.calls == [[{"chapter": n, "text": t} for n, t in CHAPTERS]]
+    assert q["cross_chapter"]["version"] == "cross-chapter-v1"
+    assert q["cross_chapter"]["current_chapter"] == 5
     rows[-1].text = CHAPTERS[-1][1]
     rows[-1].quality_json = json.dumps(q)
     db.commit()
@@ -147,6 +150,20 @@ def test_rewrite_scope_and_next_hint_invalidated_by_edit(db):
     assert _segment_out(rows[-1])["quality"]["plot_progress"] == {"status": "stale"}
     index = plot_progress.index_rows(rows)
     assert _to_generation_out(rows[-1], index=index)["quality"]["plot_progress"] == {"status": "stale"}
+
+
+def test_cross_chapter_report_is_exposed_only_for_matching_versions(db):
+    project = SimpleNamespace(id=1)
+    rows = [row(i, n, f"第{n}章正文。") for i, n in enumerate((3, 4, 5), 1)]
+    rows[-1].quality_json = json.dumps({"cross_chapter": cross_audit([(n, r.text) for n, r in zip((3, 4, 5), rows)])})
+    db.add_all(rows)
+    db.commit()
+    index = plot_progress.index_rows(rows)
+    report = json.loads(rows[-1].quality_json)["cross_chapter"]
+    assert plot_progress.public_cross_chapter_report(rows[-1], report, index)["current_chapter"] == 5
+    rows[0].text += "前文改稿。"
+    db.commit()
+    assert plot_progress.public_cross_chapter_report(rows[-1], report, index) == {"status": "stale"}
 
 
 def stalled_rows(db):
@@ -402,7 +419,7 @@ def test_parallel_threads_keep_independent_streaks_across_reordering_and_rewrite
         assert [line["status"] for line in result["threads"]] == ["advanced", "stalled"]
     hint = plot_progress.next_hint(db, project, 5, 5)
     assert "求证邮路" not in hint and "分析不能直接注入写手" not in hint
-    refs = json.loads(hint.split("\n", 1)[1])
+    refs = json.loads(hint[hint.index("\n[") + 1:])
     assert len(refs) == 2
     assert "资源或权限转移" == refs[0]["状态"] and "仅在续接此线时" not in refs[0]
     assert "连续2次" in refs[1]["仅在续接此线时"]

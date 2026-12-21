@@ -255,6 +255,9 @@ def _to_generation_out(gen: Generation, preview: int | None = None, *, index=Non
         quality["literary_review"] = literary_editor.public_report(quality["literary_review"], raw_text)
     if "plot_progress" in quality:
         quality["plot_progress"] = plot_progress.public_report(gen, quality["plot_progress"], index)
+    if "cross_chapter" in quality:
+        quality["cross_chapter"] = plot_progress.public_cross_chapter_report(
+            gen, quality["cross_chapter"], index)
     if "plan_progress" in quality:
         quality["plan_progress"] = plan_progress.public_report(gen, quality["plan_progress"], index, active)
     if "world_state" in quality:

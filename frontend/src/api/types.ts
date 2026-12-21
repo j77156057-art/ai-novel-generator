@@ -733,6 +733,22 @@ export interface GenerationQuality {
     changes?: { world: boolean; character: boolean; reader: boolean };
     evidence?: PlotEvidenceItem[];
   } | null;
+  cross_chapter?: {
+    version?: string;
+    status?: "clear" | "review" | "blocked" | "stale" | string;
+    current_chapter?: number;
+    dialogue_count?: number;
+    dialogue_repetition_ratio?: number;
+    stalled_streak?: number;
+    findings?: Array<{
+      id: string;
+      severity: "low" | "medium" | "high" | string;
+      score?: number;
+      evidence?: string | Array<Record<string, unknown>>;
+      suggestion?: string;
+      thread?: string | null;
+    }>;
+  } | null;
   repetition?: Record<string, unknown>;
   length?: Record<string, unknown>;
   summary_style?: Record<string, unknown>;
@@ -1793,6 +1809,8 @@ export interface GenerateStreamDoneMeta {
    */
   coherence?: Record<string, unknown> | null;
   narrative_runtime?: NarrativeRuntimeReport | null;
+  /** Cross chapter stagnation and repeated dialogue signals from the saved report. */
+  cross_chapter?: GenerationQuality["cross_chapter"];
   /** 本章素材脚注（真正拼进提示词的具体素材）；旧后端不返回 → undefined。 */
   materials?: GenerationMaterialFootnote[];
   /** 本段生成告警（文风硬指标 / 篇幅 / 语言残留等）；旧后端不返回 → undefined。 */
@@ -1839,6 +1857,8 @@ export interface RegenerateStreamDoneMeta {
   coherence?: Record<string, unknown> | null;
   /** 正文叙事运行时验收，涵盖角色、场景、对白与剧情卡。 */
   narrative_runtime?: NarrativeRuntimeReport | null;
+  /** Cross chapter stagnation and repeated dialogue signals from the saved report. */
+  cross_chapter?: GenerationQuality["cross_chapter"];
   /**
    * 本章素材脚注。重生成不注入素材包，后端恒回空数组；旧后端不返回 → undefined。
    */

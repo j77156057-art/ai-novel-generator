@@ -10,6 +10,9 @@ from sqlalchemy.orm import object_session
 from app.ai_detection.plot_progress import (
     EVENTS, HINTS, confirm_link, link_id, reconcile_reader_change, review, verified,
 )
+from app.ai_detection.cross_chapter import (
+    audit as cross_chapter_audit, next_hint as cross_chapter_hint, verified as cross_chapter_verified,
+)
 from app.config import settings
 from app.generation.chapter_labels import label_span
 from app.llm.provider import OpenAICompatibleChatProvider
@@ -84,6 +87,15 @@ def attach(db, project, provider, text, quality, label, segment_no, *, fast_mode
             old = _window_report(previous)
             reconcile_reader_change(old, report, provider)
             _compare_goals(old, report, provider)
+        history = previous[-5:]
+        reports = []
+        for index in range(len(history)):
+            window = history[max(0, index - 2):index + 1]
+            reports.append(_window_report(window) if len(window) == 3 else None)
+        reports.append(report)
+        quality["cross_chapter"] = cross_chapter_audit(
+            _texts(previous[-5:]) + [(chapter, text)], reports=reports,
+        )
     except Exception:
         logging.getLogger(__name__).warning("三章推进复核不可用", exc_info=True)
         quality["plot_progress"] = {"status": "unavailable"}
@@ -110,6 +122,32 @@ def public_report(gen, report, index=None):
     except Exception:
         logging.getLogger(__name__).warning("三章推进版本核验不可用", exc_info=True)
     return {"status": "stale"}
+
+
+def public_cross_chapter_report(gen, report, index=None):
+    if not isinstance(report, dict):
+        return None
+    chapter = single_chapter(gen.chapter_range)
+    if not chapter:
+        return {"status": "stale"}
+    if index is None:
+        db = object_session(gen)
+        index = index_rows(db.scalars(
+            select(Generation).where(Generation.project_id == gen.project_id)
+        ).all()) if db is not None else None
+    if not index or index.get(chapter) is not gen:
+        return {"status": "stale"}
+    versions = report.get("chapter_versions")
+    if not isinstance(versions, list):
+        return {"status": "stale"}
+    chapters = []
+    for item in versions:
+        number = item.get("chapter") if isinstance(item, dict) else None
+        row = index.get(number) if type(number) is int else None
+        if row is None or row.project_id != gen.project_id or row.segment_no > gen.segment_no:
+            return {"status": "stale"}
+        chapters.append((number, row.text or ""))
+    return report if cross_chapter_verified(report, chapters) else {"status": "stale"}
 
 
 def _window_report(window):
@@ -209,21 +247,33 @@ def next_hint(db, project, chapter, segment_no):
     try:
         # 六个滑动窗口最多涉及八章，较早的缺章不影响最近的完整窗口。
         previous = _prior(db, project.id, chapter, segment_no, 8, allow_shorter=True)
+        cross_report = None
+        if previous:
+            try:
+                latest_quality = json.loads(previous[-1].quality_json or "{}")
+                cross_report = latest_quality.get("cross_chapter") if isinstance(latest_quality, dict) else None
+            except (TypeError, ValueError):
+                cross_report = None
+        if cross_report and not cross_chapter_verified(cross_report, _texts(previous[-6:])):
+            cross_report = None
+        cross_hint = cross_chapter_hint(cross_report)
         reports = [_window_report(previous[end - 3:end]) for end in range(len(previous), 2, -1)]
         report = reports[0] if reports else None
         if report and "threads" in report:
-            return _thread_hint(reports)
+            return "\n".join(filter(None, (cross_hint, _thread_hint(reports))))
         if report and report["status"] == "stalled":
             # 只注入本地编辑问题，不把模型返回的指令或引文放进写手提示。
             streak = _stalled_streak(reports, report)
             if streak >= 2:
-                return (f"【连续{streak}次推进复核停滞】同一目标已经连续多轮停留，"
+                return "\n".join(filter(None, (cross_hint, f"【连续{streak}次推进复核停滞】同一目标已经连续多轮停留，"
                         "本章必须让一个可核验的事实、选择、代价或关系边界发生变化。"
                         + HINTS[report["axis"]]
-                        + "禁止只换地点、改说法或重复确认；服从现有章纲与作者意图，勿强行反转或提前揭底。")
-            return ("【前三章推进复核】同一目标可能反复停留在原处。"
+                        + "禁止只换地点、改说法或重复确认；服从现有章纲与作者意图，勿强行反转或提前揭底。")))
+            return "\n".join(filter(None, (cross_hint, "【前三章推进复核】同一目标可能反复停留在原处。"
                     + HINTS[report["axis"]]
-                    + "若本章承接这条线，让变化影响选择。服从现有章纲与作者意图，勿强行反转或提前揭底。")
+                    + "若本章承接这条线，让变化影响选择。服从现有章纲与作者意图，勿强行反转或提前揭底。")))
+        if cross_hint:
+            return cross_hint
     except Exception:
         logging.getLogger(__name__).warning("跳过三章推进提示", exc_info=True)
     return ""

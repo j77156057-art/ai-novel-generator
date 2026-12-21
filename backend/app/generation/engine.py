@@ -10762,6 +10762,7 @@ def _generate_next_segment_once(
         # 前端拿不到，作者一条都看不见。这里与落库同源回传，界面直接渲染。
         "coherence": (quality or {}).get("coherence"),
         "narrative_runtime": (quality or {}).get("narrative_runtime"),
+        "cross_chapter": (quality or {}).get("cross_chapter"),
         # 本章素材脚注：真正拼进 prompt 的具体素材（标题/年份/来源链接）。
         # 与落库同源；没有素材时为空数组（不是「用了但没记」）。
         "materials": _load_materials(gen.materials_json),
@@ -11118,6 +11119,7 @@ def _generate_next_segment_stream_once(
         # 一致性层：与同步路径同键，界面直接渲染（此前只落库、不回传）。
         "coherence": (quality or {}).get("coherence"),
         "narrative_runtime": (quality or {}).get("narrative_runtime"),
+        "cross_chapter": (quality or {}).get("cross_chapter"),
         # 本章素材脚注：与落库同源；没有素材时为空数组。
         "materials": _load_materials(gen.materials_json),
         "warnings": warnings,
