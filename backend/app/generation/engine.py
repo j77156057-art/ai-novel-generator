@@ -86,7 +86,8 @@ from app.generation.story_cards import (
     runtime_snapshot_for_project as _story_card_runtime_snapshot,
 )
 from app.creative_feedback import feedback_context, text_version
-from app.generation.story_plan import writer_brief, screen_chapter
+from app.generation.story_plan import writer_brief, screen_chapter, canonical_chapter_report
+from app.generation import chapter_evidence
 from app.generation.narrative_runtime import (
     NarrativeRuntimeBlocked,
     build_repair_instruction as _build_narrative_repair_instruction,
@@ -383,6 +384,16 @@ def _reference_novel_ids(project: Project) -> list[int]:
         if book:
             ids.append(int(book))
     return sorted(set(ids))
+
+
+def _book_digest_context_block(db, project: Project) -> str:
+    """作者确认的全书因果/伏笔摘要只进对应参考书的生成上下文。"""
+    from app.generation.digest_context import digest_block
+    from app.generation.profiles import resolve_profile
+
+    return digest_block(
+        db, project, _reference_novel_ids(project), profile=resolve_profile(project, None),
+    )
 
 
 def _archive_rhythm(db, project: Project) -> dict:
@@ -1927,7 +1938,12 @@ def _attach_character_memory(
     try:
         from app.generation import character_memory
 
-        recalled = character_memory.recall(db, project.id, chapter, segment, names)
+        try:
+            recalled = character_memory.recall_ledger(db, project.id, chapter, segment, names)
+        except TypeError:
+            # Keep compatibility with narrow test doubles and older plugins that
+            # only implement the compact recall API.
+            recalled = character_memory.recall(db, project.id, chapter, segment, names)
     except Exception:  # noqa: BLE001 - memory must never block writing
         logging.getLogger(__name__).warning(
             "人物记忆写前注入失败 project=%s chapter=%s", getattr(project, "id", None), chapter,
@@ -1959,7 +1975,15 @@ def _attach_character_memory(
             state = str(entry.get("state") or "经历")
             quote = str(entry.get("quote") or "").strip()
             if quote:
-                lines.append(f"  · [{state}] {quote}")
+                source = entry.get("source") if isinstance(entry.get("source"), dict) else {}
+                origin = f"来源第{source.get('chapter')}章" if source.get("chapter") else "来源未标注"
+                if entry.get("kind") == "knowledge":
+                    lines.append(
+                        f"  · [知识传递：{entry.get('state')} · 来源人物 {entry.get('source_character')} · "
+                        f"{origin} · 当前版本有效] {entry.get('fact')}；原文：{quote}"
+                    )
+                else:
+                    lines.append(f"  · [{state} · {origin} · 当前版本有效] {quote}")
                 rendered += 1
     from app.generation import character_agent_state
     agent_block = character_agent_state.render(agent_states)
@@ -2358,6 +2382,9 @@ def _coherence_report(db, project: Project, text: str,
         payoffs = screen_chapter(db, project.id, chapter_range, text)
         if payoffs:
             report["story_payoffs"] = payoffs
+        canonical_plan = canonical_chapter_report(db, project.id, chapter_range, text)
+        if canonical_plan:
+            report["canonical_plan"] = canonical_plan
         # 第三刀：权威越界 K1–K5。默认只报告（authority_rewrite_enabled=False），
         # 结果并入同一份 quality_json["coherence"]，同时在 authority 键留原始摘要。
         if getattr(settings, "authority_guard_enabled", True):
@@ -8277,6 +8304,7 @@ def current_node_prompt(
     chapter: int | None = None,
     chapter_based: bool = False,
     strict: bool = True,
+    chapter_scoped: bool = False,
 ) -> str | None:
     """算出当前剧情点的提示块（时间线启用时）；无 outline 返回 None。
 
@@ -8316,15 +8344,22 @@ def current_node_prompt(
     )
     if not st.current_node or st.current_node not in st.nodes:
         return None
+    node = st.nodes[st.current_node]
+    if chapter_scoped and not (node.chapter_start == node.chapter_end == chapter):
+        # A volume-level exit or climax can contain the payoff of a later
+        # chapter. Keep the timeline gate above, but give the writer only
+        # the confirmed chapter contract when the node cannot be split.
+        return "本章执行已确认的章纲与伏笔边界。跨章剧情节点的终点和后续节拍留待所属章节。"
     prompt = build_node_prompt(
-        st.nodes[st.current_node], st.current_beat,
+        node, st.current_beat,
         timeline_progress(st, chapter_based=chapter_mode),
     )
     # 章模式：支线与主线并行——注入点仍是章号对齐的主干节点（上面那块），
     # 支线单独给一小块「本段可穿插推进」的说明；绝不把支线当当前节点。
     if chapter_based and st.branch_current:
         bnode = st.nodes.get(st.branch_current)
-        if bnode is not None and bnode.kind == "branch":
+        if (bnode is not None and bnode.kind == "branch"
+                and (not chapter_scoped or bnode.chapter_start == bnode.chapter_end == chapter)):
             tip = (bnode.entry_condition or bnode.title or "").strip()
             if tip:
                 prompt += f"\n【并行支线】{bnode.title}：{tip}（可穿插推进，不计入主线节点推进）"
@@ -8663,14 +8698,23 @@ def _prepare_generation(
         chapter = None
         chapter_based = False
         node_prompt = None
+        plan = ""
     else:
         chapter = _chapter_ordinal(chapter_range)
         if chapter is None and chapter_based:
             chapter = timeline_written + 1
+        plan = writer_brief(db, project.id, chapter)
         node_prompt = None if fresh_start else current_node_prompt(
             project, timeline_written, provider, db=db,
             chapter=chapter, chapter_based=chapter_based,
+            chapter_scoped=bool(plan),
         )
+    if plan and not fast_mode:
+        ctx["_chapter_evidence_contract"] = chapter_evidence.snapshot(db, project.id, chapter_range)
+        ctx["_chapter_evidence_instruction"] = instruction
+    if plan:
+        # The provider appends this list as a separate near-context reminder.
+        ctx["constraints"]["plotholes"] = []
     # 修复项 3/4：从已定稿正文回写性别/首次出场章节；再算「前序已出现的人名」。
     # 章号驱动项目只取当前章之前的稿（避免重写时用上一稿给自己作证）；
     # 无章节标签的老项目取全部历史，保持旧行为。
@@ -8744,6 +8788,7 @@ def _prepare_generation(
         short_part=short_part,
         is_final=is_final,
         narrative_used_rules=narrative_used_rules,
+        has_chapter_plan=bool(plan),
     )
     ctx["narrative_used_rules"] = narrative_used_rules
     ctx["lens_used"] = lens_used
@@ -8779,7 +8824,6 @@ def _prepare_generation(
         dynamic_rule_block = "\n\n".join(
             block for block in (dynamic_rule_block, narrative_runtime_block, memory_block) if block
         )
-    plan = "" if is_short else writer_brief(db, project.id, chapter)
     advance = [] if is_short else [_advance_block(db, project, chapter)]
     if single:
         scene_memory = ""
@@ -8787,6 +8831,7 @@ def _prepare_generation(
             advance.extend((
                 plot_progress.next_hint(db, project, chapter, written + 1),
                 plan_progress.next_hint(db, project, chapter, written + 1),
+                chapter_evidence.next_hint(db, project, chapter, written + 1),
             ))
             scene_memory = _scene_memory(db, project, chapter, written + 1, chapter_context, instruction, ctx)
             advance.append(scene_memory)
@@ -8850,12 +8895,14 @@ def _prepare_generation(
         dynamic_rule_block=dynamic_rule_block or None,
         item_holding_block=ctx.get("item_holding_block") or None,
         continuity_block=continuity_block or None,
+        book_digest_block=_book_digest_context_block(db, project),
         chapter_outline=None if is_short else chapter_outline,
         min_chars=prompt_min_chars,
         advance_block=None if is_short else "\n".join(filter(None, advance)),
         story_cards_block=_render_story_cards(db, project.id, withheld=withheld,
                                               characters=narrative_runtime.get("characters")),
-        author_preferences=feedback_context(db, project.id)[0] + plan + ("\n" + craft if craft else "") + (
+        chapter_plan=plan,
+        author_preferences=feedback_context(db, project.id)[0] + ("\n" + craft if craft else "") + (
             "\n\n" + style_calibration_block if style_calibration_block else ""
         ),
         replay_guard_block=replay_block,
@@ -9285,6 +9332,19 @@ def _refine_draft(
     if narrative_runtime_repair and narrative_runtime_repair.get("accepted"):
         summary = provider.summarize(text)
 
+    before_evidence = text
+    text, summary, ctx["chapter_evidence"] = _chapter_evidence_review(
+        db, project, provider, text, summary, contract=ctx.get("_chapter_evidence_contract"),
+        label=chapter_range, segment_no=written + 1, instruction=ctx.get("_chapter_evidence_instruction"),
+        max_chars=max_chars, gate_limits_meta=gate_limits_meta,
+        allow_repair=not (ctx.get("plot_fulfillment") or {}).get("recovery")
+        and not (ctx.get("plot_fulfillment") or {}).get("comparison_incomplete"),
+    )
+    if text != before_evidence:
+        final_check = _run_continuity_check(db, project, text, _chapter_ordinal(chapter_range))
+        if continuity_info and final_check is not None:
+            continuity_info = {**continuity_info, "check": final_check, "final_high": final_check.get("high", 0)}
+
     if handoff and not fast_mode:
         summary = plot_fulfillment.finish(db, project, provider, text, summary, handoff, ctx)
         plot_fulfillment.enforce(db, project, ctx.get("plot_fulfillment"), text, written + 1, chapter_range)
@@ -9319,6 +9379,34 @@ def _refine_draft(
         deslop_info=deslop_info,
         scene_audit=scene_audit,
         narrative_runtime_repair=narrative_runtime_repair,
+    )
+
+
+def _chapter_evidence_review(
+    db, project: Project, provider, text: str, summary: str, *,
+    contract, label: str | None, segment_no: int, max_chars: int, gate_limits_meta: dict,
+    instruction: str | None = None, allow_repair: bool = True, before_segment: int | None = None,
+    extra_check=None,
+) -> tuple[str, str, dict | None]:
+    """Audit scheduled thread evidence after all prose repairs, before saving."""
+    if contract is None:
+        return text, summary, None
+
+    def violations(prose):
+        measured = generation_gate(prose, max_chars, gate_limits=gate_limits_meta.get("chapter_limits"),
+                                   enforce_length=_chapter_length_cap_enabled())
+        return {item["metric"] for item in measured.get("violations", [])}
+
+    def validate(prose):
+        if violations(prose) - violations(text) or (extra_check and not extra_check(prose)):
+            return False
+        continuity = _run_continuity_check(db, project, prose, contract.chapter,
+                                           before_segment=before_segment)
+        return not (continuity or {}).get("high", 0)
+
+    return chapter_evidence.review(
+        db, project, provider, contract, label, segment_no, text, summary,
+        instruction=instruction or "", validate=validate, allow_repair=allow_repair,
     )
 
 
@@ -9722,6 +9810,13 @@ def _assemble_quality(
     quality["deslop"] = refined.deslop_info
     # 场景契约审计（默认关闭）：未开启时为空，开启时带判罚带/违规项/修复计数。
     quality["scene_contract"] = refined.scene_audit
+    evidence_report = chapter_evidence.propose_replanning(
+        provider, ctx.get("chapter_evidence"), text,
+        history=chapter_evidence.recent_replanning_history(
+            db, project.id, chapter, _next_segment_no(db, project.id),
+        ),
+    ) or ctx.get("chapter_evidence")
+    chapter_evidence.attach(quality, warnings, evidence_report)
     # 连续性守卫（2026-12）：人物关系/金额/物件/规则/时空的跨章冲突。
     # `_refine_draft` 已在落库前跑过同一套检查；这里优先复用它的终检结果，
     # 旧逻辑只作为旁路兜底（不改正文；冲突证据可在质量回执里直接看到）。
@@ -9752,6 +9847,11 @@ def _assemble_quality(
     # v15：结构检测（情节点覆盖 / 越章材料 / 人物性别一致），只写留痕、不改正文；
     # 是否阻断由 `structure_guard_mode` 在 `_commit_segment` 决定。
     quality["structure_check"] = _run_structure_check(project, text, chapter, ctx)
+    # Canonical plan contract: compare the chapter against the author-confirmed
+    # projection without changing prose or silently rewriting the plan.
+    quality["canonical_plan"] = canonical_chapter_report(
+        db, project.id, chapter_label, text,
+    )
     # 逐章推进台账（v1）：角色阵容 / 属性推进 / 章间衔接，只判不拦——
     # 只写留痕，`mode=report`，不改 `passed`、不进 `violations`。
     quality["progress_ledger"] = _run_progress_ledger(
@@ -11157,6 +11257,7 @@ def _build_generation_prompts(
     theatre_context: dict | None = None,
     world_chapter: int | None = None,
     fast_mode: bool = False,
+    chapter_plan: str | None = None,
 ):
     """组装提示词；`before_segment` 给定时的前情**只取该段之前**（重生成用）。
 
@@ -11208,6 +11309,7 @@ def _build_generation_prompts(
     is_opening = not blocks and not l1_chain(tree)
     # 短篇重生成：不注入大纲/章号，最后一段才允许收束；其余口径与正常写一致。
     short = is_short_project(project)
+    plan = "" if short else (chapter_plan if chapter_plan is not None else writer_brief(db, project.id, chapter))
     short_is_final = False
     if short:
         last_no = _next_segment_no(db, project.id) - 1
@@ -11237,6 +11339,7 @@ def _build_generation_prompts(
         method_pack_block=_method_pack_block(db, project, "draft"),
         work_type=getattr(project, "work_type", "serial"),
         is_final=short_is_final,
+        has_chapter_plan=bool(plan),
     )
     continuity_block = "" if short else _continuity_prompt_block(
         db, project,
@@ -11305,6 +11408,7 @@ def _build_generation_prompts(
         node_prompt=node_prompt,
         item_holding_block=holdings or None,
         continuity_block=continuity_block or None,
+        book_digest_block=_book_digest_context_block(db, project),
         instruction_suffix=instruction,
         advance_block="\n".join(filter(None, advance)) or None,
         # 重写：用原文长度替换续写预算（80%–120%），避免「续写 ≥max_chars*0.8」
@@ -11314,8 +11418,8 @@ def _build_generation_prompts(
         min_chars=prompt_min_chars,
         story_cards_block=_render_story_cards(db, project.id, withheld=withheld,
                                               characters=runtime_context.get("characters")),
+        chapter_plan=plan,
         author_preferences=feedback_context(db, project.id)[0] + (
-            "" if short else writer_brief(db, project.id, chapter)) + (
             "\n\n" + style_calibration_block
             if style_calibration_block else ""
         ),
@@ -11463,12 +11567,17 @@ def regenerate_segment_stream(
     chapter = _chapter_ordinal(label)
     if chapter is None and chapter_based:
         chapter = timeline_written
+    plan = "" if is_short_project(project) else writer_brief(db, project.id, chapter)
+    local_patch = bool(instruction and declared_local(instruction.strip()))
+    evidence_contract = (chapter_evidence.snapshot(db, project.id, label)
+                         if plan and not fast_mode and not local_patch else None)
     node_prompt = current_node_prompt(
         project, timeline_written, provider, db=db,
         chapter=chapter, chapter_based=chapter_based,
         # 重写旧章节不该被当前计划状态（缺字段/预算耗尽）挡住：
         # 状态只在提示块里说明，不抛 409、也不触发自动重规划。
         strict=False,
+        chapter_scoped=bool(plan),
     )
     appeared_names, eligible_chars, chapter_outline, chapter_context = _character_scope(
         db, project, reminders,
@@ -11507,6 +11616,7 @@ def regenerate_segment_stream(
         theatre_context=theatre_context,
         world_chapter=plot_progress.single_chapter(label),
         fast_mode=fast_mode,
+        chapter_plan=plan,
     )
     # 指令是否**真的**出现在发出的 user prompt 里（只看渲染后的文本，不看入参）。
     # 空/纯空白指令一律 False，与改动前「不注入」行为一致。
@@ -11520,7 +11630,7 @@ def regenerate_segment_stream(
         constraints["characters"] = [character_display_name(c, chapter) for c in eligible_chars]
     # 重生成第 1 段 = 首段（此前没有任何已写段落）：与正常生成同口径，
     # 伏笔不进尾部近因提醒，否则 system 里刚藏起来的清单会在 user 末尾漏出。
-    if segment_no == 1:
+    if segment_no == 1 or plan:
         constraints["plotholes"] = []
 
     pieces: list[str] = []
@@ -11542,7 +11652,6 @@ def regenerate_segment_stream(
     # 含糊指令（某处/此处/这一句）必须由路由层先澄清候选区间，再把用户选定
     # 的 selected_scope 传进来；没有选定区间就进入改写属于调用错误，失败关闭。
     # 两条路都只把替换文本拼回原文，其余文字逐字不动，压缩没有发生的空间。
-    local_patch = bool(_instruction) and declared_local(_instruction)
     patch_meta = None
     if local_patch:
         from app.generation.patch import (
@@ -12023,6 +12132,18 @@ def regenerate_segment_stream(
     if narrative_runtime_repair and narrative_runtime_repair.get("accepted"):
         summary = provider.summarize(text)
 
+    before_evidence = text
+    text, summary, evidence_report = _chapter_evidence_review(
+        db, project, provider, text, summary, contract=evidence_contract, label=label,
+        segment_no=segment_no, instruction=instruction, max_chars=max_chars,
+        gate_limits_meta=gate_limits_meta, before_segment=segment_no,
+        extra_check=lambda candidate: _rewrite_shrunk_evidence(before_text, candidate, instruction) is None,
+    )
+    if text != before_evidence:
+        continuity_check = _run_continuity_check(db, project, text, chapter, before_segment=segment_no)
+        if continuity_info and continuity_check is not None:
+            continuity_info = {**continuity_info, "final_high": continuity_check.get("high", 0)}
+
     # 复读闸门（P3 · I3）：落库前算好，两条子路径都必须带同一份报告。
     # 重写路径不合并 KG，所以这里没有「跳过 KG」的动作（详见方案稿 §3.2）。
     # 篇幅判据：这是改写既有段落，跌幅归 detect_length_drop，本字段
@@ -12030,6 +12151,13 @@ def regenerate_segment_stream(
     yield {"type": "stage", "stage": "post",
            "label": "计算质量与保存正文", "percent": 88}
     quality, repetition, warnings = _quality_check(text, is_rewrite=True)
+    evidence_report = chapter_evidence.propose_replanning(
+        provider, evidence_report, text,
+        history=chapter_evidence.recent_replanning_history(
+            db, project.id, chapter, _next_segment_no(db, project.id),
+        ),
+    ) or evidence_report
+    chapter_evidence.attach(quality, warnings, evidence_report)
     literary_editor.attach(provider, runtime_context_out, quality, text)
     if not local_patch and runtime_context_out.get("world_recall"):
         quality["world_recall"] = runtime_context_out["world_recall"]

@@ -40,6 +40,7 @@ MAX_DIGEST_CHARS = 1200
 
 #: 检索摘要条目时最多取几条。
 MAX_DIGEST_HITS = 5
+_AUTHOR_REVIEWED_KINDS = ("causal_candidates", "foreshadowing_candidates")
 
 
 def _cutoff_map(project, novel_ids: list[int]) -> dict[int, int]:
@@ -86,6 +87,23 @@ def _within_cutoff(entry: dict, cutoff: int | None) -> bool:
     """
     if cutoff is None:
         return False
+    endpoints = (
+        (entry.get("cause_evidence"), entry.get("consequence_evidence"))
+        if isinstance(entry, dict) and "cause_evidence" in entry
+        else (entry.get("plant_evidence"), entry.get("later_evidence"))
+        if isinstance(entry, dict) and "plant_evidence" in entry
+        else None
+    )
+    if endpoints is not None:
+        chapters = [
+            evidence.get("chapter_no")
+            for evidence in endpoints
+            if isinstance(evidence, dict)
+        ]
+        return len(chapters) == 2 and all(
+            isinstance(chapter, int) and not isinstance(chapter, bool) and chapter <= cutoff
+            for chapter in chapters
+        )
     ch = _entry_chapter(entry)
     if ch is None:
         # 挂不上章号的条目（模型没给章号）：**不放行**。
@@ -100,7 +118,10 @@ def _entry_text(entry: dict) -> str:
     if not isinstance(entry, dict):
         return ""
     parts: list[str] = []
-    for key in ("event", "name", "role", "arc", "character", "trigger", "says", "does"):
+    for key in (
+        "event", "name", "role", "arc", "character", "trigger", "says", "does",
+        "cause", "consequence", "question", "plant", "later_echo", "interpretation_shift",
+    ):
         value = entry.get(key)
         if isinstance(value, str) and value.strip():
             parts.append(value.strip())
@@ -134,8 +155,16 @@ def digest_entries(
     for row in _load_digests(db, novel_ids):
         payload = row.payload or {}
         cutoff = cutoffs.get(row.novel_id)
+        reviews = payload.get("relationship_reviews") or {}
         for kind in kinds:
             for entry in payload.get(kind) or []:
+                if kind in _AUTHOR_REVIEWED_KINDS:
+                    if not isinstance(entry, dict) or entry.get("evidence_verified") is not True:
+                        continue
+                    review = reviews.get(entry.get("candidate_id"))
+                    decision = review.get("decision") if isinstance(review, dict) else None
+                    if entry.get("status") != "candidate" or decision != "accepted":
+                        continue
                 if not _within_cutoff(entry, cutoff):
                     continue
                 text = _entry_text(entry)
@@ -169,7 +198,10 @@ def digest_block(
     if normalize_profile(profile) == "original":
         return ""
     try:
-        entries = digest_entries(db, project, novel_ids, kinds=("timeline", "characters"))
+        entries = digest_entries(
+            db, project, novel_ids,
+            kinds=("timeline", "characters", "causal_candidates", "foreshadowing_candidates"),
+        )
     except Exception as exc:  # noqa: BLE001 —— 摘要是增强，绝不能挡住生成
         logger.warning("摘要块构建失败（忽略）: %s", exc)
         return ""
@@ -177,22 +209,40 @@ def digest_block(
         return ""
 
     lines: list[str] = []
+    reviewed_lines: list[str] = []
     used = 0
     truncated = 0
-    for item in entries:
-        line = f"· {item['text']}"
+    ordered_entries = [item for item in entries if item["kind"] in _AUTHOR_REVIEWED_KINDS]
+    ordered_entries.extend(item for item in entries if item["kind"] not in _AUTHOR_REVIEWED_KINDS)
+    for item in ordered_entries:
+        if item["kind"] in _AUTHOR_REVIEWED_KINDS:
+            label = "因果" if item["kind"] == "causal_candidates" else "伏笔回响"
+            line = f"· 作者已确认的关系线索（{label}）：{item['text']}"
+        else:
+            line = f"· {item['text']}"
         if used + len(line) > budget_chars:
             truncated += 1
             continue
-        lines.append(line)
+        (reviewed_lines if item["kind"] in _AUTHOR_REVIEWED_KINDS else lines).append(line)
         used += len(line)
-    if not lines:
+    if not lines and not reviewed_lines:
         return ""
-    head = "【参考书背景摘要】以下是参考书的结构化摘要（时间线与主要角色），用于保持前后一致：\n"
     tail = (
         f"\n（另有 {truncated} 条摘要因篇幅未列出）" if truncated else ""
     )
-    return head + "\n".join(lines) + tail
+    blocks: list[str] = []
+    if lines:
+        blocks.append(
+            "【参考书背景摘要】以下是参考书的结构化摘要（时间线与主要角色），用于保持前后一致：\n"
+            + "\n".join(lines)
+        )
+    if reviewed_lines:
+        blocks.append(
+            "【作者确认的剧情关系（连续性约束）】以下关系已由作者确认，写作时不得反转、否认、"
+            "调换行为主体或改变因果方向。不要机械复述；人物只依据自己已获得的信息行动。\n"
+            + "\n".join(reviewed_lines)
+        )
+    return "\n\n".join(blocks) + tail
 
 
 def digest_character_block(
@@ -288,8 +338,16 @@ def retrieve_digest_entries(
         return []
     qchars = {ch for ch in q if ch.strip() and ch not in "的了在是我你他和她也这那"}
     hits: list[dict] = []
-    for kind in ("timeline", "characters", "reactions"):
+    reviews = payload.get("relationship_reviews") or {}
+    for kind in ("timeline", "characters", "reactions", "causal_candidates", "foreshadowing_candidates"):
         for entry in payload.get(kind) or []:
+            if kind in _AUTHOR_REVIEWED_KINDS:
+                if not isinstance(entry, dict) or entry.get("evidence_verified") is not True:
+                    continue
+                review = reviews.get(entry.get("candidate_id"))
+                decision = review.get("decision") if isinstance(review, dict) else None
+                if entry.get("status") != "candidate" or decision != "accepted":
+                    continue
             if not _within_cutoff(entry, cutoff):
                 continue
             text = _entry_text(entry)

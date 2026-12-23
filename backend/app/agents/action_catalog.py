@@ -299,6 +299,25 @@ ACTIONS: tuple[ActionSpec, ...] = (
         requires_confirmation=True,
     ),
     ActionSpec(
+        key="choose_chapter_replan",
+        title="采用章节重规划方向",
+        summary=(
+            "采用当前章目标未完成后的回修、过渡或保留偏离方案。只绑定最新正文与大纲版本，"
+            "先由 Agent 在讨论中说明取舍，再由作者确认。"
+        ),
+        category="write",
+        policy="propose_write",
+        endpoint="/api/generations/{project_id}/{generation_id}/chapter-replan-choice",
+        method="PUT",
+        params_schema={
+            "generation_id": {"type": "integer", "minimum": 1},
+            "choice": {"type": "string", "enum": ["auto", "revise", "bridge", "keep", "pause"]},
+            "revision": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+        },
+        triggers=("选择过渡", "采用回修方案", "保留偏离", "按这个重规划", "我选这个方案"),
+        requires_confirmation=True,
+    ),
+    ActionSpec(
         key="create_proposal",
         title="创建编辑提案",
         summary="把用户自己敲定的改法落成提案；助手不代写正文，需用户确认创建。",

@@ -41,6 +41,7 @@ from app.style.digest import (  # noqa: E402
     digest_summary,
     enforce_evidence,
     latest_digest,
+    _merge_partials,
     parse_digest,
     render_digest_text,
     save_digest,
@@ -105,7 +106,16 @@ class WholeProvider:
             '"evidence": [{"chapter_no": 1, "quote": "他握着镐没敢松手"}]}], '
             '"reactions": [{"character": "沈砚", "trigger": "被当众羞辱", '
             '"says": "短句、不辩解", "does": "转身离开", '
-            '"evidence": [{"chapter_no": 2, "quote": "老陶把矿灯递给他"}]}]}'
+            '"evidence": [{"chapter_no": 2, "quote": "老陶把矿灯递给他"}]}], '
+            '"causal_candidates": [{"cause": "沈砚第一次杀人后不敢松开镐", '
+            '"consequence": "老陶把矿灯递给沈砚并走在前面", '
+            '"cause_evidence": {"chapter_no": 1, "quote": "他握着镐没敢松手"}, '
+            '"consequence_evidence": {"chapter_no": 2, "quote": "老陶把矿灯递给他"}}], '
+            '"foreshadowing_candidates": [{"question": "老陶为何总走在前面", '
+            '"plant": "老陶自己走在前面", "later_echo": "矿道再次出现领路选择", '
+            '"interpretation_shift": "从习惯动作转为保护行为", '
+            '"plant_evidence": {"chapter_no": 2, "quote": "然后自己走在前面"}, '
+            '"later_evidence": {"chapter_no": 3, "quote": "他停了很久才继续往前走"}}]}'
         )
 
 
@@ -119,6 +129,62 @@ class LiarProvider(WholeProvider):
             '"actors": ["沈砚"], '
             '"evidence": [{"chapter_no": 1, "quote": "这句话原文里根本没有出现过"}]}], '
             '"characters": [], "reactions": []}'
+        )
+
+
+class ChunkRelationshipProvider:
+    """按两章一片返回关系候选，包含一个越过片边界的错误关联。"""
+
+    distill_block_chars = 60
+
+    def __init__(self, fail_synthesis: bool = False) -> None:
+        self.calls = 0
+        self.fail_synthesis = fail_synthesis
+
+    def chat(self, system: str, user: str, max_tokens: int | None = None, **kwargs) -> str:
+        self.calls += 1
+        if '"cross_block_synthesis"' in user:
+            if self.fail_synthesis:
+                raise RuntimeError("synthetic synthesis failure")
+            return (
+                '{"timeline": [], "characters": [], "reactions": [], '
+                '"causal_candidates": [{"cause": "第一章埋下的决定", "consequence": "第四章的行动兑现", '
+                '"cause_evidence": {"chapter_no": 1, "quote": "沈砚第一次杀人是在矿脉塌方那天"}, '
+                '"consequence_evidence": {"chapter_no": 4, "quote": "封存多年的矿图交给沈砚"}}, '
+                '{"cause": "原文虽有但候选池未提供的片段", "consequence": "不能单独拿来建立关系", '
+                '"cause_evidence": {"chapter_no": 1, "quote": "沈砚第一次杀人是在矿脉塌方那天"}, '
+                '"consequence_evidence": {"chapter_no": 4, "quote": "自己走在前面"}}], '
+                '"foreshadowing_candidates": [{"question": "老陶为何一直走在前面", '
+                '"plant": "初次并肩时先行", "later_echo": "后来再次走在前面", '
+                '"interpretation_shift": "从习惯动作转为承担风险", '
+                '"plant_evidence": {"chapter_no": 1, "quote": "他握着镐没敢松手"}, '
+                '"later_evidence": {"chapter_no": 4, "quote": "封存多年的矿图交给沈砚"}}]}'
+            )
+        if "[第1章]" in user:
+            return (
+                '{"timeline": [], "characters": [], "reactions": [], '
+                '"causal_candidates": ['
+                '{"cause": "第一章事件", "consequence": "第二章回应", '
+                '"cause_evidence": {"chapter_no": 1, "quote": "沈砚第一次杀人是在矿脉塌方那天"}, '
+                '"consequence_evidence": {"chapter_no": 2, "quote": "老陶把矿灯递给他"}}, '
+                '{"cause": "第一章事件", "consequence": "第四章结果", '
+                '"cause_evidence": {"chapter_no": 1, "quote": "沈砚第一次杀人是在矿脉塌方那天"}, '
+                '"consequence_evidence": {"chapter_no": 4, "quote": "封存多年的矿图交给沈砚"}}], '
+                '"foreshadowing_candidates": ['
+                '{"question": "老陶为何先行", "plant": "走在前面", "later_echo": "递灯后仍先行", '
+                '"interpretation_shift": "从习惯变成保护", '
+                '"plant_evidence": {"chapter_no": 1, "quote": "他握着镐没敢松手"}, '
+                '"later_evidence": {"chapter_no": 2, "quote": "然后自己走在前面"}}]}'
+            )
+        return (
+            '{"timeline": [], "characters": [], "reactions": [], '
+            '"causal_candidates": [{"cause": "第三章事件", "consequence": "第四章回应", '
+            '"cause_evidence": {"chapter_no": 3, "quote": "多年后沈砚独自回到废矿"}, '
+            '"consequence_evidence": {"chapter_no": 4, "quote": "封存多年的矿图交给沈砚"}}], '
+            '"foreshadowing_candidates": [{"question": "第四章后的回响", "plant": "握住镐", '
+            '"later_echo": "继续向前", "interpretation_shift": "态度变化", '
+            '"plant_evidence": {"chapter_no": 3, "quote": "记起那天的塌方"}, '
+            '"later_evidence": {"chapter_no": 4, "quote": "封存多年的矿图交给沈砚"}}]}'
         )
 
 
@@ -224,6 +290,8 @@ def test_caps_scale_with_book_size():
     assert big.timeline >= small.timeline
     assert big.characters >= small.characters
     assert big.reactions >= small.reactions
+    assert big.causal_candidates >= small.causal_candidates
+    assert big.foreshadowing_candidates >= small.foreshadowing_candidates
 
 
 # ====================================================================
@@ -235,6 +303,8 @@ def test_parse_digest_strips_code_fence():
     raw = '```json\n{"timeline": [], "characters": [], "reactions": []}\n```'
     parsed = parse_digest(raw)
     assert parsed["timeline"] == []
+    assert parsed["causal_candidates"] == []
+    assert parsed["foreshadowing_candidates"] == []
 
 
 def test_parse_digest_rejects_garbage():
@@ -377,6 +447,115 @@ def test_enforce_evidence_accepts_truncated_quote():
     assert len(kept["timeline"]) == 1
 
 
+def test_relationship_candidates_require_both_verbatim_evidence_ends():
+    chapters = {1: REAL_LINES[0], 2: REAL_LINES[1], 3: "他停了很久才继续往前走。"}
+    digest = {
+        "causal_candidates": [
+            {"cause": "初次杀人后不敢松手", "consequence": "老陶递灯带路",
+             "cause_evidence": {"chapter_no": 1, "quote": "他握着镐没敢松手"},
+             "consequence_evidence": {"chapter_no": 2, "quote": "老陶把矿灯递给他"}},
+            {"cause": "编造的前因", "consequence": "有证据的后果",
+             "cause_evidence": {"chapter_no": 1, "quote": "不存在的原文前因内容"},
+             "consequence_evidence": {"chapter_no": 2, "quote": "老陶把矿灯递给他"}},
+            {"cause": "块外前因", "consequence": "块内后果",
+             "source_block": {"chapter_from": 2, "chapter_to": 2},
+             "cause_evidence": {"chapter_no": 1, "quote": "他握着镐没敢松手"},
+             "consequence_evidence": {"chapter_no": 2, "quote": "老陶把矿灯递给他"}},
+        ],
+        "foreshadowing_candidates": [
+            {"question": "为何走在前面", "plant": "先行", "later_echo": "继续前行",
+             "interpretation_shift": "由习惯变成保护", "plant_evidence": {"chapter_no": 2, "quote": "然后自己走在前面"},
+             "later_evidence": {"chapter_no": 3, "quote": "他停了很久才继续往前走"}},
+            {"question": "同章重复提及", "plant": "先行", "later_echo": "仍是先行",
+             "interpretation_shift": "未知", "plant_evidence": {"chapter_no": 2, "quote": "然后自己走在前面"},
+             "later_evidence": {"chapter_no": 2, "quote": "老陶把矿灯递给他"}},
+        ],
+    }
+    kept, stats = enforce_evidence(digest, chapters)
+    assert len(kept["causal_candidates"]) == 1
+    assert kept["causal_candidates"][0]["evidence_verified"] is True
+    assert kept["causal_candidates"][0]["status"] == "candidate"
+    assert len(kept["foreshadowing_candidates"]) == 1
+    assert kept["foreshadowing_candidates"][0]["resolution_status"] == "unknown"
+    assert stats["dropped"] == 3
+    assert stats["drop_reasons"]["first_quote_not_found"] == 1
+    assert stats["drop_reasons"]["evidence_outside_source_block"] == 1
+    assert stats["drop_reasons"]["same_chapter_evidence"] == 1
+
+
+def test_retrieval_candidates_keep_chunk_boundaries_for_later_synthesis():
+    from app.style.digest import digest_caps
+
+    caps = digest_caps(100_000)
+    first = {"cause": "前因A", "consequence": "后果A", "source_block": {"chapter_from": 1, "chapter_to": 3},
+             "cause_evidence": {"chapter_no": 1, "quote": "evidence one"},
+             "consequence_evidence": {"chapter_no": 3, "quote": "evidence three"}}
+    second = {"cause": "前因A", "consequence": "后果B", "source_block": {"chapter_from": 4, "chapter_to": 6},
+              "cause_evidence": {"chapter_no": 4, "quote": "evidence four"},
+              "consequence_evidence": {"chapter_no": 6, "quote": "evidence six"}}
+    merged = _merge_partials({"causal_candidates": [first, second]}, caps)
+    assert merged["causal_candidates"] == [first, second]
+    assert all(item.get("status") is None for item in merged["causal_candidates"])
+
+
+def test_chunked_digest_rejects_cross_block_relationship_and_keeps_local_evidence(db_session):
+    novel_id = _make_corpus(db_session, n_chapters=0)
+    chapter_texts = [
+        REAL_LINES[0],
+        REAL_LINES[1],
+        "多年后沈砚独自回到废矿，记起那天的塌方。",
+        "老陶把封存多年的矿图交给沈砚，自己走在前面。",
+    ]
+    for chapter_no, text in enumerate(chapter_texts, start=1):
+        db_session.add(NovelChunk(novel_id=novel_id, chapter_no=chapter_no, idx=chapter_no - 1, text=text))
+    db_session.commit()
+    provider = ChunkRelationshipProvider()
+
+    digest = build_book_digest(db_session, novel_id, provider=provider, mode=MODE_RETRIEVAL)
+
+    assert provider.calls == 3
+    assert len(digest["causal_candidates"]) == 3, digest["mode_reason"]
+    assert [item["source_block"] for item in digest["causal_candidates"][:2]] == [
+        {"chapter_from": 1, "chapter_to": 2},
+        {"chapter_from": 3, "chapter_to": 4},
+    ]
+    assert all(item["status"] == "candidate" for item in digest["causal_candidates"])
+    synthesized_causal = digest["causal_candidates"][2]
+    assert synthesized_causal["synthesis_scope"] == "cross_block"
+    assert synthesized_causal["origin_blocks"] == [
+        {"chapter_from": 1, "chapter_to": 2},
+        {"chapter_from": 3, "chapter_to": 4},
+    ]
+    assert len(digest["foreshadowing_candidates"]) == 3
+    assert all(item["resolution_status"] == "unknown" for item in digest["foreshadowing_candidates"])
+    assert all(item["evidence_verified"] is True for item in digest["foreshadowing_candidates"])
+    assert digest["stats"]["dropped"] == 1
+    evidence_check = digest["verify"]["checks"]["evidence"]
+    assert evidence_check["drop_reasons"]["evidence_outside_source_block"] == 1
+    assert digest["verify"]["checks"]["evidence"]["ok"] is True
+
+
+def test_cross_block_synthesis_failure_keeps_verified_local_candidates(db_session):
+    novel_id = _make_corpus(db_session, n_chapters=0)
+    chapter_texts = [
+        REAL_LINES[0],
+        REAL_LINES[1],
+        "多年后沈砚独自回到废矿，记起那天的塌方。",
+        "老陶把封存多年的矿图交给沈砚，自己走在前面。",
+    ]
+    for chapter_no, text in enumerate(chapter_texts, start=1):
+        db_session.add(NovelChunk(novel_id=novel_id, chapter_no=chapter_no, idx=chapter_no - 1, text=text))
+    db_session.commit()
+    provider = ChunkRelationshipProvider(fail_synthesis=True)
+
+    digest = build_book_digest(db_session, novel_id, provider=provider, mode=MODE_RETRIEVAL)
+
+    assert provider.calls == 3
+    assert len(digest["causal_candidates"]) == 2
+    assert len(digest["foreshadowing_candidates"]) == 2
+    assert "全书跨片综合未完成" in digest["mode_reason"]
+
+
 # ====================================================================
 # 4. 三项验收
 # ====================================================================
@@ -457,6 +636,8 @@ def test_build_book_digest_keeps_only_evidenced_entries(db_session):
     assert digest["timeline"], "有真引文的条目应当留下"
     assert digest["stats"]["dropped"] == 0
     assert digest["verify"]["checks"]["evidence"]["ok"] is True
+    assert digest["causal_candidates"][0]["status"] == "candidate"
+    assert digest["foreshadowing_candidates"][0]["resolution_status"] == "unknown"
 
 
 def test_build_book_digest_drops_lies(db_session):
@@ -481,6 +662,56 @@ def test_save_and_load_digest(db_session):
     summary = digest_summary(found)
     assert summary["novel_id"] == nid
     assert summary["mode"] == MODE_WHOLE
+    assert found.payload["causal_candidates"] == digest["causal_candidates"]
+    assert found.payload["foreshadowing_candidates"] == digest["foreshadowing_candidates"]
+
+
+def test_author_review_is_persisted_and_only_accepted_candidates_enter_continuation(db_session):
+    from app.generation.digest_context import digest_block, digest_entries
+    from app.generation.engine import _book_digest_context_block
+    from app.generation.prompts import build_user_prompt
+
+    novel_id = _make_corpus(db_session)
+    project = _make_project(
+        db_session, novel_id, cutoffs=[{"novel_id": novel_id, "chapter": 2}],
+    )
+    digest = build_book_digest(db_session, novel_id, provider=WholeProvider(), mode=MODE_WHOLE)
+    save_digest(db_session, digest, digest_content_hash(db_session, novel_id))
+    candidate = digest["causal_candidates"][0]
+    client = TestClient(fastapi_app)
+
+    before_review = digest_block(db_session, project, [novel_id], profile="continuation")
+    assert "作者已确认的关系线索" not in before_review
+
+    response = client.patch(
+        f"/api/books/{novel_id}/digest/reviews",
+        json={"candidate_id": candidate["candidate_id"], "decision": "accepted"},
+    )
+    assert response.status_code == 200, response.text
+    db_session.expire_all()
+    accepted = _book_digest_context_block(db_session, project)
+    assert "作者已确认的关系线索" in accepted
+    assert "不得反转、否认" in accepted
+    assert candidate["cause"] in accepted and candidate["consequence"] in accepted
+    assert digest_entries(
+        db_session, project, [novel_id], kinds=("causal_candidates",), cutoffs={novel_id: 1},
+    ) == [], "关系两端任何一端超出阅读边界都不得进入上下文"
+    prompt = build_user_prompt([], [], None, 500, book_digest_block=accepted)
+    assert "作者已确认的关系线索" in prompt
+    assert "不得反转、否认、调换行为主体或改变因果方向" in prompt
+
+    # 同内容重跑必须保留作者裁决，候选 ID 稳定时无需重复确认。
+    save_digest(db_session, digest, digest_content_hash(db_session, novel_id))
+    persisted = _book_digest_context_block(db_session, project)
+    assert "作者已确认的关系线索" in persisted
+
+    rejected = client.patch(
+        f"/api/books/{novel_id}/digest/reviews",
+        json={"candidate_id": candidate["candidate_id"], "decision": "rejected"},
+    )
+    assert rejected.status_code == 200, rejected.text
+    db_session.expire_all()
+    assert "作者已确认的关系线索" not in _book_digest_context_block(db_session, project)
 
 
 # ====================================================================

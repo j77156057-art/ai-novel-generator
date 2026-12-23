@@ -53,7 +53,11 @@ def attach(db, project, provider, text, quality, label, segment_no, *, fast_mode
         report = quality["plan_progress"] = audit.review(turn, goals, texts, provider)
         if report.get("status") == "reviewed" and settings.plan_replanning_enabled:
             checked = audit.present(report, turn, goals, texts)
-            plans = replanning.propose(checked, texts, provider)
+            plans = replanning.propose(
+                checked, texts, provider,
+                history=[{"chapter": number, "text": body}
+                         for number, body in sorted(texts.items()) if number < end],
+            )
             if plans:
                 report["replanning"] = plans
     except Exception:

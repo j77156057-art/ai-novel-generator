@@ -14,7 +14,9 @@ if str(BACKEND) not in sys.path:
 
 from app.agents.author import generate_full_outline  # noqa: E402
 from app.agents.outline_state_generator import (  # noqa: E402
+    _characters_in,
     _engine_coverage_reason,
+    _summary_structure_reasons,
     generate_state_first_outline,
 )
 from app.plot_state import audit_chapters  # noqa: E402
@@ -231,6 +233,48 @@ def test_state_first_repairs_single_chapter():
     assert all(
         len(event["summary"]) >= 150 for event in result["events"]
     )
+
+
+def test_character_mentions_count_people_not_aliases():
+    cast = [
+        {"name": "林小真", "aliases": ["小真", "师父"]},
+        {"name": "林师父", "aliases": ["老林"]},
+        {"name": "赵三", "aliases": ["师父"]},
+    ]
+    assert _characters_in("林小真和小真说的是同一个人。", cast) == {"林小真"}
+    assert _characters_in("林师父开了门。", cast) == {"林师父"}
+    assert _characters_in("师父开了门。", cast) == set()
+    assert _characters_in("小真和老林开了门。", cast) == {"林小真", "林师父"}
+
+
+def test_fixed_cast_allows_solo_only_before_other_cast_debuts():
+    summary = _StateProvider()._good_summary(1).replace("林甜甜", "那位店主")
+    cast = [{"name": "陈默", "debut": 1}, {"name": "林甜甜", "debut": 2}]
+    assert _summary_structure_reasons(
+        summary, chapter=1, characters=cast, forbidden_terms=None, fixed_cast=True) == []
+    assert any("少于 2 名" in reason for reason in _summary_structure_reasons(
+        summary, chapter=2, characters=cast, forbidden_terms=None, fixed_cast=True))
+
+
+def test_fixed_cast_repairs_identity_without_replacing_locked_names():
+    class Provider(_StateProvider):
+        def _good_summary(self, chapter: int) -> str:
+            summary = super()._good_summary(chapter)
+            return summary.replace("林甜甜", "那位店主") if chapter == 2 else summary
+
+        def _repair_summary(self, chapter: int) -> str:
+            return _StateProvider._good_summary(self, chapter)
+
+    provider = Provider()
+    cast = [{"name": "陈默", "debut": 1},
+            {"name": "林甜甜（店主）", "aliases": ["林甜甜"], "debut": 1}]
+    result = generate_state_first_outline(
+        _project(), provider, chapters=10, max_retries=0, characters=cast, fixed_cast=True)
+    assert result["status"] == "generated"
+    assert result["characters"] == cast
+    assert result["repaired_chapters"] == [2]
+    assert provider.repair_calls == 1
+    assert "林甜甜" in result["events"][1]["summary"]
 
 
 def test_state_first_repairs_quality_target_gap():

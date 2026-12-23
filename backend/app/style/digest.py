@@ -49,6 +49,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
@@ -62,7 +63,7 @@ from sqlalchemy import select
 logger = logging.getLogger(__name__)
 
 #: 产物版本。产物结构变了就 +1（旧产物不会被当成同一种东西消费）。
-DIGEST_VERSION = 1
+DIGEST_VERSION = 2
 
 #: 压缩比目标：输出字数 ≤ 输入字数 / 该值。
 TARGET_COMPRESSION = 10.0
@@ -234,12 +235,16 @@ class DigestCaps:
     timeline: int
     characters: int
     reactions: int
+    causal_candidates: int
+    foreshadowing_candidates: int
 
     def to_public_dict(self) -> dict[str, int]:
         return {
             "timeline": self.timeline,
             "characters": self.characters,
             "reactions": self.reactions,
+            "causal_candidates": self.causal_candidates,
+            "foreshadowing_candidates": self.foreshadowing_candidates,
         }
 
 
@@ -250,11 +255,13 @@ def digest_caps(chars_in: int) -> DigestCaps:
         timeline=max(20, min(200, chars // 3000)),
         characters=max(8, min(60, chars // 12000)),
         reactions=max(12, min(120, chars // 4000)),
+        causal_candidates=max(8, min(100, chars // 8000)),
+        foreshadowing_candidates=max(8, min(100, chars // 8000)),
     )
 
 
 #: 条目数缩放的保底（再小的渠道也不能把摘要压成两三条）。
-_CAPS_FLOOR = (6, 3, 4)
+_CAPS_FLOOR = (6, 3, 4, 2, 2)
 
 
 def digest_caps_for(provider, chars_in: int) -> DigestCaps:
@@ -270,24 +277,21 @@ def digest_caps_for(provider, chars_in: int) -> DigestCaps:
     if cap_tokens <= 0:
         return caps
     max_entries = max(sum(_CAPS_FLOOR), cap_tokens // TOKENS_PER_DIGEST_ENTRY)
-    total = caps.timeline + caps.characters + caps.reactions
+    values = [caps.timeline, caps.characters, caps.reactions,
+              caps.causal_candidates, caps.foreshadowing_candidates]
+    total = sum(values)
     if total <= max_entries:
         return caps
     ratio = max_entries / float(total)
-    timeline = max(_CAPS_FLOOR[0], int(caps.timeline * ratio))
-    characters = max(_CAPS_FLOOR[1], int(caps.characters * ratio))
-    reactions = max(_CAPS_FLOOR[2], int(caps.reactions * ratio))
+    scaled = [max(floor, int(value * ratio)) for value, floor in zip(values, _CAPS_FLOOR)]
     # 取整后可能仍超一点：从当前最大的那一项逐条削，直到装得下。
-    while timeline + characters + reactions > max_entries:
-        if timeline >= characters and timeline >= reactions and timeline > _CAPS_FLOOR[0]:
-            timeline -= 1
-        elif characters >= reactions and characters > _CAPS_FLOOR[1]:
-            characters -= 1
-        elif reactions > _CAPS_FLOOR[2]:
-            reactions -= 1
-        else:
+    while sum(scaled) > max_entries:
+        eligible = [i for i, (value, floor) in enumerate(zip(scaled, _CAPS_FLOOR)) if value > floor]
+        if not eligible:
             break
-    return DigestCaps(timeline=timeline, characters=characters, reactions=reactions)
+        index = max(eligible, key=lambda i: scaled[i])
+        scaled[index] -= 1
+    return DigestCaps(*scaled)
 
 
 def digest_output_budget(caps: DigestCaps) -> int:
@@ -301,7 +305,8 @@ def digest_output_budget(caps: DigestCaps) -> int:
     ⇒ 预算跟着工作量走，和 P1 的「调用预算按工作量推导」是同一条纪律。
     """
     entries = max(
-        int(caps.timeline) + int(caps.characters) + int(caps.reactions), 1
+        int(caps.timeline) + int(caps.characters) + int(caps.reactions)
+        + int(caps.causal_candidates) + int(caps.foreshadowing_candidates), 1
     )
     raw = entries * TOKENS_PER_DIGEST_ENTRY
     return max(MIN_DIGEST_OUTPUT_TOKENS, min(MAX_DIGEST_OUTPUT_TOKENS, raw))
@@ -349,6 +354,8 @@ def _denser_caps(caps: DigestCaps) -> DigestCaps:
         timeline=max(6, caps.timeline // 2),
         characters=max(3, caps.characters // 2),
         reactions=max(4, caps.reactions // 2),
+        causal_candidates=max(2, caps.causal_candidates // 2),
+        foreshadowing_candidates=max(2, caps.foreshadowing_candidates // 2),
     )
 
 
@@ -462,6 +469,12 @@ def _apply_caps(parsed: dict, caps: DigestCaps) -> dict:
     out["timeline"] = _even_trim(list(parsed.get("timeline") or []), caps.timeline)
     out["characters"] = _even_trim(list(parsed.get("characters") or []), caps.characters)
     out["reactions"] = _even_trim(list(parsed.get("reactions") or []), caps.reactions)
+    out["causal_candidates"] = _even_trim(
+        list(parsed.get("causal_candidates") or []), caps.causal_candidates
+    )
+    out["foreshadowing_candidates"] = _even_trim(
+        list(parsed.get("foreshadowing_candidates") or []), caps.foreshadowing_candidates
+    )
     return out
 
 
@@ -550,7 +563,7 @@ def build_digest_prompt(
     system = (
         "你是小说编辑，负责把一本书压成结构化摘要。只输出一个 JSON 对象，"
         "不要解释、不要 markdown 围栏、不要任何多余文字。\n"
-        "JSON 结构（三个数组，字段名不要改）：\n"
+        "JSON 结构（五个数组，字段名不要改）：\n"
         '{"timeline": [{"seq": 1, "chapter_no": 12, "in_story_time": "故事内时间", '
         '"event": "发生了什么", "actors": ["角色名"], "weight": 0.8, '
         '"evidence": [{"chapter_no": 12, "quote": "原文逐字片段"}]}], '
@@ -560,7 +573,15 @@ def build_digest_prompt(
         '"evidence": [{"chapter_no": 88, "quote": "原文逐字片段"}]}], '
         '"reactions": [{"character": "角色名", "trigger": "他面对什么事", '
         '"says": "他会怎么说", "does": "他会怎么做", '
-        '"evidence": [{"chapter_no": 207, "quote": "原文逐字片段"}]}]}\n'
+        '"evidence": [{"chapter_no": 207, "quote": "原文逐字片段"}]}], '
+        '"causal_candidates": [{"cause": "前因", "consequence": "后果", '
+        '"cause_evidence": {"chapter_no": 12, "quote": "前因原文逐字片段"}, '
+        '"consequence_evidence": {"chapter_no": 18, "quote": "后果原文逐字片段"}}], '
+        '"foreshadowing_candidates": [{"question": "读者会追问的问题", '
+        '"plant": "首次埋设的具体信息", "later_echo": "后文再次出现的具体信息", '
+        '"interpretation_shift": "后文如何改变读者理解", '
+        '"plant_evidence": {"chapter_no": 12, "quote": "埋设原文逐字片段"}, '
+        '"later_evidence": {"chapter_no": 48, "quote": "后续原文逐字片段"}}]}\n'
         "硬要求：\n"
         "1. timeline 按**因果顺序**给 seq（不是叙述顺序）；in_story_time 写故事内时间"
         "（如「开篇前三年」），拿不准就写空字符串。\n"
@@ -575,7 +596,11 @@ def build_digest_prompt(
         "3. 原文里没有的名字、事件、关系一律不写。宁可少写一条，也不要编。\n"
         "4. 角色名用原文里的称呼，不要改写、不要加称号。\n"
         f"5. 条数上限：timeline ≤ {caps.timeline}，characters ≤ {caps.characters}，"
-        f"reactions ≤ {caps.reactions}。"
+        f"reactions ≤ {caps.reactions}，因果候选 ≤ {caps.causal_candidates}，"
+        f"伏笔候选 ≤ {caps.foreshadowing_candidates}。\n"
+        "6. causal_candidates 每条必须分别引用前因和后果所在原文，不得只凭先后顺序推断因果。\n"
+        "7. foreshadowing_candidates 只记录有原文双端证据的候选埋设/回响。不得判断全书已解决或未解决，"
+        "不得把同一片段的重复提及冒充伏笔；跨片段的最终关系留给全书整合阶段复核。"
     )
     scope = "整本书" if whole else f"这一片语料（{chunk_label}）"
     user = (
@@ -619,8 +644,10 @@ def parse_digest(raw: str) -> dict:
         "timeline": [],
         "characters": [],
         "reactions": [],
+        "causal_candidates": [],
+        "foreshadowing_candidates": [],
     }
-    for key in ("timeline", "characters", "reactions"):
+    for key in ("timeline", "characters", "reactions", "causal_candidates", "foreshadowing_candidates"):
         items = data.get(key)
         if items is None:
             continue
@@ -798,6 +825,165 @@ def _entry_sample(entry: dict) -> dict:
     }
 
 
+def _dual_evidence_reason(entry: dict, chapters: dict[int, str], first_key: str,
+                         second_key: str, *, distinct_chapters: bool = False) -> str:
+    """Verify both relationship endpoints independently and repair nearby chapter pointers."""
+    first = entry.get(first_key)
+    second = entry.get(second_key)
+    if not isinstance(first, dict) or not isinstance(second, dict):
+        return "missing_evidence_end"
+    first_reason = _entry_evidence_reason({"evidence": [first]}, chapters)
+    second_reason = _entry_evidence_reason({"evidence": [second]}, chapters)
+    if first_reason not in ("ok", "reattributed"):
+        return f"first_{first_reason}"
+    if second_reason not in ("ok", "reattributed"):
+        return f"second_{second_reason}"
+    source_block = entry.get("source_block")
+    if isinstance(source_block, dict):
+        start, end = source_block.get("chapter_from"), source_block.get("chapter_to")
+        if (not isinstance(start, int) or not isinstance(end, int)
+                or not (start <= first.get("chapter_no", 0) <= end)
+                or not (start <= second.get("chapter_no", 0) <= end)):
+            return "evidence_outside_source_block"
+    if distinct_chapters and first.get("chapter_no") == second.get("chapter_no"):
+        return "same_chapter_evidence"
+    return "reattributed" if "reattributed" in (first_reason, second_reason) else "ok"
+
+
+def _relationship_candidate_id(kind: str, entry: dict) -> str:
+    """Stable ID for author decisions, independent of JSON key order."""
+    fields = (
+        ("cause", "consequence", "cause_evidence", "consequence_evidence")
+        if kind == "causal_candidates"
+        else ("question", "plant", "later_echo", "interpretation_shift", "plant_evidence", "later_evidence")
+    )
+    stable = {field: entry.get(field) for field in fields}
+    raw = json.dumps(stable, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(f"{kind}\0{raw}".encode("utf-8")).hexdigest()[:24]
+
+
+def _synthesize_cross_block_candidates(
+    provider,
+    candidates: dict[str, list[dict]],
+    chapters: dict[int, str],
+    block_ranges: list[dict[str, int]],
+    caps: DigestCaps,
+) -> dict[str, list[dict]]:
+    """Link evidence-checked local candidates, then independently verify every endpoint.
+
+    The model may suggest a relationship, but it cannot promote it to a fact. Both
+    quotations must still occur in the cited chapters, and the endpoints must come
+    from different source blocks before the result is returned.
+    """
+    eligible_ranges = [
+        span for span in block_ranges
+        if isinstance(span.get("chapter_from"), int) and isinstance(span.get("chapter_to"), int)
+    ]
+    if len(eligible_ranges) < 2:
+        return {"causal_candidates": [], "foreshadowing_candidates": []}
+
+    causal_cap = min(caps.causal_candidates, 12)
+    foreshadowing_cap = min(caps.foreshadowing_candidates, 12)
+    causal_pool = _even_trim(candidates.get("causal_candidates") or [], causal_cap)
+    foreshadowing_pool = _even_trim(candidates.get("foreshadowing_candidates") or [], foreshadowing_cap)
+    if not causal_pool and not foreshadowing_pool:
+        return {"causal_candidates": [], "foreshadowing_candidates": []}
+    candidate_ranges = {
+        (span.get("chapter_from"), span.get("chapter_to"))
+        for item in causal_pool + foreshadowing_pool
+        if isinstance((span := item.get("source_block")), dict)
+    }
+    if len(candidate_ranges) < 2:
+        return {"causal_candidates": [], "foreshadowing_candidates": []}
+    verified_evidence_refs = {
+        (evidence.get("chapter_no"), evidence.get("quote"))
+        for key, first_key, second_key in (
+            ("causal_candidates", "cause_evidence", "consequence_evidence"),
+            ("foreshadowing_candidates", "plant_evidence", "later_evidence"),
+        )
+        for item in (causal_pool if key == "causal_candidates" else foreshadowing_pool)
+        for evidence in (item.get(first_key), item.get(second_key))
+        if isinstance(evidence, dict)
+    }
+
+    synthesis_caps = DigestCaps(
+        timeline=6, characters=3, reactions=4,
+        causal_candidates=max(2, causal_cap),
+        foreshadowing_candidates=max(2, foreshadowing_cap),
+    )
+    system = (
+        "你是全书结构审校编辑。只基于给出的、已逐条通过原文引文校验的局部候选，"
+        "寻找跨来源章节片段的因果链或伏笔回响。只输出 JSON，不要解释。"
+    )
+    user = (
+        '任务标识："cross_block_synthesis"\n'
+        "候选是局部判断，不代表关系已经成立。只有能把不同来源片段中的两个候选明确连起来时才输出。"
+        "每一端必须复用输入中的原始 chapter_no 和 quote，不得改写引文或编造证据；"
+        "同一来源片段内的关系不要重复输出。伏笔只写回响候选，不能宣称已兑现。\n"
+        '输出结构：{"timeline":[],"characters":[],"reactions":[],'
+        '"causal_candidates":[{"cause":"...","consequence":"...",'
+        '"cause_evidence":{"chapter_no":1,"quote":"原文"},'
+        '"consequence_evidence":{"chapter_no":9,"quote":"原文"}}],'
+        '"foreshadowing_candidates":[{"question":"...","plant":"...",'
+        '"later_echo":"...","interpretation_shift":"...",'
+        '"plant_evidence":{"chapter_no":1,"quote":"原文"},'
+        '"later_evidence":{"chapter_no":9,"quote":"原文"}}]}\n'
+        + json.dumps({
+            "source_blocks": eligible_ranges,
+            "causal_candidates": causal_pool,
+            "foreshadowing_candidates": foreshadowing_pool,
+        }, ensure_ascii=False)
+    )
+    output_tokens = digest_output_budget(synthesis_caps)
+    provider_output_cap = int(getattr(provider, "digest_output_tokens", 0) or 0)
+    if provider_output_cap > 0:
+        output_tokens = min(output_tokens, provider_output_cap)
+    raw = provider.chat(system, user, max_tokens=output_tokens)
+    parsed = _apply_caps(parse_digest(raw), synthesis_caps)
+    book_span = {
+        "chapter_from": min(span["chapter_from"] for span in eligible_ranges),
+        "chapter_to": max(span["chapter_to"] for span in eligible_ranges),
+    }
+    block_for_chapter = {
+        chapter_no: span
+        for span in eligible_ranges
+        for chapter_no in range(span["chapter_from"], span["chapter_to"] + 1)
+    }
+    output = {"causal_candidates": [], "foreshadowing_candidates": []}
+    specs = (
+        ("causal_candidates", "cause_evidence", "consequence_evidence", False),
+        ("foreshadowing_candidates", "plant_evidence", "later_evidence", True),
+    )
+    for key, first_key, second_key, distinct_chapters in specs:
+        for item in parsed.get(key) or []:
+            candidate = {**item, "source_block": book_span}
+            reason = _dual_evidence_reason(
+                candidate, chapters, first_key, second_key, distinct_chapters=distinct_chapters,
+            )
+            if reason not in ("ok", "reattributed"):
+                continue
+            first_evidence = candidate.get(first_key) or {}
+            second_evidence = candidate.get(second_key) or {}
+            if (
+                (first_evidence.get("chapter_no"), first_evidence.get("quote")) not in verified_evidence_refs
+                or (second_evidence.get("chapter_no"), second_evidence.get("quote")) not in verified_evidence_refs
+            ):
+                continue
+            first_block = block_for_chapter.get((candidate.get(first_key) or {}).get("chapter_no"))
+            second_block = block_for_chapter.get((candidate.get(second_key) or {}).get("chapter_no"))
+            if first_block is None or second_block is None or first_block == second_block:
+                continue
+            candidate["status"] = "candidate"
+            candidate["evidence_verified"] = True
+            candidate["candidate_id"] = _relationship_candidate_id(key, candidate)
+            candidate["synthesis_scope"] = "cross_block"
+            candidate["origin_blocks"] = [first_block, second_block]
+            if key == "foreshadowing_candidates":
+                candidate["resolution_status"] = "unknown"
+            output[key].append(candidate)
+    return output
+
+
 def enforce_evidence(
     digest: dict, chapters: dict[int, str]
 ) -> tuple[dict, dict]:
@@ -829,6 +1015,8 @@ def enforce_evidence(
         "timeline": [],
         "characters": [],
         "reactions": [],
+        "causal_candidates": [],
+        "foreshadowing_candidates": [],
     }
     for key in ("timeline", "characters", "reactions"):
         kept = []
@@ -845,6 +1033,48 @@ def enforce_evidence(
             samples = stats["drop_samples"].setdefault(reason, [])
             if len(samples) < 5:
                 samples.append(_entry_sample(entry))
+        new[key] = kept
+        stats["kept"] += len(kept)
+        stats["dropped"] += dropped
+        if dropped:
+            stats["dropped_by_block"][key] = dropped
+    relationship_specs = (
+        ("causal_candidates", "cause_evidence", "consequence_evidence", False),
+        ("foreshadowing_candidates", "plant_evidence", "later_evidence", True),
+    )
+    for key, first_key, second_key, distinct_chapters in relationship_specs:
+        kept = []
+        dropped = 0
+        for entry in digest.get(key) or []:
+            reason = _dual_evidence_reason(
+                entry, chapters, first_key, second_key, distinct_chapters=distinct_chapters,
+            )
+            if reason in ("ok", "reattributed"):
+                candidate = dict(entry)
+                candidate["status"] = "candidate"
+                candidate["evidence_verified"] = True
+                candidate["candidate_id"] = _relationship_candidate_id(key, candidate)
+                if key == "foreshadowing_candidates":
+                    candidate["resolution_status"] = "unknown"
+                kept.append(candidate)
+                if reason == "reattributed":
+                    stats["reattributed"] += 1
+                continue
+            dropped += 1
+            stats["drop_reasons"][reason] = stats["drop_reasons"].get(reason, 0) + 1
+            samples = stats["drop_samples"].setdefault(reason, [])
+            if len(samples) < 5:
+                samples.append({
+                    "text": str(entry.get("cause") or entry.get("question") or "")[:80],
+                    "quotes": [
+                        str((entry.get(first_key) or {}).get("quote") or "")[:60],
+                        str((entry.get(second_key) or {}).get("quote") or "")[:60],
+                    ],
+                    "chapters": [
+                        (entry.get(first_key) or {}).get("chapter_no"),
+                        (entry.get(second_key) or {}).get("chapter_no"),
+                    ],
+                })
         new[key] = kept
         stats["kept"] += len(kept)
         stats["dropped"] += dropped
@@ -1088,6 +1318,26 @@ def render_digest_text(digest: dict) -> str:
             if does:
                 parts.append(f"会{does}")
             lines.append("｜".join(p for p in parts if p))
+    causal = digest.get("causal_candidates") or []
+    if causal:
+        lines.append("【因果候选（双端原文已核，关系仍待复核）】")
+        for item in causal:
+            left = item.get("cause_evidence") or {}
+            right = item.get("consequence_evidence") or {}
+            lines.append(
+                f"{item.get('cause', '')} → {item.get('consequence', '')} "
+                f"（第{left.get('chapter_no')}章 / 第{right.get('chapter_no')}章）"
+            )
+    foreshadowings = digest.get("foreshadowing_candidates") or []
+    if foreshadowings:
+        lines.append("【伏笔候选（兑现状态未知）】")
+        for item in foreshadowings:
+            plant = item.get("plant_evidence") or {}
+            later = item.get("later_evidence") or {}
+            lines.append(
+                f"{item.get('question', '')}：第{plant.get('chapter_no')}章埋设，"
+                f"第{later.get('chapter_no')}章回响候选；{item.get('interpretation_shift', '')}"
+            )
     return "\n".join(lines)
 
 
@@ -1346,6 +1596,12 @@ def _entry_texts(digest: dict) -> list[str]:
         texts.append(" ".join(str(v) for v in item.values() if isinstance(v, (str, int))))
     for item in digest.get("reactions") or []:
         texts.append(" ".join(str(v) for v in item.values() if isinstance(v, (str, int))))
+    for item in digest.get("causal_candidates") or []:
+        texts.append(" ".join(str(item.get(k) or "") for k in ("cause", "consequence")))
+    for item in digest.get("foreshadowing_candidates") or []:
+        texts.append(" ".join(str(item.get(k) or "") for k in (
+            "question", "plant", "later_echo", "interpretation_shift",
+        )))
     return texts
 
 
@@ -1547,7 +1803,7 @@ def digest_plan(
         cap_tokens = int(getattr(provider, "digest_output_tokens", 0) or 0)
         reason = (
             f"{reason}（渠道单次输出上限 {cap_tokens} token："
-            f"条目数已按上限收敛到 {caps.timeline + caps.characters + caps.reactions} 条）"
+            f"条目数已按上限收敛到 {sum(caps.to_public_dict().values())} 条）"
         )
     return {
         "chapters": chapters,
@@ -1605,13 +1861,24 @@ def build_book_digest(
             reason = f"{reason}（模型输出上限：已按更紧凑的条目数重抽）"
         if progress is not None:
             progress("整本摘要已返回，正在校验证据", 1, 1)
+        block_range = {"chapter_from": chapters[0][0], "chapter_to": chapters[-1][0]}
+        for key in ("causal_candidates", "foreshadowing_candidates"):
+            parsed[key] = [{**item, "source_block": block_range} for item in parsed.get(key) or []]
     else:
         block_chars = int(getattr(provider, "distill_block_chars", 0) or 0) or 20_000
         chunks = _chunk_chapters(chapters, block_chars)
-        merged: dict[str, list] = {"timeline": [], "characters": [], "reactions": []}
+        merged: dict[str, list] = {
+            "timeline": [], "characters": [], "reactions": [],
+            "causal_candidates": [], "foreshadowing_candidates": [],
+        }
+        locally_verified: dict[str, list[dict]] = {
+            "causal_candidates": [], "foreshadowing_candidates": [],
+        }
+        block_ranges: list[dict[str, int]] = []
         failed_chunks: list[str] = []
         for idx, chunk in enumerate(chunks, start=1):
             label = f"第 {chunk[0][0]}~{chunk[-1][0]} 章"
+            block_range = {"chapter_from": chunk[0][0], "chapter_to": chunk[-1][0]}
             chunk_text = _render_book(chunk)
             # caps 按**这一片**的字数算，不是按整本书；同时受渠道输出上限收敛。
             # 为什么：按整本书算 ⇒ 每个 5 万字的片都被要求给 200 条时间线，
@@ -1639,13 +1906,41 @@ def build_book_digest(
                 failed_chunks.append(label)
                 logger.warning("摘要片跳过（%s）：%s", label, last_exc)
                 continue
+            block_ranges.append(block_range)
             for key in ("timeline", "characters", "reactions"):
                 merged[key].extend(part.get(key) or [])
+            local_candidates: dict[str, list[dict]] = {
+                "causal_candidates": [], "foreshadowing_candidates": [],
+            }
+            for key in ("causal_candidates", "foreshadowing_candidates"):
+                for candidate in part.get(key) or []:
+                    scoped_candidate = {
+                        **candidate,
+                        "source_block": block_range,
+                    }
+                    merged[key].append(scoped_candidate)
+                    local_candidates[key].append(scoped_candidate)
+            # Only candidates whose two quotations validate inside their own
+            # source block may be sent to whole-book synthesis.
+            local_validated, _local_stats = enforce_evidence(
+                local_candidates, {chapter_no: text for chapter_no, text in chunk},
+            )
+            for key in locally_verified:
+                locally_verified[key].extend(local_validated.get(key) or [])
             if progress is not None:
                 progress(f"摘要抽取 {idx}/{len(chunks)}（{label}）", idx, len(chunks))
         if failed_chunks:
             # 不能静默：失败的片可能正好含主线/主要人物，模式理由里要说清。
             reason = f"{reason}（{len(failed_chunks)}/{len(chunks)} 片调用失败已跳过）"
+        try:
+            synthesized = _synthesize_cross_block_candidates(
+                provider, locally_verified, chapter_map, block_ranges, caps,
+            )
+            for key in synthesized:
+                merged[key].extend(synthesized[key])
+        except Exception as exc:  # noqa: BLE001 —— 综合失败不能抹掉已核验的局部摘要
+            reason = f"{reason}（全书跨片综合未完成：{type(exc).__name__}）"
+            logger.warning("全书跨片候选综合失败：%s", exc)
         parsed = _merge_partials(merged, caps)
 
     enforced, evidence_stats = enforce_evidence(parsed, chapter_map)
@@ -1680,6 +1975,12 @@ def build_book_digest(
         "timeline": enforced.get("timeline") or [],
         "characters": enforced.get("characters") or [],
         "reactions": enforced.get("reactions") or [],
+        "causal_candidates": _even_trim(
+            enforced.get("causal_candidates") or [], plan["caps"].causal_candidates
+        ),
+        "foreshadowing_candidates": _even_trim(
+            enforced.get("foreshadowing_candidates") or [], plan["caps"].foreshadowing_candidates
+        ),
         "stats": {
             "chars_in": chars_in,
             "chars_out": len(text),
@@ -1730,7 +2031,25 @@ def save_digest(db, digest: dict, content_hash: str) -> Any:
         "timeline": digest.get("timeline") or [],
         "characters": digest.get("characters") or [],
         "reactions": digest.get("reactions") or [],
+        "causal_candidates": digest.get("causal_candidates") or [],
+        "foreshadowing_candidates": digest.get("foreshadowing_candidates") or [],
     }
+    if row is not None:
+        prior_reviews = (row.payload or {}).get("relationship_reviews") or {}
+        candidate_ids = {
+            item.get("candidate_id")
+            for key in ("causal_candidates", "foreshadowing_candidates")
+            for item in payload[key]
+            if isinstance(item, dict) and item.get("candidate_id")
+        }
+        retained_reviews = {
+            candidate_id: review
+            for candidate_id, review in prior_reviews.items()
+            if candidate_id in candidate_ids and isinstance(review, dict)
+            and review.get("decision") in ("accepted", "rejected")
+        }
+        if retained_reviews:
+            payload["relationship_reviews"] = retained_reviews
     mode = digest.get("mode") or MODE_AUTO
     text = digest.get("text") or ""
     stats = digest.get("stats") or {}
@@ -1918,9 +2237,18 @@ def _merge_partials(parts: dict[str, list], caps: DigestCaps) -> dict:
         seen_reactions.add(key)
         reactions.append(item)
 
+    # Cross-block relationships require a dedicated full-book synthesis pass.
+    # Preserve each block-local, evidence-checked candidate with its source span.
+    causal_candidates = list(parts.get("causal_candidates") or [])
+    foreshadowing_candidates = list(parts.get("foreshadowing_candidates") or [])
+
     return {
         "digest_version": DIGEST_VERSION,
         "timeline": _even_trim(timeline, caps.timeline),
         "characters": _even_trim(characters, caps.characters),
         "reactions": _even_trim(reactions, caps.reactions),
+        "causal_candidates": _even_trim(causal_candidates, caps.causal_candidates),
+        "foreshadowing_candidates": _even_trim(
+            foreshadowing_candidates, caps.foreshadowing_candidates,
+        ),
     }

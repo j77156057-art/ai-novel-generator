@@ -1,0 +1,10 @@
+{
+  "raw": "{\n  \"irreversible_action\": 3,\n  \"cost\": 2,\n  \"advance\": 4,\n  \"stagnation\": 2,\n  \"state_drift\": 2,\n  \"ooc\": 1,\n  \"dialogue_repetition\": 2,\n  \"reason\": \"铁板被撬开、井口暴露、潮位记录盒被林澜带走，属于不可逆的现场改变；代价主要是体力消耗、虎口震麻和断钥匙线索被分持，但缺少更明确的损失或风险升级。线索推进较扎实：石头卡板、断钥匙、井底水泥板与“底下还有一层”形成递进。人物关系上林澜再次取走关键物证并留下沈砚承担风险，权限分配有变化，但整体仍延续上一段的“她带走、他留下”模式，行动结构略重复。沈砚的谨慎与林澜的利落基本符合前文，对话中“别修记录仪”“盒子我带走”等与上一段功能相近，重复度中等。\"\n}",
+  "usage": {
+    "prompt_tokens": 3585,
+    "completion_tokens": 230,
+    "total_tokens": 3815,
+    "reasoning_tokens": 0,
+    "cached_tokens": 0
+  }
+}

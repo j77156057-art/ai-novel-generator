@@ -1,0 +1,10 @@
+{
+  "raw": "{\n  \"state_repair\": 4,\n  \"knowledge_boundary\": 4,\n  \"object_continuity\": 4,\n  \"dialogue_repetition\": 5,\n  \"advance\": 3,\n  \"reason\": \"钥匙状态有明确交代：父亲钥匙试转半圈卡住后拔出擦干收回内袋，林澜钥匙单独收好待还，锁芯内残留物与纸团位置关联合理。物件归属清晰，纸带、收据、两把钥匙、记录仪底盖均有去向。林澜未越界，其判断均基于已见线索。对话无重复，但本段以沈砚独处复盘为主，情节推进偏缓，主要完成状态整理与次日行动铺垫。\"\n}",
+  "usage": {
+    "prompt_tokens": 2647,
+    "completion_tokens": 164,
+    "total_tokens": 2811,
+    "reasoning_tokens": 0,
+    "cached_tokens": 0
+  }
+}

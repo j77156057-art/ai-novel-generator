@@ -29,6 +29,11 @@ def test_classify_detects_core_categories():
     assert "resource" in categories
 
 
+def test_classify_detects_explicit_long_form_reversal_words():
+    categories = classify_categories("计划落空，幕后安排暴露，局势发生逆转。")
+    assert "reversal" in categories
+
+
 def test_audit_reports_zero_core_and_procedural():
     report = audit_chapters([
         "杯底日期只剩三天。",

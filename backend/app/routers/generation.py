@@ -15,6 +15,7 @@
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import Field, BaseModel  # noqa: F401 - 供类型标注/未来扩展保留
+from typing import Literal
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
@@ -25,7 +26,7 @@ from app.config import settings
 from app.ai_detection import replanning
 from app.db import get_db
 from app.generation import chapter_labels
-from app.generation import chapter_state, literary_editor, plan_progress, plot_progress, recall_revision, world_memory, world_state
+from app.generation import chapter_evidence, chapter_state, literary_editor, plan_progress, plot_progress, recall_revision, world_memory, world_state
 from app.generation import character_memory, edit_review, ensemble, ensemble_consent
 from app.generation.summary_tree import summary_data
 from app.generation import (
@@ -42,6 +43,7 @@ from app.generation.writing_gate import WritingGateBlocked, run_writing_gate
 from app.generation.prompts import build_system_prompt, build_user_prompt, chapter_outline_entry, tone_directive
 from app.generation.repetition import parse_quality
 from app.generation.story_cards import render_for_project as _render_story_cards
+from app.generation.story_plan import writer_brief
 from app.creative_feedback import feedback_context, text_version
 from app.models import Generation, Project
 from app.schemas import StrictRequest
@@ -143,6 +145,15 @@ class CoherenceAckBody(StrictRequest):
 
     key: str
     acknowledged: bool = True
+
+
+class ContinuityDecisionBody(StrictRequest):
+    """作者对一条跨章连续性 finding 的裁决。"""
+
+    key: str = Field(min_length=1, max_length=100)
+    decision: Literal["accepted", "revise", "rejected"]
+    note: str = Field(default="", max_length=1000)
+    expected_text_version: str = Field(pattern=r"^[a-f0-9]{64}$")
 
 
 def _require_project(db: Session, project_id: int) -> Project:
@@ -260,6 +271,8 @@ def _to_generation_out(gen: Generation, preview: int | None = None, *, index=Non
             gen, quality["cross_chapter"], index)
     if "plan_progress" in quality:
         quality["plan_progress"] = plan_progress.public_report(gen, quality["plan_progress"], index, active)
+    if "chapter_evidence" in quality:
+        quality["chapter_evidence"] = chapter_evidence.public_report(gen, quality["chapter_evidence"], index, active)
     if "world_state" in quality:
         quality["world_state"] = world_state.public_report(gen, quality["world_state"], index)
     if "world_recall" in quality:
@@ -867,6 +880,19 @@ def generate_plan(body: GeneratePlanBody, db: Session = Depends(get_db)) -> dict
         if short else _chapter_plan(db, proj, None)
     )
     ctx = build_context(db, proj, novel_ids=novel_ids)
+    chapter = plan["chapter"]
+    chapter_brief = "" if short else writer_brief(db, proj.id, chapter)
+    if chapter_brief:
+        ctx["constraints"]["plotholes"] = []
+    node_prompt = None
+    if not short:
+        timeline_written, chapter_based = _timeline_progress(db, proj)
+        # Only preview the available plan. The actual writer still checks the
+        # timeline gate and can plan missing nodes before dispatching a draft.
+        node_prompt = current_node_prompt(
+            proj, timeline_written, chapter=chapter, chapter_based=chapter_based,
+            chapter_scoped=bool(chapter_brief),
+        )
     profile = _style_profile(db, proj)
     # 闸门带必须在拼提示**之前**写入：对白字占比的硬下限（v23）与极短纯对白段
     # 上限都写在 system 里。不写这一句，预检页会把常量表的 6% 当成真实下限，
@@ -896,6 +922,7 @@ def generate_plan(body: GeneratePlanBody, db: Session = Depends(get_db)) -> dict
         work_type=getattr(proj, "work_type", "serial"),
         short_part=(short_idx + 1, short_total) if short else None,
         is_final=short_final,
+        has_chapter_plan=bool(chapter_brief),
     )
     user = build_user_prompt(
         ctx["prior_summaries"], ctx["rag_context"], None if short else proj.outline,
@@ -909,10 +936,8 @@ def generate_plan(body: GeneratePlanBody, db: Session = Depends(get_db)) -> dict
         # 预检是**只读**路径：不传 db/provider，既不落库也不因缺计划调模型。
         # 缺计划/预算耗尽时把状态写进提示块（由 build_node_prompt 渲染），
         # 真正的生成入口才用 409 暂停。
-        node_prompt=(
-            None if short
-            else current_node_prompt(proj, _next_segment_no(db, body.project_id) - 1)
-        ),
+        node_prompt=node_prompt,
+        chapter_plan=chapter_brief,
         # 预检必须与真实生成同源：设定卡的增删改要能在这里直接看到效果。
         story_cards_block=_render_story_cards(db, proj.id),
         author_preferences=feedback_context(db, proj.id)[0],
@@ -920,7 +945,7 @@ def generate_plan(body: GeneratePlanBody, db: Session = Depends(get_db)) -> dict
         # v21：本章大纲点名的角色约束也要出现在预检里。
         chapter_outline=(
             None if short
-            else chapter_outline_entry(proj.outline, plan["chapter"])
+            else chapter_outline_entry(proj.outline, chapter)
         ),
         work_type=getattr(proj, "work_type", "serial"),
         short_part=(short_idx + 1, short_total) if short else None,
@@ -1061,7 +1086,8 @@ def list_generations(
         .where(Generation.project_id == project_id)
         .order_by(Generation.segment_no)
     ).all()
-    has_plan = any('"plan_progress"' in (g.quality_json or "") for g in gens)
+    has_plan = any(key in (g.quality_json or "") for g in gens
+                   for key in ('"plan_progress"', '"chapter_evidence"'))
     active = plan_progress.active_plan(db, project_id) if has_plan else None
     needs_index = has_plan or any(
         key in (g.quality_json or "")
@@ -1077,6 +1103,50 @@ class PlanChoiceBody(StrictRequest):
     target_id: int = Field(strict=True, ge=1)
     revision: str = Field(pattern=r"^[a-f0-9]{64}$")
     choice: replanning.Choice
+
+
+@router.put("/generations/{project_id}/{generation_id}/chapter-replan-choice")
+def choose_chapter_replan(project_id: int, generation_id: int, body: PlanChoiceBody,
+                          db: Session = Depends(get_db)):
+    """Store an explicit author choice for a rejected chapter goal's next direction."""
+    from app.routers.story_plan import book
+
+    book(db, project_id, lock=True)
+    gen = db.scalar(select(Generation).where(
+        Generation.project_id == project_id, Generation.id == generation_id
+    ).with_for_update().execution_options(populate_existing=True))
+    if gen is None:
+        raise HTTPException(404, "找不到该稿件")
+    stale = HTTPException(409, "正文或大纲已变化，重规划候选已失效，请刷新后重审")
+    if db.scalar(select(Generation.id).where(
+            Generation.project_id == project_id, Generation.segment_no > gen.segment_no).limit(1)) is not None:
+        raise stale
+    raw = gen.quality_json
+    quality = parse_quality(raw)
+    report = quality.get("chapter_evidence")
+    public = chapter_evidence.public_report(gen, report) if isinstance(report, dict) else {"status": "stale"}
+    repl = public.get("replanning") or {}
+    if (body.target_id != 1 or repl.get("status") != "ready"
+            or not isinstance(repl.get("proposal"), dict)
+            or repl["proposal"].get("revision") != body.revision):
+        raise stale
+    try:
+        selection = chapter_evidence.set_replanning_choice(gen, body.choice, body.revision)
+    except (ValueError, TypeError):
+        db.rollback()
+        raise stale
+    with db.no_autoflush:
+        updated = db.execute(update(Generation).where(
+            Generation.id == generation_id, Generation.project_id == project_id,
+            Generation.quality_json == raw,
+        ).values(quality_json=gen.quality_json))
+    if updated.rowcount != 1:
+        db.rollback()
+        raise stale
+    db.commit()
+    db.refresh(gen)
+    return {"generation_id": generation_id, "choice": selection,
+            "quality": _to_generation_out(gen)["quality"]}
 
 
 class StateRebuildBody(StrictRequest):
@@ -1368,6 +1438,64 @@ def acknowledge_coherence_finding(
     db.commit()
     db.refresh(gen)
     return _to_generation_out(gen)
+
+
+@router.post("/generations/{project_id}/{generation_id}/continuity-decision")
+def decide_continuity_finding(
+    project_id: int,
+    generation_id: int,
+    body: ContinuityDecisionBody,
+    db: Session = Depends(get_db),
+) -> dict:
+    """保存作者对跨章 finding 的裁决，并为返修裁决返回定向讨论提示。"""
+    project = _require_project(db, project_id)
+    gen = db.scalar(select(Generation).where(
+        Generation.project_id == project_id, Generation.id == generation_id,
+    ).with_for_update().execution_options(populate_existing=True))
+    if gen is None:
+        raise HTTPException(status_code=404, detail="这一段正文不存在（可能已被删除）")
+    current_version = text_version(gen.text or "")
+    if current_version != body.expected_text_version:
+        raise HTTPException(status_code=409, detail="正文已更新，请刷新后重新裁决")
+    raw = gen.quality_json or "{}"
+    quality = parse_quality(raw)
+    report = quality.get("chapter_evidence")
+    public = chapter_evidence.public_report(gen, report) if isinstance(report, dict) else {"status": "stale"}
+    continuity = public.get("continuity_review") if isinstance(public, dict) else None
+    if not isinstance(continuity, dict) or not isinstance(continuity.get("checks"), list):
+        raise HTTPException(status_code=409, detail="这一段没有可用的跨章连续性报告")
+    if not any(isinstance(item, dict) and item.get("id") == body.key
+               for item in continuity["checks"]):
+        raise HTTPException(status_code=404, detail="这一段没有这条跨章连续性记录")
+    try:
+        with db.no_autoflush:
+            result = chapter_evidence.set_continuity_decision(
+                gen, body.key, body.decision, body.note,
+            )
+            updated = db.execute(update(Generation).where(
+                Generation.id == generation_id,
+                Generation.project_id == project_id,
+                Generation.text == gen.text,
+                Generation.quality_json == raw,
+            ).values(quality_json=gen.quality_json).execution_options(synchronize_session=False))
+    except KeyError as exc:
+        db.rollback()
+        raise HTTPException(status_code=404, detail="这一段没有这条跨章连续性记录") from exc
+    except ValueError as exc:
+        db.rollback()
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    if updated.rowcount != 1:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="审校报告已更新，请刷新后重新裁决")
+    db.commit()
+    db.refresh(gen)
+    return {
+        "generation_id": generation_id,
+        "key": body.key,
+        "decision": result["decision"],
+        "repair_prompt": result["repair_prompt"],
+        "quality": _to_generation_out(gen)["quality"],
+    }
 
 
 def _resync_after_manual_edit(db: Session, project: Project, gen: Generation, text: str) -> dict:

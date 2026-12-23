@@ -701,8 +701,18 @@ def _impl_read_generation_segments(*, db: Any, project_id: int,
         q = q.where(Generation.segment_no == segment_no)
     q = q.order_by(Generation.segment_no.desc()).limit(limit)
     gens = list(db.scalars(q).all())
-    segments = [
-        {
+    segments = []
+    for g in gens:
+        quality = {}
+        try:
+            raw_quality = json.loads(g.quality_json or "{}")
+            report = raw_quality.get("chapter_evidence") if isinstance(raw_quality, dict) else None
+            if isinstance(report, dict):
+                from app.generation.chapter_evidence import public_report
+                quality["chapter_evidence"] = public_report(g, report)
+        except (TypeError, ValueError):
+            quality = {}
+        segments.append({
             "id": g.id,
             "segment_no": g.segment_no,
             "chapter_range": g.chapter_range,
@@ -711,9 +721,8 @@ def _impl_read_generation_segments(*, db: Any, project_id: int,
             # 模型数汉字数错过，所以这个字段就是唯一口径。
             "chars": len(g.text or ""),
             "summary": g.summary,
-        }
-        for g in gens
-    ]
+            "quality": quality,
+        })
     return {
         "segments": segments,
         "count": len(segments),
@@ -2006,6 +2015,8 @@ def _impl_propose_action(*, db: Any, project_id: int, kind: str, title: str,
                          risk_level: str = "low",
                          diagnostic_run_id: int | None = None,
                          generation_id: int | None = None,
+                         revision: str | None = None,
+                         choice: str | None = None,
                          start: int | None = None, end: int | None = None,
                          objective: str | None = None,
                          preserve_source_ids: list | None = None,
@@ -2049,17 +2060,22 @@ def _impl_propose_action(*, db: Any, project_id: int, kind: str, title: str,
             }
         body = build_action_body(kind, project_id, tier=tier, outline=outline,
                                  count=count, instruction=instruction,
-                                 db=db, project=project, repair=repair)
+                                 generation_id=generation_id, revision=revision,
+                                 choice=choice, db=db, project=project, repair=repair)
     except Exception as exc:  # noqa: BLE001 —— 提卡失败要说清原因，不抛给整次问答
         return {"ok": False, "note": str(exc)}
-    endpoint = ACTION_ENDPOINTS[kind].format(project_id=project_id)
+    endpoint = ACTION_ENDPOINTS[kind].format(
+        project_id=project_id, generation_id=body.get("generation_id", generation_id or ""))
     question, options = _action_options(kind, body)
     card_detail = dict(detail or {})
     if question:
         card_detail["question"] = question
     card = build_action_proposal_action(
         project_id=project_id, kind=kind, title=title, detail=card_detail,
-        action_endpoint=endpoint, action_body=body, risk_level=risk_level,
+        action_endpoint=endpoint, action_method="PUT" if kind == "choose_chapter_replan" else "POST",
+        action_body=body, risk_level=risk_level,
+        params=({"generation_id": body["generation_id"], "choice": body["choice"],
+                 "revision": body["revision"]} if kind == "choose_chapter_replan" else None),
         options=options)
     return {
         "ok": True,
@@ -4029,7 +4045,7 @@ _MODEL_TOOL_PARAMETERS: dict[str, dict] = {
                          "replan_timeline",
                          "invoke_generation", "close_acceptance",
                          "apply_body_repair", "derived_rebuild",
-                         "unlock_generation"],
+                         "unlock_generation", "choose_chapter_replan"],
                 "description": "要做的动作。只能提当前这一步允许的那几种；"
                                "时间线半填/占位时用 replan_timeline 重规划。",
             },
@@ -4048,6 +4064,10 @@ _MODEL_TOOL_PARAMETERS: dict[str, dict] = {
             "risk_level": {"type": "string", "enum": ["low", "medium", "high"]},
             "diagnostic_run_id": {"type": "integer"},
             "generation_id": {"type": "integer"},
+            "revision": {"type": "string", "pattern": "^[a-f0-9]{64}$",
+                         "description": "choose_chapter_replan 用：从当前章节审校结果原样读取的候选版本。"},
+            "choice": {"type": "string", "enum": ["auto", "revise", "bridge", "keep", "pause"],
+                       "description": "choose_chapter_replan 用：只可采用用户明确选定的方向。"},
             "start": {"type": "integer", "minimum": 0},
             "end": {"type": "integer", "minimum": 1},
             "objective": {"type": "string"},
@@ -4291,6 +4311,9 @@ _DEFAULT_SPECS: tuple[ToolSpec, ...] = (
         name="read_generation_segments",
         description=(
             "读取项目已生成的段（默认最新 limit 段；或按 segment_no 精确取）。"
+            "同时返回当前有效的章节目标审校与重规划候选。若作者在讨论中明确选择方向，"
+            "可用 propose_action(kind=choose_chapter_replan) 提一张待确认动作卡，"
+            "必须照抄 generation_id、choice 和 revision，禁止自行猜版本或替作者选择。"
             "每段带 chars（精确字数），count 是段数、total_chars 是这些段的总字数——"
             "字数/段数以这些字段为准，不要自行统计。"
         ),

@@ -62,8 +62,10 @@ const advice = computed(()=>{
         <div class="axis"><span>第 1 章</span><span>第 {{last}} 章</span></div>
         <template v-if="!compact">
           <button class="track" v-for="(t,i) in plan.threads" :key="i" @click="emit('thread',i)" :title="t.question">
-            <span>{{i+1}}　{{t.question}}　·　{{t.plant}} → {{t.echo}} → {{t.resolve}} 章</span>
-            <i :style="{left:x(t.plant)+'%', width:(x(t.resolve)-x(t.plant))+'%'}"><b :style="{left:(t.echo-t.plant)/(t.resolve-t.plant)*100+'%'}"></b></i>
+            <span>{{i+1}}　{{t.question}}　·　{{t.plant}} → {{(t.echo_points||[]).map(p=>p.chapter).join(' → ')||t.echo}} → {{t.resolve}} 章</span>
+            <i :style="{left:x(t.plant)+'%', width:(x(t.resolve)-x(t.plant))+'%'}">
+              <b v-for="(point,j) in (t.echo_points?.length?t.echo_points:[{chapter:t.echo}])" :key="j" :style="{left:(point.chapter-t.plant)/(t.resolve-t.plant)*100+'%'}" :title="'第'+point.chapter+'章回响'"/>
+            </i>
           </button>
         </template>
       </div>

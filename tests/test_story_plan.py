@@ -1,22 +1,23 @@
 """全书共创契约，零章开书、修订范围、计划投影与原文证据。"""
 import json
 from copy import deepcopy
+from datetime import datetime, timedelta, timezone
 from unittest.mock import Mock
 from uuid import uuid4
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.assistant_store import list_messages
 from app.db import Base, get_db
 from app.generation.planning import source_fingerprint
-from app.generation.story_plan import chapter_brief, screen_chapter
-from app.models import AssistantMessage, Generation, Project
-from app.routers import story_plan as room, outline_room
+from app.generation.story_plan import chapter_brief, screen_chapter, writer_brief
+from app.models import AssistantMessage, Generation, OutlineRun, Project
+from app.routers import story_plan as room, generation, outline_room, projects, chapter_outline
 
 URL = "/api/projects/1/story-room"
 CHAPTERS = "/api/projects/1/outline-room"
@@ -27,6 +28,7 @@ PLAN = dict(
               dict(chapter=6, time="除夕", cause="收信", event="拆信", tension=5)],
     volumes=[dict(title="等", start=1, end=3, goal="寻信", turn="失窃"),
              dict(title="读", start=4, end=6, goal="追查", turn="见父")],
+    relationships=[],
     threads=[dict(question="谁寄的信", plant=1, clue="旧邮戳", echo=3, escalation="新墨水", resolve=6,
                   answer="老周替父寄信", evidence=["老周", "邮戳"])],
 )
@@ -43,6 +45,9 @@ def env(monkeypatch):
     app = FastAPI()
     app.include_router(room.router)
     app.include_router(outline_room.router)
+    app.include_router(projects.router)
+    app.include_router(generation.router)
+    app.include_router(chapter_outline.router)
 
     def dep():
         with factory() as db:
@@ -75,6 +80,484 @@ def reply(patch):
     return json.dumps(dict(answer="保留两个方向", memo="未定", patch=patch))
 
 
+def normalized_plan(value):
+    return room.story.Plan.model_validate(value).model_dump()
+
+
+def test_stale_running_deep_plan_is_reclaimed_but_recent_job_is_left_alone(env, monkeypatch):
+    http, factory, _provider = env
+    calls = []
+    monkeypatch.setattr(room, "run_deep_story_plan_job", lambda job_id, pid: calls.append((job_id, pid)))
+    with factory() as db:
+        project = db.get(Project, 1)
+        base = room.story.fingerprint(project, None)
+
+    for minutes_old, expected_status, expected_scheduled in (
+        (30, "pending", True), (1, "running", False),
+    ):
+        scheduled_before = len(calls)
+        with factory.begin() as db:
+            job = OutlineRun(
+                project_id=1, status="running", stage="story_plan:人物弧",
+                started_at=datetime.now(timezone.utc) - timedelta(minutes=minutes_old),
+                result_json=json.dumps({
+                    "request": {"request_id": uuid4().hex, "base": base, "message": "继续完善人物弧",
+                                 "mode": "draft", "restart": False},
+                    "signature": "test-signature", "artifacts": {},
+                }, ensure_ascii=False),
+            )
+            db.add(job)
+            db.flush()
+            job_id = job.id
+
+        response = http.post(f"{URL}/deep/{job_id}/resume")
+        assert response.is_success, response.text
+        assert response.json()["status"] == expected_status
+        assert response.json()["can_resume"] is False
+        assert (len(calls) > scheduled_before) is expected_scheduled
+
+
+@pytest.mark.parametrize("status", ["failed", "running"])
+def test_resume_with_changed_story_fingerprint_becomes_terminal(env, status):
+    http, factory, _provider = env
+    with factory.begin() as db:
+        project = db.get(Project, 1)
+        base = room.story.fingerprint(project, None)
+        project.title = "底稿已变化"
+        job = OutlineRun(
+            project_id=1, status=status, stage="story_plan:待处理审校",
+            started_at=datetime.now(timezone.utc) - timedelta(minutes=30),
+            result_json=json.dumps({
+                "request": {"request_id": uuid4().hex, "base": base, "message": "继续完善伏笔",
+                             "mode": "draft", "restart": False},
+                "turn_id": 456, "artifacts": {},
+            }, ensure_ascii=False),
+        )
+        db.add(job)
+        db.flush()
+        job_id = job.id
+
+    response = http.post(f"{URL}/deep/{job_id}/resume")
+    assert response.is_success, response.text
+    assert response.json()["status"] == "failed"
+    assert response.json()["can_resume"] is False
+    assert response.json()["turn_id"] == 456
+    assert "已变化" in response.json()["error"]
+
+
+def test_malformed_deep_job_payload_fails_cleanly_and_releases_claim(env, monkeypatch):
+    _http, factory, _provider = env
+    monkeypatch.setattr(room, "SessionLocal", factory)
+    room._ACTIVE_DEEP_JOBS.clear()
+    with factory.begin() as db:
+        job = OutlineRun(project_id=1, status="pending", stage="story_plan:queued", result_json="{}")
+        db.add(job)
+        db.flush()
+        job_id = job.id
+
+    room.run_deep_story_plan_job(job_id, 1)
+
+    with factory() as db:
+        job = db.get(OutlineRun, job_id)
+        assert job.status == "failed"
+        assert "阶段输出" in job.error
+    assert job_id not in room._ACTIVE_DEEP_JOBS
+
+
+def test_deep_start_requires_consent_and_deduplicates_submission(env, monkeypatch):
+    http, _factory, _provider = env
+    calls = []
+    monkeypatch.setattr(room, "run_deep_story_plan_job", lambda jid, pid: calls.append((jid, pid)))
+    request = body(http, "draft")
+    assert http.post(URL + "/deep", json=request).status_code == 422
+    request["confirm_deep_planning"] = True
+    first = http.post(URL + "/deep", json=request)
+    assert first.is_success, first.text
+    same = http.post(URL + "/deep", json=request)
+    assert same.json()["job_id"] == first.json()["job_id"]
+    assert calls == [(first.json()["job_id"], 1)]
+    assert http.post(URL + "/deep", json=dict(request, message="修改了请求")).status_code == 409
+
+
+def test_deep_plan_resumes_then_applies_only_with_explicit_blueprint_confirmation(env, monkeypatch):
+    from types import SimpleNamespace
+
+    from app.agents import story_plan_pipeline
+    from app.llm import registry
+    from app.routers import settings as settings_router
+
+    http, factory, provider = env
+    monkeypatch.setattr(room, "SessionLocal", factory)
+    monkeypatch.setattr(settings_router, "load_persisted_llm_config", lambda db: None)
+    monkeypatch.setattr(registry, "get_provider_registry", lambda: SimpleNamespace(get=lambda _: provider))
+    outline = [f"第{chapter}章《试读》：作者待审的章纲" for chapter in range(1, 7)]
+    requests = []
+
+    def pipeline(model, context, artifacts, checkpoint):
+        requests.append(deepcopy(artifacts))
+        if not artifacts:
+            checkpoint("全书骨架已保存", {"architecture": {"test": "已保存"}})
+            raise RuntimeError("模拟模型服务暂时不可用")
+        assert artifacts["architecture"] == {"test": "已保存"}
+        return {"plan": PLAN, "answer": "已整合", "memo": "未定", "chapter_outline": outline}, artifacts
+
+    monkeypatch.setattr(story_plan_pipeline, "run", pipeline)
+    response = http.post(URL + "/deep", json=dict(body(http, "draft"), confirm_deep_planning=True))
+    assert response.is_success, response.text
+    job = f"{URL}/deep/{response.json()['job_id']}"
+    assert http.get(job).json()["status"] == "failed"
+    assert http.get(job).json()["can_resume"] is True
+    assert http.post(job + "/resume").is_success
+    complete = http.get(job).json()
+    assert complete["status"] == "success" and len(requests) == 2, complete
+    assert http.get(f"/api/projects/1/outline/jobs/{complete['job_id']}").status_code == 404
+    assert http.get(URL).json()["chapter_outline_count"] == 0
+    candidate = f"{URL}/{complete['turn_id']}"
+    assert http.get(candidate).json()["planning_pipeline"]["chapter_outline"] == outline
+    adopted = http.post(candidate + "/apply", json={"confirm": True})
+    assert adopted.is_success and adopted.json()["chapter_outline_count"] == 0
+    initial_plan_id = adopted.json()["canonical_plan"]["plan_id"]
+    applied = http.post(candidate + "/apply", json={"confirm": True, "apply_chapter_outline": True})
+    assert applied.is_success, applied.text
+    assert applied.json()["chapter_outline_count"] == len(outline)
+    details = http.get(candidate).json()["canonical_change"]
+    assert details["parent_plan_id"] == initial_plan_id
+    assert details["plan_id"] != initial_plan_id
+    assert details["counts"]["chapter"]["added"] + details["counts"]["chapter"]["changed"] == len(outline)
+    assert http.get(URL).json()["history"][0]["canonical_change"]["plan_id"] == details["plan_id"]
+    repeated = http.post(candidate + "/apply", json={"confirm": True, "apply_chapter_outline": True})
+    assert repeated.is_success and repeated.json()["canonical_plan"]["plan_id"] == details["plan_id"]
+
+
+def test_same_plan_blueprint_application_promotes_the_new_turn_version(env, monkeypatch):
+    from types import SimpleNamespace
+
+    from app.agents import story_plan_pipeline
+    from app.llm import registry
+    from app.routers import settings as settings_router
+
+    http, factory, provider = env
+    previous_turn = post(http)
+    assert apply(http, previous_turn).is_success
+    previous_plan_id = http.get(URL).json()["canonical_plan"]["plan_id"]
+    monkeypatch.setattr(room, "SessionLocal", factory)
+    monkeypatch.setattr(settings_router, "load_persisted_llm_config", lambda db: None)
+    monkeypatch.setattr(registry, "get_provider_registry", lambda: SimpleNamespace(get=lambda _: provider))
+    outline = [f"第{chapter}章新版蓝图" for chapter in range(1, 7)]
+
+    def pipeline(_model, _context, artifacts, _checkpoint):
+        return {"plan": PLAN, "answer": "保留总纲，补齐章纲", "memo": "已讨论",
+                "chapter_outline": outline, "blueprint_findings": [],
+                "blueprint_author_review": [], "blueprint_review_unchecked": 0,
+                "fact_registry": [], "blueprint_repairs": [], "fact_registry_issue": None}, artifacts
+
+    monkeypatch.setattr(story_plan_pipeline, "run", pipeline)
+    created = http.post(URL + "/deep", json=dict(
+        body(http, "draft", parent_id=previous_turn), confirm_deep_planning=True))
+    assert created.is_success, created.text
+    completed = http.get(f"{URL}/deep/{created.json()['job_id']}").json()
+    assert completed["status"] == "success", completed
+    candidate_id = completed["turn_id"]
+    response = http.post(f"{URL}/{candidate_id}/apply",
+                         json={"confirm": True, "apply_chapter_outline": True})
+    assert response.is_success, response.text
+    assert response.json()["active"] == candidate_id
+    detail = http.get(f"{URL}/{candidate_id}").json()
+    assert detail["applied_at"]
+    assert detail["canonical_change"]["parent_plan_id"] == previous_plan_id
+    chapter_change = detail["canonical_change"]["counts"]["chapter"]
+    assert chapter_change["added"] + chapter_change["changed"] == 6
+
+
+def test_deep_plan_keeps_review_pending_candidate_resumable_without_duplicate_turn(env, monkeypatch):
+    from types import SimpleNamespace
+
+    from app.agents import story_plan_pipeline
+    from app.llm import registry
+    from app.routers import settings as settings_router
+
+    http, factory, provider = env
+    monkeypatch.setattr(room, "SessionLocal", factory)
+    monkeypatch.setattr(settings_router, "load_persisted_llm_config", lambda db: None)
+    monkeypatch.setattr(registry, "get_provider_registry", lambda: SimpleNamespace(get=lambda _: provider))
+    outline = [f"第{chapter}章《试读》：作者待审的章纲" for chapter in range(1, 7)]
+    calls = []
+
+    def pipeline(_model, _context, artifacts, _checkpoint):
+        calls.append(deepcopy(artifacts))
+        pending = not calls or len(calls) == 1
+        return {
+            "plan": PLAN,
+            "answer": "已整合",
+            "memo": "仍有一项待审",
+            "chapter_outline": outline,
+            "blueprint_findings": ([{
+                "chapter": 2, "thread": 1, "issue": "early_reveal",
+                "question": "谁寄的信", "due": 6, "quote": "作者待审的章纲",
+                "reason": "需确认", "suggestion": "保留悬念",
+            }] if pending else []),
+            "blueprint_review_unchecked": 0,
+            "blueprint_repairs": [],
+            "fact_registry": [],
+            "fact_registry_issue": None,
+        }, artifacts
+
+    monkeypatch.setattr(story_plan_pipeline, "run", pipeline)
+    response = http.post(URL + "/deep", json=dict(body(http, "draft"), confirm_deep_planning=True))
+    assert response.is_success, response.text
+    job_url = f"{URL}/deep/{response.json()['job_id']}"
+    first = http.get(job_url).json()
+    assert first["status"] == "failed" and first["can_resume"] is True
+    turn_id = first["turn_id"]
+    assert turn_id
+
+    resumed = http.post(job_url + "/resume")
+    assert resumed.is_success, resumed.text
+    second = http.get(job_url).json()
+    assert second["status"] == "success" and second["can_resume"] is False
+    assert second["turn_id"] == turn_id
+    assert len(calls) == 2
+    with factory() as db:
+        rows = db.query(AssistantMessage).filter(AssistantMessage.project_id == 1,
+                                                  AssistantMessage.kind == room.story.TURN).all()
+        assert [row.id for row in rows] == [turn_id]
+
+
+def test_author_only_blueprint_advice_does_not_create_infinite_resume_job(env, monkeypatch):
+    from types import SimpleNamespace
+
+    from app.agents import story_plan_pipeline
+    from app.llm import registry
+    from app.routers import settings as settings_router
+
+    http, factory, provider = env
+    monkeypatch.setattr(room, "SessionLocal", factory)
+    monkeypatch.setattr(settings_router, "load_persisted_llm_config", lambda db: None)
+    monkeypatch.setattr(registry, "get_provider_registry", lambda: SimpleNamespace(get=lambda _: provider))
+
+    def pipeline(_model, _context, artifacts, _checkpoint):
+        return {
+            "plan": PLAN, "answer": "已完成，留两条建议给作者判断", "memo": "待确认",
+            "chapter_outline": [f"第{chapter}章蓝图" for chapter in range(1, 7)],
+            "blueprint_findings": [],
+            "blueprint_author_review": [{
+                "chapter": 3, "thread": 1, "issue": "early_reveal", "question": "谁寄的信",
+                "due": 6, "quote": "角色猜到了身份", "reason": "回响章属于作者确认的场景",
+                "suggestion": "由作者决定是否保留",
+            }],
+            "blueprint_review_unchecked": 0, "blueprint_repairs": [],
+            "fact_registry": [], "fact_registry_issue": None,
+        }, artifacts
+
+    monkeypatch.setattr(story_plan_pipeline, "run", pipeline)
+    response = http.post(URL + "/deep", json=dict(body(http, "draft"), confirm_deep_planning=True))
+    assert response.is_success, response.text
+    job = http.get(f"{URL}/deep/{response.json()['job_id']}").json()
+    assert job["status"] == "success" and job["can_resume"] is False
+    candidate = http.get(f"{URL}/{job['turn_id']}").json()
+    assert candidate["planning_pipeline"]["blueprint_author_review"][0]["chapter"] == 3
+
+
+def test_author_adoption_terminally_acknowledges_pending_deep_job(env, monkeypatch):
+    from types import SimpleNamespace
+
+    from app.agents import story_plan_pipeline
+    from app.llm import registry
+    from app.routers import settings as settings_router
+
+    http, factory, provider = env
+    monkeypatch.setattr(room, "SessionLocal", factory)
+    monkeypatch.setattr(settings_router, "load_persisted_llm_config", lambda db: None)
+    monkeypatch.setattr(registry, "get_provider_registry", lambda: SimpleNamespace(get=lambda _: provider))
+
+    def pipeline(_model, _context, artifacts, _checkpoint):
+        return {
+            "plan": PLAN, "answer": "计划完成，但有一项可重试复核", "memo": "待处理",
+            "chapter_outline": [f"第{chapter}章蓝图" for chapter in range(1, 7)],
+            "blueprint_findings": [{
+                "chapter": 2, "thread": 1, "issue": "early_reveal", "question": "谁寄的信",
+                "due": 6, "quote": "提前透露了身份", "reason": "早于计划回收",
+                "suggestion": "保留身份悬念",
+            }],
+            "blueprint_review_unchecked": 0, "blueprint_repairs": [],
+            "fact_registry": [], "fact_registry_issue": None,
+        }, artifacts
+
+    monkeypatch.setattr(story_plan_pipeline, "run", pipeline)
+    created = http.post(URL + "/deep", json=dict(body(http, "draft"), confirm_deep_planning=True))
+    assert created.is_success, created.text
+    job_url = f"{URL}/deep/{created.json()['job_id']}"
+    pending = http.get(job_url).json()
+    assert pending["status"] == "failed" and pending["can_resume"] is True
+    adopted = http.post(f"{URL}/{pending['turn_id']}/apply", json={"confirm": True})
+    assert adopted.is_success, adopted.text
+    terminal = http.get(job_url).json()
+    assert terminal["status"] == "success" and terminal["can_resume"] is False
+
+
+def test_consistency_finding_requires_author_confirmation_and_persists_reviewed_repair(env, monkeypatch):
+    http, factory, _provider = env
+    tid = post(http)
+    finding = {
+        "chapter": 2, "related_chapter": 1, "category": "event_continuity",
+        "finding_type": "duplicate_event", "quote": "她又决定去找父亲。",
+        "related_quote": "她已经决定明早出发。", "plan_reference": "人物行动顺序",
+        "reason": "同一个决定被重复呈现", "suggestion": "改成承担决定的后果",
+    }
+    with factory.begin() as db:
+        project = db.get(Project, 1)
+        project.outline = [
+            "第1章《离站》：林秋收到旧信，决定明早离开小镇去找父亲。",
+            "第2章《回信》：林秋又决定离开小镇去找父亲。",
+            "第3章《渡口》：林秋在渡口遇见多年未见的父亲。",
+            "第4章《旧屋》：林秋整理父亲留下的旧屋。",
+            "第5章《除夕》：林秋终于拆开一直保存的回信。",
+            "第6章《告别》：林秋在除夕夜与父亲完成迟来的告别。",
+        ]
+        row = db.get(AssistantMessage, tid)
+        row.payload = {**row.payload, "planning_pipeline":{
+            "chapter_consistency_findings":[finding],
+            "chapter_outline":list(project.outline),
+        }}
+
+    detail = http.get(f"{URL}/{tid}").json()
+    finding_id = detail["planning_pipeline"]["chapter_consistency_findings"][0]["finding_id"]
+    fingerprint = detail["planning_pipeline"]["consistency_source_fingerprint"]
+    candidate = "第2章《回信》：林秋收到父亲寄来的回信后，意识到自己已经答应赴约，便收拾行李承担离镇的代价。"
+    blocked = http.post(f"{URL}/{tid}/consistency-findings/{finding_id}/repair-review", json={
+        "source_fingerprint": fingerprint, "candidate_entry": candidate,
+    })
+    assert blocked.status_code == 409
+    decided = http.put(f"{URL}/{tid}/consistency-findings/{finding_id}", json={
+        "decision":"confirmed", "note":"重复决定会让人物显得停滞",
+    })
+    assert decided.is_success, decided.text
+    monkeypatch.setattr(room, "ask", lambda _system, _context, parse: parse(json.dumps({
+        "verdict":"resolves", "evidence":"承担离镇的代价", "reason":"行动从重复决定变成承担后果",
+    }, ensure_ascii=False)))
+    reviewed = http.post(f"{URL}/{tid}/consistency-findings/{finding_id}/repair-review", json={
+        "source_fingerprint": fingerprint, "candidate_entry": candidate,
+    })
+    assert reviewed.is_success, reviewed.text
+    stored = reviewed.json()["planning_pipeline"]["consistency_repair_candidates"][finding_id]
+    assert stored["review"]["verdict"] == "resolves"
+    assert stored["stale"] is False
+    withdrawn = http.put(f"{URL}/{tid}/consistency-findings/{finding_id}",json={
+        "decision":"false_positive", "note":"重新核对后改判",
+    })
+    assert withdrawn.json()["planning_pipeline"]["consistency_repair_candidates"][finding_id]["status"] == "withdrawn"
+    blocked_apply = http.put(f"{URL}/{tid}/consistency-findings/{finding_id}",json={
+        "decision":"repair_applied", "note":"不应允许撤回后的候选应用",
+    })
+    assert blocked_apply.status_code == 409
+    http.put(f"{URL}/{tid}/consistency-findings/{finding_id}",json={"decision":"confirmed","note":"重新确认"})
+    # 重新确认后依然要求生成新的复核候选，不复用刚刚撤回的草案。
+    reviewed_again = http.post(f"{URL}/{tid}/consistency-findings/{finding_id}/repair-review",json={
+        "source_fingerprint":fingerprint,"candidate_entry":candidate,
+    })
+    assert reviewed_again.is_success
+    acknowledged = http.put(f"{URL}/{tid}/consistency-findings/{finding_id}", json={
+        "decision":"repair_applied", "note":"作者复核后应用",
+    })
+    assert acknowledged.is_success, acknowledged.text
+    assert acknowledged.json()["planning_pipeline"]["consistency_repair_candidates"][finding_id]["status"] == "applied"
+    with factory() as db:
+        stored_turn = db.get(AssistantMessage, tid)
+        assert stored_turn.payload["planning_pipeline"]["chapter_outline"][1] == candidate
+        assert db.get(Project, 1).outline[1] != candidate
+    assert http.put(f"{URL}/{tid}/consistency-findings/{finding_id}",json={
+        "decision":"false_positive","note":"后续不能改写已应用记录",
+    }).status_code == 409
+    assert http.put(f"{URL}/{tid}/consistency-findings/{finding_id}",json={
+        "decision":"repair_applied","note":"重复确认保持幂等",
+    }).is_success
+
+
+def test_consistency_repair_review_requires_matching_current_fingerprint(env):
+    http, factory, _provider = env
+    tid = post(http)
+    finding = {"chapter":1,"related_chapter":None,"category":"timeline","finding_type":"hard_conflict",
+               "quote":"冬天","related_quote":"夏天","plan_reference":"季节","reason":"矛盾","suggestion":"复核"}
+    with factory.begin() as db:
+        row = db.get(AssistantMessage, tid)
+        row.payload = {**row.payload,"planning_pipeline":{
+            "chapter_consistency_findings":[finding],
+            "chapter_outline":["第1章《开篇》：林秋在冬天收到一封信。"],
+        }, "consistency_decisions":{}}
+        project = db.get(Project,1)
+        project.outline = ["第1章《开篇》：林秋在冬天收到一封信。"]
+    detail = http.get(f"{URL}/{tid}").json()
+    finding_id = detail["planning_pipeline"]["chapter_consistency_findings"][0]["finding_id"]
+    http.put(f"{URL}/{tid}/consistency-findings/{finding_id}",json={"decision":"confirmed","note":""})
+    stale = http.post(f"{URL}/{tid}/consistency-findings/{finding_id}/repair-review",json={
+        "source_fingerprint":"0"*64,"candidate_entry":"第1章《开篇》：林秋在冬天收到信后发现信封已经被拆开。",
+    })
+    assert stale.status_code == 409
+
+
+def test_consistency_repair_updates_active_outline_and_canonical_snapshot_together(env, monkeypatch):
+    http, factory, _provider = env
+    base_outline = [
+        "第1章《离站》：林秋收到旧信，决定明早离开小镇去找父亲。",
+        "第2章《回信》：林秋又决定离开小镇去找父亲。",
+        "第3章《渡口》：林秋在渡口遇见多年未见的父亲。",
+        "第4章《旧屋》：林秋整理父亲留下的旧屋。",
+        "第5章《除夕》：林秋终于拆开一直保存的回信。",
+        "第6章《告别》：林秋在除夕夜与父亲完成迟来的告别。",
+    ]
+    with factory.begin() as db:
+        db.get(Project, 1).outline = base_outline
+    tid = post(http)
+    adopted = apply(http, tid)
+    assert adopted.is_success, adopted.text
+    finding = {"chapter":2,"related_chapter":1,"category":"event_continuity","finding_type":"duplicate_event",
+               "quote":"林秋又决定离开小镇去找父亲。","related_quote":"决定明早离开小镇去找父亲。",
+               "plan_reference":"人物行动顺序","reason":"同一决定被重复呈现","suggestion":"改写为实际行动"}
+    with factory.begin() as db:
+        row = db.get(AssistantMessage, tid)
+        row.payload = {**row.payload,"planning_pipeline":{
+            "chapter_consistency_findings":[finding],"chapter_outline":list(base_outline),
+        }}
+    detail = http.get(f"{URL}/{tid}").json()
+    finding_id = detail["planning_pipeline"]["chapter_consistency_findings"][0]["finding_id"]
+    source = detail["planning_pipeline"]["consistency_source_fingerprint"]
+    candidate = "第2章《回信》：林秋读完父亲的回信，收拾行李并给邮局留下一张告别便条。"
+    http.put(f"{URL}/{tid}/consistency-findings/{finding_id}",json={"decision":"confirmed","note":""})
+    monkeypatch.setattr(room,"ask",lambda _system,_context,parse:parse(json.dumps({
+        "verdict":"resolves","evidence":"收拾行李并给邮局留下一张告别便条","reason":"行动从重复决定推进为实际离开",
+    },ensure_ascii=False)))
+    reviewed = http.post(f"{URL}/{tid}/consistency-findings/{finding_id}/repair-review",json={
+        "source_fingerprint":source,"candidate_entry":candidate,
+    })
+    assert reviewed.is_success, reviewed.text
+    applied = http.put(f"{URL}/{tid}/consistency-findings/{finding_id}",json={
+        "decision":"repair_applied","note":"作者应用",
+    })
+    assert applied.is_success, applied.text
+    with factory() as db:
+        project = db.get(Project,1)
+        active = db.scalars(select(AssistantMessage).where(
+            AssistantMessage.project_id==1,AssistantMessage.kind==room.story.ACTIVE,
+        )).one()
+        assert project.outline[1] == candidate
+        canonical = active.payload["canonical_plan"]
+        assert canonical["plan_id"] != "story:1"
+        node = next(item for item in canonical["nodes"] if item.get("type")=="chapter" and item.get("chapter")==2)
+        assert node["chapter_outline"] == candidate
+
+
+def test_old_deep_job_owner_cannot_overwrite_recovered_run(env):
+    _http, factory, _provider = env
+    with factory.begin() as db:
+        row = OutlineRun(project_id=1, status="running", stage="story_plan:新进程",
+                         result_json=json.dumps({"claim_id": "new"}))
+        db.add(row)
+        db.flush()
+        result = db.execute(room._owned_deep_job(row.id, 1, "old").values(status="failed"))
+        assert result.rowcount == 0
+        assert db.get(OutlineRun, row.id, populate_existing=True).status == "running"
+
+
 def test_zero_to_book(env):
     http, factory, provider = env
     cast = [dict(PLAN["characters"][0], motive="愧疚")]
@@ -84,10 +567,10 @@ def test_zero_to_book(env):
     second = post(http, "draft", parent_id=first)
     third = post(http, "draft", parent_id=second, section="characters")
     turn = http.get(f"{URL}/{third}").json()
-    assert turn["plan"] == {**PLAN, "characters": cast}
+    assert turn["plan"] == normalized_plan({**PLAN, "characters": cast})
     assert turn["changed"] == ["characters"] and len(turn["conversation"]) == 3
     branch = post(http, "discuss", parent_id=second)
-    assert http.get(f"{URL}/{branch}").json()["plan"] == PLAN
+    assert http.get(f"{URL}/{branch}").json()["plan"] == normalized_plan(PLAN)
     assert not http.get(URL).json()["active"]
     assert apply(http, third, False).status_code == 409
     assert apply(http, third).json()["active"] == third
@@ -98,7 +581,7 @@ def test_zero_to_book(env):
         assert not list_messages(db, 1)
         assert not db.get(Project, 1).outline
         early = chapter_brief(db, 1, 1)
-        assert "第1章埋设，第3章强化，第6章回收" in early
+        assert "第1章埋设，经1次计划回响，第6章回收" in early
         assert "新墨水" not in early and "拆信" not in early
         assert "旧邮戳" in early and "愧疚" in early and "老周" not in early and "赴约" not in early
         assert "新墨水" in chapter_brief(db, 1, 3)
@@ -136,6 +619,150 @@ def test_source_fingerprint_tracks_metadata_used_by_story_room(env):
             setattr(project, field, value)
             assert source_fingerprint(project) != baseline
             setattr(project, field, original)
+
+
+def _chapter_disclosure_story(factory):
+    plan = deepcopy(PLAN)
+    plan["threads"][0].update(
+        echo=2, escalation="印泥有一层新色", answer="老周替父寄信后当场交还原封",
+        echo_points=[
+            dict(chapter=2, escalation="印泥有一层新色", reader_knows="印泥盖过两次",
+                 character_knows="陈绣知道信封来自蓝柜"),
+            dict(chapter=3, escalation="收到不完整的回执",
+                 character_knows="林秋只怀疑回执被调换"),
+            dict(chapter=5, escalation="窗下改印", reader_knows="第五章新增的读者线索",
+                 character_knows="第五章才可得到的人物线索", cost="交掉押钥"),
+        ],
+    )
+    plan["threads"].append(dict(question="谁保管柜边便签", plant=1, clue="编号写反", echo=3,
+                                escalation="纸头有褶", resolve=6, answer="便签由水手保管",
+                                evidence=["便签"]))
+    plan["characters"].append(dict(name="陈绣", debut=1, desire="守邮局", motive="责任",
+                                    flaw="怕麻烦", change="主动解释"))
+    facts = [{
+        "id": "cabinet", "statement": "信封来自蓝柜",
+        "anchors": [
+            dict(thread=1, stage="echo", chapter=2, quote="陈绣知道信封来自蓝柜"),
+            dict(thread=2, stage="echo", chapter=3, quote="回执与藏在蓝柜里的信封有关"),
+            dict(thread=2, stage="resolve", chapter=6, quote="信封来自蓝柜"),
+        ],
+        "milestones": [
+            dict(kind="character", character="陈绣", chapter=2),
+            dict(kind="reader", character="", chapter=6),
+        ],
+    }]
+    with factory.begin() as db:
+        project = db.get(Project, 1)
+        project.outline = ["到邮局", "查印泥", "看见回执", "【视角：林秋】林秋当面试探陈绣",
+                           "未来章纲暗号", "老周替父寄信后当场交还原封"]
+        project.plot_bible = dict(direction="旧走向暗号", synopsis="旧梗概暗号",
+                                  foreshadowing=["旧伏笔暗号"])
+        db.add(AssistantMessage(project_id=1, role="assistant", kind="story_active", text="启用的总纲",
+                                payload=dict(turn=902, plan=plan, canonical_plan={"fact_registry": facts})))
+
+
+def test_writer_carries_independent_audience_limits_and_never_preloads_future_beats(env):
+    _, factory, _ = env
+    _chapter_disclosure_story(factory)
+    with factory.begin() as db:
+        at_echo = writer_brief(db, 1, 2)
+        assert "本章读者推进上限（须在场景中取得）：印泥盖过两次" in at_echo
+        assert "信封来自蓝柜" not in at_echo
+        carry = writer_brief(db, 1, 4)
+        assert "读者入场上限（第2章计划，须有前文依据）：印泥盖过两次" in carry
+        assert "人物入场上限（第3章计划，须有前文依据）：林秋只怀疑回执被调换" in carry
+        assert "本章延续上回边界" in carry and "第6章才回收" in carry
+        assert "本章回响行动" not in carry
+        assert all(marker not in carry for marker in (
+            "信封来自蓝柜", "窗下改印", "第五章新增的读者线索", "第五章才可得到的人物线索",
+            "老周替父寄信后当场交还原封",
+        ))
+        project = db.get(Project, 1)
+        for label, private in (("【视角：陈绣】", True), ("", False)):
+            outline = json.loads(project.outline) if isinstance(project.outline, str) else project.outline
+            project.outline = json.dumps([*outline[:3], label + "林秋和陈绣看回执", *outline[4:]],
+                                         ensure_ascii=False)
+            db.flush()
+            scoped = writer_brief(db, 1, 4)
+            assert ("信封来自蓝柜" in scoped) is private
+            if private:
+                assert "仅 陈绣 私下可知" in scoped
+                assert scoped.count("信封来自蓝柜") == 1
+        echo = writer_brief(db, 1, 5)
+        assert "第五章新增的读者线索" in echo and "本章可见代价（须在场景中取得）：交掉押钥" in echo
+        assert "到本章结束时，让这项代价仍实际成立" in echo
+        resolve = writer_brief(db, 1, 6)
+        assert "本章兑现：老周替父寄信后当场交还原封" in resolve
+        assert "由此发生的行动与后果" in resolve
+        assert "本章须经正文呈现后才向读者确认：信封来自蓝柜" in resolve
+
+
+@pytest.mark.parametrize("flow", ["continue", "regenerate"])
+@pytest.mark.parametrize("broad_node", [False, True])
+def test_chapter_disclosures_reach_the_writer_provider_without_future_plan(env, monkeypatch, flow, broad_node):
+    from app.generation import engine
+    from app.generation.timeline import PlotNode, TimelineState
+    from app.llm.provider import _apply_constraints
+
+    _, factory, _ = env
+    _chapter_disclosure_story(factory)
+    monkeypatch.setattr("app.web_search.service.writer_research", lambda *a, **k: {})
+    monkeypatch.setattr("app.materials.hook.collect", lambda *a, **k: [])
+
+    def timeline(*args, **kwargs):
+        if broad_node:
+            node = PlotNode("main", "main", "查找原封", "悬疑", "收到回执", "跨章结束暗号",
+                            chapter_start=1, chapter_end=6, segment_budget=10)
+            return TimelineState({"main": node}, ["main"], total_main=1, current_node="main")
+        return None
+
+    monkeypatch.setattr(engine, "_timeline_state_for", timeline)
+
+    class ReachedWriter(Exception):
+        pass
+
+    class Capture:
+        def stream_chat_events(self, system, user, *, constraints, **kwargs):
+            prompt = system + _apply_constraints(user, constraints)
+            assert "本章伏笔与知情边界" in prompt and "印泥盖过两次" in prompt
+            assert "林秋当面试探陈绣" in prompt
+            assert ("跨章剧情节点的终点和后续节拍留待所属章节" in prompt) is broad_node
+            assert all(marker not in prompt for marker in (
+                "跨章结束暗号", "未来章纲暗号", "旧伏笔暗号", "旧走向暗号", "旧梗概暗号",
+                "信封来自蓝柜", "第五章才可得到的人物线索", "老周替父寄信后当场交还原封",
+            ))
+            raise ReachedWriter
+
+        def chat(self, *args, **kwargs):
+            raise AssertionError("不应通过辅助调用掩盖正文 prompt")
+
+    with factory() as db:
+        project = db.get(Project, 1)
+        if flow == "continue":
+            events = engine.generate_next_segment_stream(
+                db, project, chapter_range="第4章", provider=Capture(), fast_mode=True,
+            )
+        else:
+            db.add(Generation(project_id=1, segment_no=1, chapter_range="第4章", text="林秋掀起桌布。"))
+            db.flush()
+            events = engine.regenerate_segment_stream(db, project, 1, provider=Capture(), fast_mode=True)
+        with pytest.raises(ReachedWriter):
+            list(events)
+
+
+def test_generate_plan_preview_exposes_the_same_current_chapter_boundary(env):
+    http, factory, _ = env
+    _chapter_disclosure_story(factory)
+    with factory.begin() as db:
+        db.add(Generation(project_id=1, segment_no=1, chapter_range="第3章", text="邮局熄灯。"))
+    response = http.post("/api/generate-plan", json={"project_id": 1})
+    assert response.is_success, response.text
+    data = response.json()
+    with factory() as db:
+        assert writer_brief(db, 1, 4).strip() in data["user_prompt"]
+    assert not data["constraints"]["plotholes"]
+    assert "未来章纲暗号" not in data["user_prompt"]
+    assert "旧伏笔暗号" not in data["system_prompt"]
 
 
 def test_chapter_brief_keeps_primary_and_current_chapter_characters(env):
@@ -349,9 +976,10 @@ def test_editor_citations_trial_and_recheck(env):
     body = dict(revision=audit["revision"],finding=0,option=1)
     child = http.post(path+"/trial", json=body).json()
     assert http.post(path+"/trial", json=body).json()["id"] == child["id"]
-    assert child["plan"] == dict(PLAN, characters=[dict(PLAN["characters"][0],motive="为去年没去送别而内疚")])
+    expected = dict(PLAN, characters=[dict(PLAN["characters"][0],motive="为去年没去送别而内疚")])
+    assert child["plan"] == normalized_plan(expected)
     assert not child["audit"]["strength"] and child["trial"]["before"] == "思念"
-    assert http.get(URL).json()["active"] == tid and http.get(path).json()["plan"] == PLAN
+    assert http.get(URL).json()["active"] == tid and http.get(path).json()["plan"] == normalized_plan(PLAN)
     model.chat.return_value = json.dumps(dict(strength="具体的内疚", findings=[]))
     result = http.post(f"{URL}/{child['id']}/audit",json=dict(revision=child["audit"]["revision"]))
     assert result.json()["audit"]["strength"] == "具体的内疚"

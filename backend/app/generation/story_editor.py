@@ -9,7 +9,7 @@ from app.schemas import StrictRequest
 
 Short = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=180)]
 Passage = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=600)]
-LABEL = dict(overview="全书概况", volumes="分卷推进", characters="人物弧光",
+LABEL = dict(overview="全书概况", volumes="分卷推进", characters="人物弧光", relationships="人物关系",
              threads="伏笔与回收", timeline="时间线")
 FIELDS = dict(premise="一句话故事", synopsis="剧情概况", ending="结局", goal="目标", turn="转折",
               desire="欲望", motive="动机", flaw="弱点", change="转变", time="时间",

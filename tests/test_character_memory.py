@@ -72,6 +72,179 @@ def test_long_range_scoped_and_invalidated(db):
     assert not cm.recall(db, 1, 4, 4, {"余舟", "叶岚"})
 
 
+def test_recall_ledger_keeps_exact_generation_provenance(db):
+    row = save(db, 1, 1)
+    ledger = cm.recall_ledger(db, 1, 4, 4, {"余舟"})
+    assert ledger["余舟"] == [{
+        "chapter": 1, "kind": "promise", "quote": PROMISE,
+        "source": {
+            "generation_id": row.id, "segment": 1, "chapter": 1,
+            "version": digest(TEXT), "start": 0, "end": len(PROMISE),
+            "status": "passed",
+        },
+    }]
+    row.text += "风停了。"
+    db.commit()
+    assert cm.recall_ledger(db, 1, 4, 4, {"余舟"}) == {}
+
+
+def test_verified_information_transfer_is_owner_scoped_and_traceable(db):
+    text = "余舟把钥匙放到柜台上。顾遥听余舟说，备用柜密码是0427。"
+    quote = "顾遥听余舟说，备用柜密码是0427。"
+    handoff = dict(context=dict(intentions=[
+        dict(actor=dict(name="余舟")), dict(actor=dict(name="顾遥")),
+    ]))
+    report = {"version": digest(text), "status": "passed"}
+    transfer = dict(owner="顾遥", source="余舟", fact="备用柜密码是0427", channel="heard", quote=quote)
+
+    def ask(_, system, data, schema):
+        if system == cm.EXTRACT:
+            return schema.model_validate({"entries": []})
+        if system == cm.TRANSFER:
+            assert data["names"] == ["余舟", "顾遥"]
+            return schema.model_validate({"transfers": [transfer]})
+        assert system == cm.TRANSFER_VERIFY
+        assert data["transfers"][0]["transfer"]["owner"] == transfer["owner"]
+        assert data["transfers"][0]["before"] is None
+        return schema.model_validate({"checks": [dict(id=1, proof=quote, ok=True)]})
+
+    cm.capture(None, text, handoff, report, ask)
+    assert report["personal"]["transfers"] == [{
+        "owner": "顾遥", "source": "余舟", "fact": "备用柜密码是0427", "channel": "heard",
+        "start": text.index(quote), "end": len(text),
+    }]
+    assert report["personal"]["transfer_check"] == {"proposed": 1, "accepted": 1}
+    row = Generation(project_id=1, chapter_range="第2章", segment_no=2, text=text,
+                     quality_json=json.dumps({"plot_fulfillment": report}, ensure_ascii=False))
+    db.add(row)
+    db.commit()
+    recalled = cm.recall_ledger(db, 1, 3, 3, {"顾遥"})
+    assert recalled["顾遥"] == [{
+        "kind": "knowledge", "state": "heard", "source_character": "余舟",
+        "fact": "备用柜密码是0427", "quote": quote,
+        "ref": digest(json.dumps([row.id, digest(text), text.index(quote), len(text), "顾遥"],
+                                 ensure_ascii=False, separators=(",", ":")))[:24],
+        "source": {"generation_id": row.id, "segment": 2, "chapter": 2,
+                   "version": digest(text), "start": text.index(quote), "end": len(text),
+                   "status": "passed"},
+    }]
+    assert cm.recall_ledger(db, 1, 3, 3, {"余舟"}) == {}
+    row.text += "她没有转述。"
+    db.commit()
+    assert cm.recall_ledger(db, 1, 3, 3, {"顾遥"}) == {}
+
+
+@pytest.mark.parametrize("proof,ok", [("别的段落", True), ("顾遥听余舟说", False)])
+def test_information_transfer_requires_exact_independent_review(db, proof, ok):
+    text = "余舟说备用柜密码是0427。顾遥听余舟说，密码是0427。"
+    quote = "顾遥听余舟说，密码是0427。"
+    handoff = dict(context=dict(intentions=[dict(actor=dict(name="余舟")), dict(actor=dict(name="顾遥"))]))
+    report = {"version": digest(text), "status": "passed"}
+
+    def ask(_, system, data, schema):
+        if system == cm.EXTRACT:
+            return schema.model_validate({"entries": []})
+        if system == cm.TRANSFER:
+            return schema.model_validate({"transfers": [dict(
+                owner="顾遥", source="余舟", fact="备用柜密码是0427", channel="heard", quote=quote,
+            )]})
+        assert system == cm.TRANSFER_VERIFY
+        return schema.model_validate({"checks": [dict(id=1, proof=proof, ok=ok)]})
+
+    cm.capture(None, text, handoff, report, ask)
+    assert report["personal"]["transfers"] == []
+    assert report["personal"]["transfer_check"] == {"proposed": 1, "accepted": 0}
+
+
+def test_information_transfer_empty_result_is_a_valid_empty_audit():
+    text = "顾遥把伞靠在门边，没有听见屋里的谈话。"
+
+    def ask(_, system, data, schema):
+        assert system == cm.TRANSFER
+        return schema.model_validate({"transfers": []})
+
+    transfers, audit = cm._capture_transfers(None, ask, text, ["顾遥", "余舟"])
+    assert transfers == []
+    assert audit == {"proposed": 0, "accepted": 0}
+
+
+def test_information_transfer_quote_can_start_with_the_speaker():
+    text = "余舟对闻青说，备用柜密码是0427。闻青把数字记下来。"
+    quote = "余舟对闻青说，备用柜密码是0427。"
+
+    def ask(_, system, data, schema):
+        if system == cm.TRANSFER:
+            return schema.model_validate({"transfers": [dict(
+                owner="闻青", source="余舟", fact="备用柜密码是0427",
+                channel="heard", quote=quote,
+            )]})
+        assert system == cm.TRANSFER_VERIFY
+        return schema.model_validate({"checks": [dict(id=1, proof="备用柜密码是0427", ok=True)]})
+
+    transfers, audit = cm._capture_transfers(None, ask, text, ["闻青", "余舟"])
+    assert len(transfers) == 1
+    assert transfers[0]["owner"] == "闻青"
+    assert transfers[0]["start"] == 0
+    assert audit == {"proposed": 1, "accepted": 1}
+
+
+def test_verified_correction_replaces_owner_memory_and_keeps_provenance(db):
+    first = "闻青听余舟说，备用柜密码是0427。"
+    first_quote = first
+    first_transfer = dict(owner="闻青", source="余舟", fact="密码是0427（转述，未核实）",
+                          channel="heard", quote=first_quote)
+
+    def first_ask(_, system, data, schema):
+        if system == cm.EXTRACT:
+            return schema.model_validate({"entries": []})
+        if system == cm.TRANSFER:
+            return schema.model_validate({"transfers": [first_transfer]})
+        assert system == cm.TRANSFER_VERIFY
+        return schema.model_validate({"checks": [dict(id=1, proof="闻青听余舟说", ok=True)]})
+
+    first_report = {"status": "passed", "version": digest(first)}
+    handoff = dict(context=dict(intentions=[dict(actor=dict(name="闻青")), dict(actor=dict(name="余舟"))]))
+    cm.capture(None, first, handoff, first_report, first_ask)
+    source = Generation(project_id=1, chapter_range="第1章", segment_no=1, text=first,
+                        quality_json=json.dumps({"plot_fulfillment": first_report}, ensure_ascii=False))
+    db.add(source)
+    db.commit()
+    prior = cm.recall_ledger(db, 1, 2, 2, {"闻青"})["闻青"][0]
+
+    second = "余舟对闻青说：“我刚才说错了，密码不是0427，是0247。”"
+    second_transfer = dict(owner="闻青", source="余舟", fact="闻青纠正先前记录，密码其实是0247",
+                           channel="heard", quote=second, prior=1)
+
+    def second_ask(_, system, data, schema):
+        if system == cm.EXTRACT:
+            return schema.model_validate({"entries": []})
+        if system == cm.TRANSFER:
+            assert data["history"][0]["ref"] == prior["ref"]
+            return schema.model_validate({"transfers": [second_transfer]})
+        assert system == cm.TRANSFER_VERIFY
+        assert data["transfers"][0]["before"]["ref"] == prior["ref"]
+        return schema.model_validate({"checks": [dict(id=1, proof="我刚才说错了", ok=True)]})
+
+    second_report = {"status": "passed", "version": digest(second)}
+    handoff = dict(context=dict(
+        intentions=[dict(actor=dict(name="闻青")), dict(actor=dict(name="余舟"))],
+        recalled={"闻青": [prior]},
+    ))
+    cm.capture(None, second, handoff, second_report, second_ask)
+    assert second_report["personal"]["status"] == "indexed"
+    corrected = Generation(project_id=1, chapter_range="第2章", segment_no=2, text=second,
+                           quality_json=json.dumps({"plot_fulfillment": second_report}, ensure_ascii=False))
+    db.add(corrected)
+    db.commit()
+
+    recalled = cm.recall_ledger(db, 1, 3, 3, {"闻青"})["闻青"]
+    assert len(recalled) == 1
+    assert recalled[0]["fact"] == "闻青纠正先前记录，密码其实是0247"
+    assert recalled[0]["previous"]["fact"] == "密码是0427（转述，未核实）"
+    assert recalled[0]["previous"]["source"]["chapter"] == 1
+    assert recalled[0]["source"]["chapter"] == 2
+
+
 def test_ambiguous_and_disabled(db, monkeypatch):
     save(db)
     monkeypatch.setattr(settings, "character_memory_enabled", False)

@@ -225,7 +225,7 @@ def get_outline_job(
     from app.agents.outline_jobs import outline_run_to_dict
 
     run = db.get(OutlineRun, job_id)
-    if run is None or run.project_id != project_id:
+    if run is None or run.project_id != project_id or (run.stage or "").startswith("story_plan:"):
         raise HTTPException(status_code=404, detail="任务不存在")
     return outline_run_to_dict(run)
 

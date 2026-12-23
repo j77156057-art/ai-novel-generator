@@ -65,6 +65,25 @@ def test_writer_receives_owner_scoped_verified_character_memory(monkeypatch):
     assert "改变选择、语气或关系边界" in block
 
 
+def test_writer_memory_names_verified_information_source_and_channel(monkeypatch):
+    project = SimpleNamespace(id=7)
+    runtime = {"characters": [{"name": "闻青"}]}
+    recalled = {"闻青": [{
+        "kind": "knowledge", "state": "heard", "source_character": "余舟",
+        "fact": "备用柜密码是0427", "quote": "闻青听余舟说，备用柜密码是0427。",
+        "source": {"chapter": 2, "generation_id": 13, "version": "a" * 64},
+    }]}
+    monkeypatch.setattr(
+        "app.generation.character_memory.recall_ledger",
+        lambda db, project_id, chapter, segment, names: recalled,
+    )
+    block = engine._attach_character_memory(object(), project, runtime, 3, 9)
+    assert "【跨章节人物记忆】" in block
+    assert "知识传递：heard · 来源人物 余舟" in block
+    assert "备用柜密码是0427" in block
+    assert "来源第2章 · 当前版本有效" in block
+
+
 def test_agent_continuity_survives_verified_memory_failure(monkeypatch):
     project = SimpleNamespace(id=7)
     runtime = {"characters": [{"name": "林砚"}]}

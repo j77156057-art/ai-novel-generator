@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import {computed,nextTick,onMounted,onUnmounted,ref} from "vue";
+import {computed,nextTick,onMounted,onUnmounted,ref,watch} from "vue";
 import {onBeforeRouteLeave,useRoute} from "vue-router";
 import {ArrowRight,ArrowUp,ChevronLeft,Feather,History,MessagesSquare,PenLine,X,Check,LoaderCircle,Download} from "@lucide/vue";
 import {downloadPlan,blankPlan} from "@/utils/storyManuscript";
@@ -10,8 +10,10 @@ import type {StoryEdge} from "@/api/storyPlan";
 import StoryMap from "@/components/StoryMap.vue";
 import StoryEdit from "@/components/StoryEdit.vue";
 import StoryEditor from "@/components/StoryEditor.vue";
+import ChapterBlueprint from "@/components/ChapterBlueprint.vue";
+import StoryPlanningDetails from "@/components/StoryPlanningDetails.vue";
 import {api} from "@/api/client";
-import {sections,type StoryRoom,type StoryTurn,type StoryPlan,type Section} from "@/api/storyPlan";
+import {sections,type StoryRoom,type StoryTurn,type StoryPlan,type DeepStoryJob,type Section,type ChapterConsistencyFinding} from "@/api/storyPlan";
 import {errorText} from "@/utils/errors";
 
 const route=useRoute();
@@ -38,7 +40,7 @@ const stale=computed(()=>!!turn.value && !active.value && room.value?.base!==tur
 const restart=ref(false);
 const tab=ref<Section>("overview");
 const editing=ref(false);
-const compactSections:Record<Section,string>={overview:"概况",volumes:"分卷",timeline:"时间线",characters:"人物",threads:"伏笔"};
+const compactSections:Record<Section,string>={overview:"概况",volumes:"分卷",timeline:"时间线",characters:"人物",relationships:"关系",threads:"伏笔"};
 const auditCount=computed(()=>{
   const a=turn.value?.audit;
   return a?new Set([...a.structural,...a.findings].filter(n=>!a.preserve[n.target]).map(n=>n.target)).size:0;
@@ -80,12 +82,16 @@ const scope=ref<Section|"">("");
 const busy=ref("");
 const message=ref("");
 const error=ref("");
+const applyChapterOutline=ref(false);
+const deepConsent=ref(false);
+const deepMode=computed(()=>mode.value==="draft"&&!scope.value);
 const pane=ref<"book"|"chat">("book");
 const modal=ref<HTMLDialogElement>();
 const sheet=ref<"history"|"apply"|"edit">();
 const feed=ref<HTMLElement>();
 const manuscript=ref<HTMLElement>();
 const input=ref<HTMLTextAreaElement>();
+watch([message,mode,scope,()=>room.value?.base],()=>{deepConsent.value=false});
 const seeds=[
   ["从结局倒推","如果最后一页只留下一个画面，你希望读者看见什么？","我想从最后一幕倒推。请问我一个问题，再和我一起找两种情感走向。"],
   ["找到主角的软肋","他拼命想要的东西，和他真正需要的东西，哪里不同？","和我一起设计主角的欲望、深层动机和错误信念。先讨论一次最难的选择。"],
@@ -96,6 +102,7 @@ const questions:Record<Section,string>={
   volumes:"检查各卷之间的因果关系，哪一次转折还缺少代价？给我两种衔接方法。",
   timeline:"检查故事时间、人物行动和信息先后，找出节奏最松的一段，讨论怎么调整。",
   characters:"人物的欲望是否互相冲突？找出动机最薄弱的选择，讨论怎么铺垫。",
+  relationships:"检查人物关系中的依赖、误解、边界和代价。哪一次互动会让双方之后做出不同选择？",
   threads:"哪条伏笔最容易被遗忘或被猜中？给出一次不提前揭底的呼应。",
 };
 const angles=[
@@ -107,6 +114,79 @@ const angles=[
 const stateLabels={missing:"尚无可定位的回收章正文",ambiguous:"合章或章号重复，需人工核对",matched:"发现线索词，尚未判断是否兑现",check:"未发现线索词，建议语义复核",oversized:"超过三万字，请分章后复核"};
 const tasks={pending:"已排队",running:"正在复核",waiting:"等待重试",failed:"已暂停，可手动重试",done:"已完成"};
 const verdicts={resolved:"已兑现",partial:"部分兑现",unresolved:"未见兑现"};
+const planningRoles:Record<string,string>={
+  architecture:"全书架构",characters:"人物弧光",relationships:"人物关系",threads:"伏笔回响",
+  causal_review:"因果审查",character_review:"人物审查",callback_review:"长线审查",integrator:"整合",
+  chapter_expansion:"分章规划",blueprint_review:"章纲伏笔复核",
+  fact_registry:"跨伏笔核对",blueprint_repair:"章纲定向返修",
+};
+const planningRoleNames=computed(()=>turn.value?.planning_pipeline?.roles.map(role=>planningRoles[role]||role).join(" · ")||"");
+const latestDeepJob=computed(()=>room.value?.deep_jobs?.[0]);
+const blueprint=ref<InstanceType<typeof ChapterBlueprint>>();
+const consistencyCategoryNames:Record<string,string>={character_name:"姓名或身份",timeline:"时间线",countdown:"倒计时",event_continuity:"事件连续性"};
+const consistencyTypeNames:Record<string,string>={hard_conflict:"硬性矛盾",duplicate_event:"重复剧情推进",identity_mismatch:"姓名/身份未对齐",needs_author_context:"需要作者补充背景"};
+const consistencyDecisionNames:Record<string,string>={confirmed:"确认问题",false_positive:"误报",needs_context:"需要背景",deferred:"暂缓",repair_applied:"已应用返修"};
+const repairDraft=ref<{findingId:string;fingerprint:string;entry:string;reviewing:boolean}>();
+const decisionNotes=ref<Record<string,string>>({});
+async function decideConsistency(findingId:string,decision:"confirmed"|"false_positive"|"needs_context"|"deferred"){
+  return run("保存作者裁决",async()=>{
+    turn.value=await api.decideStoryConsistency(pid,turn.value!.id,findingId,decision,decisionNotes.value[findingId]||"");
+    if(decision!=="confirmed"&&repairDraft.value?.findingId===findingId)repairDraft.value=undefined;
+  });
+}
+async function prepareConsistencyRepair(finding:ChapterConsistencyFinding){
+  return run("生成单章返修草案",async()=>{
+    const current=turn.value!;
+    const pipeline=current.planning_pipeline;
+    if(pipeline?.consistency_decisions?.[finding.finding_id]?.decision!=="confirmed")throw new Error("请先确认这条问题");
+    const sourceFingerprint=pipeline?.consistency_source_fingerprint;
+    const outline=pipeline?.chapter_outline||[];
+    if(!sourceFingerprint||finding.chapter>outline.length)throw new Error("当前候选蓝图缺少本章内容，请刷新方案后重试");
+    const previous=finding.chapter>1?`第${finding.chapter-1}章：${outline[finding.chapter-2]}`:"无前章";
+    const next=finding.chapter<outline.length?`第${finding.chapter+1}章：${outline[finding.chapter]}`:"无后章";
+    const direction=[
+      `这是针对已确认的第${finding.chapter}章问题的定向返修。`,
+      `当前候选蓝图原文：${outline[finding.chapter-1]}`,
+      `前章候选蓝图：${previous}`,
+      `后章候选蓝图（只用于避让重复与冲突，不得提前写入本章）：${next}`,
+      `问题类型：${finding.finding_type}；类别：${finding.category}。`,
+      `原审查意见：${finding.reason}`,
+      finding.plan_reference?`计划依据：${finding.plan_reference}`:"",
+      finding.quote?`正文证据：${finding.quote}`:"",
+      finding.related_quote?`对照证据：${finding.related_quote}`:"",
+      `作者备注：${decisionNotes.value[finding.finding_id]||"无"}`,
+      "只修改本章章纲，解决指定问题，保留已成立的人物动机与因果，不扩展无关剧情。",
+    ].filter(Boolean).join("\n");
+    const drafted=await api.draftChapterOutline(pid,{from_chapter:finding.chapter,to_chapter:finding.chapter,direction});
+    const entry=drafted.entries.find(x=>x.chapter===finding.chapter)?.entry;
+    if(!entry)throw new Error("模型没有返回本章返修内容");
+    repairDraft.value={findingId:finding.finding_id,fingerprint:sourceFingerprint,entry,reviewing:false};
+  });
+}
+async function reviewConsistencyRepair(){
+  const draft=repairDraft.value;
+  if(!draft||!draft.entry.trim())return;
+  return run("独立复核返修草案",async()=>{
+    draft.reviewing=true;
+    try{
+      turn.value=await api.reviewStoryConsistencyRepair(pid,turn.value!.id,draft.findingId,
+        {source_fingerprint:draft.fingerprint,candidate_entry:draft.entry.trim()});
+      repairDraft.value=undefined;
+    }finally{if(repairDraft.value)repairDraft.value.reviewing=false;}
+  });
+}
+function reviseConsistencyRepair(findingId:string){
+  const candidate=turn.value?.planning_pipeline?.consistency_repair_candidates?.[findingId];
+  if(candidate&&!candidate.stale&&candidate.status==="pending")
+    repairDraft.value={findingId,fingerprint:candidate.source_fingerprint,entry:candidate.candidate_entry,reviewing:false};
+}
+async function applyConsistencyRepair(findingId:string){
+  return run("应用单章返修",async()=>{
+    const candidate=turn.value?.planning_pipeline?.consistency_repair_candidates?.[findingId];
+    if(!candidate||candidate.stale||candidate.review.verdict!=="resolves")throw new Error("草案尚未通过复核或已过期");
+    turn.value=await api.decideStoryConsistency(pid,turn.value!.id,findingId,"repair_applied","作者已确认应用复核通过的返修");
+  });
+}
 function hasReviewQuote(review:{quote?:string}|null|undefined){return !!review?.quote?.trim()}
 function vol(n:number){return (plan.value?.volumes.findIndex(v=>n>=v.start&&n<=v.end)??-1)+1}
 function selectTab(key:Section){
@@ -122,6 +202,7 @@ async function focusThread(i:number){
 function show(kind:typeof sheet.value){
   sheet.value=kind;
   error.value="";
+  if(kind==="apply")applyChapterOutline.value=false;
   modal.value?.showModal();
 }
 function suggest(text:string,section?:Section){
@@ -142,6 +223,7 @@ async function run(label:string,action:()=>Promise<void>){
 }
 async function setTurn(next?:StoryTurn){
   turn.value=next;
+  applyChapterOutline.value=false;
   restart.value=false;
   scope.value="";
   mode.value="discuss";
@@ -149,6 +231,46 @@ async function setTurn(next?:StoryTurn){
   selectTab(next?.section||"overview");
   await nextTick();
   if(feed.value)feed.value.scrollTop=feed.value.scrollHeight;
+}
+function updateDeepJob(job:DeepStoryJob){
+  if(!room.value)return;
+  const jobs=room.value.deep_jobs||[];
+  const index=jobs.findIndex(item=>item.job_id===job.job_id);
+  if(index>=0)jobs[index]=job;
+  else jobs.unshift(job);
+  room.value.deep_jobs=jobs.slice(0,5);
+}
+async function waitDeepJob(jobId:number, resume=false):Promise<StoryTurn>{
+  let job=await api.deepStoryPlanJob(pid,jobId);
+  if(resume&&job.can_resume)job=await api.resumeDeepStoryPlan(pid,jobId);
+  updateDeepJob(job);
+  while(job.status==="pending"||job.status==="running"){
+    if(job.can_resume)throw new Error("规划已中断。可以从上次保存的阶段继续。");
+    busy.value=job.stage||"多 Agent 正在完善全书计划";
+    await new Promise(resolve=>window.setTimeout(resolve,1600));
+    job=await api.deepStoryPlanJob(pid,jobId);
+    updateDeepJob(job);
+  }
+  if(job.status==="failed"&&job.turn_id){
+    room.value=await api.storyRoom(pid);
+    return api.storyRound(pid,job.turn_id);
+  }
+  if(job.status!=="success"||!job.turn_id){
+    throw new Error(job.error||"多 Agent 大纲任务未完成，可从已保存阶段恢复。" );
+  }
+  room.value=await api.storyRoom(pid);
+  return api.storyRound(pid,job.turn_id);
+}
+async function acceptStoryTurn(result:StoryTurn){
+  const {id,message:idea,mode:kind,section,applied_at,parent_id,changed,restart:renew,draft_id}=result;
+  if(!room.value!.history.some(item=>item.id===id)){
+    room.value!.history.unshift({id,message:idea,mode:kind,section,applied_at,parent_id,changed,restart:renew,draft_id,created_at:new Date().toISOString()});
+  }
+  if(result.mode!=="discuss")pane.value="book";
+  await setTurn(result);
+}
+async function resumeDeep(jobId:number){
+  return run("恢复大纲规划",async()=>acceptStoryTurn(await waitDeepJob(jobId,true)));
 }
 function load(id?:number){
   return run("读取总纲",async()=>{
@@ -204,6 +326,11 @@ onMounted(async()=>{
     if(!active.value)await load(room.value.active);
     selectTab("threads");
   }
+  const newest=latestDeepJob.value;
+  if(newest&&((!newest.can_resume&&(newest.status==="pending"||newest.status==="running"))
+      ||(newest.status==="failed"&&!!newest.turn_id&&!turn.value))){
+    void run("读取规划进度",async()=>acceptStoryTurn(await waitDeepJob(newest.job_id)));
+  }
 });
 onBeforeRouteLeave(()=>!busy.value && (!message.value.trim() || window.confirm("离开会丢失未发送的想法，确定离开？")));
 let retry:{signature:string;id:string}|undefined;
@@ -217,19 +344,23 @@ function send(manual?:StoryPlan){
   const signature=JSON.stringify(body);
   if(retry?.signature!==signature)retry={signature,id:Array.from(crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,"0")).join("")};
   const request_id=retry.id;
-  return run(manual?"保存手改":mode.value==="draft"?"整理总纲":"思考中",async()=>{
-    const result=await api.discussStory(pid,{...body,request_id});
+  const deepDraft=!manual&&body.mode==="draft"&&!body.section;
+  if(deepDraft&&!deepConsent.value)return;
+  return run(manual?"保存手改":deepDraft?"启动多 Agent 总纲规划":mode.value==="draft"?"整理总纲":"思考中",async()=>{
+    let result:StoryTurn;
+    if(deepDraft){
+      const job=await api.startDeepStoryPlan(pid,{...body,request_id});
+      updateDeepJob(job);
+      result=await waitDeepJob(job.job_id);
+    }else result=await api.discussStory(pid,{...body,request_id});
     retry=undefined;
     if(!manual)message.value="";
-    const {id,message:idea,mode:kind,section,applied_at,parent_id,changed,restart:renew,draft_id}=result;
-    room.value!.history.unshift({id,message:idea,mode:kind,section,applied_at,parent_id,changed,restart:renew,draft_id,created_at:new Date().toISOString()});
-    if(result.mode!=="discuss")pane.value="book";
-    await setTurn(result);
+    await acceptStoryTurn(result);
   });
 }
 function adopt(){
   return run("启用中",async()=>{
-    room.value=await api.adoptStory(pid,turn.value!.id);
+    room.value=await api.adoptStory(pid,turn.value!.id,applyChapterOutline.value);
     turn.value=await api.storyRound(pid,turn.value!.id);
     modal.value?.close();
   });
@@ -259,6 +390,11 @@ function askThread(i:number){
   <div class="notice err" role="alert" v-if="error&&!modal?.open">{{error}}
     <button class="link-btn" @click="load()">重新加载</button>
     <router-link v-if="error.includes('模型')" to="/settings">模型设置</router-link>
+  </div>
+  <div v-if="latestDeepJob&&(latestDeepJob.status==='pending'||latestDeepJob.status==='running'||latestDeepJob.status==='failed')" class="deep-progress" role="status" aria-live="polite">
+    <span><b>{{latestDeepJob.can_resume||latestDeepJob.status==='failed'?"规划已暂停":"多 Agent 正在规划"}}</b>　{{latestDeepJob.stage||"准备阶段"}}</span>
+    <small v-if="latestDeepJob.error">{{latestDeepJob.error}}</small>
+    <button v-if="latestDeepJob.can_resume" class="btn sm" :disabled="!!busy" @click="resumeDeep(latestDeepJob.job_id)">从已保存阶段继续</button>
   </div>
   <nav class="switch"><button :aria-pressed="pane==='book'" @click="pane='book'">总纲</button><button :aria-pressed="pane==='chat'" @click="pane='chat'">共创讨论</button></nav>
   <div class="spread" v-if="room">
@@ -305,6 +441,125 @@ function askThread(i:number){
             </button>
             <h3>剧情概况</h3><p class="synopsis">{{plan.overview.synopsis}}</p>
             <h3>终局与余韵</h3><p>{{plan.overview.ending}}</p>
+            <section v-if="turn?.planning_pipeline" class="agent-summary">
+              <small>分工规划</small>
+              <h3>架构、人物、伏笔与审读分阶段协作</h3>
+              <p>{{planningRoleNames}}</p>
+              <details v-if="turn.planning_pipeline.findings.length">
+                <summary>审查发现 {{turn.planning_pipeline.findings.length}} 项</summary>
+                <article v-for="(finding,i) in turn.planning_pipeline.findings" :key="i">
+                  <b>{{finding.reference}} · {{finding.issue}}</b>
+                  <p>{{finding.consequence}}</p>
+                  <small>建议 · {{finding.suggestion}}</small>
+                </article>
+              </details>
+              <ChapterBlueprint v-if="turn.planning_pipeline.chapter_outline?.length" :key="turn.id"
+                ref="blueprint" :chapters="turn.planning_pipeline.chapter_outline" :volumes="plan.volumes"/>
+              <details v-if="turn.planning_pipeline.blueprint_findings?.length||turn.planning_pipeline.blueprint_author_review?.length||turn.planning_pipeline.chapter_consistency_findings?.length||turn.planning_pipeline.blueprint_review_unchecked">
+                <summary>
+                  分章复核
+                  <template v-if="turn.planning_pipeline.blueprint_findings?.length"> · {{turn.planning_pipeline.blueprint_findings.length}} 项疑点</template>
+                  <template v-if="turn.planning_pipeline.blueprint_author_review?.length"> · {{turn.planning_pipeline.blueprint_author_review.length}} 项作者建议</template>
+                  <template v-if="turn.planning_pipeline.chapter_consistency_findings?.length"> · {{turn.planning_pipeline.chapter_consistency_findings.length}} 项姓名/时间/事件核查</template>
+                  <template v-if="turn.planning_pipeline.blueprint_review_unchecked"> · {{turn.planning_pipeline.blueprint_review_unchecked}} 个窗口未核完</template>
+                </summary>
+                <p v-if="turn.planning_pipeline.blueprint_review_unchecked" class="review-warning" role="status">
+                  目前只有部分分段取得了合格复核结果。未核完的部分不代表通过，作者可以先看已返回的疑点。
+                </p>
+                <article v-for="(finding,i) in turn.planning_pipeline.blueprint_findings" :key="i">
+                  <b>第 {{finding.chapter}} 章 · {{finding.issue==="early_reveal"?"可能提前揭晓":"可能缺少兑现"}}</b>
+                  <p>{{finding.question}}（计划第 {{finding.due}} 章回收）</p>
+                  <blockquote>{{finding.quote}}</blockquote>
+                  <small v-if="finding.source==='before_repair'" class="review-warning">
+                    此意见引用的是返修前蓝图；当前候选可能已有改动，请按下面的计划依据重新核对。
+                  </small>
+                  <template v-if="finding.basis_quote">
+                    <small class="basis-label">第 {{finding.basis_chapter||finding.due}} 章计划依据</small>
+                    <blockquote>{{finding.basis_quote}}</blockquote>
+                  </template>
+                  <p>{{finding.reason}}</p><small>{{finding.suggestion}}</small>
+                  <button v-if="turn.planning_pipeline.chapter_outline?.length" class="link-btn" type="button"
+                    @click="blueprint?.focusChapter(finding.chapter)">查看本章蓝图</button>
+                  <button v-if="finding.basis_chapter&&turn.planning_pipeline.chapter_outline?.length" class="link-btn" type="button"
+                    @click="blueprint?.focusChapter(finding.basis_chapter)">查看计划依据</button>
+                </article>
+                <section v-if="turn.planning_pipeline.blueprint_author_review?.length" class="author-review" aria-label="留给作者判断的分章疑点">
+                  <h4>作者复核建议 · 不会反复触发自动续跑</h4>
+                  <article v-for="(finding,i) in turn.planning_pipeline.blueprint_author_review" :key="'author'+i">
+                    <b>第 {{finding.chapter}} 章 · {{finding.issue==="early_reveal"?"可能提前揭晓":"可能缺少兑现"}}</b>
+                    <p>{{finding.question}}（计划第 {{finding.due}} 章回收）</p>
+                    <blockquote>{{finding.quote}}</blockquote>
+                    <small v-if="finding.basis_quote" class="basis-label">第 {{finding.basis_chapter||finding.due}} 章计划依据</small>
+                    <blockquote v-if="finding.basis_quote">{{finding.basis_quote}}</blockquote>
+                    <p>{{finding.reason}}</p><small>{{finding.suggestion}}</small>
+                    <button v-if="turn.planning_pipeline.chapter_outline?.length" class="link-btn" type="button"
+                      @click="blueprint?.focusChapter(finding.chapter)">查看本章蓝图</button>
+                  </article>
+                </section>
+                <section v-if="turn.planning_pipeline.chapter_consistency_findings?.length" class="author-review consistency-review" aria-label="姓名、时间线和事件连续性复核">
+                  <h4>姓名与时间线核查 · 需作者确认后再改稿</h4>
+                  <article v-for="(finding,i) in turn.planning_pipeline.chapter_consistency_findings" :key="'continuity'+i">
+                    <b>第 {{finding.chapter}} 章 · {{consistencyTypeNames[finding.finding_type]||"待核实"}} · {{consistencyCategoryNames[finding.category]||finding.category}}
+                      <template v-if="finding.related_chapter"> · 对照第 {{finding.related_chapter}} 章</template>
+                    </b>
+                    <small v-if="finding.plan_reference" class="basis-label">计划依据 · {{finding.plan_reference}}</small>
+                    <blockquote>{{finding.quote}}</blockquote>
+                    <template v-if="finding.related_quote">
+                      <small class="basis-label">对照原文</small>
+                      <blockquote>{{finding.related_quote}}</blockquote>
+                    </template>
+                    <p>{{finding.reason}}</p><small>{{finding.suggestion}}</small>
+                    <button v-if="turn.planning_pipeline.chapter_outline?.length" class="link-btn" type="button"
+                      @click="blueprint?.focusChapter(finding.chapter)">查看本章蓝图</button>
+                    <button v-if="finding.related_chapter&&turn.planning_pipeline.chapter_outline?.length" class="link-btn" type="button"
+                      @click="blueprint?.focusChapter(finding.related_chapter)">查看对照章节</button>
+                    <div class="finding-decision">
+                      <small v-if="turn.planning_pipeline.consistency_decisions?.[finding.finding_id]" class="basis-label">
+                        作者裁决 · {{consistencyDecisionNames[turn.planning_pipeline.consistency_decisions[finding.finding_id].decision]}}
+                      </small>
+                      <label class="decision-note-label">作者备注
+                        <textarea v-model="decisionNotes[finding.finding_id]" rows="2" maxlength="600" placeholder="补充判断依据或返修约束"/>
+                      </label>
+                      <div class="decision-actions">
+                        <button class="btn sm" type="button" :disabled="!!busy||turn.planning_pipeline.consistency_decisions?.[finding.finding_id]?.decision==='repair_applied'" @click="decideConsistency(finding.finding_id,'confirmed')">确认问题</button>
+                        <button class="btn sm ghost" type="button" :disabled="!!busy||turn.planning_pipeline.consistency_decisions?.[finding.finding_id]?.decision==='repair_applied'" @click="decideConsistency(finding.finding_id,'false_positive')">误报</button>
+                        <button class="btn sm ghost" type="button" :disabled="!!busy||turn.planning_pipeline.consistency_decisions?.[finding.finding_id]?.decision==='repair_applied'" @click="decideConsistency(finding.finding_id,'needs_context')">需要背景</button>
+                        <button class="btn sm ghost" type="button" :disabled="!!busy||turn.planning_pipeline.consistency_decisions?.[finding.finding_id]?.decision==='repair_applied'" @click="decideConsistency(finding.finding_id,'deferred')">暂缓</button>
+                      </div>
+                      <button v-if="turn.planning_pipeline.consistency_decisions?.[finding.finding_id]?.decision==='confirmed'"
+                        class="link-btn" type="button" :disabled="!!busy" @click="prepareConsistencyRepair(finding)">生成本章定向返修</button>
+                      <section v-if="repairDraft?.findingId===finding.finding_id" class="repair-preview">
+                        <label>返修草案 · 可先手动调整
+                          <textarea v-model="repairDraft.entry" rows="5" maxlength="5000"/>
+                        </label>
+                        <button class="btn sm" type="button" :disabled="!!busy||!repairDraft.entry.trim()" @click="reviewConsistencyRepair">送独立复核</button>
+                      </section>
+                      <section v-if="turn.planning_pipeline.consistency_repair_candidates?.[finding.finding_id]" class="repair-preview">
+                        <template v-for="candidate in [turn.planning_pipeline.consistency_repair_candidates[finding.finding_id]]" :key="candidate.updated_at">
+                          <b>定向返修 · {{candidate.review.verdict==='resolves'?'复核通过':candidate.review.verdict==='regresses'?'发现回归风险':'仍未解决'}}</b>
+                          <p>{{candidate.review.reason}}</p>
+                          <small>复核证据 · {{candidate.review.evidence}}</small>
+                          <blockquote>{{candidate.candidate_entry}}</blockquote>
+                          <p v-if="candidate.stale&&candidate.status!=='applied'" class="review-warning">章纲在复核后发生变化，此候选已过期。</p>
+                          <p v-if="candidate.status==='withdrawn'" class="review-warning">作者已撤回问题确认，这份返修草案不可应用。</p>
+                          <button v-if="candidate.review.verdict!=='resolves'&&!candidate.stale&&candidate.status==='pending'"
+                            class="link-btn" type="button" :disabled="!!busy" @click="reviseConsistencyRepair(finding.finding_id)">调整候选并重新复核</button>
+                          <div class="decision-actions" v-if="candidate.review.verdict==='resolves'&&!candidate.stale&&candidate.status==='pending'">
+                            <button class="btn sm" type="button" :disabled="!!busy" @click="applyConsistencyRepair(finding.finding_id)">应用到当前方案第 {{candidate.chapter}} 章</button>
+                          </div>
+                          <small v-if="candidate.status==='applied'">已应用于第 {{candidate.chapter}} 章</small>
+                        </template>
+                      </section>
+                    </div>
+                  </article>
+                </section>
+              </details>
+              <StoryPlanningDetails :facts="turn.planning_pipeline.fact_registry"
+                :issue="turn.planning_pipeline.fact_registry_issue" :repairs="turn.planning_pipeline.blueprint_repairs"
+                :threads="plan.threads" :chapter-count="turn.planning_pipeline.chapter_outline?.length||0"
+                @locate="blueprint?.focusChapter($event)"/>
+              <small>审查建议只作为讨论依据，整合结果仍是待作者确认的草案。</small>
+            </section>
             <StoryMap :plan="plan" @ask="suggest" @thread="focusThread"/>
           </template>
           <template v-if="tab==='volumes'">
@@ -329,8 +584,40 @@ function askThread(i:number){
             <article v-for="c in plan.characters" :key="c.name">
               <small>第 {{c.debut}} 章出场</small><h3>{{c.name}}</h3>
               <dl><dt>欲望</dt><dd>{{c.desire}}</dd><dt>动机</dt><dd>{{c.motive}}</dd><dt>弱点</dt><dd>{{c.flaw}}</dd><dt>转变</dt><dd>{{c.change}}</dd></dl>
+              <section v-if="c.arc_checkpoints?.length" class="arc-checkpoints">
+                <h4>人物选择与代价</h4>
+                <article v-for="point in c.arc_checkpoints" :key="point.chapter" class="event">
+                  <small>第 {{point.chapter}} 章　{{point.spotlight==='primary'?"核心选择":point.spotlight==='secondary'?"关系影响":"场外变化"}}</small>
+                  <p><b>压力</b>　{{point.pressure}}</p>
+                  <p><b>选择</b>　{{point.choice}}</p>
+                  <p v-if="point.cost"><b>代价</b>　{{point.cost}}</p>
+                  <p v-if="point.belief_before||point.belief_after"><b>信念变化</b>　{{point.belief_before||"未注明"}} → {{point.belief_after||"待发生"}}</p>
+                  <p v-if="point.relationship_shift"><b>关系变化</b>　{{point.relationship_shift}}</p>
+                  <small v-if="point.evidence?.length">可观察证据　{{point.evidence.join("；")}}</small>
+                </article>
+              </section>
               <button class="link-btn" @click="suggest('只调整'+c.name+'的人物弧光，其他人保持原样。用一个日常习惯表露弱点，再让同一习惯在终局发生变化。','characters')">细化{{c.name}}的转变</button>
               <router-link v-if="active" class="btn sm ghost" :to="{path:'/projects/'+pid+'/theatre',query:{actor:c.name,source:'全书总纲'}}">邀入剧场</router-link>
+            </article>
+          </template>
+          <template v-if="tab==='relationships'">
+            <p v-if="!plan.relationships?.length">目前没有结构化关系线。让 Agent 从依赖、冲突和关键选择中补出会影响剧情的关系变化。</p>
+            <article v-for="(relation,i) in plan.relationships||[]" :key="i">
+              <small>关系线 {{i+1}}　·　双方各有目标</small>
+              <h3>{{relation.left}} × {{relation.right}}</h3>
+              <dl>
+                <dt>关系起点</dt><dd>{{relation.initial_state}}</dd>
+                <dt>双方欲望</dt><dd>{{relation.each_desire}}</dd>
+                <dt>依赖</dt><dd>{{relation.dependency}}</dd>
+                <dt>张力</dt><dd>{{relation.tension}}</dd>
+                <dt>目标状态</dt><dd>{{relation.target_state}}</dd>
+              </dl>
+              <div v-for="point in relation.checkpoints" :key="point.chapter" class="event relation-point">
+                <small>第 {{point.chapter}} 章关系检查点</small><p>{{point.pressure}}</p>
+                <p v-if="point.choice">双方选择 · {{point.choice}}</p><p>{{point.effect}}</p>
+                <small v-if="point.cost">代价 · {{point.cost}}</small>
+              </div>
+              <button class="link-btn" @click="suggest('以'+relation.left+'和'+relation.right+'的当前关系为起点，讨论一次会改变双方行动方式的选择。请给两个都说得通的版本，并分别写出代价。','relationships')">讨论这段关系</button>
             </article>
           </template>
           <template v-if="tab==='threads'">
@@ -345,7 +632,16 @@ function askThread(i:number){
               <small>伏笔 {{i+1}}　/　卷 {{vol(t.plant)}} → 卷 {{vol(t.resolve)}}</small>
               <h3>{{t.question}}</h3>
               <dl><dt>埋设 · {{t.plant}} 章</dt><dd>{{t.clue}}</dd>
-                <dt>强化 · {{t.echo}} 章</dt><dd>{{t.escalation}}</dd>
+                <template v-if="t.echo_points?.length">
+                  <template v-for="(point,j) in t.echo_points" :key="j">
+                    <dt>第 {{point.chapter}} 章回响 {{j+1}}</dt>
+                    <dd>{{point.escalation}}<span v-if="point.interpretation_shift"> · 新含义：{{point.interpretation_shift}}</span></dd>
+                    <dt v-if="point.cost">回响代价</dt><dd v-if="point.cost">{{point.cost}}</dd>
+                    <dt v-if="point.reader_knows">读者知道</dt><dd v-if="point.reader_knows">{{point.reader_knows}}</dd>
+                    <dt v-if="point.character_knows">人物知道</dt><dd v-if="point.character_knows">{{point.character_knows}}</dd>
+                  </template>
+                </template>
+                <template v-else><dt>强化 · {{t.echo}} 章</dt><dd>{{t.escalation}}</dd></template>
                 <dt>回收 · {{t.resolve}} 章</dt><dd>{{t.answer}}</dd>
               </dl>
               <div v-if="active&&room.checks[i]" class="proof">
@@ -415,8 +711,14 @@ function askThread(i:number){
         <textarea ref="input" v-model="message" :disabled="!!busy" rows="3" maxlength="3000" aria-label="本轮想法"
           :placeholder="mode==='discuss'?'我想写一个关于失约的故事……':'按刚才讨论的方向整理，保留原来的结局……'"
           @keydown.ctrl.enter.prevent="send()" @keydown.meta.enter.prevent="send()"/>
+        <label v-if="deepMode" class="deep-consent">
+          <input v-model="deepConsent" type="checkbox" :disabled="!!busy"/>
+          <span>同意启用多 Agent 深度规划
+            <small>架构、人物、关系、伏笔、独立审查和整合 Agent 会分别调用模型，并按每 10 章一段扩写全书章纲。实际调用次数随篇幅增加。</small>
+          </span>
+        </label>
         <div class="actions"><small>{{message.length>3000?"超出 "+(message.length-3000)+" 字，请精简":mode==="discuss"?"保留底稿，只聊想法":"另存草案，等你确认"}}</small>
-          <button class="btn primary" :disabled="!!busy||!message.trim()||message.length>3000" aria-label="发送"><ArrowUp :size="18"/></button></div>
+          <button class="btn primary" :disabled="!!busy||!message.trim()||message.length>3000||deepMode&&!deepConsent" aria-label="发送"><ArrowUp :size="18"/></button></div>
       </form>
     </aside>
   </div>
@@ -433,6 +735,16 @@ function askThread(i:number){
     <StoryEdit v-if="sheet==='edit'" :plan="plan||blankPlan()" :section="tab" :busy="!!busy" @cancel="modal?.close()" @save="send"/>
     <template v-if="sheet==='apply'">
       <p>整份总纲将用于后续章纲共创、续写与改写。已有章纲、时间线、设定和正文保持原样。</p>
+      <p v-if="turn?.planning_pipeline?.blueprint_findings?.length">
+        分章蓝图还有 {{turn.planning_pipeline.blueprint_findings.length}} 项伏笔待核对。可以先启用总纲，再决定是否采用蓝图。
+      </p>
+      <label v-if="turn?.planning_pipeline?.chapter_outline?.length&&!room?.chapter_outline_count" class="automatic">
+        <input v-model="applyChapterOutline" type="checkbox" :disabled="!!busy"/>
+        <span>同时把 {{turn.planning_pipeline.chapter_outline_count}} 章分章蓝图放入章纲区
+          <small>只在项目尚无章纲时写入。蓝图由分章 Agent 分段生成并经过结构与节奏检查。</small>
+        </span>
+      </label>
+      <p v-else-if="turn?.planning_pipeline?.chapter_outline?.length&&room?.chapter_outline_count">当前项目已有 {{room.chapter_outline_count}} 条章纲，保存在候选中供审阅，不会覆盖现有内容。</p>
       <p v-if="room?.active">自动复核需重新开启。时间线有变动时，旧版因果连线只在旧版保留。</p>
       <p>启用前请核对创作备忘中的假设。</p><blockquote>{{turn?.memo}}</blockquote>
       <button class="btn primary" :disabled="!!busy" @click="adopt">确认启用</button>
@@ -488,6 +800,29 @@ small { font-size:12px; color:var(--fg-muted); font-weight:400 }
 .title:before { background:linear-gradient(90deg,var(--bg-elev) 40%,transparent),url(/bindings/mist.webp) center 48% / cover; opacity:.4 }
 .title p { margin-bottom:0; color:var(--fg-muted); font:16px/1.9 var(--font-serif) }
 .synopsis { text-align:justify; font-size:16px; line-height:2.05 }
+.agent-summary { margin:22px 0 8px; padding:16px 18px; border:1px solid var(--border); border-left:3px solid var(--accent); border-radius:7px; background:var(--bg-sunken) }
+.agent-summary>small { color:var(--accent-ink); letter-spacing:.08em }
+.agent-summary h3 { margin:4px 0; font-size:17px }
+.agent-summary p { margin:5px 0 9px; font-size:13px; line-height:1.7 }
+.agent-summary article { padding:9px 0; border-top:1px solid var(--border) }
+.agent-summary article b { color:var(--fg); font-size:13px }
+.agent-summary article p { margin:3px 0 }
+.agent-summary article small { color:var(--fg-muted) }
+.review-warning { display:block; margin:7px 0; color:var(--warning-ink,var(--accent-ink)); line-height:1.6 }
+.author-review { margin-top:18px; padding:12px 14px; border-left:2px solid var(--warning-ink,var(--accent-ink)); background:var(--bg-elev); border-radius:5px }
+.author-review h4 { margin:0 0 8px; color:var(--warning-ink,var(--accent-ink)); font-size:13px }
+.finding-decision { margin-top:14px; padding:12px; border:1px solid var(--border); border-radius:7px; background:var(--bg-sunken) }
+.decision-note-label,.repair-preview label { display:block; margin:8px 0; color:var(--fg-muted); font-size:12px; font-weight:600 }
+.finding-decision textarea,.repair-preview textarea { display:block; min-height:54px; margin:6px 0; padding:8px 10px; border:1px solid var(--border); border-radius:5px; background:var(--bg-elev); color:var(--fg); font-size:13px }
+.decision-actions { display:flex; gap:7px; flex-wrap:wrap; margin:9px 0 }
+.repair-preview { margin-top:12px; padding:12px; border-left:2px solid var(--accent-line); background:var(--bg-elev); border-radius:5px }
+.repair-preview blockquote { white-space:pre-line }
+.basis-label { display:block; margin-top:10px; font-weight:600; color:var(--fg-muted) }
+.deep-progress { display:flex; align-items:center; gap:14px; flex-wrap:wrap; margin:8px 0 14px; padding:10px 14px; border:1px solid var(--border); border-radius:7px; background:var(--bg-sunken); color:var(--fg-muted); font-size:13px }
+.deep-progress b { color:var(--fg) }
+.deep-progress small { flex:1 1 100%; color:var(--fg-muted) }
+.arc-checkpoints { margin:16px 0 }
+.arc-checkpoints h4 { margin:0 0 8px; font-size:13px; color:var(--fg-muted) }
 .audit-line { display:flex; align-items:center; width:100%; gap:10px; margin-top:14px; padding:12px 15px; border:0; color:var(--accent-ink); background:var(--accent-soft); border-radius:6px; font:inherit; cursor:pointer; text-align:left }
 .audit-line svg:last-child { margin-left:auto; transition:transform .18s }
 .audit-line:hover svg:last-child { transform:translateX(3px) }
@@ -504,6 +839,9 @@ blockquote { border-left:2px solid var(--accent-line) }
 .discuss { margin-top:18px }
 .automatic { display:flex; gap:10px; align-items:baseline; cursor:pointer; font-size:14px; line-height:1.65 }
 .automatic small { display:block; margin-top:4px }
+.deep-consent { display:flex; align-items:flex-start; gap:9px; margin:8px 0 2px; color:var(--accent-ink); font-size:13px; line-height:1.5 }
+.deep-consent input { margin-top:3px; accent-color:var(--accent) }
+.deep-consent small { display:block; margin-top:3px; line-height:1.5 }
 .paper>figure:first-child { margin-top:4px }
 footer { border:0; border-top:1px solid var(--border); padding:10px 24px; font-size:13px }
 .used,.chat-head,.exchange b { color:var(--accent-ink); font-weight:600 }

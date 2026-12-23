@@ -160,6 +160,46 @@ function reviewInAssistant(draft: string) {
   void router.push({ path: `/projects/${projectId}/assistant`, state: { manuscriptDraft: draft } });
 }
 
+function discussContinuityFinding(
+  review: NonNullable<GenerationQuality["chapter_evidence"]>["continuity_review"],
+  finding: {
+    kind: string;
+    severity: string;
+    reason: string;
+    prior_sources: Array<{ paragraph: number; quote: string }>;
+    sources: Array<{ paragraph: number; quote: string }>;
+  },
+): void {
+  if (!review || !finding) return;
+  const prior = finding.prior_sources?.map(source =>
+    `前章第${source.paragraph}段「${source.quote}」`).join("；") || "无前章引文";
+  const current = finding.sources?.map(source =>
+    `本章第${source.paragraph}段「${source.quote}」`).join("；") || "无本章引文";
+  reviewInAssistant(
+    `只核对这条跨章连续性疑点，先不要改正文。\n问题类型：${finding.kind}；严重度：${finding.severity}\n` +
+    `${finding.reason}\n${prior}\n${current}\n` +
+    "请判断这是明确矛盾、合理省略还是证据不足，并说明需要保留或补充哪条事实。若需要返修，只提出局部方案，不要直接改写全文。",
+  );
+}
+
+async function decideContinuityFinding(
+  review: NonNullable<GenerationQuality["chapter_evidence"]>["continuity_review"],
+  finding: { id: string },
+  decision: "accepted" | "revise" | "rejected",
+): Promise<void> {
+  const segment = readingSegment.value;
+  if (!review || !segment?.id || !segment.text_version || !finding.id) return;
+  try {
+    const result = await api.decideContinuity(
+      projectId, segment.id, finding.id, decision, segment.text_version,
+    );
+    await loadGenerations();
+    if (decision === "revise" && result.repair_prompt) reviewInAssistant(result.repair_prompt);
+  } catch (error) {
+    actionNotice.value = { kind: "err", text: `连续性裁决未保存：${errorText(error)}` };
+  }
+}
+
 // 写作台也要保留“验收 → 讨论 → 决定”的作者信号。反馈仍写入同一个账本，
 // 这样作者从正文页做的决定会和助手页看到的历史保持一致。
 const feedbackStore = useCreativeFeedback(
@@ -5280,6 +5320,31 @@ onUnmounted(() => {
           </div>
           <div v-for="check in activeReview.issues" :key="check.label" class="finding">
             <b><AlertCircle :size="15" />{{ check.label }}</b><p>{{ check.detail }}</p>
+            <details v-if="check.continuity?.checks?.length" class="continuity-evidence">
+              <summary>展开前后章原文对照（{{ check.continuity.checks.length }}）</summary>
+              <div v-for="(finding, index) in check.continuity.checks.slice(0, 6)" :key="`${finding.kind}-${index}`" class="continuity-row">
+                <div class="quality-fact">
+                  {{ finding.severity }} · {{ finding.kind }} · {{ finding.reason }}
+                </div>
+                <blockquote v-for="source in finding.prior_sources" :key="`prior-${source.paragraph}-${source.quote}`">
+                  前章 {{ check.continuity.prior_chapter ?? "" }} · 第 {{ source.paragraph }} 段「{{ source.quote }}」
+                </blockquote>
+                <blockquote v-for="source in finding.sources" :key="`current-${source.paragraph}-${source.quote}`">
+                  本章 {{ check.continuity.chapter ?? "" }} · 第 {{ source.paragraph }} 段「{{ source.quote }}」
+                </blockquote>
+                <button type="button" class="link-btn" @click="discussContinuityFinding(check.continuity, finding)">
+                  让助手核对这条
+                </button>
+                <span class="continuity-decision" aria-label="作者裁决">
+                  <button type="button" class="link-btn" @click="decideContinuityFinding(check.continuity, finding, 'accepted')">保留安排</button>
+                  <button type="button" class="link-btn" @click="decideContinuityFinding(check.continuity, finding, 'revise')">需要返修</button>
+                  <button type="button" class="link-btn" @click="decideContinuityFinding(check.continuity, finding, 'rejected')">误报</button>
+                </span>
+                <span v-if="check.continuity.decisions?.[finding.id]" class="quality-fact">
+                  已记录：{{ check.continuity.decisions[finding.id].decision }}
+                </span>
+              </div>
+            </details>
             <PlotEvidence v-if="check.evidence" :items="check.evidence" />
             <WorldEvidence v-if="check.world" :report="check.world" @revise="tryWorldRevision" />
             <PlanEvidence v-if="check.targets" :items="check.targets" :project-id="projectId"

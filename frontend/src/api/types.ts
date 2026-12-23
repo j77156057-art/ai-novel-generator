@@ -724,6 +724,51 @@ export interface GenerationQuality {
     omitted?: number;
     items?: PlanProgressItem[];
   };
+  chapter_evidence?: {
+    status: string;
+    chapter?: number;
+    repair?: string;
+    paragraphs?: number[];
+    knowledge_version?: string;
+    knowledge_sources?: {
+      thread: string;
+      chapter: number;
+      planned: string;
+      state: "met" | "missing" | "unverified" | "ambiguous" | string;
+      basis?: "acquired_here" | "verified_prior" | "not_used" | "unsupported" | "uncertain" | string;
+      generation?: number | null;
+      version?: string | null;
+      sources?: { quote: string; text: string }[];
+    }[];
+    continuity_review?: {
+      status: "passed" | "review" | "unavailable" | "ambiguous" | string;
+      prior_chapter?: number;
+      chapter?: number;
+      prior_scope?: "full" | "tail" | string;
+      checks?: Array<{
+        id: string;
+        kind: "object_state" | "space" | "sequence" | "knowledge" | "other" | string;
+        severity: "high" | "medium" | "low" | "uncertain" | string;
+        reason: string;
+        prior_sources: Array<{ paragraph: number; quote: string }>;
+        sources: Array<{ paragraph: number; quote: string }>;
+      }>;
+      decisions?: Record<string, {
+        decision: "accepted" | "revise" | "rejected" | string;
+        note?: string;
+      }>;
+    };
+    items?: {
+      id: string;
+      kind: "clue" | "echo" | "reader" | "character" | "cost" | "payoff" | "guard";
+      thread: string;
+      state: "met" | "missing" | "violated" | "uncertain";
+      reason: string;
+      basis?: "acquired_here" | "verified_prior" | "not_used" | "unsupported" | "uncertain" | string;
+      history_sources?: { chapter: number; quote: string }[];
+      sources: { paragraph: number; start: number; end: number; quote: string }[];
+    }[];
+  };
   plot_progress?: {
     status: string;
     threads?: PlotThread[];
@@ -3072,6 +3117,45 @@ export interface BookDigestStartResponse {
   reused: boolean;
 }
 
+export type BookDigestReviewDecision = "accepted" | "rejected";
+
+export interface BookDigestRelationshipCandidate {
+  candidate_id: string;
+  status: "candidate";
+  evidence_verified: boolean;
+  cause?: string;
+  consequence?: string;
+  cause_evidence?: { chapter_no: number; quote: string };
+  consequence_evidence?: { chapter_no: number; quote: string };
+  question?: string;
+  plant?: string;
+  later_echo?: string;
+  interpretation_shift?: string;
+  plant_evidence?: { chapter_no: number; quote: string };
+  later_evidence?: { chapter_no: number; quote: string };
+  synthesis_scope?: "cross_block";
+  resolution_status?: "unknown";
+  [key: string]: unknown;
+}
+
+export interface BookDigestPayload {
+  causal_candidates?: BookDigestRelationshipCandidate[];
+  foreshadowing_candidates?: BookDigestRelationshipCandidate[];
+  relationship_reviews?: Record<string, {
+    decision: BookDigestReviewDecision;
+    updated_at?: string;
+  }>;
+  [key: string]: unknown;
+}
+
+export interface BookDigestReviewResponse {
+  novel_id: number;
+  digest_id: number;
+  candidate_id: string;
+  decision: BookDigestReviewDecision;
+  updated_at: string;
+}
+
 /** 单项验收结论。`ok === null` 表示这一项**不适用**（没跑到，不算通过）。 */
 export interface BookDigestCheck {
   ok: boolean | null;
@@ -3117,7 +3201,7 @@ export interface BookDigest {
     dropped_by_block?: Record<string, number>;
     drop_samples?: Record<string, unknown>;
   };
-  payload: Record<string, unknown>;
+  payload: BookDigestPayload;
   /** 渲染后的摘要正文（给人读的那份）。 */
   text: string;
 }

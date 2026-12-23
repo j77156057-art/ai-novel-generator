@@ -1,0 +1,62 @@
+{
+  "generated_at": "2026-12-23T16:32:03+00:00",
+  "writer": "deepseek-v4.1-flash",
+  "judge": "deepseek-v4.1-flash",
+  "chapters": 3,
+  "valid_reviews": 3,
+  "invalid_reviews": 0,
+  "rates": {
+    "stagnation": 0.0,
+    "ooc": 0.0,
+    "dialogue_repetition": 0.0,
+    "state_drift": 0.0,
+    "style_drift": 0.0
+  },
+  "mean_scores": {
+    "stagnation": 1.0,
+    "ooc": 0.667,
+    "dialogue_repetition": 0.667,
+    "state_drift": 1.0,
+    "style_drift": 0.667
+  },
+  "seed": {
+    "title": "潮汐档案",
+    "premise": "旧港即将整体搬迁，修复师沈砚在一台报废的潮汐记录仪里发现一段不属于任何人的求救录音。",
+    "characters": [
+      {
+        "name": "沈砚",
+        "goal": "查明录音来源并保住父亲留下的修复铺",
+        "voice": "克制，先说事实，紧张时会把句子说短",
+        "secret": "他曾删掉父亲的一份航运记录"
+      },
+      {
+        "name": "林澜",
+        "goal": "阻止搬迁前的档案被销毁",
+        "voice": "嘴硬，擅长反问，真正担心时会先开玩笑",
+        "secret": "她知道录音里的潮声来自封港区"
+      },
+      {
+        "name": "周叔",
+        "goal": "让旧港平稳交接",
+        "voice": "慢，喜欢用旧港俗语打断争执",
+        "secret": "他替某人保管过一把不能公开的钥匙"
+      }
+    ],
+    "facts": [
+      "录音来自潮汐记录仪，尚未证明是谁录下",
+      "旧港将在二十天内搬迁",
+      "沈砚不知道林澜掌握封港区线索",
+      "周叔持有一把来源不明的旧钥匙"
+    ],
+    "open_threads": [
+      "录音来源",
+      "封港区入口",
+      "航运记录缺页",
+      "旧钥匙归属"
+    ]
+  },
+  "limitations": [
+    "审稿分数来自独立模型，不等同于人工编辑结论。",
+    "状态只允许实验编排器保守追加历史，不让模型直接改写事实。"
+  ]
+}

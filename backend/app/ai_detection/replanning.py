@@ -29,6 +29,9 @@ SYSTEM = """你是小说发展编辑。输入为当前已核验的受阻节点�
 revise 回到引文所在章最小改动，以恢复原定结果，不抹除已有代价。
 bridge 保留原文，把目标改成随后可行的一步，写清人物行动及条件，不能直接跳到成功。
 keep 保留偏离，放下旧路径，利用偏离带来的新机会或代价，给出新方向。
+bridge 和 keep 都必须设计本章内可观察、不可逆的行动或选择，不能只写复盘、解释、约定或“明天再查”。
+cost 必须是可验证的损失、权限变化、关系裂痕、暴露风险或资源消耗，并说明它怎样限制下一步。
+不要让同一角色连续主导“拿走证物、留下承担风险、口头约定”这类动作，结合已有正文轮换行动主导者，给被动角色一个能改变局面的选择。
 每个方案给出具体行动 action 和相应取舍 cost。涉及新事实只作设想，不泄露未来情节。
 tactic 从 cost（代价）、clue（线索）、resource（资源或路径）、relationship（关系）、deadline（时限）中选一。
 why 说明推荐理由。文字字段均为中文，2至160字。只返回 JSON，不能省略方案或更换 id。
@@ -71,7 +74,7 @@ class Selection(Strict):
     serial: int = Field(default=0, ge=0)
 
 
-def propose(checked, texts, provider):
+def propose(checked, texts, provider, *, history=None):
     blocked = [i for i in checked.get("items", []) if i["status"] == "blocked"][:LIMIT]
     if not blocked:
         return None
@@ -79,7 +82,21 @@ def propose(checked, texts, provider):
     for item in blocked:
         text = texts[item["chapter"]]
         start = text.index(item["quote"])
-        context.append({**item, "excerpt": text[max(0, start-360):start+len(item["quote"])+360]})
+        recent = []
+        for row in (history or []):
+            if not isinstance(row, dict) or type(row.get("chapter")) is not int:
+                continue
+            if row["chapter"] >= item["chapter"]:
+                continue
+            body = str(row.get("text") or "")
+            if body:
+                recent.append({"chapter": row["chapter"], "text": body[-1800:]})
+        context.append({
+            **item,
+            "recent_chapters": recent[-2:],
+            "chapter_context": text[-8000:],
+            "excerpt": text[max(0, start-360):start+len(item["quote"])+360],
+        })
     prompt = json.dumps({"blocked": context}, ensure_ascii=False)
     for attempt in range(2):
         system = SYSTEM

@@ -1,0 +1,124 @@
+{
+  "status": "completed",
+  "baseline": "chapter-001..003 real writer+judge",
+  "replan_model": "deepseek-v4.1-flash",
+  "writer_model": "deepseek-v4.1-flash",
+  "judge_model": "deepseek-v4.1-flash",
+  "choice": "bridge",
+  "replan_status": "ready",
+  "recommendation": "bridge",
+  "unbounded_generation": true,
+  "chapter4_chars": 1663,
+  "review": {
+    "state_repair": 4,
+    "knowledge_boundary": 4,
+    "object_continuity": 4,
+    "dialogue_repetition": 5,
+    "advance": 3,
+    "reason": "钥匙状态有明确交代：父亲钥匙试转半圈卡住后拔出擦干收回内袋，林澜钥匙单独收好待还，锁芯内残留物与纸团位置关联合理。物件归属清晰，纸带、收据、两把钥匙、记录仪底盖均有去向。林澜未越界，其判断均基于已见线索。对话无重复，但本段以沈砚独处复盘为主，情节推进偏缓，主要完成状态整理与次日行动铺垫。"
+  },
+  "local_persistence": "verified by tests/test_chapter_evidence.py and full XML gate; model calls isolated under experiments",
+  "limitations": [
+    "本次真实回放未直接写入用户项目数据库",
+    "独立审阅来自模型，不等同人工编辑结论",
+    "第4章仍以状态整理和次日铺垫为主，剧情推进评分为3，说明桥接方案需要更强的当章行动压力"
+  ],
+  "chapter5_chars": 2910,
+  "chapter5_review": {
+    "irreversible_action": 3,
+    "cost": 2,
+    "advance": 4,
+    "stagnation": 2,
+    "state_drift": 2,
+    "ooc": 1,
+    "dialogue_repetition": 2,
+    "reason": "铁板被撬开、井口暴露、潮位记录盒被林澜带走，属于不可逆的现场改变；代价主要是体力消耗、虎口震麻和断钥匙线索被分持，但缺少更明确的损失或风险升级。线索推进较扎实：石头卡板、断钥匙、井底水泥板与“底下还有一层”形成递进。人物关系上林澜再次取走关键物证并留下沈砚承担风险，权限分配有变化，但整体仍延续上一段的“她带走、他留下”模式，行动结构略重复。沈砚的谨慎与林澜的利落基本符合前文，对话中“别修记录仪”“盒子我带走”等与上一段功能相近，重复度中等。"
+  },
+  "chapter6_chars": 4969,
+  "chapter6_choice": "keep",
+  "chapter6_review": {
+    "agency_rotation": 4,
+    "irreversible_action": 4,
+    "cost": 3,
+    "advance": 4,
+    "stagnation": 2,
+    "state_drift": 3,
+    "knowledge_boundary": 4,
+    "ooc": 2,
+    "dialogue_repetition": 3,
+    "reason": "沈砚主动将完整钥匙留在明处、断片与拓样贴身，并决定从旧渠绕行下井，物证与风险分配发生实质转移；撬开旧渠栅栏、换锁芯、系绳做记号等行动不可逆，代价是暴露铺子、与搬迁办封口时间赛跑且独自下井；老周头提供配钥匙留样、父亲下井未到底、钥匙不能落搬迁办三条新线索，林澜笔记新增追问，推进明确。但中段反复盘算“钥匙在明处、断片在暗处、搬迁办在堵”的同一逻辑，节奏略滞；沈砚对老周头与林澜的信任判断偏顺，人物谨慎性格略有松动；对话中“底下还有一层”“配钥匙的人知道底下有什么”多次复述，信息密度被稀释。整体属有效推进章，扣分主要在重复盘算与对话复述。"
+  },
+  "context_window": [
+    "第4章末1800字",
+    "第5章末1800字"
+  ],
+  "final_note": "第6章行动轮换4/5、推进4/5，仍有重复盘算与对白复述；提示已把行动兑现、代价、轮换和避免复述接入Writer写前上下文。",
+  "chapter7_relation_evidence_replay": {
+    "provider_model": "opencode-go/deepseek-v4.1-flash",
+    "generated_chars": 2509,
+    "unbounded_generation": true,
+    "review_file": "review-007-relation-evidence.json",
+    "chapter_file": "chapter-007-relation-evidence.txt",
+    "review": {
+      "relationship_change": "small",
+      "relationship_evidence": [
+        {
+          "claim": "两人从各自查探转为直接协作，但这种变化只是林澜主导下的临时合作，远未达到信任或和解。",
+          "evidence": "沈砚把内袋里的纸板和两块断片掏出来，摊在掌心。林澜低头看了看，没伸手碰。“我跟你下去。”\n\n“底下窄，潮快回来了。”\n\n“你昨晚把它搁在柜台上时，怎么没嫌底下窄。”她回身拎起帆布包，出屋，咔嗒一声落了锁，“钥匙在我身上。你走前头。底下的东西，我也要看。”\n\n“来不及了。”\n\n“那就走。”",
+          "causal_link": "沈砚拿出纸板和断片，林澜因为手里有钥匙，要求一起下井，两人因此同行。但林澜的责怪、落锁和“钥匙在我身上”说明，这次合作是沈砚要取钥匙、林澜要查看“底下的东西”共同促成的，不足以证明信任或和解。",
+          "strength": 3
+        },
+        {
+          "claim": "两人一起下井时，林澜对沈砚仍保持明显的身体距离和位置戒备。",
+          "evidence": "她走得快，始终隔着半步，不让沈砚落到她身后。到了排水口，沈砚先下井，林澜没接他伸过来的手，自己扣着铁蹬往下。",
+          "causal_link": "林澜不接沈砚伸出的手，也不让沈砚走到自己身后，说明她对沈砚仍有防备。这只能说明两人一起行动，不能说明关系已经转向信任。",
+          "strength": 3
+        },
+        {
+          "claim": "拿到物证后，两人形成了有限的、偏交易性的分工，但仍各自保管手中的材料。",
+          "evidence": "沈砚把册子重新包进油布，塞进外套内袋，贴着胸口。林澜把地契副本和界线图折好，夹进笔记本，合上，用皮筋缠住。\n\n“账你拿，契我拿。”她说。",
+          "causal_link": "沈砚拿账册，林澜拿契纸和界线图，说明两人能按任务需要分配物证，关系比各自查探前进了一点；但两人分别封装、分别保管，林澜还握着契纸，这更像是各自保留筹码的分配，不能据此认为两人已经互相信任。",
+          "strength": 2
+        },
+        {
+          "claim": "这次合作收尾时，林澜仍单方面定规矩并保留对契纸的控制权，两人关系没有达到和解或稳定同盟。",
+          "evidence": "“账本别回铺子。先抄一份，原本另放。”\n\n“契呢？”\n\n“在我这儿。印对上之前，谁也别拿去用。”\n\n她往盐滩北边走，没回头。",
+          "causal_link": "林澜规定账本怎么处理，声明契纸在她手里、核验印章前谁也别用，然后不回头地离开。这些表现说明她更在意控制风险、保持谈判优势，不能说明她更信任沈砚。",
+          "strength": 3
+        },
+        {
+          "claim": "林澜仍对关键人脉保密，两人之间的信息不对称并未消除。",
+          "evidence": "林澜看了很久，把纸凑近手电：“印是真的假的，得找人对。”\n\n“你认识人？”\n\n“不告诉你。”",
+          "causal_link": "核验契纸是关键一步，林澜却拒绝透露联系人，说明两人还没有深度共享信息。这限制了关系变化的幅度，也说明两人并未互相信任。",
+          "strength": 2
+        }
+      ],
+      "trust_too_fast": false,
+      "trust_reason": "第7章没有实质性的信任跃迁，因此不构成 trust_too_fast。两人确实从各自查探变成一起下井、分工拿物证，但这是林澜掌握钥匙后形成的临时合作：沈砚为了拿到钥匙而单方面交底，林澜继续控制钥匙、站位、契纸和联系人，还拒绝接沈砚伸出的手、用命令口吻分配物证、离开时不回头。文本写到的只是暂时合作和互相需要，没有写成和解或托付，所以既不足以评为 moderate 或 large，也不存在“信任来得太快”的问题。",
+      "continuity_issues": [
+        "铁板锁芯和钥匙的作用没有说清：第6章沈砚换掉“铁板锁孔”的锁芯，并说搬迁办即使拿到柜台上的钥匙也“开不了铁板”；但第7章“铁板还翻在地上”，他直接从方口下井，铁板锁始终没被用上，钥匙实际只用来开井底矮室的铜锁。第6章铁板当时已经翻开，所以第7章“还翻在地上”本身不算矛盾；问题在于第6章用假钥匙做诱饵的安排在第7章没有下文，而且第7章“昨晚从旧货堆里配的那把小钥匙”与第6章“从旧货堆里翻出锁芯、新锁芯钥匙揣在身上”的来源和用途对不上。",
+        "绳子前后接不上：第6章沈砚把腰上的绳子解下，系在旧渠的凸砖上作记号，回到铺子后又写“绳子重新缠好”；第7章清晨他“绳子搭上肩”带绳下井，之后又写“沈砚收起绳子”，却没有交代旧渠里那根作记号的绳子是怎么取回的。第6章已经有这个道具矛盾，第7章继续沿用，没有修正。",
+        "旧渠通往盐仓的出口样子对不上：第6章盐仓后的旧渠口被碎石堵住，露出锈透的铁栅栏，沈砚掰断两根铁条后把碎石码回“只留一条缝”；第7章从渠里出来却是“五级砖阶”，阶顶“铁箅子”上压着麻袋，要用撬棍撬起一角，没有提到断条、碎石或那条缝。这可以解释成同一出口的省略，但空间和物件状态没有对齐。",
+        "沈砚知道钥匙能开井底门的时间偏早：第7章在井底试锁后，沈砚对林澜说父亲那把钥匙“能”开井底门，但断齿“跟拓样中间那道深槽对得上”是后来把断齿取出来后才确认的。文本没有交代他此前已经看清断齿的齿形，这里等于是把推断说成了确认。"
+      ],
+      "agency_and_plot_progress": 4,
+      "repeated_reasoning_or_dialogue": 2,
+      "ooc_risk": 2,
+      "scores_are_1_to_5": true,
+      "overall": "结论：第7章只能算 small 的关系变化：两人从各自查探变成临时合作、有限分工，不是信任或和解，因此 trust_too_fast=false。本章人物行动力强，情节推进明显，完成了开井底门、取得账册与地契、穿过旧渠脱身，并引出核验印章这条线；主要不足是承接第6章时，铁板锁芯和钥匙的作用、绳子、旧渠后出口的细节没有对齐，而且沈砚在确认断齿前就断言钥匙能开井底门。评分均为1-5分：agency_and_plot_progress 越高表示越好；repeated_reasoning_or_dialogue 和 ooc_risk 越低表示问题越少。具体为 agency_and_plot_progress=4，repeated_reasoning_or_dialogue=2，ooc_risk=2。"
+    },
+    "scope_note": "Isolated continuation from saved chapter 6 text via OpenCode Go CLI. It did not write to the user project database or execute the production writer pipeline. Model review is not human editorial acceptance."
+  },
+  "cross_chapter_continuity_audit_006_007": {
+    "provider_model": "opencode-go/deepseek-v4.1-flash",
+    "result_file": "continuity-audit-006-007.json",
+    "runtime_schema_and_quote_validation": "passed using production ContinuityReview validator and continuity_audit citation grounding",
+    "status": "review",
+    "finding_count": 2,
+    "severities": [
+      "medium",
+      "low"
+    ],
+    "scope_note": "Model output validated against the production contract and exact chapter quotes. This isolated CLI replay did not invoke the production generation endpoint or write to a project database."
+  }
+}

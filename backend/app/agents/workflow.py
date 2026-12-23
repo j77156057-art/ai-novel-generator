@@ -148,7 +148,7 @@ STEP_WRITE_KINDS: dict[str, tuple[str, ...]] = {
     # 那一步还是「没有待批项」，agent 若只能站在那一步才许提修复，
     # 就被卡在「明明查出了问题却提不了修复」（实测：真书项目 8 就是这样）。
     'review_body': (
-        'close_acceptance', 'apply_body_repair',
+        'close_acceptance', 'apply_body_repair', 'choose_chapter_replan',
         # 正文写完/审完仍可能缺计划（规划写完 / 半填）：规划修复是用户批准的
         # 动作，在这里给 agent 一个正当出口，否则它只能卡在「写不下去」。
         'extend_plan', 'replan_timeline',

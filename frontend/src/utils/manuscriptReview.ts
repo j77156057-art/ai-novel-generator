@@ -9,6 +9,7 @@ export type Check = {
   evidence?: PlotEvidenceItem[];
   targets?: PlanProgressItem[];
   world?: WorldReport;
+  continuity?: NonNullable<GenerationQuality["chapter_evidence"]>["continuity_review"];
 };
 
 function worldCheck(world: WorldReport): Check {
@@ -64,6 +65,69 @@ function planCheck(plan: NonNullable<GenerationQuality["plan_progress"]>): Check
     plan.omitted && `${plan.omitted} 项未检查`].filter(Boolean).join(" · ");
   return { label, targets: [...blocked, ...uncertain, ...met], detail,
     state: blocked.length ? "issue" : uncertain.length || plan.omitted ? "unknown" : "ok" };
+}
+
+function chapterEvidenceCheck(review: NonNullable<GenerationQuality["chapter_evidence"]>): Check {
+  const label = "伏笔验收";
+  const messages: Record<string, string> = {
+    stale: "正文或总纲已有改动，旧证据已停用",
+    ambiguous: "同章有多段或跨章稿件，本次未自动核验",
+    too_long: "超出单次伏笔验收范围，未做自动判定",
+    unavailable: "暂未取得可核对的原文证据",
+  };
+  if (!review.items?.length || !["passed", "repaired", "review"].includes(review.status)) {
+    return { label, state: "unknown", detail: Object.hasOwn(messages, review.status)
+      ? messages[review.status] : "当前没有可用的核验记录" };
+  }
+  const needsReview = review.items.filter(i => i.state === "missing" || i.state === "violated");
+  const uncertain = review.items.filter(i => i.state === "uncertain");
+  const history = review.knowledge_sources ?? [];
+  const unverifiedHistory = history.filter(source => source.state !== "met");
+  const examples = (needsReview.length ? needsReview : uncertain.length ? uncertain : review.items)
+    .slice(0, 2).map(item => {
+      const quote = item.sources?.[0];
+      return `「${item.thread}」${item.reason}${quote ? `（第 ${quote.paragraph} 段「${quote.quote}」）` : ""}`;
+    });
+  const provenance = unverifiedHistory.length ? `历史知情依据 ${unverifiedHistory.length} 条待核对` : "";
+  const summary = review.status === "repaired" ? `已局部返修 ${review.paragraphs?.length ?? 0} 段并复验`
+    : review.repair === "evidence_review" ? `${needsReview.length} 项待处理，线索证据需核对，已保留现稿`
+    : needsReview.length ? `${needsReview.length} 项待处理，已保留现稿`
+    : uncertain.length ? `${uncertain.length} 项仍待确认` : `${review.items.length} 项已核对`;
+  return { label, state: needsReview.length ? "issue" : uncertain.length || unverifiedHistory.length ? "unknown" : "ok",
+    detail: [summary, provenance, ...examples].filter(Boolean).join(" · ") };
+}
+
+function chapterContinuityCheck(
+  review: NonNullable<GenerationQuality["chapter_evidence"]>["continuity_review"],
+): Check | null {
+  if (!review) return null;
+  const label = "跨章连续性";
+  const checks = Array.isArray(review.checks) ? review.checks : [];
+  const confirmed = checks.filter(item => ["high", "medium", "low"].includes(item.severity));
+  const uncertain = checks.filter(item => item.severity === "uncertain");
+  if (review.status === "unavailable" || review.status === "ambiguous") {
+    return { label, state: "unknown", detail: review.status === "ambiguous"
+      ? "前章正文不唯一，未执行跨章核对" : "跨章核对暂不可用" };
+  }
+  if (!["passed", "review"].includes(review.status)) return null;
+  const severityLabel: Record<string, string> = { high: "明确冲突", medium: "较强疑点", low: "轻微疑点", uncertain: "待确认" };
+  const kindLabel: Record<string, string> = {
+    object_state: "物件状态", space: "空间与路线", sequence: "行动顺序", knowledge: "知情边界", other: "其他事实",
+  };
+  const detail = checks.slice(0, 4).map(item => {
+    const severity = severityLabel[item.severity] ?? "待核对";
+    const kind = kindLabel[item.kind] ?? "连续性";
+    const before = item.prior_sources?.[0]?.quote;
+    const after = item.sources?.[0]?.quote;
+    return [`${severity} · ${kind}`, item.reason,
+      before && `第 ${review.prior_chapter ?? "前"} 章「${before}」`,
+      after && `第 ${review.chapter ?? "本"} 章「${after}」`].filter(Boolean).join("：");
+  });
+  if (!checks.length) return { label, state: "ok", detail: "未发现有原文依据的跨章事实冲突" };
+  return { label, state: confirmed.length ? "issue" : "unknown",
+    detail: [`对照第 ${review.prior_chapter ?? "前"} 章与第 ${review.chapter ?? "本"} 章`,
+      `${confirmed.length} 处有疑点`, uncertain.length && `${uncertain.length} 处信息不足`, ...detail].filter(Boolean).join(" · "),
+    continuity: review };
 }
 
 function recallCheck(r: NonNullable<GenerationQuality["recall_revision"]>): Check {
@@ -138,6 +202,11 @@ function checks(q?: GenerationQuality | null): Check[] {
   if (q?.world_state) results.push(worldCheck(q.world_state));
   if (q?.recall_revision) results.push(recallCheck(q.recall_revision));
   if (q?.plan_progress) results.push(planCheck(q.plan_progress));
+  if (q?.chapter_evidence) {
+    results.push(chapterEvidenceCheck(q.chapter_evidence));
+    const continuity = chapterContinuityCheck(q.chapter_evidence.continuity_review);
+    if (continuity) results.push(continuity);
+  }
   const plot = q?.plot_progress;
   if (plot) {
     const label = "三章推进";
@@ -290,6 +359,8 @@ export function manuscriptDiscussionHints(
         ? `请核对「${item.world.rehearsal.source.quote}」发生前人物是否到场、持有物件并已获知所需信息。` : null,
       ...(item.world?.conflicts ?? []).slice(0, 2).map(c =>
         `第${c.before.chapter}章「${c.before.quote}」与第${c.after.chapter}章「${c.after.quote}」。${c.reason}`),
+      ...(item.continuity?.checks ?? []).slice(0, 3).map(c =>
+        `第${item.continuity?.prior_chapter ?? "前"}章「${c.prior_sources[0]?.quote ?? ""}」与第${item.continuity?.chapter ?? "本"}章「${c.sources[0]?.quote ?? ""}」。${c.reason}`),
       ...(item.targets ?? []).filter(t => t.status === "blocked").slice(0, 3)
         .map(t => `原定第${t.due}章${t.kind}「${t.goal.slice(0, 120)}」，第${t.chapter}章仍有阻碍「${t.quote}」。`),
       ...(item.evidence ?? []).map(e => `第${e.chapter}章「${e.quote}」`)].filter(Boolean).join("\n"))

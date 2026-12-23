@@ -38,6 +38,7 @@ ACTION_KINDS: tuple[str, ...] = (
     "apply_body_repair",
     "derived_rebuild",
     "unlock_generation",
+    "choose_chapter_replan",
 )
 
 #: 提案状态机。
@@ -261,6 +262,36 @@ def _precondition_unlock_generation(db: Any, project: Any,
     return _digest(payload), '派生数据是否已重建、整段验收是否已通过、正文指纹'
 
 
+def _precondition_choose_chapter_replan(db: Any, project: Any,
+                                        params: Mapping[str, Any]) -> tuple[str, str]:
+    """An agent may stage a selected direction only for the exact live review."""
+    from app.generation import chapter_evidence
+    from app.models import Generation
+
+    generation_id = params.get('generation_id')
+    revision = str(params.get('revision') or '')
+    choice = str(params.get('choice') or '')
+    row = db.get(Generation, int(generation_id)) if generation_id else None
+    if row is None or int(row.project_id) != int(project.id):
+        raise ActionProposalError('chapter_replan_missing', '找不到对应的章节正文。')
+    try:
+        quality = json.loads(row.quality_json or '{}')
+    except (TypeError, ValueError):
+        quality = {}
+    report = quality.get('chapter_evidence') if isinstance(quality, dict) else None
+    public = chapter_evidence.public_report(row, report) if isinstance(report, dict) else {}
+    proposal = (public.get('replanning') or {}).get('proposal')
+    choices = {'auto', 'revise', 'bridge', 'keep', 'pause'}
+    if not proposal or proposal.get('revision') != revision or choice not in choices:
+        raise ActionProposalError('chapter_replan_stale', '本章重规划候选已失效，请重新读取章节审校结果。')
+    payload = {
+        'generation_id': row.id, 'text': row.text or '',
+        'plan_version': report.get('plan_version'), 'revision': revision,
+        'current_choice': proposal.get('choice'), 'choice': choice,
+    }
+    return _digest(payload), '目标正文、总纲版本、重规划候选和所选方向'
+
+
 def _outline_text(project: Any) -> str:
     outline = getattr(project, 'outline', None)
     if isinstance(outline, str):
@@ -281,6 +312,7 @@ PRECONDITIONS: dict[str, Callable[[Any, Any, Mapping[str, Any]], tuple[str, str]
     'apply_body_repair': _precondition_apply_body_repair,
     'derived_rebuild': _precondition_derived_rebuild,
     'unlock_generation': _precondition_unlock_generation,
+    'choose_chapter_replan': _precondition_choose_chapter_replan,
 }
 
 
@@ -632,6 +664,153 @@ def _exec_unlock_generation(db: Any, project: Any, proposal: Any, *,
     }
 
 
+def _exec_choose_chapter_replan(db: Any, project: Any, proposal: Any, *,
+                                actor: str | None = None,
+                                background_tasks: Any = None) -> dict[str, Any]:
+    body = proposal.body_json if isinstance(proposal.body_json, dict) else {}
+    from app.models import Generation
+    from app.routers.generation import PlanChoiceBody, choose_chapter_replan
+    pre_outline_revision = None
+    requested_choice = str(body.get('choice') or 'auto')
+    if requested_choice in {'bridge', 'keep'}:
+        from app.routers.story_plan import apply_chapter_replan_to_outline
+        target = db.get(Generation, int(body['generation_id']))
+        if target is None or target.project_id != project.id:
+            raise ActionProposalError('chapter_replan_stale', '目标正文已变化，局部章纲没有应用。')
+        try:
+            pre_outline_revision = apply_chapter_replan_to_outline(
+                db, project, target, choice=requested_choice,
+                revision=str(body.get('revision') or ''),
+            )
+        except Exception as exc:
+            from fastapi import HTTPException
+            if isinstance(exc, HTTPException):
+                raise ActionProposalError('chapter_replan_stale', str(exc.detail)) from exc
+            raise
+    result = {}
+    if requested_choice not in {'bridge', 'keep'}:
+        try:
+            result = choose_chapter_replan(
+                int(project.id), int(body['generation_id']),
+                PlanChoiceBody(target_id=int(body.get('target_id') or 1),
+                               revision=str(body.get('revision') or ''),
+                               choice=requested_choice), db,
+            )
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ActionProposalError('chapter_replan_failed', '重规划选择无效，请重新读取审校结果。') from exc
+        except Exception as exc:
+            from fastapi import HTTPException
+            if isinstance(exc, HTTPException):
+                raise ActionProposalError('chapter_replan_failed', str(exc.detail)) from exc
+            raise
+    else:
+        db.commit()
+        result = {'quality': {'chapter_evidence': {'replanning': {'proposal': {
+            'choice': requested_choice, 'recommend': requested_choice,
+        }}}}}
+    replanning = result.get('quality', {}).get('chapter_evidence', {}).get('replanning') or {}
+    selected = replanning.get('proposal') if isinstance(replanning, dict) else None
+    effective = (selected.get('recommend') if selected and selected.get('choice') == 'auto'
+                 else selected.get('choice') if selected else body.get('choice'))
+    output = {'generation_id': body.get('generation_id'), 'choice': body.get('choice'),
+              'note': '作者选择已记录。后续写作会遵守新方向，但不会把尚未发生的内容当成事实。',
+              'replanning': replanning}
+    if effective in {'bridge', 'keep'}:
+        if pre_outline_revision is None:
+            from app.routers.story_plan import apply_chapter_replan_to_outline
+            target = db.get(Generation, int(body['generation_id']))
+            if target is None or target.project_id != project.id:
+                raise ActionProposalError('chapter_replan_stale', '目标正文已变化，局部章纲没有应用。')
+            try:
+                pre_outline_revision = apply_chapter_replan_to_outline(
+                    db, project, target, choice=str(effective),
+                    revision=str(body.get('revision') or ''),
+                )
+                db.commit()
+            except Exception as exc:
+                db.rollback()
+                from fastapi import HTTPException
+                if isinstance(exc, HTTPException):
+                    raise ActionProposalError('chapter_replan_stale', str(exc.detail)) from exc
+                raise
+        output['outline_revision'] = pre_outline_revision
+        if pre_outline_revision:
+            from app.generation import chapter_evidence
+            refreshed = db.get(Generation, int(body['generation_id']))
+            raw_quality = json.loads(refreshed.quality_json or '{}')
+            report = raw_quality.get('chapter_evidence') if isinstance(raw_quality, dict) else None
+            if isinstance(report, dict):
+                output['replanning'] = chapter_evidence.public_report(refreshed, report).get('replanning') or output['replanning']
+        output['note'] = '作者选择已写入下一章局部章纲版本，并保留来源、代价与版本差异。'
+    if effective != 'revise':
+        return output
+
+    # The author-approved revise choice delegates to the existing rewrite path,
+    # including its snapshot, writer checks and post-write chapter evidence audit.
+    from app.routers.assistant_generation import AssistantInvokeGenerationRequest, _invoke_generation_impl
+    target = db.get(Generation, int(body['generation_id']))
+    if target is None or target.project_id != project.id:
+        raise ActionProposalError('chapter_replan_stale', '目标正文已变化或不存在，重写未启动。')
+    action = selected.get('revise') if selected else None
+    instruction = (
+        f"按已确认的章节目标重写第 {target.chapter_range or target.segment_no} 段。"
+        f"目标是：{(replanning.get('goal') or '')[:500]}。"
+        f"返修方向是：{(action or {}).get('action', '')[:500]}。"
+        f"必须保留的取舍是：{(action or {}).get('cost', '')[:240]}。"
+        "只写当前章，不预支后续剧情。生成后必须重新通过当前章节目标与伏笔证据审校。"
+    )
+    try:
+        rewritten = _invoke_generation_impl(AssistantInvokeGenerationRequest(
+            project_id=int(project.id), action='regenerate_segment',
+            segment_no=int(target.segment_no), instruction=instruction,
+        ), db, hold_lease=True)
+    except Exception as exc:
+        raise ActionProposalError('chapter_replan_rewrite_failed',
+                                  f'定向返修失败，系统保留原稿或按快照状态处理。{str(exc)[:180]}') from exc
+    if not isinstance(rewritten, dict):
+        raise ActionProposalError('chapter_replan_rewrite_failed', '重写没有返回可核对的章节结果。')
+    segment = rewritten.get('segment') if isinstance(rewritten.get('segment'), dict) else {}
+    quality = segment.get('quality') if isinstance(segment.get('quality'), dict) else {}
+    evidence = quality.get('chapter_evidence') if isinstance(quality.get('chapter_evidence'), dict) else {}
+    goals_met = bool(evidence.get('items')) and all(
+        item.get('state') == 'met' for item in evidence['items']
+        if item.get('kind') == 'chapter_goal'
+    ) and any(item.get('kind') == 'chapter_goal' for item in evidence['items'])
+    if evidence.get('status') not in {'passed', 'repaired'} or not goals_met:
+        snapshot_id = rewritten.get('snapshot_id')
+        if not snapshot_id:
+            raise ActionProposalError(
+                'chapter_replan_review_failed',
+                '返修复审未通过且缺少快照编号。请停止后续写作并人工检查该段。',
+            )
+        try:
+            from app.agents.dialog.rollback import rollback_snapshot
+            restored = rollback_snapshot(
+                db, project, int(snapshot_id), mode='text_only', actor='agent:chapter-replan',
+            )
+        except Exception as exc:
+            raise ActionProposalError(
+                'chapter_replan_review_failed',
+                '返修复审未通过，自动回滚遇到冲突。正文可能保留了候选稿，请先人工核对。'
+                f' {str(exc)[:120]}',
+            ) from exc
+        raise ActionProposalError(
+            'chapter_replan_review_failed',
+            '定向重写未通过当前章节目标复审，已按快照恢复原稿。'
+            f" 回滚状态：{restored.get('operation')}。",
+        )
+    output.update(
+        rewritten=True, generation_id=segment.get('id'),
+        snapshot_id=rewritten.get('snapshot_id'),
+        note='定向重写已通过当前章节目标和伏笔证据复审，候选正文已写入。',
+        chapter_evidence={
+            'status': evidence.get('status'), 'version': evidence.get('version'),
+            'items': evidence.get('items'),
+        },
+    )
+    return output
+
+
 #: 动作类别 → 执行器。
 EXECUTORS: dict[str, Callable[..., dict[str, Any]]] = {
     'plan_outline': _exec_plan_outline,
@@ -643,6 +822,7 @@ EXECUTORS: dict[str, Callable[..., dict[str, Any]]] = {
     'apply_body_repair': _exec_apply_body_repair,
     'derived_rebuild': _exec_derived_rebuild,
     'unlock_generation': _exec_unlock_generation,
+    'choose_chapter_replan': _exec_choose_chapter_replan,
 }
 
 
@@ -695,6 +875,7 @@ ACTION_ENDPOINTS: dict[str, str] = {
     'apply_body_repair': '/api/assistant/body-repairs',
     'derived_rebuild': '/api/assistant/derived-rebuilds',
     'unlock_generation': '/api/assistant/derived-rebuilds',
+    'choose_chapter_replan': '/api/generations/{project_id}/{generation_id}/chapter-replan-choice',
 }
 
 
@@ -704,6 +885,9 @@ def build_action_body(kind: str, project_id: int, *,
                       count: int | None = None,
                       instruction: str | None = None,
                       max_chars: int | None = None,
+                      generation_id: int | None = None,
+                      choice: str | None = None,
+                      revision: str | None = None,
                       db: Any = None,
                       project: Any = None,
                       repair: Mapping[str, Any] | None = None) -> dict[str, Any]:
@@ -773,6 +957,18 @@ def build_action_body(kind: str, project_id: int, *,
             'base_fingerprint': derived_fingerprint(db, int(project_id)),
             'action': action,
         }
+    if kind == 'choose_chapter_replan':
+        choices = {'auto', 'revise', 'bridge', 'keep', 'pause'}
+        if not generation_id or choice not in choices:
+            raise ActionProposalError('chapter_replan_needs_scope', '选择重规划方向需要正文段和明确选项。')
+        if not revision or len(str(revision)) != 64:
+            raise ActionProposalError('chapter_replan_revision_missing', '请先读取当前重规划候选版本。')
+        if db is None or project is None:
+            raise ActionProposalError('missing_context', '选择重规划方向需要核对当前候选。')
+        params = {'generation_id': int(generation_id), 'choice': choice, 'revision': str(revision)}
+        _precondition_choose_chapter_replan(db, project, params)
+        return {'project_id': int(project_id), 'generation_id': int(generation_id),
+                'target_id': 1, 'choice': choice, 'revision': str(revision)}
     raise ActionProposalError('unknown_action_kind',
                               f'未知的动作类型 {kind!r}；合法取值 {list(ACTION_KINDS)}')
 

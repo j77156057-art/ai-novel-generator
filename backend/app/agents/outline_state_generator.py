@@ -176,7 +176,9 @@ def _character_lines(characters: list[dict] | None) -> str:
             continue
         role = str(card.get("role") or "")
         goal = str(card.get("goal") or card.get("motivation") or "")
-        lines.append(f"- {card['name']}｜{role}｜{_clip(goal, 80)}")
+        aliases = "、".join(str(value) for value in (card.get("aliases") or []) if value)
+        mention = f"（可称 {aliases}）" if aliases else ""
+        lines.append(f"- {card['name']}{mention}｜{role}｜{_clip(goal, 80)}")
     return "\n".join(lines)
 
 
@@ -222,6 +224,8 @@ def build_plan_prompt(
     prior: list[dict] | None,
     characters: list[dict] | None,
     guidance: str | None = None,
+    guidance_limit: int = 1200,
+    enforce_block_quotas: bool = True,
     forbidden_terms: list[str] | None = None,
     failure_reasons: list[str] | None = None,
     existing_titles: set[str] | None = None,
@@ -260,7 +264,8 @@ def build_plan_prompt(
         f"1. 只规划第 {start} 章到第 {end} 章，共 {length} 章，章号连续，不得缺章。",
         "2. 每章 states 至少 2 类，其中至少 2 类来自 "
         "goal/relationship/knowledge/power。",
-        f"3. {_quota_line(length)}",
+        f"3. {_quota_line(length)}" if enforce_block_quotas else
+        "3. 短分段按总纲安排实际转折和收束，不为了配额制造反转或节外生枝。",
         "4. 每章给 3 个 beat：目标、阻碍、转折/代价；主角必须做一个主动选择。",
         "5. 标题 2~6 字，不得与已有标题重复，也不得与相邻章同名。",
         "6. 不要写 summary，不要写正文。",
@@ -279,7 +284,7 @@ def build_plan_prompt(
             f"全书已有标题（新标题不得与这些重复，参考前 600 个）：{sample}",
         ]
     if guidance:
-        parts += ["", f"本段创作要求：{_clip(guidance, 1200)}"]
+        parts += ["", f"本段创作要求：{_clip(guidance, guidance_limit)}"]
     if forbidden_terms:
         parts += ["", f"禁写词（本段不得出现）：{'、'.join(forbidden_terms[:30])}"]
     if not characters:
@@ -306,6 +311,7 @@ def build_summary_prompt(
     prior: list[dict] | None,
     characters: list[dict] | None,
     guidance: str | None = None,
+    guidance_limit: int = 1200,
     forbidden_terms: list[str] | None = None,
     failure_reasons: list[str] | None = None,
     previous_events: list[dict] | None = None,
@@ -313,6 +319,7 @@ def build_summary_prompt(
     story_block: str | None = None,
     continuity_block: str | None = None,
     promise_block: str | None = None,
+    fixed_cast: bool = False,
 ) -> tuple[str, str]:
     """第二步：按状态计划写 summary。"""
     system = (
@@ -346,7 +353,9 @@ def build_summary_prompt(
         "",
         "硬要求：",
         "1. 每章 summary 150~280 字，写清目标、阻碍、转折、代价/钩子。",
-        "2. 至少出现 2 个有名有姓的人物；主角必须做主动选择。",
+        ("2. 使用人物表中的姓名或已列称呼；主角做主动选择。每章至少涉及"
+         "两名已登场人物，可以通过行动的后果涉及未到场人物；若当章只有一人已登场，按单人章写。"
+         if fixed_cast else "2. 至少涉及 2 名不同的登记人物；主角必须做主动选择。"),
         "3. 不得复述上一章已发生的动作；相邻章不得用同一种结尾方式。",
         "4. 不要写「转折：」「代价：」「选择：」这类标签。",
         "5. 严格按计划的章号和标题输出，不得缺章、不得改章号。",
@@ -358,6 +367,14 @@ def build_summary_prompt(
         "   目标：决定/计划/目标/打算/交易/条件/选择/拒绝/答应",
         "   力量：接伞/接杯/认主/换主/清零/得到/失去/能力",
     ]
+    if fixed_cast and characters:
+        cast_names = [str(card.get("name")) for card in characters
+                      if isinstance(card, dict) and card.get("name")]
+        if cast_names:
+            parts.append(
+                "本块人物硬约束：每章 summary 必须原样写出至少两名人物姓名。"
+                "不要只写‘他/她/对方’，可用姓名：" + "、".join(cast_names[:14])
+            )
     if story_block:
         parts.append(
             "7. 必须按上方全书剧情计划推进：单元结果要在单元末章前交付；"
@@ -366,7 +383,7 @@ def build_summary_prompt(
         number = 8 if story_block else 7
         parts.append(f"{number}. {_quality_line(quality_targets, len(plans))}")
     if guidance:
-        parts += ["", f"本段创作要求：{_clip(guidance, 1200)}"]
+        parts += ["", f"本段创作要求：{_clip(guidance, guidance_limit)}"]
     if forbidden_terms:
         parts += ["", f"禁写词（本段不得出现）：{'、'.join(forbidden_terms[:30])}"]
     if previous_events:
@@ -393,9 +410,11 @@ def build_repair_prompt(
     next_event: dict | None,
     characters: list[dict] | None,
     guidance: str | None = None,
+    guidance_limit: int = 1200,
     forbidden_terms: list[str] | None = None,
     failure_reasons: list[str] | None = None,
     required_categories: list[str] | None = None,
+    fixed_cast: bool = False,
 ) -> tuple[str, str]:
     """整块重写失败后，只修问题章。"""
     system = "你是网文大纲主编。只重写指定的一章，只输出 JSON。"
@@ -417,7 +436,9 @@ def build_repair_prompt(
         "要求：",
         "1. 只重写这一章，summary 150~250 字。",
         "2. 至少出现 2 类核心状态（目标/关系/知识/力量），并自然使用对应关键词。",
-        "3. 至少 2 个有名有姓的人物；主角做主动选择。",
+        (f"3. 至少涉及 {min(2, len(characters or []))} 名人物表中的不同人物，"
+         "可以使用已列称呼；主角做主动选择。"
+         if fixed_cast else "3. 至少涉及 2 名不同的登记人物；主角做主动选择。"),
         "4. 不要写「转折：」「代价：」「选择：」标签。",
         "5. 与上一章、下一章自然衔接，不复述已经发生的动作。",
         "",
@@ -431,6 +452,14 @@ def build_repair_prompt(
         '输出 JSON：{"chapter":%d,"title":"%s","summary":""}' % (
             plan["chapter"], plan["title"]),
     ]
+    if fixed_cast and characters:
+        cast_names = [str(card.get("name")) for card in characters
+                      if isinstance(card, dict) and card.get("name")]
+        if cast_names:
+            parts.append(
+                "人物硬约束：summary 必须原样写出至少两名人物姓名，不能只用代词。"
+                "本章可用姓名：" + "、".join(cast_names[:14])
+            )
     if required_categories:
         parts += [
             "",
@@ -440,10 +469,45 @@ def build_repair_prompt(
                 for item in required_categories),
         ]
     if guidance:
-        parts += ["", f"本段创作要求：{_clip(guidance, 1200)}"]
+        parts += ["", f"本段创作要求：{_clip(guidance, guidance_limit)}"]
     if forbidden_terms:
         parts += ["", f"禁写词（本段不得出现）：{'、'.join(forbidden_terms[:30])}"]
     return system, "\n".join(parts)
+
+
+def _eligible_cast(characters: list[dict] | None, chapter: int, fixed_cast: bool) -> list[dict]:
+    return [
+        card for card in (characters or [])
+        if isinstance(card, dict) and card.get("name")
+        and (not fixed_cast or card.get("debut", 1) <= chapter)
+    ]
+
+
+def _summary_structure_reasons(
+    summary: str,
+    *,
+    chapter: int,
+    characters: list[dict] | None,
+    forbidden_terms: list[str] | None,
+    fixed_cast: bool,
+) -> list[str]:
+    reasons: list[str] = []
+    if len(summary) < SUMMARY_MIN or len(summary) > SUMMARY_MAX:
+        reasons.append(
+            f"第{chapter}章 summary {len(summary)} 字，"
+            f"要求 {SUMMARY_MIN}~{SUMMARY_MAX} 字")
+    for tag in _FORMULA_TAGS:
+        if tag in summary:
+            reasons.append(f"第{chapter}章 summary 出现标签「{tag}」")
+            break
+    for term in forbidden_terms or []:
+        if term and term in summary:
+            reasons.append(f"第{chapter}章 summary 出现禁写词「{term}」")
+    eligible = _eligible_cast(characters, chapter, fixed_cast)
+    minimum = min(2, len({card["name"] for card in eligible})) if fixed_cast else 2
+    if eligible and len(_characters_in(summary, eligible)) < minimum:
+        reasons.append(f"第{chapter}章 summary 少于 {minimum} 名不同的已登记人物")
+    return reasons
 
 
 def _validate_single_event(
@@ -453,21 +517,12 @@ def _validate_single_event(
     characters: list[dict] | None,
     forbidden_terms: list[str] | None,
     required_categories: list[str] | None = None,
+    fixed_cast: bool = False,
 ) -> tuple[dict | None, list[str]]:
-    reasons: list[str] = []
-    if len(summary) < SUMMARY_MIN or len(summary) > SUMMARY_MAX:
-        reasons.append(
-            f"第{plan['chapter']}章 summary {len(summary)} 字，"
-            f"要求 {SUMMARY_MIN}~{SUMMARY_MAX} 字")
-    for tag in _FORMULA_TAGS:
-        if tag in summary:
-            reasons.append(f"第{plan['chapter']}章 summary 出现标签「{tag}」")
-            break
-    for term in forbidden_terms or []:
-        if term and term in summary:
-            reasons.append(f"第{plan['chapter']}章 summary 出现禁写词「{term}」")
-    if characters and len(_characters_in(summary, characters)) < 2:
-        reasons.append(f"第{plan['chapter']}章 summary 少于 2 个有名有姓的人物")
+    reasons = _summary_structure_reasons(
+        summary, chapter=plan["chapter"], characters=characters,
+        forbidden_terms=forbidden_terms, fixed_cast=fixed_cast,
+    )
     report = audit_chapters([summary], start_chapter=plan["chapter"])
     actual_categories = report.chapters[0].categories
     if len(report.chapters[0].core_categories) < 2:
@@ -506,17 +561,27 @@ def _repair_block(
     forbidden_terms: list[str] | None,
     max_retries: int,
     usage: dict,
+    guidance_limit: int = 1200,
     quality_targets: dict[str, int] | None = None,
+    fixed_cast: bool = False,
 ) -> tuple[list[dict], list[int]]:
-    """按核心状态与质量目标找出缺口章，只重写这些章。"""
+    """只重写有摘要结构问题、核心状态缺口或质量缺口的章节。"""
     by_chapter = {event["chapter"]: event for event in events}
     chapter_reports = {}
     repair_targets: dict[int, set[str]] = {}
+    structure_issues: dict[int, list[str]] = {}
     for plan in plans:
         chapter = plan["chapter"]
         event = by_chapter.get(chapter)
         if event is None:
             return [], []
+        reasons = _summary_structure_reasons(
+            event["summary"], chapter=chapter, characters=characters,
+            forbidden_terms=forbidden_terms, fixed_cast=fixed_cast,
+        )
+        if reasons:
+            structure_issues[chapter] = reasons
+            repair_targets.setdefault(chapter, set())
         report = audit_chapters([event["summary"]], start_chapter=chapter)
         chapter_reports[chapter] = report.chapters[0]
         if len(report.chapters[0].core_categories) < 2:
@@ -554,25 +619,31 @@ def _repair_block(
         plan = next(item for item in plans if item["chapter"] == chapter)
         event = by_chapter[chapter]
         required_categories = sorted(repair_targets[chapter])
-        reasons = [
-            f"第{chapter}章需要补上："
-            + "、".join(
-                CATEGORY_LABELS.get(item, item)
-                for item in required_categories)
-        ]
+        reasons = list(structure_issues.get(chapter, []))
+        if required_categories:
+            reasons.append(f"第{chapter}章需要补上：" + "、".join(
+                CATEGORY_LABELS.get(item, item) for item in required_categories))
+        repair_cast = _eligible_cast(characters, chapter, fixed_cast)
         fixed = False
         for attempt in range(max_retries + 1):
+            attempt_reasons = [
+                *reasons,
+                f"这是第 {attempt + 1}/{max_retries + 1} 次修订。请改用与上一候选不同的叙述路径，"
+                "并显式写出两名可用人物的姓名，不要复用上一候选的代词结构。",
+            ]
             system, user = build_repair_prompt(
                 project,
                 plan=plan,
                 event=event,
                 previous_event=by_chapter.get(chapter - 1),
                 next_event=by_chapter.get(chapter + 1),
-                characters=characters,
+                characters=repair_cast,
                 guidance=guidance,
+                guidance_limit=guidance_limit,
                 forbidden_terms=forbidden_terms,
-                failure_reasons=reasons,
+                failure_reasons=attempt_reasons,
                 required_categories=required_categories,
+                fixed_cast=fixed_cast,
             )
             try:
                 payload = _chat_json(provider, system, user, usage)
@@ -587,6 +658,7 @@ def _repair_block(
                 characters=characters,
                 forbidden_terms=forbidden_terms,
                 required_categories=required_categories,
+                fixed_cast=fixed_cast,
             )
             if new_event:
                 by_chapter[chapter] = new_event
@@ -696,14 +768,22 @@ def _validate_plans(
 
 
 def _characters_in(text: str, characters: list[dict] | None) -> set[str]:
-    found: set[str] = set()
+    """Identify canonical people once, even when several aliases appear."""
+    forms: dict[str, set[str]] = {}
     for card in characters or []:
-        if not isinstance(card, dict):
+        if not isinstance(card, dict) or not card.get("name"):
             continue
-        for name in [card.get("name"), *(card.get("aliases") or [])]:
-            if name and str(name) in text:
-                found.add(str(name))
-    return found
+        name = str(card["name"])
+        for raw in [name, *(card.get("aliases") or [])]:
+            if isinstance(raw, str) and raw.strip():
+                forms.setdefault(raw.strip(), set()).add(name)
+    if not forms:
+        return set()
+    # Match the longest form at each position, so 林师父 does not count as
+    # two people when someone else uses 师父 as an alias.
+    pattern = "|".join(re.escape(form) for form in sorted(forms, key=lambda form: (-len(form), form)))
+    return {next(iter(forms[match.group()])) for match in re.finditer(pattern, text)
+            if len(forms[match.group()]) == 1}
 
 
 def _category_hint(category: str) -> str:
@@ -748,6 +828,8 @@ def _validate_events(
     prior: list[dict] | None = None,
     enable_repetition: bool = False,
     engine: str | None = None,
+    enforce_block_quotas: bool = True,
+    fixed_cast: bool = False,
 ) -> tuple[list[dict], list[str]]:
     rows = payload.get("events")
     if not isinstance(rows, list):
@@ -772,19 +854,10 @@ def _validate_events(
             continue
         summary = str(row.get("summary") or "").strip()
         title = plan["title"]
-        if len(summary) < SUMMARY_MIN or len(summary) > SUMMARY_MAX:
-            reasons.append(
-                f"第{chapter}章 summary {len(summary)} 字，"
-                f"要求 {SUMMARY_MIN}~{SUMMARY_MAX} 字")
-        for tag in _FORMULA_TAGS:
-            if tag in summary:
-                reasons.append(f"第{chapter}章 summary 出现标签「{tag}」")
-                break
-        for term in forbidden_terms or []:
-            if term and term in summary:
-                reasons.append(f"第{chapter}章 summary 出现禁写词「{term}」")
-        if characters and len(_characters_in(summary, characters)) < 2:
-            reasons.append(f"第{chapter}章 summary 少于 2 个有名有姓的人物")
+        reasons.extend(_summary_structure_reasons(
+            summary, chapter=chapter, characters=characters,
+            forbidden_terms=forbidden_terms, fixed_cast=fixed_cast,
+        ))
         if title in used_titles:
             reasons.append(f"第{chapter}章标题《{title}》与已有标题重复")
         events.append({
@@ -815,7 +888,7 @@ def _validate_events(
 
     block_report = audit_blocks(report, block_size=len(events))
     if block_report:
-        if not block_report[0]["ok"]:
+        if enforce_block_quotas and not block_report[0]["ok"]:
             reasons.extend(block_report[0]["failures"])
         gaps = _quality_gaps(
             block_report[0]["counts"],
@@ -876,6 +949,9 @@ def _generate_block(
     forbidden_terms: list[str] | None,
     max_retries: int,
     usage: dict,
+    guidance_limit: int = 1200,
+    enforce_block_quotas: bool = True,
+    fixed_cast: bool = False,
     quality_targets: dict[str, int] | None = None,
     story_plan: dict | None = None,
     story_budget: dict | None = None,
@@ -898,6 +974,8 @@ def _generate_block(
             prior=prior,
             characters=block_characters or characters,
             guidance=guidance,
+            guidance_limit=guidance_limit,
+            enforce_block_quotas=enforce_block_quotas,
             forbidden_terms=forbidden_terms,
             failure_reasons=plan_reasons,
             existing_titles=used_titles,
@@ -913,7 +991,7 @@ def _generate_block(
         plans, plan_reasons, logline, new_characters = _validate_plans(
             payload, start=start, end=end, used_titles=used_titles,
             forbidden_terms=forbidden_terms)
-        if new_characters:
+        if new_characters and not fixed_cast:
             block_characters = new_characters
         if not plan_reasons:
             break
@@ -939,6 +1017,7 @@ def _generate_block(
             prior=prior,
             characters=block_characters or characters,
             guidance=guidance,
+            guidance_limit=guidance_limit,
             forbidden_terms=forbidden_terms,
             failure_reasons=summary_reasons,
             previous_events=previous_events,
@@ -946,6 +1025,7 @@ def _generate_block(
             story_block=story_block,
             continuity_block=continuity_block,
             promise_block=promise_lines,
+            fixed_cast=fixed_cast,
         )
         try:
             payload = _chat_json(provider, system, user, usage)
@@ -960,6 +1040,8 @@ def _generate_block(
             used_titles=used_titles,
             forbidden_terms=forbidden_terms,
             quality_targets=quality_targets,
+            enforce_block_quotas=enforce_block_quotas,
+            fixed_cast=fixed_cast,
             prior=prior,
             enable_repetition=story_plan is not None,
             engine=_arc_engine(story_plan, start),
@@ -1002,10 +1084,12 @@ def _generate_block(
                 events=events,
                 characters=block_characters or characters,
                 guidance=guidance,
+                guidance_limit=guidance_limit,
                 forbidden_terms=forbidden_terms,
                 max_retries=max_retries,
                 usage=usage,
                 quality_targets=quality_targets,
+                fixed_cast=fixed_cast,
             )
             if repaired_events:
                 _, remaining_reasons = _validate_events(
@@ -1015,6 +1099,8 @@ def _generate_block(
                     used_titles=used_titles,
                     forbidden_terms=forbidden_terms,
                     quality_targets=quality_targets,
+                    enforce_block_quotas=enforce_block_quotas,
+                    fixed_cast=fixed_cast,
                     prior=prior,
                     enable_repetition=story_plan is not None,
                     engine=_arc_engine(story_plan, start),
@@ -1064,6 +1150,9 @@ def generate_state_first_outline(
     max_retries: int = DEFAULT_MAX_RETRIES,
     existing_titles: set[str] | None = None,
     guidance: str | None = None,
+    guidance_limit: int = 1200,
+    enforce_block_quotas: bool = True,
+    fixed_cast: bool = False,
     forbidden_terms: list[str] | None = None,
     quality_targets: dict[str, int] | None = None,
     story_plan: dict | None = None,
@@ -1082,10 +1171,8 @@ def generate_state_first_outline(
     end = min(int(chapters), int(end or chapters))
     block_size = max(2, int(block_size))
     max_retries = max(0, int(max_retries))
-    resolved_targets = {
-        **DEFAULT_QUALITY_TARGETS,
-        **(quality_targets or {}),
-    }
+    resolved_targets = dict(DEFAULT_QUALITY_TARGETS) if enforce_block_quotas else {}
+    resolved_targets.update(quality_targets or {})
     ledger = continuity if isinstance(continuity, dict) else empty_ledger()
     usage = {
         "calls": 0,
@@ -1117,6 +1204,9 @@ def generate_state_first_outline(
             characters=all_characters or characters,
             used_titles=used_titles,
             guidance=guidance,
+            guidance_limit=guidance_limit,
+            enforce_block_quotas=enforce_block_quotas,
+            fixed_cast=fixed_cast,
             forbidden_terms=forbidden_terms,
             max_retries=max_retries,
             usage=usage,
@@ -1184,7 +1274,7 @@ def generate_state_first_outline(
         block_size=10,
     )
     full_blocks = pacing["blocks"]
-    failed = pacing["failed_blocks"]
+    failed = pacing["failed_blocks"] if enforce_block_quotas else []
     procedural_runs = pacing["procedural_runs"]
     quality_failed: list[dict] = []
     for block in full_blocks:

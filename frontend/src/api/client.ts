@@ -55,6 +55,8 @@ import type {
   BookDigestListResponse,
   BookDigestStartRequest,
   BookDigestStartResponse,
+  BookDigestReviewDecision,
+  BookDigestReviewResponse,
   BookDigestVerify,
   ChapterOutlineApplyRequest,
   ChapterOutlineDraftRequest,
@@ -504,10 +506,22 @@ export const api = {
     request<import("./storyPlan").StoryRoom>(`/projects/${pid}/story-room${before ? "?before="+before : ""}`),
   storyRound: (pid:number, id:number) =>
     request<import("./storyPlan").StoryTurn>(`/projects/${pid}/story-room/${id}`),
+  decideStoryConsistency: (pid:number,id:number,findingId:string,decision:import("./storyPlan").ConsistencyDecisionKind,note="") =>
+    request<import("./storyPlan").StoryTurn>(`/projects/${pid}/story-room/${id}/consistency-findings/${encodeURIComponent(findingId)}`,
+      jsonInit("PUT",{decision,note})),
+  reviewStoryConsistencyRepair: (pid:number,id:number,findingId:string,body:{source_fingerprint:string;candidate_entry:string}) =>
+    request<import("./storyPlan").StoryTurn>(`/projects/${pid}/story-room/${id}/consistency-findings/${encodeURIComponent(findingId)}/repair-review`,
+      jsonInit("POST",body)),
   discussStory: (pid:number, body:import("./storyPlan").StoryRequest) =>
     request<import("./storyPlan").StoryTurn>(`/projects/${pid}/story-room`, jsonInit("POST",body)),
-  adoptStory: (pid:number, id:number) =>
-    request<import("./storyPlan").StoryRoom>(`/projects/${pid}/story-room/${id}/apply`, jsonInit("POST",{confirm:true})),
+  startDeepStoryPlan: (pid:number, body:import("./storyPlan").StoryRequest) =>
+    request<import("./storyPlan").DeepStoryJob>(`/projects/${pid}/story-room/deep`, jsonInit("POST",{...body,confirm_deep_planning:true})),
+  deepStoryPlanJob: (pid:number, jobId:number) =>
+    request<import("./storyPlan").DeepStoryJob>(`/projects/${pid}/story-room/deep/${jobId}`),
+  resumeDeepStoryPlan: (pid:number, jobId:number) =>
+    request<import("./storyPlan").DeepStoryJob>(`/projects/${pid}/story-room/deep/${jobId}/resume`, jsonInit("POST",{})),
+  adoptStory: (pid:number, id:number, applyChapterOutline=false) =>
+    request<import("./storyPlan").StoryRoom>(`/projects/${pid}/story-room/${id}/apply`, jsonInit("POST",{confirm:true,apply_chapter_outline:applyChapterOutline})),
   reviewThread: (pid:number, id:number, index:number) =>
     request<import("./storyPlan").StoryReview>(`/projects/${pid}/story-room/${id}/review/${index}`,jsonInit("POST",{})),
   outlineRoom: (pid: number, start: number, count: number, before?: number) =>
@@ -802,6 +816,16 @@ export const api = {
   /** 取这本书的最新摘要（没有时后端 404，调用方按「还没生成」处理）。 */
   getBookDigest: (novelId: number) =>
     request<BookDigest>(`/books/${novelId}/digest`),
+
+  /** 作者确认或驳回带双端原文证据的因果/伏笔候选。 */
+  reviewBookDigestCandidate: (
+    novelId: number,
+    candidateId: string,
+    decision: BookDigestReviewDecision,
+  ) => request<BookDigestReviewResponse>(
+    `/books/${novelId}/digest/reviews`,
+    jsonInit("PATCH", { candidate_id: candidateId, decision }),
+  ),
 
   /** 取这本书摘要的三项验收结论。 */
   verifyBookDigest: (novelId: number) =>
@@ -1210,6 +1234,23 @@ export const api = {
     request<GenerationOut>(
       `/generations/${projectId}/${generationId}/coherence-ack`,
       jsonInit("POST", { key, acknowledged }),
+    ),
+
+  decideContinuity: (
+    projectId: number,
+    generationId: number,
+    key: string,
+    decision: "accepted" | "revise" | "rejected",
+    expectedTextVersion: string,
+    note = "",
+  ) =>
+    request<GenerationOut & {
+      key: string;
+      decision: { decision: string; note?: string };
+      repair_prompt?: string | null;
+    }>(
+      `/generations/${projectId}/${generationId}/continuity-decision`,
+      jsonInit("POST", { key, decision, note, expected_text_version: expectedTextVersion }),
     ),
 
   /** 定向返修计划（只读诊断，不调模型）。 */

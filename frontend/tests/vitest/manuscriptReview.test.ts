@@ -16,6 +16,80 @@ const decision: CreativeFeedbackOut = {
 };
 const report = (quality: GenerationQuality) => manuscriptReview({ ...segment, quality }, {});
 
+it("shows the exact prose evidence and does not mark an old review as passed", () => {
+  const checked = report({ chapter_evidence: {
+    status: "repaired", chapter: 3, paragraphs: [2], items: [{
+      id: "T1-cost", kind: "cost", thread: "谁拿走钥匙", state: "met",
+      reason: "钥匙当场易手", sources: [{ paragraph: 2, start: 10, end: 17, quote: "钥匙塞进他手里" }],
+    }],
+  } }).results.find(item => item.label === "伏笔验收");
+  expect(checked?.state).toBe("ok");
+  expect(checked?.detail).toContain("第 2 段「钥匙塞进他手里」");
+  const stale = report({ chapter_evidence: { status: "stale" } }).results
+    .find(item => item.label === "伏笔验收");
+  expect(stale?.state).toBe("unknown");
+});
+
+it("shows cross chapter continuity findings with both source passages", () => {
+  const review = report({ chapter_evidence: {
+    status: "passed", items: [{
+      id: "T1-cost", kind: "cost", thread: "钥匙交接", state: "met", reason: "已交接",
+      sources: [{ paragraph: 1, start: 0, end: 8, quote: "钥匙递给老周" }],
+    }],
+    continuity_review: {
+      status: "review", prior_chapter: 6, chapter: 7,
+      checks: [{
+        id: "continuity:test-space",
+        kind: "space", severity: "medium", reason: "出口构造前后不一致",
+        prior_sources: [{ paragraph: 42, quote: "旧渠口被碎石堵着" }],
+        sources: [{ paragraph: 39, quote: "尽头砌着五级砖阶" }],
+      }],
+    },
+  } });
+  const check = review.results.find(item => item.label === "跨章连续性");
+  expect(check?.state).toBe("issue");
+  expect(check?.detail).toContain("第 6 章「旧渠口被碎石堵着」");
+  expect(check?.detail).toContain("第 7 章「尽头砌着五级砖阶」");
+  expect(manuscriptDiscussionHints(review)).toContain("出口构造前后不一致");
+});
+
+it("keeps unavailable cross chapter checks separate from a clean result", () => {
+  const review = report({ chapter_evidence: {
+    status: "passed", items: [{
+      id: "T1-cost", kind: "cost", thread: "钥匙交接", state: "met", reason: "已交接",
+      sources: [{ paragraph: 1, start: 0, end: 8, quote: "钥匙递给老周" }],
+    }],
+    continuity_review: { status: "ambiguous", checks: [] },
+  } });
+  expect(review.results.find(item => item.label === "跨章连续性")).toMatchObject({
+    state: "unknown", detail: "前章正文不唯一，未执行跨章核对",
+  });
+});
+
+it("keeps an unproven clue visible beside the unchanged prose", () => {
+  const check = report({ chapter_evidence: { status: "review", repair: "evidence_review", items: [{
+    id: "T1-reader", kind: "reader", thread: "哪封信被盖过两次", state: "missing",
+    reason: "印泥盒留下的痕迹无法确定是哪封信",
+    sources: [{ paragraph: 3, start: 20, end: 27, quote: "盒里有两道印痕" }],
+  }] } }).results.find(item => item.label === "伏笔验收");
+  expect(check?.state).toBe("issue");
+  expect(check?.detail).toContain("线索证据需核对，已保留现稿");
+  expect(check?.detail).toContain("第 3 段「盒里有两道印痕」");
+});
+
+it("shows missing provenance when prior character knowledge has no valid source", () => {
+  const check = report({ chapter_evidence: {
+    status: "passed", items: [{
+      id: "T1-character", kind: "character", thread: "谁寄的信", state: "met",
+      reason: "本章未越权", sources: [{ paragraph: 1, start: 0, end: 5, quote: "她没有说" }],
+    }],
+    knowledge_sources: [{ chapter: 2, thread: "谁寄的信", planned: "林秋知道父亲寄信",
+      state: "unverified", generation: 7, sources: [] }],
+  } }).results.find(item => item.label === "伏笔验收");
+  expect(check?.state).toBe("unknown");
+  expect(check?.detail).toContain("历史知情依据 1 条待核对");
+});
+
 describe("稿本审阅", () => {
   it("多稿只展示验收数量和实际选择，终审弃选时保留原稿", () => {
     const base = { attempted: 4, passed: 2, before: 33 };

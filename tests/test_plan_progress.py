@@ -219,6 +219,10 @@ def test_author_controls_and_version_conflict(book, monkeypatch):
     provider, gen = staged(book)
     assert len(provider.calls) == 2
     assert [i["id"] for i in provider.calls[1]["blocked"]] == [1]
+    recent = provider.calls[1]["blocked"][0]["recent_chapters"]
+    assert [item["chapter"] for item in recent] == [3, 4]
+    assert [item["text"] for item in recent] == ["码头", "封港"]
+    assert "未来正文" not in str(recent)
     assert all(s not in str(provider.calls[1]) for s in ("秘密", "未来正文", "丢失信件"))
     checked = list_generations(1, None, db)[4]["quality"]["plan_progress"]
     proposal = checked["items"][0]["proposal"]

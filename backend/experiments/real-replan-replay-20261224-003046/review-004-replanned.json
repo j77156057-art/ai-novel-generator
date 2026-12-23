@@ -1,0 +1,10 @@
+{
+  "raw": "{\n  \"state_repair\": 4,\n  \"knowledge_boundary\": 3,\n  \"object_continuity\": 4,\n  \"dialogue_repetition\": 4,\n  \"advance\": 3,\n  \"reason\": \"钥匙状态有解释：黄铜钥匙先插锁孔、后拔还林澜，铺子钥匙始终在沈砚内袋，归属清楚；铁板、纸带、瓷片、铜丝等物件位置与状态基本连续。林澜对锁框变形、瓷片来源的判断均基于现场可见证据，未越过知情边界，但“别框的人跟撬板的人是同一个”略偏推断，宜留余地。对话有少量重复（如“锁舌咬死”“明天”），推进以测量、试撬、发现瓷片和铜丝为主，节奏偏慢但有效。\"\n}",
+  "usage": {
+    "prompt_tokens": 3350,
+    "completion_tokens": 185,
+    "total_tokens": 3535,
+    "reasoning_tokens": null,
+    "cached_tokens": 0
+  }
+}

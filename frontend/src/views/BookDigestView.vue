@@ -22,6 +22,8 @@ import ProjectNav from "@/components/ProjectNav.vue";
 import type {
   BookDigest,
   BookDigestCheck,
+  BookDigestRelationshipCandidate,
+  BookDigestReviewDecision,
   BookDigestSummary,
   BookDigestVerify,
   DistillJob,
@@ -51,6 +53,9 @@ const digest = ref<BookDigest | null>(null);
 const verify = ref<BookDigestVerify | null>(null);
 const digestLoading = ref(false);
 const digestError = ref("");
+const reviewBusy = ref<string | null>(null);
+const reviewError = ref("");
+const reviewNote = ref("");
 
 // —— 历史版本对比 ——
 const history = ref<BookDigestSummary[]>([]);
@@ -109,6 +114,21 @@ const checks = computed<[string, BookDigestCheck][]>(() =>
 
 const passed = computed(() => verify.value?.passed ?? digest.value?.verify_passed ?? null);
 
+const relationshipCandidates = computed(() => {
+  const payload = digest.value?.payload;
+  if (!payload) return [];
+  const reviews = payload.relationship_reviews ?? {};
+  return ([
+    ...(payload.causal_candidates ?? []).map((candidate) => ({ kind: "causal" as const, candidate })),
+    ...(payload.foreshadowing_candidates ?? []).map((candidate) => ({ kind: "foreshadowing" as const, candidate })),
+  ]).filter(({ candidate }) => candidate.evidence_verified && candidate.candidate_id)
+    .map(({ kind, candidate }) => ({
+      kind,
+      candidate,
+      decision: reviews[candidate.candidate_id]?.decision,
+    }));
+});
+
 function fmtDate(value: string | null | undefined): string {
   return fmtDateTime(value);
 }
@@ -159,6 +179,47 @@ function checkText(c: BookDigestCheck): string {
   if (c.ok === true) return "通过";
   if (c.ok === false) return "未通过";
   return "不适用";
+}
+
+function reviewLabel(decision: BookDigestReviewDecision | undefined): string {
+  if (decision === "accepted") return "已确认";
+  if (decision === "rejected") return "已驳回";
+  return "待作者判断";
+}
+
+function relationshipSummary(candidate: BookDigestRelationshipCandidate, kind: "causal" | "foreshadowing"): string {
+  if (kind === "causal") return `${candidate.cause || "前因"} → ${candidate.consequence || "后果"}`;
+  return candidate.question || candidate.plant || "伏笔与回响候选";
+}
+
+function relationshipDetail(candidate: BookDigestRelationshipCandidate, kind: "causal" | "foreshadowing"): string {
+  if (kind === "causal") return "候选因果关系";
+  return [candidate.plant, candidate.later_echo, candidate.interpretation_shift].filter(Boolean).join(" · ");
+}
+
+function evidenceLabel(evidence: { chapter_no: number; quote: string } | undefined): string {
+  return evidence ? `第 ${evidence.chapter_no} 章 · “${evidence.quote}”` : "缺少定位引文";
+}
+
+async function reviewCandidate(
+  candidateId: string,
+  decision: BookDigestReviewDecision,
+): Promise<void> {
+  if (novelId.value == null || reviewBusy.value) return;
+  reviewBusy.value = candidateId;
+  reviewError.value = "";
+  reviewNote.value = "";
+  try {
+    await api.reviewBookDigestCandidate(novelId.value, candidateId, decision);
+    reviewNote.value = decision === "accepted"
+      ? "已确认。该关系线索会在可见章节边界内进入续写上下文。"
+      : "已驳回。该关系线索不会进入续写上下文。";
+    await loadDigest();
+  } catch (err) {
+    reviewError.value = `保存裁决失败：${textOf(err)}`;
+  } finally {
+    reviewBusy.value = null;
+  }
 }
 
 function versionLabel(v: BookDigestSummary, index: number): string {
@@ -370,7 +431,7 @@ onMounted(load);
         <p class="faint kicker">写作素材</p>
         <h1>全书摘要</h1>
         <p class="faint">
-          把整本参考书压成结构化摘要（时间线 / 角色 / 反应），供续写时按需检索；
+          整理时间线、角色、因果与伏笔线索；关系候选经作者校准后才进入续写上下文。
           产物按书存，换项目也能复用。
         </p>
       </div>
@@ -496,6 +557,62 @@ onMounted(load);
                 {{ pct(digest.evidence_detail.threshold) }}）
               </p>
             </details>
+
+            <section v-if="relationshipCandidates.length" class="review-panel" aria-labelledby="review-title">
+              <div class="review-head">
+                <div>
+                  <p class="faint kicker">作者校准</p>
+                  <h2 id="review-title">因果与伏笔候选</h2>
+                  <p class="faint review-intro">
+                    每条都带原文定位，但关系判断仍是模型提出的候选。确认后才会进入续写上下文。
+                  </p>
+                </div>
+                <span class="tag">{{ relationshipCandidates.length }} 条关系候选</span>
+              </div>
+              <div v-if="reviewNote" class="notice info" role="status">{{ reviewNote }}</div>
+              <div v-if="reviewError" class="notice err" role="alert">{{ reviewError }}</div>
+              <article
+                v-for="item in relationshipCandidates"
+                :key="item.candidate.candidate_id"
+                class="review-card"
+              >
+                <div class="review-card-head">
+                  <div class="review-tags">
+                    <span class="tag muted">{{ item.kind === "causal" ? "因果链" : "伏笔回响" }}</span>
+                    <span v-if="item.candidate.synthesis_scope === 'cross_block'" class="tag accent">跨片综合</span>
+                  </div>
+                  <span class="tag" :class="item.decision === 'accepted' ? 'ok' : item.decision === 'rejected' ? 'warn' : 'muted'">
+                    {{ reviewLabel(item.decision) }}
+                  </span>
+                </div>
+                <h3>{{ relationshipSummary(item.candidate, item.kind) }}</h3>
+                <p v-if="relationshipDetail(item.candidate, item.kind)" class="review-detail">
+                  {{ relationshipDetail(item.candidate, item.kind) }}
+                </p>
+                <div class="review-evidence">
+                  <p>{{ evidenceLabel(item.candidate.cause_evidence || item.candidate.plant_evidence) }}</p>
+                  <p>{{ evidenceLabel(item.candidate.consequence_evidence || item.candidate.later_evidence) }}</p>
+                </div>
+                <div class="review-actions">
+                  <button
+                    class="btn primary"
+                    type="button"
+                    :disabled="reviewBusy !== null"
+                    @click="reviewCandidate(item.candidate.candidate_id, 'accepted')"
+                  >
+                    {{ reviewBusy === item.candidate.candidate_id ? "保存中…" : item.decision === "accepted" ? "保持确认" : "确认并用于续写" }}
+                  </button>
+                  <button
+                    class="btn"
+                    type="button"
+                    :disabled="reviewBusy !== null"
+                    @click="reviewCandidate(item.candidate.candidate_id, 'rejected')"
+                  >
+                    {{ reviewBusy === item.candidate.candidate_id ? "保存中…" : item.decision === "rejected" ? "保持驳回" : "驳回" }}
+                  </button>
+                </div>
+              </article>
+            </section>
 
             <h2 class="text-title">摘要正文</h2>
             <pre class="digest-text">{{ digest.text || "还没有生成摘要正文" }}</pre>
@@ -663,6 +780,49 @@ onMounted(load);
   font-size: var(--fs-xs);
   color: var(--fg-muted);
 }
+.review-panel {
+  margin-top: calc(var(--gap) * 1.4);
+  padding-top: var(--gap);
+  border-top: 1px solid var(--border);
+}
+.review-head,
+.review-card-head,
+.review-tags,
+.review-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.review-head { align-items: flex-start; margin-bottom: var(--gap); }
+.review-head h2 { margin: 2px 0 4px; }
+.review-intro { margin: 0; max-width: 680px; }
+.review-card {
+  margin-top: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--bg-soft, var(--accent-soft));
+}
+.review-card h3 { margin: 10px 0 4px; font-size: var(--fs-sm); }
+.review-detail { margin: 0; color: var(--fg-muted); font-size: var(--fs-xs); }
+.review-evidence {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr));
+  gap: 6px;
+  margin-top: 10px;
+}
+.review-evidence p {
+  margin: 0;
+  padding: 8px 10px;
+  border-left: 2px solid var(--accent);
+  background: var(--bg, transparent);
+  color: var(--fg-muted);
+  font-size: var(--fs-xs);
+  line-height: 1.6;
+}
+.review-actions { justify-content: flex-start; margin-top: 10px; }
 .text-title { margin: var(--gap) 0 6px; }
 .digest-text {
   margin: 0;

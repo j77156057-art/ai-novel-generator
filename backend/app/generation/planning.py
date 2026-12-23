@@ -87,6 +87,12 @@ def model_json(provider, system: str, user: str, parse, *,
             code = getattr(exc, 'code', None) or 'invalid_model_structure'
             record = {'attempt': index, 'code': code, 'type': type(exc).__name__,
                       'detail': detail}
+            retry_hint = getattr(exc, 'retry_hint', None)
+            if isinstance(retry_hint, str) and retry_hint:
+                # Hints are application-authored correction instructions, not
+                # model output. Keep the final hint available to a checkpointed
+                # caller when every bounded retry fails.
+                record['retry_hint'] = retry_hint[:1200]
             matches = getattr(exc, 'matches', None)
             if matches:
                 # 只留「维度 + 命中的逐字片段」，够用户看懂命中了什么；

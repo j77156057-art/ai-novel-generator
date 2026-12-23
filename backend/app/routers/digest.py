@@ -23,6 +23,9 @@
 """
 from __future__ import annotations
 
+from datetime import datetime, timezone
+from typing import Literal
+
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
@@ -48,6 +51,13 @@ class DigestStartRequest(StrictRequest):
     target_ratio: float = 10.0
     #: True = 忽略已有摘要强制重算。
     force: bool = False
+
+
+class DigestRelationshipReviewRequest(StrictRequest):
+    """作者对一个带双端证据的关系候选作出明确裁决。"""
+
+    candidate_id: str
+    decision: Literal["accepted", "rejected"]
 
 
 @router.post("/projects/{project_id}/digests")
@@ -155,6 +165,47 @@ def get_digest_verify(novel_id: int, db: Session = Depends(get_db)) -> dict:
         "passed": bool((row.verify_json or {}).get("passed")),
         "checks": (row.verify_json or {}).get("checks") or {},
         "stats": row.stats_json or {},
+    }
+
+
+@router.patch("/books/{novel_id}/digest/reviews")
+def review_digest_relationship(
+    novel_id: int,
+    body: DigestRelationshipReviewRequest,
+    db: Session = Depends(get_db),
+) -> dict:
+    """记录作者对因果/伏笔候选的决定，供续写提示词只读取已接受项。"""
+    from app.style.digest import latest_digest
+
+    row = latest_digest(db, novel_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="这本书还没有摘要")
+    payload = dict(row.payload or {})
+    candidate = next((
+        item
+        for kind in ("causal_candidates", "foreshadowing_candidates")
+        for item in payload.get(kind) or []
+        if isinstance(item, dict) and item.get("candidate_id") == body.candidate_id
+        and item.get("evidence_verified") is True
+    ), None)
+    if candidate is None:
+        raise HTTPException(status_code=404, detail="候选不存在或缺少已核验的双端引文")
+
+    reviews = dict(payload.get("relationship_reviews") or {})
+    review = {
+        "decision": body.decision,
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+    }
+    reviews[body.candidate_id] = review
+    payload["relationship_reviews"] = reviews
+    row.payload = payload
+    row.updated_at = datetime.now(timezone.utc)
+    db.commit()
+    return {
+        "novel_id": novel_id,
+        "digest_id": row.id,
+        "candidate_id": body.candidate_id,
+        **review,
     }
 
 

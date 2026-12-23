@@ -1,0 +1,10 @@
+{
+  "raw": "{\"agency_rotation\":4,\"irreversible_action\":4,\"cost\":3,\"advance\":4,\"stagnation\":2,\"state_drift\":3,\"knowledge_boundary\":4,\"ooc\":2,\"dialogue_repetition\":3,\"reason\":\"沈砚主动将完整钥匙留在明处、断片与拓样贴身，并决定从旧渠绕行下井，物证与风险分配发生实质转移；撬开旧渠栅栏、换锁芯、系绳做记号等行动不可逆，代价是暴露铺子、与搬迁办封口时间赛跑且独自下井；老周头提供配钥匙留样、父亲下井未到底、钥匙不能落搬迁办三条新线索，林澜笔记新增追问，推进明确。但中段反复盘算“钥匙在明处、断片在暗处、搬迁办在堵”的同一逻辑，节奏略滞；沈砚对老周头与林澜的信任判断偏顺，人物谨慎性格略有松动；对话中“底下还有一层”“配钥匙的人知道底下有什么”多次复述，信息密度被稀释。整体属有效推进章，扣分主要在重复盘算与对话复述。\"}",
+  "usage": {
+    "prompt_tokens": 6105,
+    "completion_tokens": 258,
+    "total_tokens": 6363,
+    "reasoning_tokens": 0,
+    "cached_tokens": 0
+  }
+}

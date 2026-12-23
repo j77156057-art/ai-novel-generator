@@ -80,7 +80,8 @@ from typing import Any
 #:      ②【对白工艺】补一句：≤4 字短应答一律并入相邻段、不得单独成段
 #:        （连载闸门「极短纯对白段占比」上限为 0，真机 11% 判不过）。
 #: v25：按场景与参考章校准短应答和叙述节奏。
-PROMPT_REVISION = "prompt-v25"
+#: v26：已确认的大纲按章投影伏笔、知情边界与回收要求。
+PROMPT_REVISION = "prompt-v26"
 
 #: 物品持有块的标题 / 优先级说明。生成与重写共用同一份渲染，避免两条路径各拼一份、
 #: 重写时漏块或块文本漂移。
@@ -1247,18 +1248,14 @@ def filter_available_characters(
 def chapter_outline_entry(outline, chapter: int | None) -> str | None:
     """取「本章」在大纲里的那一条（1-based）；取不到返回 None。
 
-    兼容三种 outline 形态：list/tuple、换行分隔字符串、其它（不解析）。
+    与章节规划共用归一规则，兼容列表、JSON 字符串及换行分隔字符串。
     时间线模式下用它把本章大纲补回 prompt——节点块不能替代本章大纲。
     """
     if not outline or not chapter:
         return None
-    entries: list[str]
-    if isinstance(outline, (list, tuple)):
-        entries = [str(x).strip() for x in outline]
-    elif isinstance(outline, str):
-        entries = [line.strip() for line in outline.splitlines() if line.strip()]
-    else:
-        return None
+    from app.generation.chapter_outline import normalize_outline
+
+    entries = normalize_outline(outline)
     if not (1 <= chapter <= len(entries)):
         return None
     entry = entries[chapter - 1]
@@ -1382,6 +1379,7 @@ def build_system_prompt(
     short_part: tuple[int, int] | None = None,
     is_final: bool = False,
     narrative_used_rules: list[dict] | None = None,
+    has_chapter_plan: bool = False,
 ) -> str:
     """静态系统提示——整轮生成保持不变，置于最前，保证提示词缓存命中率。
 
@@ -1476,6 +1474,11 @@ def build_system_prompt(
             "  · 不要为了让故事「有钩子」而给普通对话、反问或情绪停顿套上悬念；"
             "没有合适的落点就不埋：\n"
             f"{hole_lines}\n\n"
+        )
+    elif has_chapter_plan:
+        foreshadow_section = (
+            "【伏笔纪律】用户提示有章节计划时按该计划执行。计划之外只承接已写正文，"
+            "勿擅自揭底。计划要求兑现时，用人物行动和可见后果落地。\n\n"
         )
     else:
         if is_opening:
@@ -1707,12 +1710,14 @@ def build_user_prompt(
     dynamic_rule_block: str | None = None,
     item_holding_block: str | None = None,
     continuity_block: str | None = None,
+    book_digest_block: str | None = None,
     rewrite_before_chars: int | None = None,
     chapter_outline: str | None = None,
     min_chars: int | None = None,
     advance_block: str | None = None,
     story_cards_block: str | None = None,
     author_preferences: str = "",
+    chapter_plan: str = "",
     foreshadow_block: str | None = None,
     replay_guard_block: str | None = None,
     chapter_opening_block: str | None = None,
@@ -1807,8 +1812,9 @@ def build_user_prompt(
     # 续写段：明确要求结尾停在未解决处，为下节留钩子，避免每段都自洽收束。
     is_opening = not prior_blocks and not prior_summaries
     is_short = work_type == WORK_TYPE_SHORT
+    has_chapter_plan = not is_short and bool(chapter_plan)
     bible_lines: list[str] = []
-    if plot_bible and not node_prompt:
+    if plot_bible and not node_prompt and not has_chapter_plan:
         if is_opening and not is_short:
             # 首段裁剪（2026-11-12）：synopsis / direction / relationships 全表 /
             # foreshadowing 三条都在描述「整条弧光」，一次给全，模型会在第一节
@@ -1855,10 +1861,12 @@ def build_user_prompt(
                 )
     # 作者侧台账（只含未回收项）：与旧 plot_bible.foreshadowing 二选一。
     # 首段与时间线节点模式同样不给，避免模型把整条线一次演完。
-    if foreshadow_block and (is_short or (not is_opening and not node_prompt)):
+    if foreshadow_block and (is_short or (not is_opening and not node_prompt and not has_chapter_plan)):
         bible_lines.append(foreshadow_block)
     if bible_lines:
         bible_block = "\n".join(bible_lines)
+    elif has_chapter_plan:
+        bible_block = "（本章按已确认的总纲投影与章纲推进。）"
     elif is_opening and plot_bible and not node_prompt and not is_short:
         bible_block = "（首段：只写本节目标，整篇走向留待后续）"
     elif is_short:
@@ -1984,6 +1992,8 @@ def build_user_prompt(
     # 保证与旧版提示逐字节一致。
     if author_preferences:
         blocks += [author_preferences, ""]
+    if has_chapter_plan:
+        blocks += [chapter_plan.strip(), ""]
     if story_cards_block:
         blocks += [
             "【设定卡（作者亲手维护；本段出现的人物 / 势力 / 场景 / 道具 / 规则须与之一致）】",
@@ -2026,7 +2036,7 @@ def build_user_prompt(
     # premise：用户给的故事大概，**时间线模式下剔除**（同 plot_bible 一样
     # 携带整条故事走向，与 node_prompt 职责重复）。非时间线模式保留作
     # "基调锚点"；首段只留高概念，讲到「真相 / 阴谋 / 结局」的句子截掉。
-    if premise and not node_prompt:
+    if premise and not node_prompt and not has_chapter_plan:
         premise_text = (
             _opening_premise(premise)
             if is_opening and not is_short else premise
@@ -2125,7 +2135,7 @@ def build_user_prompt(
             "【本章大纲（本章要写到的事件；后续章节的条目不在本次上下文里）】",
             chapter_outline,
         ]
-    elif outline_text:
+    elif outline_text and not has_chapter_plan:
         blocks += ["", "【大纲】", outline_text]
     if chapter_outline and "【回收第" in chapter_outline:
         blocks.append("将标注的旧悬念在本章兑现，通过角色的行动与代价展示因果，不照抄大纲标记。")
@@ -2159,6 +2169,8 @@ def build_user_prompt(
         # 与 kg_slice、item_holding 同为「已发生事实」，但更硬：它明确列出
         # 冲突裁决（以…为准，不要写…），防止模型沿用旧稿的错误值。
         blocks += ["", continuity_block]
+    if book_digest_block:
+        blocks += ["", book_digest_block]
     # 逐章推进要求（v1）：属性 / 阵容 / 时间锚点，每条都对应台账里的一个
     # 可核字段（见 `progress_ledger.advance_requirements`）。放在【续写指令】
     # 之前：先约束「这一章要推进什么」，再给字数与停笔位置。空串时逐字节不变。
