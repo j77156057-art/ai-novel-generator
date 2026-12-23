@@ -52,4 +52,3 @@ def test_malformed_public_snapshot_does_not_discard_the_agent_identity():
         assert state["林晚"]["id"] == "character:林晚"
         assert state["林晚"]["history"][0]["last_public"] == {}
     engine.dispose()
-
