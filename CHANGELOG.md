@@ -76,3 +76,36 @@
 - `APP_SECRET_KEY` 一旦产生了密文就**不能更换**（本期不做重加密迁移），丢了只能重新填 key。
 - 设了 `APP_PASSWORD` 后 `/docs`、`/redoc`、`/openapi.json`、`/health` 也要登录（只有
   `/healthz`、登录接口、前端壳放行）。
+
+### 阶段 B · 成本看板（Writer 计量 / 预算护栏）
+
+把「花了多少 token、值多少钱、还剩多少预算」从日志搬进库里与看板上。**默认不限制**：
+不设预算上限时与阶段 B 之前逐字节等价；不配置单价时只记 token、成本显示「未计价」，
+不把未知当 0 元。
+
+- **计量**：新表 `llm_usage_events`（`models.LlmUsageEvent`，由 `create_all` 自动建，零迁移项）。
+  由 `llm/provider.py` 的成功出口统一写入：角色（writer / assistant / distiller / kg_extract /
+  unknown）、渠道、实际应答模型、prompt / completion / reasoning / cached / total tokens、
+  流式标记、finish_reason、本地日期 `usage_date`、项目与来源（`usage_scope` contextvar，缺省 NULL）。
+  流式渠道不回 usage 也记一行（tokens 为 NULL，计入「未上报用量」）；写入失败只告警，绝不影响调用。
+- **计价**：单价在成本看板配置（`app_settings` 的 `usage.pricing_json`，元 / 百万 token，
+  键 `渠道:模型`，`渠道:*` 通配）。**不内置任何价格**——未配单价的调用 `cost_cny = NULL`，
+  不虚构成本、不参与预算累计（看板单独显示未计价调用数）。
+- **成本看板**：`GET /api/usage/summary?days=30`（`days` 1..366）+ `GET/PUT /api/usage/config`；
+  前端 `/usage`（`UsageView.vue`，顶栏工具区「成本看板」硬币图标入口）：预算状态条
+  （今日/本月进度与 402 拦截态）、总览卡片、每日趋势（有定价按元画、未定价按调用次数画）、
+  按角色/模型聚合、最近调用明细、预算与单价设置（窗口内未定价模型可一键填入）。
+- **预算护栏**：可配日/月上限（元，0 = 不限）+ `enforce` 开关（默认开，只有设了上限才生效）。
+  超限且启用拦截时：`/api/generate`、`/api/generate-stream`、`/api/regenerate-stream`、
+  `/api/generate-loop` 在调模型前返回 **402**（`detail.error = "budget_exceeded"`，带
+  scope / 已用 / 上限 / 中文说明）；provider 层 `pre_call_guard` 在真实调用前兜底
+  （非路由入口同样被拦，抛 `BudgetExceededError`，继承 `RuntimeError` 不破坏既有兜底链）。
+  关闭 `enforce` 时仅在看板显示「已超出」、不拦；读配置/汇总异常时告警并放行（旁路控制不拖垮生成）。
+- **时区**：按日/按月的切分用 `USAGE_UTC_OFFSET_HOURS`（默认 `8`，东八区），不是 UTC 日切。
+- **测试**：新增 `tests/test_llm_metering.py`（35 条）+ `tests/test_usage_api.py`（29 条），
+  共 64 条：定价校验/解析、计量写入与上下文、预算状态与拦截、汇总补零与聚合、
+  provider 出口接线（guard 在请求前 / 成功调用落库 / role 标签）、`/api/usage/*` 契约与 402。
+  既有 5615 条断言零改动。
+- **边界**：预算拦截只能拦住「调用前已超限」——单次长调用（如整章生成）期间发生的花费要等
+  下一次调用才会被拦；不计价的模型不产生金额，也不受预算约束（会显示未计价调用数）。
+  计量写入是每次调用一行的同步短事务（SQLite WAL、单 worker），不改变既有调用语义。

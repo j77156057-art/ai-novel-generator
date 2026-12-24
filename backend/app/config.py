@@ -858,6 +858,10 @@ class Settings(BaseSettings):
     static_dir: str = ""
     #: 备份目录。留空 → 仓库 `experiments/diagnostics/backups`（改造前的路径）。
     backup_dir: str = ""
+    #: 阶段 B · 成本看板：把 UTC 时刻换算成「本地日期」的时区偏移（小时）。
+    #: 影响按日/按月的成本聚合与预算「今天/本月」的重置时刻。默认 8（东八区），
+    #: 作者不在东八区时用环境变量 `USAGE_UTC_OFFSET_HOURS` 调（如 -5 / 5.5）。
+    usage_utc_offset_hours: float = 8.0
 
     @field_validator("app_password")
     @classmethod

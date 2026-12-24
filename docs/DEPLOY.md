@@ -72,6 +72,7 @@ APP_PASSWORD=<至少 8 位口令> DATABASE_URL=sqlite:///./novel.db \
 | `BUILD_ID` | 空 | 构建标识。空 → 回落 `git rev-parse --short HEAD` → 再回落 `unknown`（`unknown` 会让 `/healthz` 的 `ok` 变 false） |
 | `STATIC_DIR` | 空 | 前端产物目录。空 → 仓库根 `frontend/dist`；目录不存在则不挂同源托管（不报错） |
 | `BACKUP_DIR` | 空 | 备份目录。空 → 仓库 `experiments/diagnostics/backups`。容器里指向 `/data/backups` |
+| `USAGE_UTC_OFFSET_HOURS` | `8` | 阶段 B · 成本看板：把 UTC 时刻换算成「本地日期」的时区偏移（小时）。决定按日/按月的成本聚合与预算「今天/本月」的重置时刻；不在东八区就改它（如 `-5`、`5.5`） |
 
 **数据 / 模型**（原有，只列最关键的；完整清单见 `backend/.env.example`）
 
@@ -159,6 +160,8 @@ APP_VERSION=1.0.0 docker compose up -d
 - [ ] 公网暴露时前面套 https 反代（cookie 的 `Secure` 才会带；或 `APP_COOKIE_SECURE=true`）
 - [ ] `/data` 卷在备份策略里
 - [ ] 不需要的渠道 key 留空（少一个 key 少一处泄露面）
+- [ ] 成本看板（`/usage`）：需要控成本就设日/月预算上限（元）并按需填模型单价；
+      没填单价的模型只记 token、不计金额也不受预算约束
 
 ## 9. 已知边界
 
@@ -181,3 +184,26 @@ APP_VERSION=1.0.0 docker compose up -d
 | 备份下载 422 | 没带 `filename`，或文件名带路径/不是 `.db` |
 | 备份下载 404 | 该文件不在备份目录里（先「创建备份」，用返回的 `download_url`） |
 | `python scripts/doctor.py` | 只读自检：环境、依赖、端口、口令是否设、备份目录可写 |
+| 写生成回 402 `budget_exceeded` | 今日/本月花费达上限且开启了拦截：在 `/usage` 调高上限、把上限填 0（不限）或关闭「超限时拦截」；也可等本地日期跨天/跨月 |
+| 看板成本全是 ¥0 或显示「未计价」 | 还没给模型配单价：`/usage` → 模型单价填「元 / 百万 token」，格式 `渠道:模型`（如 `dashscope:qwen-plus`）。历史行不追溯重算 |
+| 看板今日/本月已用与本地日期不符 | `USAGE_UTC_OFFSET_HOURS` 不是你所在时区（默认 `8` = 东八区） |
+
+## 11. 成本看板与预算护栏（阶段 B）
+
+入口：顶栏工具区硬币图标 → `/usage`（或直接 `GET /api/usage/summary?days=30`）。
+
+- **计量从哪来**：每次真实模型调用成功后，provider 出口写一行 `llm_usage_events`
+  （角色 / 渠道 / 模型 / 各类 token / 流式标记 / 项目 / 来源 / 本地日期）。
+  计量随调用自动发生，不需要开开关；本地模板兜底（LocalFallback）零成本、不记行。
+- **成本怎么算**：看板「模型单价」填 **元 / 百万 token**（输入、输出分开），键写
+  `渠道:模型`（渠道小写，如 `dashscope:qwen-plus`；`dashscope:*` 为该渠道通配价）。
+  **不内置价格**；没配单价的调用显示「未计价」且不参与预算累计——先把单价填上，
+  已有行不会追溯重算（只影响之后的新调用）。
+- **预算怎么拦**：设了日/月上限且开启「超限时拦截」后，超过上限的下一次
+  `/api/generate`、`/api/generate-stream`、`/api/regenerate-stream`、`/api/generate-loop`
+  会在调模型前直接回 **402** `detail.error=budget_exceeded`；其它入口（助手、蒸馏等）真实调用前
+  同样由 provider 层兜底拦截。关闭「超限时拦截」只在看板提醒；日/月上限填 0 = 不限。
+- **口径**：「今天/本月」按 `USAGE_UTC_OFFSET_HOURS`（默认东八区）切分，不是 UTC 日切。
+  未计价 / 未上报的调用计入调用次数与未计价数，不计入金额。
+- **边界**：单次长调用中途超预算不会被中断（下一次调用才拦）；不走本服务的直连调用
+  不在计量范围。

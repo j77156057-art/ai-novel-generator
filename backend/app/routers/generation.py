@@ -47,6 +47,7 @@ from app.generation.story_plan import writer_brief
 from app.creative_feedback import feedback_context, text_version
 from app.models import Generation, Project
 from app.schemas import StrictRequest
+from app.llm.metering import BudgetExceededError
 
 router = APIRouter(prefix="/api", tags=["generation"])
 
@@ -410,6 +411,26 @@ def _preflight(db, project, plan, provider):
                             chapter=chapter, chapter_based=chapter_based)
 
 
+def _ensure_budget(db: Session) -> None:
+    """阶段 B · 预算护栏：写生成前检查预算（未设预算 → 不查汇总、不拦）。
+
+    - 超限且启用拦截 → HTTP 402 + 结构化 detail（``error=budget_exceeded``）；
+    - 未设预算 / 未超限 / 仅提醒 → 直接放行（默认零影响）；
+    - 读配置或汇总失败 → 告警并放行（预算系统是旁路控制，不拖垮生成）。
+    """
+    from app.llm import metering
+
+    try:
+        status = metering.budget_status(db)
+    except Exception:  # noqa: BLE001 - 预算检查失败不阻断生成
+        _logger.warning("预算检查失败，已放行本次生成请求", exc_info=True)
+        return
+    if status.get("blocked"):
+        raise HTTPException(
+            status_code=402, detail=metering.budget_error_payload(status),
+        )
+
+
 @router.post("/generation/ensemble-proposal")
 def ensemble_proposal(body: WritingRequest, db: Session = Depends(get_db), request: Request = None):
     """单章写前判断。无论是否有提议，这个端点都不能执行合演。"""
@@ -493,6 +514,8 @@ def generate(body: GenerateBody, db: Session = Depends(get_db), request: Request
     theatre_context = _resolve_theatre_context(
         db, proj, body.theatre_round_id, plan["chapter"],
     )
+    # 阶段 B：预算护栏（调模型前拦截；未设预算 / 未超限 → 直接放行）。
+    _ensure_budget(db)
     foreshadow_mode = _foreshadow_mode(body.foreshadow_mode)
     _begin_generation(proj.id, ensemble=bool(body.resume_run_id or
                                              (body.ensemble_decision and body.ensemble_decision.choice == "approve_once")))
@@ -519,6 +542,9 @@ def generate(body: GenerateBody, db: Session = Depends(get_db), request: Request
         # 档案预检失败（未蒸馏）等可操作错误：409 + 明确指引，
         # 而不是 500 或把请求挂死在同步蒸馏上
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except BudgetExceededError as exc:
+        # 阶段 B：provider 层预算护栏（并发生成绕过入口检查时兜底）→ 402。
+        raise HTTPException(status_code=402, detail=exc.as_dict()) from exc
     except RuntimeError as exc:
         # 模型渠道把超时/断连包成 RuntimeError（见 llm/provider.py）。不要回
         # 500——页面只会显示 Internal Server Error，作者不知道「没写进去、
@@ -626,6 +652,8 @@ def generate_stream(body: GenerateBody, db: Session = Depends(get_db), request: 
     theatre_context = _resolve_theatre_context(
         db, proj, body.theatre_round_id, plan["chapter"],
     )
+    # 阶段 B：预算护栏（开流前 402，而不是 200 后再发 SSE error）。
+    _ensure_budget(db)
     # 开流前校验：非法值要在 200 之前回 422，不能等 SSE 起来才报错。
     foreshadow_mode = _foreshadow_mode(body.foreshadow_mode)
     # 开流前预检时间线写前闸门：一旦返回 StreamingResponse，生成器里抛的 409
@@ -717,6 +745,8 @@ def regenerate_stream(body: RegenerateBody, db: Session = Depends(get_db)):
     """
     proj = _require_project(db, body.project_id)
     novel_ids = _resolve_novel_ids(proj, body.novel_ids)
+    # 阶段 B：预算护栏（重写同样消耗 writer 额度；开流前 402）。
+    _ensure_budget(db)
     # 开流前校验：非法值要在 200 之前回 422，不能等 SSE 起来才报错。
     foreshadow_mode = _foreshadow_mode(body.foreshadow_mode)
     target = _generation_by_no(db, proj.id, body.segment_no)
@@ -807,6 +837,8 @@ def regenerate_stream(body: RegenerateBody, db: Session = Depends(get_db)):
 def generate_loop_endpoint(body: GenerateLoopBody, db: Session = Depends(get_db)) -> dict:
     proj = _require_project(db, body.project_id)
     _require_workflow_ready(db, proj)
+    # 阶段 B：预算护栏（多段连写一次可能烧掉大量额度；开写前先看预算）。
+    _ensure_budget(db)
     novel_ids = _resolve_novel_ids(proj, body.novel_ids)
     short = is_short_project(proj)
     # 逐段章标签：一次解析完整段（区间入参按段展开），引擎只收标签不推导章号。
@@ -839,6 +871,9 @@ def generate_loop_endpoint(body: GenerateLoopBody, db: Session = Depends(get_db)
     except ValueError as exc:
         # 档案预检失败（未蒸馏）→ 409 + 指引，不挂死、不 500
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except BudgetExceededError as exc:
+        # 阶段 B：中途耗尽预算（provider 层护栏）→ 402 + 结构化 detail。
+        raise HTTPException(status_code=402, detail=exc.as_dict()) from exc
     finally:
         # 用入参 project_id 而不是 proj.id：会话一旦进入 PendingRollback，
         # 访问 proj 的过期属性会再抛异常，把真实错误掩盖成 500。

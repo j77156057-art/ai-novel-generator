@@ -5629,3 +5629,106 @@ export interface SceneType {
   examples: string[];
   source: Record<string, unknown>;
 }
+
+/** 阶段 B · 成本看板：预算与单价配置（GET/PUT /api/usage/config）。 */
+export interface UsageConfig {
+  daily_limit_cny: number;
+  monthly_limit_cny: number;
+  enforce: boolean;
+  /** 键 = "渠道:模型"（渠道小写；"渠道:*" 为通配）；值 = 元 / 百万 token。 */
+  pricing: Record<string, { input: number; output: number }>;
+  utc_offset_hours: number;
+  currency: string;
+  price_unit: string;
+  max_days: number;
+}
+
+/** PUT /api/usage/config 请求体（缺省字段不改；0 = 不限；pricing 整张覆盖）。 */
+export interface UsageConfigIn {
+  daily_limit_cny?: number;
+  monthly_limit_cny?: number;
+  enforce?: boolean;
+  pricing?: Record<string, { input: number; output: number }>;
+}
+
+export interface UsageBudgetStatus {
+  daily_limit_cny: number;
+  monthly_limit_cny: number;
+  enforce: boolean;
+  today: string;
+  month: string;
+  today_used_cny: number;
+  month_used_cny: number;
+  daily_remaining_cny: number | null;
+  monthly_remaining_cny: number | null;
+  /** 已达任一已设上限（与是否开启拦截无关）。 */
+  exceeded: boolean;
+  /** 真正会拦截调用的状态：exceeded 且 enforce。 */
+  blocked: boolean;
+  scope: "daily" | "monthly" | null;
+  exceeded_scopes: string[];
+  status: "unset" | "ok" | "exceeded" | "blocked";
+}
+
+/** 聚合口径（totals / 按日 / 按角色 / 按模型共用）。 */
+export interface UsageAgg {
+  calls: number;
+  unreported_calls: number;
+  unpriced_calls: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+  reasoning_tokens: number;
+  cached_tokens: number;
+  total_tokens: number;
+  cost_cny: number;
+}
+
+export interface UsageDayRow extends UsageAgg {
+  date: string;
+}
+
+export interface UsageRoleRow extends UsageAgg {
+  role: string;
+}
+
+export interface UsageModelRow extends UsageAgg {
+  provider: string;
+  model: string;
+  /** 当前定价表是否覆盖该模型（未定价 = 该模型的 cost_cny 恒为 0 且 uncounted）。 */
+  priced: boolean;
+}
+
+export interface UsageRecentCall {
+  id: number;
+  created_at: string | null;
+  usage_date: string;
+  role: string;
+  provider: string;
+  model: string;
+  project_id: number | null;
+  source: string | null;
+  prompt_tokens: number | null;
+  completion_tokens: number | null;
+  reasoning_tokens: number | null;
+  cached_tokens: number | null;
+  total_tokens: number | null;
+  /** NULL = 未计价（没配单价或该次调用未上报 usage）。 */
+  cost_cny: number | null;
+  stream: boolean;
+  finish_reason: string | null;
+}
+
+/** GET /api/usage/summary：成本看板全量数据。 */
+export interface UsageSummary {
+  generated_at: string;
+  currency: string;
+  price_unit: string;
+  window_days: number;
+  utc_offset_hours: number;
+  budget: UsageBudgetStatus;
+  totals: UsageAgg;
+  by_role: UsageRoleRow[];
+  by_model: UsageModelRow[];
+  by_day: UsageDayRow[];
+  recent: UsageRecentCall[];
+}

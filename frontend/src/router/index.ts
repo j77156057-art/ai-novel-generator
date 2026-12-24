@@ -163,6 +163,13 @@ const routes = [
     component: () => import("@/views/DiagnosticsView.vue"),
     meta: { title: "诊断中心", idx: "05" },
   },
+  {
+    // 阶段 B · 成本看板：LLM 用量、估算成本（元）、预算状态与单价配置。
+    path: "/usage",
+    name: "usage",
+    component: () => import("@/views/UsageView.vue"),
+    meta: { title: "成本看板", idx: "06" },
+  },
 ];
 
 export const router = createRouter({

@@ -2739,3 +2739,53 @@ class StyleDimensionCandidate(Base):
         Index("ix_sdc_source_status", "source_ids_hash", "status"),
         Index("ix_sdc_name_source", "name", "source_ids_hash"),
     )
+
+
+class LlmUsageEvent(Base):
+    """阶段 B：每次真实 LLM 调用的 token 用量与估算成本（Writer 计量 / 成本看板）。
+
+    **为什么单独建表而不挂 generations**：一次正文生成会触发多轮 LLM 调用
+    （初稿 / 重写 / 润色 / 摘要 / 一致性抽取……），一条 generation 对应 N 次计费；
+    并且失败轮次同样消耗了 token。计量由 provider 出口统一写入（旁路：失败只
+    告警，绝不影响生成结果）。
+
+    **`cost_cny` 为 NULL 表示未计价**（该模型没配单价，或该次调用没上报 usage），
+    不是 0 元；预算累计只加有价部分，看板单列未计价调用数，不虚构成本。
+
+    新表由 `Base.metadata.create_all` 自动建（`db.py` 不需要迁移项）；本表没有
+    任何外键——项目删除不应连带删掉已花掉的钱的账。
+    """
+
+    __tablename__ = "llm_usage_events"
+
+    id = Column(Integer, primary_key=True)
+    #: 调用完成时刻（UTC，与其余表一致）。
+    created_at = Column(DateTime, default=_utcnow, nullable=False, index=True)
+    #: 调用发生地的本地日期 "YYYY-MM-DD"（按 `usage_utc_offset_hours` 换算）。
+    #: 单独一列是为了按日/按月聚合不依赖数据库方言的日期函数，也保证预算的
+    #: 「今天」切换点与作者所在时区一致（而不是 UTC 零点）。
+    usage_date = Column(String(10), nullable=False, index=True)
+    #: 发起角色：writer / assistant / distiller / kg_extract / unknown。
+    role = Column(String(16), nullable=False, default="")
+    #: 渠道（provider.label 的小写形态，如 dashscope / minimax / zhipu / openai）。
+    provider = Column(String(32), nullable=False, default="")
+    #: 本次实际应答的模型 id（模型链切换后记录真正应答的那个）。
+    model = Column(String(128), nullable=False, default="")
+    #: 发起调用时所在项目（contextvar 传递；缺省 NULL，不影响计量）。
+    project_id = Column(Integer, nullable=True, index=True)
+    #: 调用来源（如 generate / generate-stream；缺省 NULL，仅留痕）。
+    source = Column(String(64), nullable=True)
+    prompt_tokens = Column(Integer, nullable=True)
+    completion_tokens = Column(Integer, nullable=True)
+    reasoning_tokens = Column(Integer, nullable=True)
+    cached_tokens = Column(Integer, nullable=True)
+    total_tokens = Column(Integer, nullable=True)
+    #: 估算成本（元）。NULL = 未计价（未配单价或 usage 未上报）。
+    cost_cny = Column(Float, nullable=True)
+    #: 是否流式调用（流式渠道可能不回 usage → tokens 为 NULL 的一行仍计入调用次数）。
+    stream = Column(Boolean, nullable=False, default=False)
+    finish_reason = Column(String(32), nullable=True)
+
+    __table_args__ = (
+        Index("ix_llm_usage_date_provider_model", "usage_date", "provider", "model"),
+    )

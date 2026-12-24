@@ -203,6 +203,9 @@ import type {
   DiagnosticsRunActionResult,
   DiagnosticsBackupPreview,
   DiagnosticsBackupRestoreResult,
+  UsageConfig,
+  UsageConfigIn,
+  UsageSummary,
   VoiceCard,
   SceneType,
 } from "./types";
@@ -1537,6 +1540,15 @@ export const api = {
 
   saveLlmConfig: (body: LlmConfigIn) =>
     request<LlmConfig>("/settings/llm", jsonInit("PUT", body)),
+
+  // ---------- 阶段 B · 成本看板（Writer 计量 / 预算护栏） ----------
+
+  /** 看板数据：预算状态 + 窗口聚合 + 最近调用。days = 1..366。 */
+  getUsageSummary: (days = 30) =>
+    request<UsageSummary>(`/usage/summary?days=${encodeURIComponent(String(days))}`),
+  getUsageConfig: () => request<UsageConfig>("/usage/config"),
+  saveUsageConfig: (body: UsageConfigIn) =>
+    request<UsageConfig>("/usage/config", jsonInit("PUT", body)),
 
   /** role 可选：带 role 时只测该角色这一个配置（生成 / 助手分开测）。 */
   testLlmConfig: (body: LlmTestIn) =>

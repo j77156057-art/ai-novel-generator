@@ -763,6 +763,8 @@ class OpenAICompatibleChatProvider(LLMProvider):
         `tool_calls=[]`，任何用 finish_reason 判定的写法都会静默错判。
         temperature：QA 类调用传 0 求可复现；None = 续写的 0.7。
         """
+        # 阶段 B：预算护栏（默认未设预算不拦；超限且启用拦截时在发请求前抛出）。
+        self._budget_guard()
         payload_base = {
             "messages": messages,
             # 小说续写要克制的文风：温度压到 0.7，避免"漂亮但套路"的堆料输出
@@ -903,6 +905,13 @@ class OpenAICompatibleChatProvider(LLMProvider):
                         )
                     # 留痕：本次实际应答的模型（可能是模型链上切换后的位置）。
                     self.last_model = model
+                    # 阶段 B：计量落库（旁路；失败只告警，不影响返回）。
+                    self._meter_usage(
+                        usage=self.last_usage,
+                        model=model,
+                        stream=False,
+                        finish_reason=choice.get("finish_reason"),
+                    )
                     return {
                         # 只对正文剥推理：tool_calls 是结构化字段，不能过 strip_reasoning
                         "content": strip_reasoning(
@@ -1037,6 +1046,47 @@ class OpenAICompatibleChatProvider(LLMProvider):
         }
         logger.info("%s 模型 %s usage: %s", self.label, self.model, self.last_usage)
 
+    def _budget_guard(self) -> None:
+        """阶段 B：真实调用前的预算闸门（未被拦截时零副作用）。
+
+        `pre_call_guard` 自己吞掉读库/解析异常并放行；只有「超限且启用拦截」
+        才会抛 `BudgetExceededError`，这里不吞它——让路由层转成 402。
+        """
+        from app.llm import metering
+
+        metering.pre_call_guard(getattr(self, "usage_role", "") or "unknown")
+
+    def _meter_usage(
+        self,
+        *,
+        usage: dict | None,
+        model: str,
+        stream: bool,
+        finish_reason: str | None = None,
+    ) -> None:
+        """阶段 B：把本次调用的用量落进 `llm_usage_events`（旁路，不参与控制流）。
+
+        失败只告警：计量表坏了不能让正文生成失败。`usage=None` 也记一行
+        （tokens 为 NULL）——流式渠道不回 usage 时，「发生过一次调用」本身
+        仍要可见（看板「未上报用量」）。
+        """
+        try:
+            from app.llm import metering
+
+            metering.record_usage(
+                role=getattr(self, "usage_role", "") or "unknown",
+                provider=str(getattr(self, "label", "") or "").lower(),
+                model=model or self.model or "",
+                usage=usage if isinstance(usage, dict) else None,
+                stream=stream,
+                finish_reason=finish_reason,
+            )
+        except Exception:  # noqa: BLE001 - 计量是旁路，失败不得影响模型调用
+            logger.warning(
+                "%s 模型 %s 用量计量写入失败（不影响本次调用）",
+                getattr(self, "label", "LLM"), model, exc_info=True,
+            )
+
     def _note_finish_reason(
         self,
         finish_reason: str | None,
@@ -1106,6 +1156,8 @@ class OpenAICompatibleChatProvider(LLMProvider):
         「模型还在想」，绝不拼进正文）。首字前先到的 reasoning 会让长文生成
         看起来「一直没动静」，这里把它们暴露给 SSE 层。
         """
+        # 阶段 B：预算护栏（开流前抛出，路由层转 402；不会出现「流已开一半才拒」）。
+        self._budget_guard()
         payload_base = {
             "messages": [
                 {"role": "system", "content": system},
@@ -1258,6 +1310,13 @@ class OpenAICompatibleChatProvider(LLMProvider):
                             ),
                             "usage": usage_note,
                         }
+                        # 阶段 B：流式调用计量（一次流只记一行；usage 缺失也记）。
+                        self._meter_usage(
+                            usage=usage_note,
+                            model=model,
+                            stream=True,
+                            finish_reason=finish_reason,
+                        )
                         logger.info(
                             "%s 模型 %s 流式留痕：首帧=%sms 首正文=%sms "
                             "reasoning=%s字 正文=%s字 usage=%s",
@@ -2035,6 +2094,31 @@ def _build_channel_provider(
         return LocalFallbackLLMProvider()
 
 
+def _tag_usage_role(provider, role: str) -> None:  # noqa: ANN001
+    """阶段 B：给 provider（及其兜底渠道）打散计量角色标签。
+
+    只是挂一个 `usage_role` 属性（`_meter_usage` 读它写进 `llm_usage_events.role`），
+    **不参与任何控制流**——标签失败也不许影响 provider 的构造结果。
+    `FallbackChannelProvider.channels` 里的内层渠道才是实际发起请求、持有
+    `_meter_usage` 的对象，所以内层也要打。
+    """
+    try:
+        setattr(provider, "usage_role", role)
+    except Exception:  # noqa: BLE001 - 定位旁路标签，失败不影响调用
+        pass
+    for item in getattr(provider, "channels", None) or []:
+        inner = None
+        if isinstance(item, (tuple, list)) and len(item) == 2:
+            inner = item[1]
+        elif isinstance(item, dict):
+            inner = item.get("provider")
+        if inner is not None:
+            try:
+                setattr(inner, "usage_role", role)
+            except Exception:  # noqa: BLE001
+                pass
+
+
 def get_llm_provider() -> LLMProvider:
     """Writer provider 单例：b58c763 时已有的唯一获取入口，签名/行为完全保留。
 
@@ -2047,6 +2131,7 @@ def get_llm_provider() -> LLMProvider:
     if _PROVIDER is not None:
         return _PROVIDER
     _PROVIDER = _build_channel_provider()
+    _tag_usage_role(_PROVIDER, "writer")
     return _PROVIDER
 
 
@@ -2108,6 +2193,7 @@ def get_kg_extract_provider() -> LLMProvider:
         _KG_EXTRACT_PROVIDER, primary_channel,
         chain_timeout=settings.kg_extract_fallback_chain_timeout,
     )
+    _tag_usage_role(_KG_EXTRACT_PROVIDER, "kg_extract")
     return _KG_EXTRACT_PROVIDER
 
 
@@ -2477,8 +2563,10 @@ def build_role_provider(role: str, stream_timeout: int = 60) -> LLMProvider:
         )
     # 角色级思考档位：翻译成 reasoning_effort / thinking_off；空串 = 不加任何键。
     kwargs.update(_thinking_kwargs(provider, model, str(cfg.get("thinking") or "")))
-    return build_provider(provider, api_key, model, base_url,
-                          floor_enabled=floor_on, **kwargs)
+    built = build_provider(provider, api_key, model, base_url,
+                           floor_enabled=floor_on, **kwargs)
+    _tag_usage_role(built, role)
+    return built
 
 
 def build_assistant_provider() -> LLMProvider:
@@ -2503,6 +2591,7 @@ def get_assistant_provider() -> LLMProvider:
     if _ASSISTANT_PROVIDER is not None:
         return _ASSISTANT_PROVIDER
     _ASSISTANT_PROVIDER = build_assistant_provider()
+    _tag_usage_role(_ASSISTANT_PROVIDER, "assistant")
     return _ASSISTANT_PROVIDER
 
 
@@ -2546,6 +2635,7 @@ def get_distiller_provider() -> LLMProvider:
     if _DISTILLER_PROVIDER is not None:
         return _DISTILLER_PROVIDER
     _DISTILLER_PROVIDER = build_distiller_provider()
+    _tag_usage_role(_DISTILLER_PROVIDER, "distiller")
     return _DISTILLER_PROVIDER
 
 
