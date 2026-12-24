@@ -37,7 +37,17 @@ from conftest import _db_logical_fingerprint  # noqa: E402
 
 _BACKEND = Path(__file__).resolve().parent.parent / "backend"
 _REPO = _BACKEND.parent
-_PY = _BACKEND / "venv" / "Scripts" / "python.exe"
+#: 子进程用的解释器：**跟随跑 pytest 的那个解释器**，不要写死某个 venv 路径。
+#:
+#: 2026-12-24 修复：原先是 `_BACKEND / "venv" / "Scripts" / "python.exe"`，把
+#: 「Windows + backend/venv 存在」两个环境假设都写进了门禁。venv 不入库
+#: （`git ls-files backend/venv` 为空），所以在 worktree 与 CI（ubuntu）上
+#: 230 条参数化用例**全部**在 `assert _PY.exists()` 处失败——门禁恒红，且失败
+#: 原因（找不到解释器）与脚本本身无关，会掩盖真实回归。
+#:
+#: 用 `sys.executable` 与 `tests/test_db_isolation.py:75` 已有的子进程写法一致：
+#: 父进程能 import app，子进程就同样能，不引入第二套环境。
+_PY = Path(sys.executable)
 _TIMEOUT = 180
 #: 临时库目录。**每个脚本一个独立文件**——否则某个脚本 drop_all/create_all 会串味到下一个。
 _TMP_DIR = Path(tempfile.gettempdir()) / "legacy_gate"
@@ -169,17 +179,27 @@ def _db_fingerprint() -> dict[str, dict | None]:
 
 @pytest.fixture(scope="module")
 def real_db_untouched():
-    """真实库守卫：本文件跑完后，真实库除心跳外必须一字未变。"""
+    """真实库守卫：本文件跑完后，真实库除心跳外必须一字未变。
+
+    2026-12-24 补：原先只比对 `before` 里已存在的库，**新建**的真实库不在检测
+    范围内。实测抓到 `backend/test_m3_relations.py:117` 硬编码
+    `create_engine("sqlite:///novel_demo.db")`——SQLAlchemy 连不存在的 sqlite
+    文件会直接创建它，于是子进程在 `backend/` 下凭空造出一个真实库文件
+    （0 字节）。这个脚本此前因解释器路径失效从没真正跑过，修复路径后第一次
+    跑通就暴露了。`created` 一栏专门抓这种「从无到有」。
+    """
     before = _db_fingerprint()
     yield
     after = _db_fingerprint()
     changed = [k for k in before if before[k] != after.get(k)]
-    assert not changed, (
-        f"真实库被测试脚本改动了：{changed}。\n"
+    created = [k for k in after if k not in before]
+    assert not changed and not created, (
+        f"真实库被测试脚本改动了：changed={changed} created={created}。\n"
         f"改动前 {before} / 改动后 {after}\n"
         "门禁绝不允许写真实库——请让脚本改用临时库（DATABASE_URL 或 :memory:）。\n"
         "（ps. schema / 行数 / 小表内容任一变化都算；只有 app_settings 的 "
-        "kg.worker.* 心跳行被忽略。）"
+        "kg.worker.* 心跳行被忽略。created 指脚本新建了原本不存在的真实库文件，"
+        "常见成因是 create_engine 硬编码相对路径——sqlite 会自动创建该文件。）"
     )
 
 

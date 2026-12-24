@@ -109,10 +109,20 @@ check(not bad, f"同框无交互的角色被连边（疑似笛卡尔积）：{ba
 # 真实语料上的规模收敛（1066 分片 / 三本公版书）
 print("\n=== 真实语料规模收敛 ===")
 try:
+    import os
+
     from sqlalchemy import create_engine, select
     from sqlalchemy.orm import Session
 
     from app.models import NovelChunk
+
+    # 必须先判存在再连：`create_engine("sqlite:///novel_demo.db")` 对**不存在**
+    # 的文件不会报错，SQLAlchemy/sqlite 会直接把它**创建**出来（0 字节），于是
+    # 在 backend/ 下凭空造出一个「真实库」文件。2026-12-24 实测：修好 legacy
+    # 解释器路径后本脚本第一次真正跑通，就留下了这样的空文件（已被
+    # tests/test_legacy_script_suite.py 的 created 护栏抓住）。
+    if not os.path.isfile("novel_demo.db"):
+        raise FileNotFoundError("novel_demo.db 不存在，跳过真实语料收敛检查")
 
     eng = create_engine("sqlite:///novel_demo.db")
     with Session(eng) as s:

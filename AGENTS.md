@@ -28,7 +28,9 @@ git status --porcelain
 - 跑门禁必须落 XML（完整门禁约 30 分钟）：
 
 ```powershell
-backend\venv\Scripts\python.exe -m pytest -p no:cacheprovider --junitxml="$env:TEMP\gate-<date>.xml"
+# 解释器：venv 不入库（`git ls-files backend/venv` 为空），worktree 里没有 backend/venv。
+# 用「当前能 import app 的那个解释器」，别假设 backend\venv 一定存在。
+python -m pytest -p no:cacheprovider --junitxml="$env:TEMP\gate-<date>.xml"
 ```
 
 - 报数只从 XML 读：
@@ -38,8 +40,11 @@ backend\venv\Scripts\python.exe -m pytest -p no:cacheprovider --junitxml="$env:T
 ```
 
 - **不要**用终端最后一行、`$LASTEXITCODE`、或管道（`Tee-Object`）后的返回码当证据——管道会让退出码变成管道末端命令的。
-- 结论必须带数字，例如「tests=2658 failures=0 errors=0 skipped=6」。没有 XML 数字就不许说「全过」。
-- **门禁口径是 2658**（自 2026-11-17 `c91b794`/`7de0c34` 起，`testpaths = tests backend/tests`）。报数必须说「2658 口径」；拿 1969 对比会得出错误结论——差的不是回归，是收集范围（1969 → 2641 是 `testpaths` 扩收，2641 → 2658 是新增用例：`backend/tests` +15、`tests/` +2）。全量产物要说明覆盖到哪个 HEAD（最后一次全绿是 `c9606c7`，2658 口径 / 0 failed / 6 skipped）。
+- 结论必须带数字，例如「tests=5506 failures=0 errors=0 skipped=6」。没有 XML 数字就不许说「全过」。
+- **门禁口径是 5506**（2026-12-24 在 `857d9e4` 实测 `--collect-only`：430 文件 / 5506 用例，`testpaths = tests backend/tests`）。
+  - 旧口径 2658（2026-11-17 `c91b794`/`7de0c34`）**已过期 2.07 倍**，用它报数会得出错误结论——差的不是回归，是这 301 个提交新增了约 2848 条用例。
+  - 报数必须说「5506 口径」并注明覆盖到哪个 HEAD。
+  - **当前没有全量绿记录**：AGENTS.md 旧文写的「最后一次全绿 `c9606c7`」已落后 HEAD 301 个提交；`c9606c7` 之后新增的约 2848 条用例从未有过全绿产物。要声称「全过」必须自己跑一次 5506 口径全量门禁。
 - 定向测试绿了不等于全量绿；批次收口必须跑一次完整门禁（教训见交接文档 §7.3 第 9 条）。
 
 ## 3. 不许做的事
