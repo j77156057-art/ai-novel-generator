@@ -47,7 +47,7 @@ from app.generation.story_plan import writer_brief
 from app.creative_feedback import feedback_context, text_version
 from app.models import Generation, Project
 from app.schemas import StrictRequest
-from app.llm.metering import BudgetExceededError
+from app.llm.metering import BudgetExceededError, usage_scope
 
 router = APIRouter(prefix="/api", tags=["generation"])
 
@@ -411,17 +411,20 @@ def _preflight(db, project, plan, provider):
                             chapter=chapter, chapter_based=chapter_based)
 
 
-def _ensure_budget(db: Session) -> None:
+def _ensure_budget(db: Session, project_id: int | None = None) -> None:
     """阶段 B · 预算护栏：写生成前检查预算（未设预算 → 不查汇总、不拦）。
 
     - 超限且启用拦截 → HTTP 402 + 结构化 detail（``error=budget_exceeded``）；
     - 未设预算 / 未超限 / 仅提醒 → 直接放行（默认零影响）；
     - 读配置或汇总失败 → 告警并放行（预算系统是旁路控制，不拖垮生成）。
+
+    阶段 B 扩展：传入 ``project_id`` 时同时检查该项目的日/月上限（与全局上限
+    同时生效；项目超限的 scope 为 ``project_daily`` / ``project_monthly``）。
     """
     from app.llm import metering
 
     try:
-        status = metering.budget_status(db)
+        status = metering.budget_status(db, project_id=project_id)
     except Exception:  # noqa: BLE001 - 预算检查失败不阻断生成
         _logger.warning("预算检查失败，已放行本次生成请求", exc_info=True)
         return
@@ -429,6 +432,26 @@ def _ensure_budget(db: Session) -> None:
         raise HTTPException(
             status_code=402, detail=metering.budget_error_payload(status),
         )
+
+
+def _scoped_stream(events, *, project_id: int, source: str):
+    """把流式事件生成器包成「每次 next() 单独套 usage_scope」的生成器。
+
+    为什么不能整个 for 循环外一层 ``with usage_scope(...)``：SSE 生成器由
+    Starlette 在线程池里逐次 ``next()`` 推进，各次可能落在不同线程/不同
+    Context。ContextVar 的 token 必须在创建它的同一个 Context 里 ``reset``，
+    否则会抛「Token was created in a different Context」把整条流打断（实测
+    阶段 B 扩展首轮门禁 6 条流式用例因此失败）。这里把 set/reset 收在单次
+    ``next()`` 内部：模型调用都在 ``next(events)`` 里发生、看得到上下文；
+    ``yield`` 放在 with 之外，token 不会跨 yield 存活。
+    """
+    while True:
+        with usage_scope(project_id=project_id, source=source):
+            try:
+                event = next(events)
+            except StopIteration:
+                return
+        yield event
 
 
 @router.post("/generation/ensemble-proposal")
@@ -515,7 +538,7 @@ def generate(body: GenerateBody, db: Session = Depends(get_db), request: Request
         db, proj, body.theatre_round_id, plan["chapter"],
     )
     # 阶段 B：预算护栏（调模型前拦截；未设预算 / 未超限 → 直接放行）。
-    _ensure_budget(db)
+    _ensure_budget(db, proj.id)
     foreshadow_mode = _foreshadow_mode(body.foreshadow_mode)
     _begin_generation(proj.id, ensemble=bool(body.resume_run_id or
                                              (body.ensemble_decision and body.ensemble_decision.choice == "approve_once")))
@@ -523,15 +546,17 @@ def generate(body: GenerateBody, db: Session = Depends(get_db), request: Request
     saved = False
     try:
         approved = _authorize(db, proj, body, plan, theatre_context)
-        result = generate_next_segment(
-            db, proj, novel_ids=novel_ids, max_chars=body.max_chars,
-            chapter_range=plan["label"], fast_mode=body.fast,
-            chapter_opening=body.chapter_opening,
-            foreshadow_mode=foreshadow_mode,
-            theatre_context=theatre_context,
-            **approved,
-            **({"instruction": body.instruction} if body.instruction else {}),
-        )
+        # 阶段 B 扩展：本次生成内的真实 LLM 调用都归到当前项目（按项目用量/预算结算）。
+        with usage_scope(project_id=proj.id, source="generate"):
+            result = generate_next_segment(
+                db, proj, novel_ids=novel_ids, max_chars=body.max_chars,
+                chapter_range=plan["label"], fast_mode=body.fast,
+                chapter_opening=body.chapter_opening,
+                foreshadow_mode=foreshadow_mode,
+                theatre_context=theatre_context,
+                **approved,
+                **({"instruction": body.instruction} if body.instruction else {}),
+            )
         saved = True
     except (LengthBlocked, chapter_labels.ChapterIdentityError,
             ContinuityBlocked, NarrativeRuntimeBlocked) as exc:
@@ -653,7 +678,7 @@ def generate_stream(body: GenerateBody, db: Session = Depends(get_db), request: 
         db, proj, body.theatre_round_id, plan["chapter"],
     )
     # 阶段 B：预算护栏（开流前 402，而不是 200 后再发 SSE error）。
-    _ensure_budget(db)
+    _ensure_budget(db, proj.id)
     # 开流前校验：非法值要在 200 之前回 422，不能等 SSE 起来才报错。
     foreshadow_mode = _foreshadow_mode(body.foreshadow_mode)
     # 开流前预检时间线写前闸门：一旦返回 StreamingResponse，生成器里抛的 409
@@ -690,14 +715,20 @@ def generate_stream(body: GenerateBody, db: Session = Depends(get_db), request: 
             p = sdb.get(Project, project_id)
             if body.expected_chapter is not None:
                 _check_destination(sdb, p, body, plan)
-            for ev in generate_next_segment_stream(
-                sdb, p, novel_ids=novel_ids, max_chars=body.max_chars,
-                chapter_range=plan["label"], fast_mode=body.fast,
-                chapter_opening=body.chapter_opening,
-                foreshadow_mode=foreshadow_mode,
-                theatre_context=theatre_context,
-                **approved,
-                **({"instruction": body.instruction} if body.instruction else {}),
+            # 阶段 B 扩展：流式生成器由线程池逐次 next() 推进，每次 next 单独套上下文
+            # （跨 yield 持有 ContextVar token 会在另一个 Context 里 reset 报错）。
+            for ev in _scoped_stream(
+                generate_next_segment_stream(
+                    sdb, p, novel_ids=novel_ids, max_chars=body.max_chars,
+                    chapter_range=plan["label"], fast_mode=body.fast,
+                    chapter_opening=body.chapter_opening,
+                    foreshadow_mode=foreshadow_mode,
+                    theatre_context=theatre_context,
+                    **approved,
+                    **({"instruction": body.instruction} if body.instruction else {}),
+                ),
+                project_id=project_id,
+                source="generate-stream",
             ):
                 if ev.get("type") == "done":
                     saved = True
@@ -746,7 +777,7 @@ def regenerate_stream(body: RegenerateBody, db: Session = Depends(get_db)):
     proj = _require_project(db, body.project_id)
     novel_ids = _resolve_novel_ids(proj, body.novel_ids)
     # 阶段 B：预算护栏（重写同样消耗 writer 额度；开流前 402）。
-    _ensure_budget(db)
+    _ensure_budget(db, proj.id)
     # 开流前校验：非法值要在 200 之前回 422，不能等 SSE 起来才报错。
     foreshadow_mode = _foreshadow_mode(body.foreshadow_mode)
     target = _generation_by_no(db, proj.id, body.segment_no)
@@ -792,15 +823,19 @@ def regenerate_stream(body: RegenerateBody, db: Session = Depends(get_db)):
         sdb = SessionLocal()
         try:
             p = sdb.get(Project, project_id)
-            for ev in regenerate_segment_stream(
-                sdb, p, body.segment_no, novel_ids=novel_ids, max_chars=body.max_chars,
-                chapter_label=label,
-                snapshot_id=snapshot_id,
-                expected_before=expected_before,
-                foreshadow_mode=foreshadow_mode,
-                theatre_context=theatre_context,
-                **({"instruction": body.instruction} if body.instruction else {}),
-                fast_mode=body.fast,
+            for ev in _scoped_stream(
+                regenerate_segment_stream(
+                    sdb, p, body.segment_no, novel_ids=novel_ids, max_chars=body.max_chars,
+                    chapter_label=label,
+                    snapshot_id=snapshot_id,
+                    expected_before=expected_before,
+                    foreshadow_mode=foreshadow_mode,
+                    theatre_context=theatre_context,
+                    **({"instruction": body.instruction} if body.instruction else {}),
+                    fast_mode=body.fast,
+                ),
+                project_id=project_id,
+                source="regenerate-stream",
             ):
                 if outline_notice is not None and ev.get("type") == "done":
                     ev = {**ev, "outline": outline_notice}
@@ -838,7 +873,7 @@ def generate_loop_endpoint(body: GenerateLoopBody, db: Session = Depends(get_db)
     proj = _require_project(db, body.project_id)
     _require_workflow_ready(db, proj)
     # 阶段 B：预算护栏（多段连写一次可能烧掉大量额度；开写前先看预算）。
-    _ensure_budget(db)
+    _ensure_budget(db, proj.id)
     novel_ids = _resolve_novel_ids(proj, body.novel_ids)
     short = is_short_project(proj)
     # 逐段章标签：一次解析完整段（区间入参按段展开），引擎只收标签不推导章号。
@@ -857,11 +892,12 @@ def generate_loop_endpoint(body: GenerateLoopBody, db: Session = Depends(get_db)
         ]
     _begin_generation(proj.id)
     try:
-        results = generate_loop(
-            db, proj, novel_ids=novel_ids,
-            segments=1 if short else body.segments, max_chars=body.max_chars,
-            chapter_labels=[p["label"] for p in plans],
-        )
+        with usage_scope(project_id=proj.id, source="generate-loop"):
+            results = generate_loop(
+                db, proj, novel_ids=novel_ids,
+                segments=1 if short else body.segments, max_chars=body.max_chars,
+                chapter_labels=[p["label"] for p in plans],
+            )
     except WritingGateBlocked as exc:
         raise HTTPException(status_code=409, detail=exc.to_dict()) from exc
     except (LengthBlocked, chapter_labels.ChapterIdentityError,

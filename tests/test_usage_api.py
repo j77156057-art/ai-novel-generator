@@ -96,7 +96,8 @@ def test_summary_empty_contract(client):
     body = res.json()
     assert set(body) == {
         "generated_at", "currency", "price_unit", "window_days", "utc_offset_hours",
-        "budget", "totals", "by_role", "by_model", "by_day", "recent",
+        "budget", "totals", "by_role", "by_model", "by_day", "by_project",
+        "project_budgets", "recent",
     }
     assert body["currency"] == "CNY"
     assert body["price_unit"] == "CNY per 1M tokens"
@@ -143,6 +144,7 @@ def test_config_defaults(client):
     assert body["monthly_limit_cny"] == 0.0
     assert body["enforce"] is True
     assert body["pricing"] == {}
+    assert body["project_budgets"] == {}
     assert body["currency"] == "CNY"
     assert body["price_unit"] == "CNY per 1M tokens"
     assert body["max_days"] == 366
@@ -331,3 +333,185 @@ def test_no_budget_means_gate_is_noop(client, project_id):
     with SessionLocal() as s:
         assert metering.get_usage_config(s)["daily_limit_cny"] == 0.0
         _ensure_budget(s)
+
+
+# ---------------------------------------------------------------------------
+# 5) 按项目维度的预算（阶段 B 扩展）：配置 + 402 + usage_scope 接线
+# ---------------------------------------------------------------------------
+
+
+def test_put_config_project_budgets_roundtrip_and_validation(client, project_id):
+    res = client.put(
+        "/api/usage/config",
+        json={
+            "project_budgets": {
+                str(project_id): {"daily_limit_cny": 5, "monthly_limit_cny": 0},
+            }
+        },
+    )
+    assert res.status_code == 200, res.text
+    cfg = res.json()
+    assert cfg["project_budgets"] == {
+        str(project_id): {"daily_limit_cny": 5.0, "monthly_limit_cny": 0.0}
+    }
+    assert client.get("/api/usage/config").json()["project_budgets"] == cfg["project_budgets"]
+
+    # 只改全局日上限：项目预算保留。
+    r2 = client.put("/api/usage/config", json={"daily_limit_cny": 20})
+    assert r2.status_code == 200
+    assert r2.json()["project_budgets"] == cfg["project_budgets"]
+    assert r2.json()["daily_limit_cny"] == 20.0
+
+    # 坏键 / 坏值 → 400；不落库。
+    for bad in (
+        {"abc": {"daily_limit_cny": 1}},
+        {"0": {"daily_limit_cny": 1}},
+        {str(project_id): {"daily_limit_cny": -1}},
+        {str(project_id): {"daily_limit_cny": 1, "x": 2}},
+        {str(project_id): "no"},
+    ):
+        r = client.put("/api/usage/config", json={"project_budgets": bad})
+        assert r.status_code == 400, (bad, r.text)
+    assert client.get("/api/usage/config").json()["project_budgets"] == cfg["project_budgets"]
+
+    # 全 0 条目归一化移除；{} 清空。
+    r3 = client.put(
+        "/api/usage/config",
+        json={"project_budgets": {str(project_id): {"daily_limit_cny": 0, "monthly_limit_cny": 0}}},
+    )
+    assert r3.status_code == 200
+    assert r3.json()["project_budgets"] == {}
+
+
+def test_generate_returns_402_when_project_budget_exceeded(client, project_id):
+    """全局未设上限，只给本项目设 ¥1 日上限：花费 ¥2 后 /api/generate 402（scope=project_daily）。"""
+    now = datetime.now(timezone.utc)
+    with SessionLocal() as s:
+        metering.save_usage_config(
+            s,
+            {
+                "enforce": True,
+                "pricing": PRICING,
+                "project_budgets": {str(project_id): {"daily_limit_cny": 1.0, "monthly_limit_cny": 0}},
+            },
+        )
+        rid = metering.record_usage(
+            role="writer", provider="dashscope", model="qwen-plus",
+            usage={"prompt_tokens": 100_000, "completion_tokens": 50_000},
+            project_id=project_id, now=now, db=s,
+        )
+    assert rid is not None
+
+    res = client.post("/api/generate", json={"project_id": project_id})
+    assert res.status_code == 402, res.text
+    detail = res.json()["detail"]
+    assert detail["error"] == "budget_exceeded"
+    assert detail["scope"] == "project_daily"
+    assert detail["project_id"] == project_id
+    assert detail["used_cny"] == pytest.approx(2.0)
+    assert detail["limit_cny"] == pytest.approx(1.0)
+    assert "本项目" in detail["message"]
+    for url, payload in (
+        ("/api/generate-stream", {"project_id": project_id}),
+        ("/api/generate-loop", {"project_id": project_id}),
+        ("/api/regenerate-stream", {"project_id": project_id, "segment_no": 1}),
+    ):
+        r = client.post(url, json=payload)
+        assert r.status_code == 402, (url, r.text[:200])
+        assert r.json()["detail"]["scope"] == "project_daily", url
+
+
+def test_other_project_is_not_blocked_by_this_projects_budget(client, project_id):
+    """项目的花费/上限不影响别的项目：本项目超限时，另一个空项目不被 402 拦。"""
+    now = datetime.now(timezone.utc)
+    with SessionLocal() as s:
+        metering.save_usage_config(
+            s,
+            {
+                "enforce": True,
+                "pricing": PRICING,
+                "project_budgets": {str(project_id): {"daily_limit_cny": 1.0}},
+            },
+        )
+        metering.record_usage(
+            role="writer", provider="dashscope", model="qwen-plus",
+            usage={"prompt_tokens": 100_000, "completion_tokens": 50_000},
+            project_id=project_id, now=now, db=s,
+        )
+        other = Project(title="usage-api-test-other", genre="都市")
+        s.add(other)
+        s.commit()
+        other_id = int(other.id)
+    try:
+        with SessionLocal() as s:
+            st = metering.budget_status(s, project_id=other_id)
+            # 未设上限（别的项目的预算不会摊到它头上）→ unset，且不拦截。
+            assert st["status"] == "unset" and st["blocked"] is False
+            from app.routers.generation import _ensure_budget
+
+            _ensure_budget(s, other_id)  # 不抛：别的项目不受本项目的项目预算约束
+    finally:
+        with SessionLocal() as s:
+            s.query(Generation).filter(Generation.project_id == other_id).delete(synchronize_session=False)
+            s.query(Project).filter(Project.id == other_id).delete(synchronize_session=False)
+            s.commit()
+
+
+def test_generate_sets_usage_scope_for_project_and_source(client, project_id, monkeypatch):
+    """阶段 B 扩展：/generate 调引擎期间 contextvar 带 project_id 与 source=generate。"""
+    from app.methods import auto as pack_auto
+    from app.routers import generation as generation_mod
+
+    captured: dict = {}
+
+    def fake_generate(db, proj, **kwargs):
+        captured["ctx"] = metering.current_usage_context()
+        return {
+            "segment_no": 1,
+            "system_prompt": "",
+            "user_prompt": "",
+            "constraints": {},
+            "rag_context": [],
+        }
+
+    monkeypatch.setattr(generation_mod, "generate_next_segment", fake_generate)
+    monkeypatch.setattr(generation_mod, "_to_generation_out", lambda gen, *a, **k: {"id": gen.id})
+    monkeypatch.setattr(pack_auto, "maybe_start_after_quality", lambda *a, **k: None)
+    with SessionLocal() as s:
+        s.add(Generation(project_id=project_id, text="正文", segment_no=1))
+        s.commit()
+
+    res = client.post("/api/generate", json={"project_id": project_id, "fast": True})
+    assert res.status_code == 200, res.text
+    assert captured["ctx"] == {"project_id": project_id, "source": "generate"}
+    assert metering.current_usage_context() == {}  # 退出后恢复，不串到下一个请求
+
+
+def test_generate_stream_sets_usage_scope_inside_generator(client, monkeypatch):
+    """流式生成器在独立线程里跑：上下文必须在生成器内部设置（project_id + source）。"""
+    from app.generation import engine as engine_mod
+    from app.methods import auto as pack_auto
+
+    with SessionLocal() as s:
+        short = Project(title="usage-api-test-stream", genre="都市", work_type="short")
+        s.add(short)
+        s.commit()
+        pid = int(short.id)
+
+    captured: dict = {}
+
+    def fake_stream(db, proj, **kwargs):
+        captured["ctx"] = metering.current_usage_context()
+        yield {"type": "done", "segment_no": 1}
+
+    monkeypatch.setattr(engine_mod, "generate_next_segment_stream", fake_stream)
+    monkeypatch.setattr(pack_auto, "maybe_start_after_quality", lambda *a, **k: None)
+    try:
+        res = client.post("/api/generate-stream", json={"project_id": pid, "fast": True})
+        assert res.status_code == 200, res.text
+        assert captured.get("ctx") == {"project_id": pid, "source": "generate-stream"}
+    finally:
+        with SessionLocal() as s:
+            s.query(Generation).filter(Generation.project_id == pid).delete(synchronize_session=False)
+            s.query(Project).filter(Project.id == pid).delete(synchronize_session=False)
+            s.commit()

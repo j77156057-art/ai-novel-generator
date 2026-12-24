@@ -606,3 +606,212 @@ def test_tag_usage_role_marks_wrapper_and_nested_channels():
             raise TypeError("frozen")
 
     provider_mod._tag_usage_role(_Frozen(), "writer")  # 标签失败不得抛
+
+
+# ---------------------------------------------------------------------------
+# 6) 按项目维度的预算（阶段 B 扩展）
+# ---------------------------------------------------------------------------
+
+
+def _seed_project(db, pid: int, title: str | None = None) -> None:
+    """建一个真实 Project 行（summary 要查项目标题）；用完由 _wipe_projects 清理。"""
+    from app.models import Project
+
+    Project.__table__.create(bind=engine, checkfirst=True)
+    if db.get(Project, pid) is None:
+        db.add(Project(id=pid, title=title or f"项目{pid}"))
+        db.commit()
+
+
+def _wipe_projects(db) -> None:
+    from app.models import Project
+
+    db.query(Project).filter(Project.id.in_([701, 702, 703])).delete(synchronize_session=False)
+    db.commit()
+
+
+def test_validate_project_budgets_normalizes_and_drops_zero_entries():
+    out = metering.validate_project_budgets(
+        {
+            "12": {"daily_limit_cny": 5, "monthly_limit_cny": 50},
+            "007": {"daily_limit_cny": 1.5},          # 月上限省略 = 0；前导零归一成 7
+            "9": {"daily_limit_cny": 0, "monthly_limit_cny": 0},  # 全 0 = 不设限制 → 移除
+        }
+    )
+    assert out == {
+        "12": {"daily_limit_cny": 5.0, "monthly_limit_cny": 50.0},
+        "7": {"daily_limit_cny": 1.5, "monthly_limit_cny": 0.0},
+    }
+    assert metering.validate_project_budgets({}) == {}
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "not-a-dict",
+        {"abc": {"daily_limit_cny": 1}},
+        {"0": {"daily_limit_cny": 1}},
+        {"-3": {"daily_limit_cny": 1}},
+        {"12": "no"},
+        {"12": {"daily_limit_cny": -1}},
+        {"12": {"monthly_limit_cny": "x"}},
+        {"12": {"daily_limit_cny": True}},
+        {"12": {"daily_limit_cny": 1, "shared": 2}},
+    ],
+)
+def test_validate_project_budgets_rejects_bad_shapes(bad):
+    with pytest.raises(ValueError):
+        metering.validate_project_budgets(bad)
+
+
+def test_parse_project_budgets_drops_bad_items():
+    raw = {
+        "12": {"daily_limit_cny": 5, "monthly_limit_cny": 50},
+        "bad": {"daily_limit_cny": 1},
+        "13": {"daily_limit_cny": -1},
+    }
+    assert metering.parse_project_budgets(raw) == {
+        "12": {"daily_limit_cny": 5.0, "monthly_limit_cny": 50.0}
+    }
+    assert metering.parse_project_budgets(None) == {}
+
+
+def test_project_budget_blocks_only_that_project(db):
+    _set_pricing(db)
+    metering.save_usage_config(
+        db,
+        {
+            "enforce": True,
+            "project_budgets": {"701": {"daily_limit_cny": 1.0, "monthly_limit_cny": 0}},
+        },
+    )
+    _record(db, project_id=701)  # 项目 701 今日 ¥2.00 > ¥1.00（全局未设上限）
+    _record(db, project_id=702)  # 项目 702 也有花费，但没设项目上限
+
+    st701 = metering.budget_status(db, now=NOW, project_id=701)
+    assert st701["status"] == "blocked"
+    assert st701["blocked"] is True and st701["exceeded"] is True
+    assert st701["scope"] == "project_daily"
+    assert st701["exceeded_scopes"] == ["project_daily"]
+    proj = st701["project"]
+    assert proj["project_id"] == 701
+    assert proj["today_used_cny"] == pytest.approx(2.0)  # 不含 702 的花费
+    assert proj["daily_limit_cny"] == pytest.approx(1.0)
+    assert proj["blocked"] is True and proj["scope"] == "project_daily"
+
+    st702 = metering.budget_status(db, now=NOW, project_id=702)
+    assert st702["status"] == "unset"  # 702 没有任何上限（全局未设 + 项目未设）
+    assert st702["blocked"] is False
+    assert st702["scope"] is None
+    assert st702["project"]["today_used_cny"] == pytest.approx(2.0)
+    assert st702["project"]["daily_limit_cny"] == 0.0
+
+    # 不传 project_id 时只看全局（未设上限 → unset，且不带 project 段）
+    st_global = metering.budget_status(db, now=NOW)
+    assert st_global["status"] == "unset"
+    assert st_global["blocked"] is False
+    assert "project" not in st_global
+
+
+def test_project_budget_payload_names_project_and_scope(db):
+    _set_pricing(db)
+    metering.save_usage_config(
+        db,
+        {"enforce": True, "project_budgets": {"701": {"daily_limit_cny": 1.0}}},
+    )
+    _record(db, project_id=701)
+    st = metering.budget_status(db, now=NOW, project_id=701)
+    payload = metering.budget_error_payload(st)
+    assert payload["error"] == "budget_exceeded"
+    assert payload["scope"] == "project_daily"
+    assert payload["project_id"] == 701
+    assert payload["used_cny"] == pytest.approx(2.0)
+    assert payload["limit_cny"] == pytest.approx(1.0)
+    assert "本项目（#701）今日写作预算" in payload["message"]
+
+
+def test_project_monthly_scope(db):
+    _set_pricing(db)
+    metering.save_usage_config(
+        db,
+        {"enforce": True, "project_budgets": {"701": {"daily_limit_cny": 0, "monthly_limit_cny": 1.0}}},
+    )
+    _record(db, project_id=701, now=datetime(2026, 12, 10, 4, 0, 0, tzinfo=timezone.utc))
+    _record(db, project_id=701)
+    st = metering.budget_status(db, now=NOW, project_id=701)
+    assert st["scope"] == "project_monthly"
+    assert st["exceeded_scopes"] == ["project_monthly"]
+    assert st["project"]["month_used_cny"] == pytest.approx(4.0)
+    assert st["project"]["today_used_cny"] == pytest.approx(2.0)
+    payload = metering.budget_error_payload(st)
+    assert payload["scope"] == "project_monthly"
+    assert "本项目（#701）本月写作预算" in payload["message"]
+
+
+def test_global_limit_has_priority_over_project_scope(db):
+    _set_pricing(db)
+    metering.save_usage_config(
+        db,
+        {
+            "daily_limit_cny": 1.0,
+            "enforce": True,
+            "project_budgets": {"701": {"daily_limit_cny": 1.0}},
+        },
+    )
+    _record(db, project_id=701)
+    st = metering.budget_status(db, now=NOW, project_id=701)
+    assert st["exceeded_scopes"] == ["daily", "project_daily"]
+    assert st["scope"] == "daily"  # 全局在前，保持既有 402 scope 语义
+    assert st["project"]["blocked"] is True
+
+
+def test_project_budget_exceeded_without_enforce_is_not_blocked(db):
+    _set_pricing(db)
+    metering.save_usage_config(
+        db,
+        {"enforce": False, "project_budgets": {"701": {"daily_limit_cny": 1.0}}},
+    )
+    _record(db, project_id=701)
+    st = metering.budget_status(db, now=NOW, project_id=701)
+    assert st["exceeded"] is True and st["blocked"] is False
+    assert st["status"] == "exceeded"
+    assert st["project"]["exceeded"] is True and st["project"]["blocked"] is False
+
+
+def test_summary_carries_by_project_and_project_budget_usage(db):
+    _set_pricing(db)
+    try:
+        _seed_project(db, 701, "长夜行")
+        _seed_project(db, 702, "群星")
+        metering.save_usage_config(
+            db,
+            {"project_budgets": {"701": {"daily_limit_cny": 1.0, "monthly_limit_cny": 0}}},
+        )
+        _record(db, project_id=701)  # ¥2.00
+        _record(db, project_id=702)
+        metering.record_usage(
+            role="assistant", provider="zhipu", model="glm-4-flash",
+            usage={"prompt_tokens": 500, "completion_tokens": 100}, now=NOW, db=db,
+        )  # 未归属项目（project_id NULL）
+
+        s = metering.usage_summary(db, days=7, now=NOW)
+        by_project = {row["project_id"]: row for row in s["by_project"]}
+        assert set(by_project) == {701, 702}  # NULL 不进 by_project
+        assert by_project[701]["project_title"] == "长夜行"
+        assert by_project[701]["calls"] == 1
+        assert by_project[701]["cost_cny"] == pytest.approx(2.0)
+        assert by_project[702]["project_title"] == "群星"
+        # 窗口 totals 仍含未归属项目的那条
+        assert s["totals"]["calls"] == 3
+
+        budgets = {row["project_id"]: row for row in s["project_budgets"]}
+        assert set(budgets) == {701}
+        row = budgets[701]
+        assert row["project_title"] == "长夜行"
+        assert row["today_used_cny"] == pytest.approx(2.0)
+        assert row["month_used_cny"] == pytest.approx(2.0)
+        assert row["exceeded"] is True and row["blocked"] is True
+        assert row["scope"] == "project_daily"
+        assert row["status"] == "blocked"
+    finally:
+        _wipe_projects(db)

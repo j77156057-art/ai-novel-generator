@@ -207,3 +207,16 @@ APP_VERSION=1.0.0 docker compose up -d
   未计价 / 未上报的调用计入调用次数与未计价数，不计入金额。
 - **边界**：单次长调用中途超预算不会被中断（下一次调用才拦）；不走本服务的直连调用
   不在计量范围。
+
+### 按项目维度的预算（阶段 B 扩展）
+
+- **设置**：`/usage` → 「项目预算」选项目 + 日/月上限（元，0 = 不限）→ 保存
+  （接口：`PUT /api/usage/config` 的 `project_budgets`，整张覆盖）。
+- **怎么判**：项目上限与全局上限**同时生效**，任一超限即拦。超限的 402 detail
+  `scope` 为 `project_daily` / `project_monthly` 并带 `project_id`；全局超限时 scope
+  仍是 `daily` / `monthly`（优先报全局）。别的项目的花费不算在本项目头上。
+- **项目归属从哪来**：写生成四入口（`/api/generate`、`/api/generate-stream`、
+  `/api/regenerate-stream`、`/api/generate-loop`）会标注 `project_id` / `source`；
+  助手、蒸馏、KG 抽取等入口不归属项目（只受全局上限约束）。
+- **排障**：某项目写生成回 402 且 `scope=project_daily` → 是该项目自己的上限满了：
+  在「项目预算」调高/清零，或关闭「超限时拦截」；其它项目不受影响。

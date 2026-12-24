@@ -109,3 +109,36 @@
 - **边界**：预算拦截只能拦住「调用前已超限」——单次长调用（如整章生成）期间发生的花费要等
   下一次调用才会被拦；不计价的模型不产生金额，也不受预算约束（会显示未计价调用数）。
   计量写入是每次调用一行的同步短事务（SQLite WAL、单 worker），不改变既有调用语义。
+
+### 阶段 B 扩展 · 按项目维度的预算护栏（2026-12-25）
+
+阶段 B 留了两处尾巴：`llm_usage_events.project_id` / `source` 两列虽然建了，但生成入口
+从没调过 `usage_scope`，两列恒为 NULL；预算也只有全局一档。本次补齐。
+
+- **项目归属计量**：`/api/generate`、`/api/generate-stream`、`/api/regenerate-stream`、
+  `/api/generate-loop` 在调引擎期间设置 `usage_scope(project_id, source)`，真实 LLM 调用
+  落库的 `project_id` / `source` 从此有值。流式入口用 `_scoped_stream` 逐次 `next()`
+  套上下文——不能整个 `for` 循环外包 `with usage_scope(...)`：SSE 生成器由线程池逐次
+  `next()` 推进，ContextVar 的 token 必须在创建它的同一个 Context 里 reset，否则
+  「Token was created in a different Context」会把整条流打断（首轮门禁实测 6 条流式用例
+  因此失败，已修）。
+- **按项目预算**：`app_settings` 新增 `usage.project_budgets_json`
+  （`{"<项目ID>": {"daily_limit_cny": .., "monthly_limit_cny": ..}}`）。
+  **与全局上限同时生效**（任一超限即拦）：全局超限的 scope 仍是 `daily` / `monthly`
+  （优先，保持既有语义）；项目超限的 scope 为 `project_daily` / `project_monthly` 且
+  402 detail 带 `project_id`，消息写「本项目（#id）…」。项目只累计自己 `project_id`
+  的已计价调用；`enforce` 关闭时照旧只提醒不拦；全 0 条目归一化移除。
+- **API**：`PUT /api/usage/config` 增加 `project_budgets`（整张覆盖，`{}` 清空；
+  坏键/坏值 400）；`GET /api/usage/config` 回显；`GET /api/usage/summary` 新增
+  `by_project`（窗口内按项目聚合，含项目标题，NULL 归属不计入）与 `project_budgets`
+  （已配置项目的今日/本月已用、exceeded/blocked 状态）。
+- **前端** `/usage`：新增「按项目用量」面板；设置区新增「项目预算」编辑（下拉选项目 +
+  日/月上限 + 当前已用/已拦截状态）。
+- **测试**：新增 22 条（`tests/test_llm_metering.py` 17 + `tests/test_usage_api.py` 5）：
+  项目预算校验/解析、项目级超限与全局优先级、别的项目不受影响、summary 的
+  `by_project`/`project_budgets`、402 `project_daily` 契约、`usage_scope` 接线
+  （同步 `/generate` 与流式 `/generate-stream` 真实进入引擎时上下文正确且退出恢复）。
+- **边界**：项目维度只覆盖 writer 生成四入口（正文 / 流式 / 重写 / 连写）；助手、蒸馏、
+  KG 抽取等其它入口仍只受全局预算约束、`project_id` 为 NULL。
+- **全量门禁（5701 口径，XML）**：`tests=5701 failures=0 errors=0 skipped=2`（含 2 轮：
+  首轮暴露流式 ContextVar 跨 yield 缺陷 6 条红 → 修 `_scoped_stream` 后全绿）。

@@ -5637,18 +5637,21 @@ export interface UsageConfig {
   enforce: boolean;
   /** 键 = "渠道:模型"（渠道小写；"渠道:*" 为通配）；值 = 元 / 百万 token。 */
   pricing: Record<string, { input: number; output: number }>;
+  /** 按项目上限（键 = 项目 ID 字符串）；与全局上限同时生效，未列出的项目只受全局约束。 */
+  project_budgets: Record<string, { daily_limit_cny: number; monthly_limit_cny: number }>;
   utc_offset_hours: number;
   currency: string;
   price_unit: string;
   max_days: number;
 }
 
-/** PUT /api/usage/config 请求体（缺省字段不改；0 = 不限；pricing 整张覆盖）。 */
+/** PUT /api/usage/config 请求体（缺省字段不改；0 = 不限；pricing/project_budgets 整张覆盖）。 */
 export interface UsageConfigIn {
   daily_limit_cny?: number;
   monthly_limit_cny?: number;
   enforce?: boolean;
   pricing?: Record<string, { input: number; output: number }>;
+  project_budgets?: Record<string, { daily_limit_cny: number; monthly_limit_cny: number }>;
 }
 
 export interface UsageBudgetStatus {
@@ -5718,6 +5721,26 @@ export interface UsageRecentCall {
   finish_reason: string | null;
 }
 
+/** 窗口内按项目聚合（project_id 来自生成入口的 usage_scope；未归属的调用不计入）。 */
+export interface UsageProjectRow extends UsageAgg {
+  project_id: number;
+  project_title: string | null;
+}
+
+/** 已配置的项目预算 + 各自今日/本月已用（阶段 B 扩展）。 */
+export interface UsageProjectBudgetRow {
+  project_id: number;
+  project_title: string | null;
+  daily_limit_cny: number;
+  monthly_limit_cny: number;
+  today_used_cny: number;
+  month_used_cny: number;
+  exceeded: boolean;
+  blocked: boolean;
+  scope: "project_daily" | "project_monthly" | null;
+  status: "ok" | "exceeded" | "blocked";
+}
+
 /** GET /api/usage/summary：成本看板全量数据。 */
 export interface UsageSummary {
   generated_at: string;
@@ -5730,5 +5753,7 @@ export interface UsageSummary {
   by_role: UsageRoleRow[];
   by_model: UsageModelRow[];
   by_day: UsageDayRow[];
+  by_project: UsageProjectRow[];
+  project_budgets: UsageProjectBudgetRow[];
   recent: UsageRecentCall[];
 }

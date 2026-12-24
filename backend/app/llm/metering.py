@@ -49,6 +49,9 @@ DB_KEY_DAILY = "usage.budget_daily_cny"
 DB_KEY_MONTHLY = "usage.budget_monthly_cny"
 DB_KEY_ENFORCE = "usage.budget_enforce"
 DB_KEY_PRICING = "usage.pricing_json"
+#: 按项目维度的日/月上限（JSON：{"<项目ID>": {"daily_limit_cny": .., "monthly_limit_cny": ..}}）。
+#: 与全局上限**同时生效**（任一超限即拦）；未列出的项目只受全局上限约束。
+DB_KEY_PROJECT_BUDGETS = "usage.project_budgets_json"
 
 #: 调用角色/来源缺省值。
 UNKNOWN_ROLE = "unknown"
@@ -259,6 +262,72 @@ def estimate_cost_cny(
 
 
 # ---------------------------------------------------------------------------
+# 按项目维度的预算上限
+# ---------------------------------------------------------------------------
+
+
+def validate_project_budgets(raw: Any) -> dict[str, dict[str, float]]:
+    """严格校验项目预算表（PUT 用），失败抛 ValueError。
+
+    形态：``{"<项目ID>": {"daily_limit_cny": 元, "monthly_limit_cny": 元}}``；
+    键必须是正整数项目 ID；两个上限都填 0（或省略）= 不设项目限制（归一化时移除该项）。
+    """
+    if not isinstance(raw, dict):
+        raise ValueError(
+            "项目预算必须是对象：{\"<项目ID>\": {\"daily_limit_cny\": 数值, \"monthly_limit_cny\": 数值}}"
+        )
+    out: dict[str, dict[str, float]] = {}
+    for raw_key, raw_val in raw.items():
+        key = str(raw_key).strip()
+        if not key.isdigit() or int(key) <= 0:
+            raise ValueError(f"项目预算键必须是正整数项目 ID，收到 {raw_key!r}")
+        pid = str(int(key))
+        if not isinstance(raw_val, dict):
+            raise ValueError(f"项目 {pid} 的预算必须是对象：{{daily_limit_cny, monthly_limit_cny}}")
+        extra = sorted(set(raw_val) - {"daily_limit_cny", "monthly_limit_cny"})
+        if extra:
+            raise ValueError(f"项目 {pid} 的预算含未知字段：{extra}")
+        daily_raw = raw_val.get("daily_limit_cny")
+        monthly_raw = raw_val.get("monthly_limit_cny")
+        daily = _require_nonneg_number(0 if daily_raw is None else daily_raw, f"项目 {pid} 的日预算")
+        monthly = _require_nonneg_number(
+            0 if monthly_raw is None else monthly_raw, f"项目 {pid} 的月预算"
+        )
+        if daily == 0 and monthly == 0:
+            continue  # 两个上限都是 0 = 不设项目限制（等价于清除该项）
+        out[pid] = {"daily_limit_cny": daily, "monthly_limit_cny": monthly}
+    return out
+
+
+def parse_project_budgets(raw: Any) -> dict[str, dict[str, float]]:
+    """宽容读项目预算表：坏项丢弃并告警，不让一条坏配置拖垮预算判定。"""
+    if raw is None:
+        return {}
+    if isinstance(raw, str):
+        raw = json.loads(raw) if raw.strip() else {}
+    if not isinstance(raw, dict):
+        raise ValueError("项目预算不是对象")
+    out: dict[str, dict[str, float]] = {}
+    for raw_key, raw_val in raw.items():
+        try:
+            out.update(validate_project_budgets({raw_key: raw_val}))
+        except ValueError:
+            logger.warning("忽略一条非法的项目预算配置：%r=%r", raw_key, raw_val)
+    return out
+
+
+def _project_budgets_from_config(db) -> dict[str, dict[str, float]]:
+    raw = _read_setting(db, DB_KEY_PROJECT_BUDGETS)
+    if not raw:
+        return {}
+    try:
+        return parse_project_budgets(json.loads(raw))
+    except Exception:  # noqa: BLE001 - 配置坏了按「无项目预算」处理，不 500
+        logger.warning("usage.project_budgets_json 不是合法 JSON，按未设项目预算处理", exc_info=True)
+        return {}
+
+
+# ---------------------------------------------------------------------------
 # 配置读写
 # ---------------------------------------------------------------------------
 
@@ -287,6 +356,7 @@ def get_usage_config(db) -> dict:
         "monthly_limit_cny": monthly,
         "enforce": enforce,
         "pricing": pricing,
+        "project_budgets": _project_budgets_from_config(db),
         "utc_offset_hours": _offset_hours(),
         "currency": CURRENCY,
         "price_unit": PRICE_UNIT,
@@ -323,6 +393,12 @@ def save_usage_config(db, patch: dict) -> dict:
     if patch.get("pricing") is not None:
         normalized = validate_pricing(patch["pricing"])
         _put(DB_KEY_PRICING, json.dumps(normalized, ensure_ascii=False, sort_keys=True))
+    if patch.get("project_budgets") is not None:
+        normalized_pb = validate_project_budgets(patch["project_budgets"])
+        _put(
+            DB_KEY_PROJECT_BUDGETS,
+            json.dumps(normalized_pb, ensure_ascii=False, sort_keys=True) if normalized_pb else "",
+        )
     db.commit()
     return get_usage_config(db)
 
@@ -332,40 +408,54 @@ def save_usage_config(db, patch: dict) -> dict:
 # ---------------------------------------------------------------------------
 
 
-def budget_status(db, now: datetime | None = None) -> dict:
-    """今日/本月已用成本与预算判定。
+def _cost_sum(
+    db,
+    *,
+    today: str | None = None,
+    ym: str | None = None,
+    project_id: int | None = None,
+) -> float:
+    """已计价成本合计（元）。``today`` 给日口径，否则按 ``ym`` 月口径；可再按项目过滤。"""
+    from sqlalchemy import func, select
+
+    from app.models import LlmUsageEvent
+
+    q = select(func.coalesce(func.sum(LlmUsageEvent.cost_cny), 0.0))
+    if today is not None:
+        q = q.where(LlmUsageEvent.usage_date == today)
+    else:
+        q = q.where(LlmUsageEvent.usage_date.like(f"{ym}-%"))
+    if project_id is not None:
+        q = q.where(LlmUsageEvent.project_id == project_id)
+    return float(db.scalar(q) or 0.0)
+
+
+def budget_status(
+    db,
+    now: datetime | None = None,
+    project_id: int | None = None,
+) -> dict:
+    """今日/本月已用成本与预算判定（全局上限 + 可选的按项目上限）。
 
     - ``exceeded``：任一已设上限被用满（与 enforce 无关，看板要如实展示）；
     - ``blocked``：``exceeded and enforce``（真正会拦截调用的状态）；
     - ``status``：``unset``（没设任何上限）/ ``ok`` / ``exceeded``（超限但未开拦截）
       / ``blocked``（超限且拦截中）。
 
+    传入 ``project_id`` 时，项目级上限与全局上限**同时生效**（任一超限即拦）：
+    - 全局超限的 scope 仍是 ``daily`` / ``monthly``（优先级在前，保持既有语义）；
+    - 项目超限的 scope 是 ``project_daily`` / ``project_monthly``；
+    - 额外返回 ``project`` 段（项目自己的限额/已用/剩余/超限状态）；
+    - 项目只累计 ``project_id`` 等于它的已计价调用（别的项目花费不算在它头上）。
+
     只统计 ``cost_cny`` 非 NULL 的行（未计价的调用没有金额，计入会低估或造假）。
     """
-    from sqlalchemy import func, select
-
-    from app.models import LlmUsageEvent
-
     cfg = get_usage_config(db)
     today = local_date(now)
     ym = today[:7]
 
-    today_used = float(
-        db.scalar(
-            select(func.coalesce(func.sum(LlmUsageEvent.cost_cny), 0.0)).where(
-                LlmUsageEvent.usage_date == today
-            )
-        )
-        or 0.0
-    )
-    month_used = float(
-        db.scalar(
-            select(func.coalesce(func.sum(LlmUsageEvent.cost_cny), 0.0)).where(
-                LlmUsageEvent.usage_date.like(f"{ym}-%")
-            )
-        )
-        or 0.0
-    )
+    today_used = _cost_sum(db, today=today)
+    month_used = _cost_sum(db, ym=ym)
 
     daily_limit = cfg["daily_limit_cny"]
     monthly_limit = cfg["monthly_limit_cny"]
@@ -376,10 +466,51 @@ def budget_status(db, now: datetime | None = None) -> dict:
         exceeded_scopes.append("daily")
     if monthly_limit > 0 and month_used >= monthly_limit:
         exceeded_scopes.append("monthly")
+
+    project_block: dict | None = None
+    if project_id is not None:
+        try:
+            pid = int(project_id)
+        except (TypeError, ValueError):
+            pid = 0
+        if pid > 0:
+            limits = cfg["project_budgets"].get(str(pid)) or {}
+            p_daily = float(limits.get("daily_limit_cny") or 0.0)
+            p_monthly = float(limits.get("monthly_limit_cny") or 0.0)
+            p_today = _cost_sum(db, today=today, project_id=pid)
+            p_month = _cost_sum(db, ym=ym, project_id=pid)
+            p_scopes: list[str] = []
+            if p_daily > 0 and p_today >= p_daily:
+                p_scopes.append("project_daily")
+            if p_monthly > 0 and p_month >= p_monthly:
+                p_scopes.append("project_monthly")
+            exceeded_scopes.extend(p_scopes)
+            project_block = {
+                "project_id": pid,
+                "daily_limit_cny": p_daily,
+                "monthly_limit_cny": p_monthly,
+                "today_used_cny": round(p_today, 6),
+                "month_used_cny": round(p_month, 6),
+                "daily_remaining_cny": (
+                    round(p_daily - p_today, 6) if p_daily > 0 else None
+                ),
+                "monthly_remaining_cny": (
+                    round(p_monthly - p_month, 6) if p_monthly > 0 else None
+                ),
+                "exceeded": bool(p_scopes),
+                "blocked": bool(p_scopes) and enforce,
+                "scope": p_scopes[0] if p_scopes else None,
+                "exceeded_scopes": p_scopes,
+            }
+
     exceeded = bool(exceeded_scopes)
     blocked = exceeded and enforce
+    has_limits = daily_limit > 0 or monthly_limit > 0 or (
+        project_block is not None
+        and (project_block["daily_limit_cny"] > 0 or project_block["monthly_limit_cny"] > 0)
+    )
 
-    if daily_limit <= 0 and monthly_limit <= 0:
+    if not has_limits:
         status = "unset"
     elif blocked:
         status = "blocked"
@@ -388,7 +519,7 @@ def budget_status(db, now: datetime | None = None) -> dict:
     else:
         status = "ok"
 
-    return {
+    result = {
         "daily_limit_cny": daily_limit,
         "monthly_limit_cny": monthly_limit,
         "enforce": enforce,
@@ -408,6 +539,9 @@ def budget_status(db, now: datetime | None = None) -> dict:
         "exceeded_scopes": exceeded_scopes,
         "status": status,
     }
+    if project_block is not None:
+        result["project"] = project_block
+    return result
 
 
 class BudgetExceededError(RuntimeError):
@@ -426,9 +560,25 @@ class BudgetExceededError(RuntimeError):
 
 
 def budget_error_payload(status: dict) -> dict:
-    """把预算状态转成 402 的结构化 detail（错误码 + 中文说明 + 数字）。"""
+    """把预算状态转成 402 的结构化 detail（错误码 + 中文说明 + 数字）。
+
+    ``scope`` 为 ``daily`` / ``monthly``（全局）或 ``project_daily`` /
+    ``project_monthly``（按项目）。项目范围时额外带 ``project_id``。
+    """
     scope = status.get("scope") or "daily"
-    if scope == "monthly":
+    project = status.get("project") if isinstance(status.get("project"), dict) else None
+    project_id = None
+    if scope == "project_monthly" and project:
+        used = float(project.get("month_used_cny") or 0.0)
+        limit = float(project.get("monthly_limit_cny") or 0.0)
+        project_id = project.get("project_id")
+        label = f"本项目（#{project_id}）本月写作预算"
+    elif scope == "project_daily" and project:
+        used = float(project.get("today_used_cny") or 0.0)
+        limit = float(project.get("daily_limit_cny") or 0.0)
+        project_id = project.get("project_id")
+        label = f"本项目（#{project_id}）今日写作预算"
+    elif scope == "monthly":
         used = float(status.get("month_used_cny") or 0.0)
         limit = float(status.get("monthly_limit_cny") or 0.0)
         label = "本月写作预算"
@@ -436,7 +586,7 @@ def budget_error_payload(status: dict) -> dict:
         used = float(status.get("today_used_cny") or 0.0)
         limit = float(status.get("daily_limit_cny") or 0.0)
         label = "今日写作预算"
-    return {
+    payload = {
         "error": "budget_exceeded",
         "scope": scope,
         "message": (
@@ -450,6 +600,9 @@ def budget_error_payload(status: dict) -> dict:
         "daily_limit_cny": status.get("daily_limit_cny"),
         "monthly_limit_cny": status.get("monthly_limit_cny"),
     }
+    if project_id is not None:
+        payload["project_id"] = project_id
+    return payload
 
 
 def pre_call_guard(role: str = "") -> None:
@@ -742,6 +895,74 @@ def usage_summary(db, days: int = 30, now: datetime | None = None) -> dict:
         for row in recent_rows
     ]
 
+    # 5) 按项目聚合（窗口内；project_id 来自 usage_scope，NULL = 未归属）
+    project_rows = db.execute(
+        select(LlmUsageEvent.project_id, *_agg_columns())
+        .where(
+            LlmUsageEvent.usage_date >= start,
+            LlmUsageEvent.project_id.is_not(None),
+        )
+        .group_by(LlmUsageEvent.project_id)
+    ).all()
+    pids = [int(r.project_id) for r in project_rows]
+    budget_pids = [int(k) for k in cfg["project_budgets"].keys()]
+    titles: dict[int, str] = {}
+    all_ids = sorted(set(pids) | set(budget_pids))
+    if all_ids:
+        from app.models import Project
+
+        titles = {
+            int(pid): str(title or "")
+            for pid, title in db.execute(
+                select(Project.id, Project.title).where(Project.id.in_(all_ids))
+            ).all()
+        }
+    by_project = sorted(
+        (
+            {
+                "project_id": int(r.project_id),
+                "project_title": titles.get(int(r.project_id)),
+                **_agg_dict(r),
+            }
+            for r in project_rows
+        ),
+        key=lambda x: (-x["cost_cny"], -x["calls"], x["project_id"]),
+    )
+
+    # 6) 已配置的项目预算 + 各自今日/本月已用（看板展示进度与拦截态）
+    ym = today[:7]
+    enforce = bool(cfg["enforce"])
+    project_budgets: list[dict] = []
+    for pid_key, limits in sorted(
+        cfg["project_budgets"].items(), key=lambda kv: int(kv[0])
+    ):
+        pid = int(pid_key)
+        p_today = _cost_sum(db, today=today, project_id=pid)
+        p_month = _cost_sum(db, ym=ym, project_id=pid)
+        p_daily = float(limits.get("daily_limit_cny") or 0.0)
+        p_monthly = float(limits.get("monthly_limit_cny") or 0.0)
+        p_scopes: list[str] = []
+        if p_daily > 0 and p_today >= p_daily:
+            p_scopes.append("project_daily")
+        if p_monthly > 0 and p_month >= p_monthly:
+            p_scopes.append("project_monthly")
+        project_budgets.append(
+            {
+                "project_id": pid,
+                "project_title": titles.get(pid),
+                "daily_limit_cny": p_daily,
+                "monthly_limit_cny": p_monthly,
+                "today_used_cny": round(p_today, 6),
+                "month_used_cny": round(p_month, 6),
+                "exceeded": bool(p_scopes),
+                "blocked": bool(p_scopes) and enforce,
+                "scope": p_scopes[0] if p_scopes else None,
+                "status": (
+                    "blocked" if (p_scopes and enforce) else ("exceeded" if p_scopes else "ok")
+                ),
+            }
+        )
+
     return {
         "generated_at": _iso(now or _utcnow()),
         "currency": CURRENCY,
@@ -753,5 +974,7 @@ def usage_summary(db, days: int = 30, now: datetime | None = None) -> dict:
         "by_role": by_role,
         "by_model": by_model,
         "by_day": by_day,
+        "by_project": by_project,
+        "project_budgets": project_budgets,
         "recent": recent,
     }

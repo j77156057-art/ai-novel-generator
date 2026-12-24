@@ -2,7 +2,7 @@
 import { computed, onMounted, reactive, ref } from "vue";
 import { Activity, CheckCircle2, CircleAlert, Coins, Gauge, Plus, RefreshCw, Trash2, TrendingUp, Wallet } from "@lucide/vue";
 import { api } from "@/api/client";
-import type { UsageConfig, UsageConfigIn, UsageDayRow, UsageModelRow, UsageSummary } from "@/api/types";
+import type { ProjectSummary, UsageConfig, UsageConfigIn, UsageDayRow, UsageModelRow, UsageProjectBudgetRow, UsageSummary } from "@/api/types";
 import LoadingState from "@/components/LoadingState.vue";
 
 const summary = ref<UsageSummary | null>(null);
@@ -21,6 +21,10 @@ const form = reactive({
 });
 /** 单价行：键 = "渠道:模型"（渠道小写）；值 = 元 / 百万 token。 */
 const priceRows = ref<Array<{ key: string; input: number; output: number }>>([]);
+/** 项目预算行（阶段 B 扩展）：project_id + 日/月上限（元，0 = 不限）。 */
+const projectBudgets = ref<Array<{ project_id: number | null; daily_limit_cny: number; monthly_limit_cny: number }>>([]);
+/** 可选项：书架里的项目（供「添加项目预算」下拉）。 */
+const projects = ref<ProjectSummary[]>([]);
 
 const ROLE_LABELS: Record<string, string> = {
   writer: "正文（writer）",
@@ -74,14 +78,20 @@ function applyConfig(cfg: UsageConfig): void {
     input: price.input,
     output: price.output,
   }));
+  projectBudgets.value = Object.entries(cfg.project_budgets || {}).map(([pid, limits]) => ({
+    project_id: Number(pid),
+    daily_limit_cny: limits.daily_limit_cny,
+    monthly_limit_cny: limits.monthly_limit_cny,
+  }));
 }
 
 async function load(): Promise<void> {
   loading.value = true;
   error.value = "";
   try {
-    const [s, cfg] = await Promise.all([api.getUsageSummary(windowDays.value), api.getUsageConfig()]);
+    const [s, cfg, list] = await Promise.all([api.getUsageSummary(windowDays.value), api.getUsageConfig(), api.listProjects()]);
     summary.value = s;
+    projects.value = list;
     applyConfig(cfg);
   } catch (err) {
     error.value = err instanceof Error ? err.message : String(err);
@@ -132,11 +142,20 @@ async function save(): Promise<void> {
       if (!row.key.trim()) continue;
       pricing[normalizePriceKey(row.key)] = { input: Number(row.input) || 0, output: Number(row.output) || 0 };
     }
+    const project_budgets: Record<string, { daily_limit_cny: number; monthly_limit_cny: number }> = {};
+    for (const row of projectBudgets.value) {
+      if (row.project_id == null) continue;
+      const daily = Number(row.daily_limit_cny) || 0;
+      const monthly = Number(row.monthly_limit_cny) || 0;
+      if (daily === 0 && monthly === 0) continue; // 都为 0 = 不设项目限制（=删除）
+      project_budgets[String(row.project_id)] = { daily_limit_cny: daily, monthly_limit_cny: monthly };
+    }
     const body: UsageConfigIn = {
       daily_limit_cny: Number(form.daily_limit_cny) || 0,
       monthly_limit_cny: Number(form.monthly_limit_cny) || 0,
       enforce: Boolean(form.enforce),
       pricing,
+      project_budgets,
     };
     const saved = await api.saveUsageConfig(body);
     applyConfig(saved);
@@ -147,6 +166,29 @@ async function save(): Promise<void> {
   } finally {
     saving.value = false;
   }
+}
+
+// ---- 项目预算 ----
+function addProjectBudget(): void {
+  projectBudgets.value.push({ project_id: null, daily_limit_cny: 0, monthly_limit_cny: 0 });
+}
+
+function projectTitle(pid: number | null, title?: string | null): string {
+  if (title) return title;
+  const found = projects.value.find((p) => p.id === pid);
+  return found ? found.title : `项目 #${pid}`;
+}
+
+/** 已配置项目预算的当前用量（来自 summary.project_budgets；刚加的行还没有统计）。 */
+function budgetStat(pid: number | null): UsageProjectBudgetRow | null {
+  if (pid == null) return null;
+  return (summary.value?.project_budgets || []).find((row) => row.project_id === pid) || null;
+}
+
+/** 下拉里排除已选中的项目（当前行自己的保留）。 */
+function projectOptions(current: number | null): ProjectSummary[] {
+  const taken = new Set(projectBudgets.value.map((row) => row.project_id).filter((id): id is number => id != null && id !== current));
+  return projects.value.filter((p) => !taken.has(p.id));
 }
 
 // ---- 预算状态展示 ----
@@ -357,6 +399,26 @@ onMounted(load);
           </div>
         </article>
 
+        <!-- 按项目用量（窗口内） -->
+        <article class="panel wide">
+          <div class="panel-title">
+            <Wallet :size="17" /><h2>按项目用量</h2>
+            <span class="panel-meta">窗口内 · 按生成入口的项目归属统计</span>
+          </div>
+          <p v-if="!summary.by_project.length" class="hint">
+            窗口内还没有带项目归属的调用。正文生成（含流式 / 重写 / 连写）会自动归到当前项目；助手、蒸馏等其它入口暂未计入项目维度。
+          </p>
+          <div v-else class="table">
+            <div class="tr th"><span>项目</span><span>调用</span><span>token</span><span>成本</span></div>
+            <div v-for="row in summary.by_project" :key="row.project_id" class="tr">
+              <span>{{ projectTitle(row.project_id, row.project_title) }} · #{{ row.project_id }}</span>
+              <span>{{ row.calls }}</span>
+              <span>{{ fmtTokens(row.prompt_tokens + row.completion_tokens) }}</span>
+              <span>{{ row.cost_cny > 0 ? `¥${fmtCny(row.cost_cny)}` : (row.unpriced_calls > 0 ? "未计价" : "¥0.00") }}</span>
+            </div>
+          </div>
+        </article>
+
         <!-- 最近调用 -->
         <article class="panel wide">
           <div class="panel-title">
@@ -425,6 +487,31 @@ onMounted(load);
               </li>
             </ul>
           </template>
+
+          <h3 class="sub-title">项目预算（可选，与全局上限同时生效）</h3>
+          <p class="hint">
+            按项目设日/月上限（元，0 = 不限）。任一上限超限且开启「超限时拦截」时，该项目的写生成请求会回 402，其它项目不受影响。
+            项目用量按生成入口的归属统计（正文生成 / 流式 / 重写 / 连写）。
+          </p>
+          <ul v-if="projectBudgets.length" class="price-list">
+            <li v-for="(row, index) in projectBudgets" :key="index">
+              <select v-model="row.project_id" class="price-key">
+                <option :value="null" disabled>选择项目…</option>
+                <option v-for="p in projectOptions(row.project_id)" :key="p.id" :value="p.id">{{ p.title }}（#{{ p.id }}）</option>
+              </select>
+              <label>日上限 <input v-model.number="row.daily_limit_cny" type="number" min="0" step="0.01" /></label>
+              <label>月上限 <input v-model.number="row.monthly_limit_cny" type="number" min="0" step="0.01" /></label>
+              <button class="icon-btn" type="button" title="删除该项目预算" aria-label="删除该项目预算" @click="projectBudgets.splice(index, 1)">
+                <Trash2 :size="15" />
+              </button>
+              <small v-if="budgetStat(row.project_id)" class="project-stat" :class="{ danger: budgetStat(row.project_id)?.blocked }">
+                {{ projectTitle(row.project_id) }}：今日已用 ¥{{ fmtCny(budgetStat(row.project_id)?.today_used_cny) }} · 本月已用 ¥{{ fmtCny(budgetStat(row.project_id)?.month_used_cny) }}
+                <template v-if="budgetStat(row.project_id)?.blocked"> · 已拦截</template>
+                <template v-else-if="budgetStat(row.project_id)?.exceeded"> · 已超出（未拦截）</template>
+              </small>
+            </li>
+          </ul>
+          <button class="text-action" type="button" @click="addProjectBudget"><Plus :size="13" />添加项目预算</button>
 
           <div class="save-row">
             <button class="btn primary" type="button" :disabled="saving" @click="save">
@@ -510,6 +597,9 @@ onMounted(load);
 .price-list li { display: grid; grid-template-columns: 1.6fr .8fr .8fr auto; gap: 8px; align-items: end; padding: 9px 10px; background: var(--bg-sunken); border-radius: 9px; }
 .price-list label { display: grid; gap: 4px; font-size: 11px; color: var(--fg-muted); }
 .price-list input { border: 1px solid var(--border); border-radius: 8px; background: var(--bg); color: var(--fg); padding: 7px 9px; font-size: 12px; font-family: inherit; width: 100%; }
+.price-list select { border: 1px solid var(--border); border-radius: 8px; background: var(--bg); color: var(--fg); padding: 8px 9px; font-size: 12px; font-family: inherit; width: 100%; min-width: 0; }
+.project-stat { grid-column: 1 / -1; color: var(--fg-muted); font-size: 11px; line-height: 1.5; }
+.project-stat.danger { color: #a3402f; }
 .icon-btn { border: 0; background: none; color: var(--fg-muted); cursor: pointer; padding: 7px; border-radius: 8px; }
 .icon-btn:hover { color: #b04b3f; background: color-mix(in srgb, #b04b3f 10%, transparent); }
 .text-action { display: inline-flex; align-items: center; gap: 4px; border: 0; background: none; color: var(--accent); padding: 10px 0 0; cursor: pointer; font-size: 12px; }

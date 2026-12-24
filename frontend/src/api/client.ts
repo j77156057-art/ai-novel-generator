@@ -1550,6 +1550,7 @@ export const api = {
   saveUsageConfig: (body: UsageConfigIn) =>
     request<UsageConfig>("/usage/config", jsonInit("PUT", body)),
 
+
   /** role 可选：带 role 时只测该角色这一个配置（生成 / 助手分开测）。 */
   testLlmConfig: (body: LlmTestIn) =>
     request<LlmTestResult>("/settings/llm/test", jsonInit("POST", body)),

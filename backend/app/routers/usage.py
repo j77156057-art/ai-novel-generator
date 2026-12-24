@@ -33,6 +33,11 @@ class UsageConfigIn(StrictRequest):
     单价单位：元 / 百万 token，键形如 ``"dashscope:qwen-plus"``（渠道小写，
     ``"dashscope:*"`` 为该渠道通配价）。值的字段校验在 ``metering.validate_pricing``
     （pydantic 不擅长表达「键里必须带冒号」这类语义规则，统一在业务层报 400）。
+
+    ``project_budgets``（阶段 B 扩展）：按项目的日/月上限，形态
+    ``{"<项目ID>": {"daily_limit_cny": 数值, "monthly_limit_cny": 数值}}``，
+    **整张覆盖**（传 ``{}`` 清空；上限都填 0 的项归一化时移除）。与全局上限
+    同时生效——任一超限即拦。
     """
 
     daily_limit_cny: float | None = Field(default=None, ge=0, allow_inf_nan=False)
@@ -40,6 +45,7 @@ class UsageConfigIn(StrictRequest):
     #: 严格布尔：只收 JSON true/false，不接受 "yes"/1 这类会被静默 coerce 的值。
     enforce: StrictBool | None = None
     pricing: dict[str, Any] | None = None
+    project_budgets: dict[str, Any] | None = None
 
 
 @router.get("/summary")
