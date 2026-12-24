@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Feather, Library, PenLine, MessagesSquare, Gamepad2, ChevronLeft, Moon, Sun, Activity, Coins } from "@lucide/vue";
+import { Feather, Library, PenLine, MessagesSquare, Gamepad2, ChevronLeft, Moon, Sun, Activity, Coins, FlaskConical } from "@lucide/vue";
 import { computed, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { api } from "@/api/client";
@@ -90,7 +90,7 @@ const links = computed(() => [
   { label: "文游", to: playTo.value, icon: Gamepad2 },
   { label: "助手", to: assistantTo.value, icon: MessagesSquare },
 ]);
-const active = computed(() => route.path === "/diagnostics" ? "诊断" : route.path === "/usage" ? "成本" : route.path.endsWith("/assistant") ? "助手" : route.path.endsWith("/play") || route.path.endsWith("/theatre") ? "文游" : route.params.id ? "写作" : "书架");
+const active = computed(() => route.path === "/diagnostics" ? "诊断" : route.path === "/usage" ? "成本" : route.path === "/eval" ? "评测" : route.path.endsWith("/assistant") ? "助手" : route.path.endsWith("/play") || route.path.endsWith("/theatre") ? "文游" : route.params.id ? "写作" : "书架");
 // ---- 返回上一页 ----
 //
 // 为什么要有：三页形态下隐藏页（章纲 / 图谱 / 素材 / 资产…）仍可直达，
@@ -192,6 +192,9 @@ watch(() => route.params.id, async (id) => {
         </router-link>
         <router-link to="/usage" title="成本看板" aria-label="成本看板" :class="{ current: active === '成本' }">
           <Coins :size="18" aria-hidden="true" />
+        </router-link>
+        <router-link to="/eval" title="评测看板" aria-label="评测看板" :class="{ current: active === '评测' }">
+          <FlaskConical :size="18" aria-hidden="true" />
         </router-link>
         <button class="theme-switch" type="button" :title="theme === 'ink' ? '切换到纸色主题' : '切换到暗色工作台'"
           :aria-label="theme === 'ink' ? '切换到纸色主题' : '切换到暗色工作台'" @click="toggleInkTheme">

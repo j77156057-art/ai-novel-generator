@@ -170,6 +170,13 @@ const routes = [
     component: () => import("@/views/UsageView.vue"),
     meta: { title: "成本看板", idx: "06" },
   },
+  {
+    // 阶段 C · 评测/回归看板：确定性质量指标 + 同范围基线对比（不调模型）。
+    path: "/eval",
+    name: "eval",
+    component: () => import("@/views/EvalView.vue"),
+    meta: { title: "评测看板", idx: "07" },
+  },
 ];
 
 export const router = createRouter({

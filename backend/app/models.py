@@ -2789,3 +2789,35 @@ class LlmUsageEvent(Base):
     __table_args__ = (
         Index("ix_llm_usage_date_provider_model", "usage_date", "provider", "model"),
     )
+
+
+class EvalRun(Base):
+    """阶段 C：一次离线评测运行（确定性指标、零 LLM；评测/回归看板的数据表）。
+
+    一次运行 = 对某项目（或全部项目）已落库正文逐章算指标 → 均值聚合 → 与同范围
+    上一次运行（基线）比较。``details_json`` 存逐章明细；``delta_json`` 与
+    ``regressed_json`` 存对比结果快照（基线记录之后被删也不影响历史展示）。
+
+    新表由 ``Base.metadata.create_all`` 自动建（无需迁移项）；**不设外键**——
+    项目删除不应连带清掉历史评测。
+    """
+
+    __tablename__ = "eval_runs"
+
+    id = Column(Integer, primary_key=True)
+    created_at = Column(DateTime, default=_utcnow, nullable=False, index=True)
+    #: 评测范围：project（单个项目）| all（全部项目）。
+    scope = Column(String(16), nullable=False, default="project")
+    project_id = Column(Integer, nullable=True, index=True)
+    label = Column(String(128), nullable=True)
+    chapters = Column(Integer, nullable=False, default=0)
+    metrics_json = Column(Text, nullable=False, default="{}")
+    #: 基线 run id（同范围的上一次评测）；首次评测为 NULL。
+    baseline_run_id = Column(Integer, nullable=True)
+    delta_json = Column(Text, nullable=True)
+    regressed_json = Column(Text, nullable=True)
+    details_json = Column(Text, nullable=True)
+
+    __table_args__ = (
+        Index("ix_eval_runs_scope_project", "scope", "project_id"),
+    )

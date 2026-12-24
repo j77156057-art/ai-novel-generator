@@ -5757,3 +5757,66 @@ export interface UsageSummary {
   project_budgets: UsageProjectBudgetRow[];
   recent: UsageRecentCall[];
 }
+
+/** 阶段 C · 评测/回归看板：单个指标的定义与方向。 */
+export interface EvalMetricMeta {
+  key: string;
+  label: string;
+  /** lower = 越低越好；higher = 越高越好；neutral = 中性（只展示 delta，不判回归）。 */
+  direction: "lower" | "higher" | "neutral";
+  unit: string;
+  description: string;
+}
+
+/** 一次回归项（方向性指标朝坏方向变化，不设魔法阈值：严格变差即标）。 */
+export interface EvalRegression {
+  metric: string;
+  label: string;
+  direction: "lower" | "higher";
+  baseline: number;
+  current: number;
+  delta: number;
+}
+
+/** 逐章评测明细。 */
+export interface EvalChapterDetail {
+  generation_id: number;
+  project_id: number;
+  segment_no: number;
+  chapter_range: string | null;
+  chars: number;
+  metrics: Record<string, number>;
+}
+
+/** 评测运行摘要（列表项）。 */
+export interface EvalRunSummary {
+  id: number;
+  created_at: string;
+  scope: "project" | "all";
+  project_id: number | null;
+  project_title: string | null;
+  label: string | null;
+  chapters: number;
+  metrics: Record<string, number>;
+  baseline_run_id: number | null;
+  delta: Record<string, number | null>;
+  regressed: EvalRegression[];
+}
+
+/** 评测运行详情（含逐章明细）。 */
+export interface EvalRunDetail extends EvalRunSummary {
+  details: EvalChapterDetail[];
+  metrics_meta: EvalMetricMeta[];
+}
+
+/** GET /api/eval/runs 列表响应。 */
+export interface EvalRunListResponse {
+  runs: EvalRunSummary[];
+  metrics_meta: EvalMetricMeta[];
+}
+
+/** POST /api/eval/runs 请求体（project_id 省略 = 全部项目）。 */
+export interface EvalRunIn {
+  project_id?: number | null;
+  label?: string | null;
+}

@@ -54,6 +54,7 @@ from app.routers import outline_qa as outline_qa_router
 from app.routers import diagnostics as diagnostics_router
 from app.routers import story_graph as story_graph_router
 from app.routers import usage as usage_router
+from app.routers import eval_board as eval_board_router
 
 # uvicorn 默认只配自己的 logger，不接管 root；不显式配置的话，模块里的
 # logger.info（如向导里的角色增删）会被默认 WARNING 级别过滤掉，等于没记录。
@@ -289,6 +290,8 @@ app.include_router(diagnostics_router.router)
 app.include_router(story_graph_router.router)
 # 阶段 B · 成本看板：/api/usage/summary + /api/usage/config（Writer 计量与预算护栏）。
 app.include_router(usage_router.router)
+# 阶段 C · 评测/回归看板：/api/eval/runs（确定性指标 + 基线对比，不调模型）。
+app.include_router(eval_board_router.router)
 
 
 @app.get("/health")

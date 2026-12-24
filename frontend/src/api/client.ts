@@ -206,6 +206,9 @@ import type {
   UsageConfig,
   UsageConfigIn,
   UsageSummary,
+  EvalRunDetail,
+  EvalRunIn,
+  EvalRunListResponse,
   VoiceCard,
   SceneType,
 } from "./types";
@@ -1549,6 +1552,15 @@ export const api = {
   getUsageConfig: () => request<UsageConfig>("/usage/config"),
   saveUsageConfig: (body: UsageConfigIn) =>
     request<UsageConfig>("/usage/config", jsonInit("PUT", body)),
+
+  // ---------- 阶段 C · 评测/回归看板（确定性指标，零 LLM） ----------
+
+  /** 对已落库正文跑一次离线评测（project_id 省略 = 全部项目）；自动与同范围上次评测比基线。 */
+  runEvaluation: (body: EvalRunIn) =>
+    request<EvalRunDetail>("/eval/runs", jsonInit("POST", body)),
+  listEvalRuns: (limit = 20) =>
+    request<EvalRunListResponse>(`/eval/runs?limit=${encodeURIComponent(String(limit))}`),
+  getEvalRun: (runId: number) => request<EvalRunDetail>(`/eval/runs/${runId}`),
 
 
   /** role 可选：带 role 时只测该角色这一个配置（生成 / 助手分开测）。 */

@@ -142,3 +142,37 @@
   KG 抽取等其它入口仍只受全局预算约束、`project_id` 为 NULL。
 - **全量门禁（5701 口径，XML）**：`tests=5701 failures=0 errors=0 skipped=2`（含 2 轮：
   首轮暴露流式 ContextVar 跨 yield 缺陷 6 条红 → 修 `_scoped_stream` 后全绿）。
+
+### 阶段 C · 评测 / 回归看板（2026-12-25）
+
+给「换模型 / 调提示词 / 改规则」一个能自查质量的落点：对已落库正文跑**确定性**指标，
+与同范围上一次评测自动比基线，朝坏方向变差即标回归。**零 LLM、零网络、不依赖参考语料**，
+同一份正文重跑结果一致。
+
+- **新表** `eval_runs`（`models.EvalRun`，`create_all` 自动建，无迁移项、无外键）。
+  一次运行存聚合指标、逐章明细、基线 run id、delta、回归项列表（JSON 快照：基线记录
+  之后被删也不影响历史展示）。
+- **指标（7 项，离线可复现）**：`template_per_k` 套路词密度（低好）、
+  `repetition_coverage` 重复句覆盖（低好）、`unique_sentence_ratio` 句去重率（高好）、
+  `dup20` 20-gram 重复率（低好）、`dialogue_ratio` 对白占比（中性，与生成闸门同一把尺）、
+  `avg_chars` 章均字数（中性）、`avg_sentence_len` 平均句长（中性）。复用
+  `app.ai_detection.features.extract` / `app.generation.repetition` / `app.style.stylometry`，
+  不另写平行口径。
+- **基线 / 回归**：基线 = **同范围**（同一项目 / 同为「全部项目」）上一次评测；仅方向性
+  指标朝坏方向**严格变差**即标回归（不设魔法阈值，delta 与 regressed 随记录落库）；
+  中性指标只展示变化量、不判好坏；首次评测无基线。
+- **API**：`POST /api/eval/runs`（`{project_id?, label?}`，project_id 省略 = 全部项目；
+  项目不存在 404 / 没有可评测正文 400 / 不创建空评测 / 单次上限 2000 章）、
+  `GET /api/eval/runs?limit=20`（摘要 + 指标定义）、`GET /api/eval/runs/{id}`
+  （逐章明细 + 基线对比）。
+- **前端** `/eval` 评测看板（`EvalView.vue`，顶栏工具区烧瓶图标入口）：选范围 + 标签 →
+  运行评测；结论条（回归项 / 无回归 / 首次）；7 个指标卡（值、较基线变化、好坏色、回归标）；
+  逐章明细；历史评测列表可点击切换。
+- **测试**：新增 `tests/test_eval_board.py`（11 条）：指标确定性与方向一致性、空文本、
+  聚合均值、回归方向与中性不判、基线隔离（项目 / 全部）、错误条件不落空记录、
+  章节上限与 label 截断、列表/详情、HTTP 契约（404/400/422）。
+- **边界**：评的是「已落库正文」的质量，不重新调用模型生成样本（换模型后的效果对比仍需
+  先各自生成再评）；指标是启发式代理（`template_per_k` 依赖套路词表），不是来源鉴定；
+  中性指标不做回归判定；`app.ai_detection.detect` 的 `overall_score` 依赖参考语料基线、
+  无参考语料时恒为 0，故未采用为指标。
+- **全量门禁（5712 口径，XML）**：`tests=5712 failures=0 errors=0 skipped=2`。
