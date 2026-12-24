@@ -1,3 +1,4 @@
+import logging
 import os
 
 from sqlalchemy import create_engine
@@ -83,7 +84,16 @@ if not IS_SQLITE:
         try:
             cur.execute("CREATE EXTENSION IF NOT EXISTS vector")
         except Exception:  # pragma: no cover - 扩展已存在时跳过
-            pass
+            # 2026-12-24：原先 pass。pgvector 缺失时向量检索全线失效，但系统
+            # 照跑不误——「以为在做向量检索、其实没有」是隐形失效。
+            # 日志本身包 try：这里是 connect 回调，**绝不能因记日志而连不上库**。
+            try:
+                logging.getLogger(__name__).warning(
+                    "pgvector 扩展创建失败：向量检索将不可用（SQL 仅走 BM25）",
+                    exc_info=True,
+                )
+            except Exception:  # noqa: BLE001 - 记日志失败不得影响连接
+                pass
         finally:
             cur.close()
 else:
@@ -97,6 +107,10 @@ else:
         仍是崩溃安全的，只减少 fsync 次数。
 
         失败一律忽略：某些只读/内存库对 PRAGMA 返回异常，绝不能因此连不上库。
+
+        2026-12-24：忽略**降级行为**保留（连库优先），但不再静默——三条 PRAGMA
+        全失败意味着并发写退回默认 rollback journal，「读事务挡住写」会让偶发
+        并发写立刻报 locked，而这类故障此前没有任何线索可查。
         """
         cur = dbapi_conn.cursor()
         try:
@@ -104,7 +118,15 @@ else:
             cur.execute("PRAGMA busy_timeout=5000")
             cur.execute("PRAGMA synchronous=NORMAL")
         except Exception:  # pragma: no cover - 只读/内存库不支持时忽略
-            pass
+            # 日志本身包 try：这里是 connect 回调，**绝不能因记日志而连不上库**。
+            try:
+                logging.getLogger(__name__).warning(
+                    "SQLite 并发 PRAGMA 未全部生效（WAL / busy_timeout / synchronous）："
+                    "并发写可能直接报 database is locked",
+                    exc_info=True,
+                )
+            except Exception:  # noqa: BLE001 - 记日志失败不得影响连接
+                pass
         finally:
             cur.close()
 
