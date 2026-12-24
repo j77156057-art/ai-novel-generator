@@ -367,7 +367,7 @@ README 行号；同时检查 `data/seed`、`requirements.txt`、`package-lock.js
 ### 发布门禁
 
 仓库自带 `.github/workflows/quality.yml`。每次 push 或 pull request 会分别执行前端
-类型检查、前端测试、生产构建，以及后端 5510 口径 pytest、Python 编译检查。
+类型检查、前端测试、生产构建，以及后端 5679 口径 pytest、Python 编译检查。
 后端门禁始终生成 `gate.xml` 并作为构建产物上传，发布说明只引用 XML 中的
 `tests`、`failures`、`errors` 和 `skipped` 数字，不使用终端最后一行代替证据。
 

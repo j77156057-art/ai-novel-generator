@@ -40,12 +40,13 @@ python -m pytest -p no:cacheprovider --junitxml="$env:TEMP\gate-<date>.xml"
 ```
 
 - **不要**用终端最后一行、`$LASTEXITCODE`、或管道（`Tee-Object`）后的返回码当证据——管道会让退出码变成管道末端命令的。
-- 结论必须带数字，例如「tests=5615 failures=0 errors=0 skipped=2」。没有 XML 数字就不许说「全过」。
-- **门禁口径是 5615**（2026-12-25 实测 `--collect-only`：433 文件 / 5615 用例，`testpaths = tests backend/tests`）。
-  - 旧口径 2658（2026-11-17 `c91b794`/`7de0c34`）**已过期 2.11 倍**，用它报数会得出错误结论——差的不是回归，是这些提交新增的用例。
-  - 比 5510 多 105 条：阶段 A 私有化交付新增 `tests/test_auth_gate.py`(42) / `test_secret_box.py`(35) / `test_spa_and_backup_download.py`(28)。
-  - 报数必须说「5615 口径」并注明覆盖到哪个 HEAD。
-  - **全绿记录**：`ae6997a` 实测 **tests=5615 failures=0 errors=0 skipped=2**（2 条 skipped 是环境缺语料，非缺陷：`test_beat` / `test_era_dimension`）。要声称「全过」必须自己跑一次 5615 口径全量门禁。
+- 结论必须带数字，例如「tests=5679 failures=0 errors=0 skipped=2」。没有 XML 数字就不许说「全过」。
+- **门禁口径是 5679**（2026-12-25 实测 `--collect-only`：435 文件 / 5679 用例，`testpaths = tests backend/tests`）。
+  - 旧口径 2658（2026-11-17 `c91b794`/`7de0c34`）**已过期 2.14 倍**，用它报数会得出错误结论——差的不是回归，是这些提交新增的用例。
+  - 5510 → 5615（+105）：阶段 A 私有化交付新增 `tests/test_auth_gate.py`(42) / `test_secret_box.py`(35) / `test_spa_and_backup_download.py`(28)。
+  - 5615 → 5679（+64）：阶段 B 成本看板新增 `tests/test_llm_metering.py`(47) / `tests/test_usage_api.py`(17)。
+  - 报数必须说「5679 口径」并注明覆盖到哪个 HEAD。
+  - **全绿记录**：阶段 B 提交（见 CHANGELOG 1.0.0 阶段 B 段）实测 **tests=5679 failures=0 errors=0 skipped=2**（2 条 skipped 是环境缺语料，非缺陷：`test_beat` / `test_era_dimension`）。上一份全绿是阶段 A `ae6997a` 的 tests=5615。要声称「全过」必须自己跑一次 5679 口径全量门禁。
 - 定向测试绿了不等于全量绿；批次收口必须跑一次完整门禁（教训见交接文档 §7.3 第 9 条）。
 
 ## 3. 不许做的事
