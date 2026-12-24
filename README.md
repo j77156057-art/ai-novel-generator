@@ -14,16 +14,22 @@
 <p align="center">
   <a href="https://37kr8ly196kgggyob7w.traesite.cn"><b>🔗 在线介绍页 · Live introduction site</b></a>
   &nbsp;|&nbsp;
-  <a href="https://37kr8ly196kgggyob7w.traesite.cn/#demo"><b>▶ 实机演示 · Demo videos</b></a>
+  <a href="https://37kr8ly196kgggyob7w.traesite.cn/features.html"><b>功能详解 · Features</b></a>
   &nbsp;|&nbsp;
-  <a href="https://37kr8ly196kgggyob7w.traesite.cn/#screens">界面截图 · Screenshots</a>
+  <a href="https://37kr8ly196kgggyob7w.traesite.cn/architecture.html"><b>架构 · Architecture</b></a>
+  &nbsp;|&nbsp;
+  <a href="https://37kr8ly196kgggyob7w.traesite.cn/gallery.html"><b>▶ 实测画廊 · Gallery</b></a>
 </p>
 
-> 两段演示都是启动前后端后的真实操作录屏，非设计稿或后期合成：
+> 演示站四个页面共用一套深色编辑台视觉，视频与截图都来自启动前后端后的真实操作，
+> 非设计稿或后期合成：
 >
-> 1. 产品漫游：书稿工作台 → 生成控制台 → 语料库 → 我的小说 → 助手工作台 → 知识图谱。
-> 2. 对话生成：在 31 万字的长篇里输入「帮我续写下一段，800 字左右」，助手读取正文与
->    设定后给出推进方向，点开写作面板即流式生成正文。
+> - **66 秒产品漫游**（可分章节跳转）：书稿工作台 → 生成控制台 → 语料库 → 我的小说 →
+>   助手工作台 → 知识图谱。录屏分两段续播，避免等待段空转。
+> - **11 张界面截图**：可分类筛选、点击灯箱放大，覆盖工作台、助手、知识图谱、大纲室、
+>   章节大纲、人物卡、素材、剧场、诊断与语料库。
+> - 对话生成一段真实发生在 31 万字的长篇里：输入「帮我续写下一段，800 字左右」，助手读取
+>   正文与设定后给出推进方向，点开写作面板即流式生成正文。
 
 ---
 
