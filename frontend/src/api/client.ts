@@ -209,6 +209,8 @@ import type {
   EvalRunDetail,
   EvalRunIn,
   EvalRunListResponse,
+  ExportBookOpts,
+  PreflightReport,
   VoiceCard,
   SceneType,
 } from "./types";
@@ -353,6 +355,7 @@ async function request<T>(path: string, init?: RequestInit, opts: RequestOpts = 
  */
 export { blockedDetailText } from "@/utils/blockedDetail.js";
 import { blockedDetailText } from "@/utils/blockedDetail.js";
+import { parseDispositionFilename } from "@/utils/preflightDisplay";
 
 /**
  * 把 FastAPI 的 detail 转成可读文本。
@@ -1474,6 +1477,50 @@ export const api = {
     const a = document.createElement("a");
     a.href = url;
     a.download = filename.endsWith(".txt") ? filename : `${filename}.txt`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  },
+
+  /** 发布前检查（只读；路径不命中 isCacheableGet 的 60s 缓存规则）。 */
+  preflight: (projectId: number) =>
+    request<PreflightReport>(`/projects/${projectId}/preflight`),
+
+  /**
+   * 统一成品导出（txt / md / epub）。
+   *
+   * 这里**不**走 request()：request() 会把响应体消费成 text，二进制 EPUB 会坏；
+   * 下载文件名也必须来自服务端的 Content-Disposition（中文名 RFC 5987）。
+   */
+  exportBook: async (projectId: number, opts: ExportBookOpts): Promise<void> => {
+    const q = new URLSearchParams({
+      format: opts.format,
+      ai_label: opts.aiLabel === false ? "false" : "true",
+      force: opts.force ? "true" : "false",
+    });
+    const res = await fetch(`${BASE}/projects/${projectId}/export?${q.toString()}`);
+    if (res.status === 401) notifyUnauthorized();
+    if (!res.ok) {
+      let detail = "";
+      try {
+        const body = await res.json();
+        if (body && typeof body.detail === "string") detail = body.detail;
+      } catch {
+        // 无 JSON 体则退回状态码文案。
+      }
+      throw new ApiError(res.status, detail || `导出失败（${res.status}）`, detail || undefined);
+    }
+    const filename = parseDispositionFilename(
+      res.headers.get("Content-Disposition"),
+      opts.fallbackName || "novel",
+      opts.format,
+    );
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
     document.body.appendChild(a);
     a.click();
     a.remove();

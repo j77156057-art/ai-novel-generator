@@ -2,7 +2,6 @@
 
 import json
 import logging
-import re
 from datetime import datetime, timezone
 from urllib.parse import quote
 
@@ -12,7 +11,24 @@ from pydantic import BaseModel
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, load_only
 
+from app import preflight as preflight_service
 from app.db import get_db
+from app.exporting import (
+    CHAPTER_RE,
+    MSG_BLOCK_PREFIX,
+    MSG_NO_BODY,
+    MSG_PROJECT_MISSING,
+    build_body,
+    content_disposition,
+    export_headers,
+    load_generations,
+    non_empty,
+    plain_txt,
+    render_epub,
+    render_markdown,
+    render_txt,
+    resolve_ai_label,
+)
 from app.generation.engine import _style_info
 from app.kg.build import build_graph
 from app.kg.queries import get_character, get_graph, get_reminders
@@ -2090,66 +2106,119 @@ def reminders(
     return get_reminders(db, project_id, source=source, top_k=None)
 
 
-#: 导出时识别章标题行：`第12章《标题》` / `第 12 章`。
-_EXPORT_CHAPTER_RE = re.compile(r"^\s*第\s*\d+\s*章")
-
-
-def _export_body(rows) -> str:
-    """把 `(chapter_range, text)` 拼成带章标题的正文。
-
-    同一章多段只写一次标题；段模式（`段N`）不写标题，保持旧行为。
-    """
-    parts: list[str] = []
-    last_label: str | None = None
-    for label, text in rows:
-        body = (text or "").strip()
-        if not body:
-            continue
-        label = (label or "").strip()
-        if label and label != last_label and _EXPORT_CHAPTER_RE.match(label):
-            parts.append(label)
-            last_label = label
-        parts.append(body)
-    return "\n\n".join(parts).strip()
+# 导出引擎与本文件的同名再导出（既有测试 from app.routers.projects import _export_body）。
+# 章标题识别与正文装配的唯一定义在 app.exporting；本模块只做路由薄壳。
+_EXPORT_CHAPTER_RE = CHAPTER_RE
+_export_body = build_body
 
 
 @router.get("/{project_id}/export-txt")
 def export_txt(project_id: int, db: Session = Depends(get_db)) -> PlainTextResponse:
     """把所有已生成段落拼接成一份 txt 文档，直接触发浏览器下载。
 
-    正文衔接靠段级总结链（短摘要）而非重复搬运全文，保证长文连贯且不被会话压缩。
+    响应体由 exporting.plain_txt 装配（与改造前逐字节一致）；404/400 语义不变。
     """
     proj = db.get(Project, project_id)
     if proj is None:
-        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
-    gens = db.scalars(
-        select(Generation)
-        .where(Generation.project_id == project_id)
-        .order_by(Generation.segment_no)
-    ).all()
-    body = _export_body([(g.chapter_range, g.text) for g in gens])
-    if not body:
-        raise HTTPException(status_code=400, detail="尚无生成内容，无法导出")
-
-    mode_label = "wayfinder 追问构思" if (proj.mode or "quick") == "expert" else "直接构思"
-    header = (
-        f"《{proj.title or '未命名'}》\n"
-        f"类型：{proj.genre or '未指定'} · 风格：{proj.style or '未指定'} · "
-        f"构思方式：{mode_label} · 共 {len(gens)} 段\n"
-        f"{'—' * 24}\n\n"
-    )
-    content = header + body
-    # 文件名可能含中文：ASCII 回退名 + RFC 5987 UTF-8 名，避免 HTTP 头 latin-1 编码报错
-    safe = re.sub(r'[\\/:*?"<>|\r\n]+', "_", proj.title or "novel")
-    ascii_name = re.sub(r'[^\x00-\x7f]+', "", safe) or "novel"
-    utf_name = quote(f"{safe}.txt", safe="")
+        raise HTTPException(status_code=404, detail=MSG_PROJECT_MISSING)
+    gens = load_generations(db, project_id)
+    if not non_empty(gens):
+        raise HTTPException(status_code=400, detail=MSG_NO_BODY)
     return PlainTextResponse(
-        content,
+        plain_txt(proj, gens),
         media_type="text/plain; charset=utf-8",
-        headers={
-            "Content-Disposition": f'attachment; filename="{ascii_name}.txt"; filename*=UTF-8\'\'{utf_name}'
-        },
+        headers={"Content-Disposition": content_disposition(proj.title, "txt")},
     )
+
+
+#: 导出格式白名单（手写解析，保证 detail 是中文）。
+_EXPORT_FORMATS = {"txt", "md", "epub"}
+
+
+def _parse_bool_flag(raw: str | None, default: bool, name: str) -> bool:
+    """解析 true/false/1/0（去空白、转小写）；其余一律 422 中文提示。"""
+    if raw is None:
+        return default
+    value = raw.strip().lower()
+    if value in {"true", "1"}:
+        return True
+    if value in {"false", "0"}:
+        return False
+    raise HTTPException(status_code=422, detail=f"{name} 只接受 true / false")
+
+
+@router.get("/{project_id}/preflight")
+def preflight_endpoint(project_id: int, db: Session = Depends(get_db)) -> dict:
+    """发布前检查（只读、零 LLM）：5 项检查的聚合报告；除 404 外恒 200。"""
+    proj = db.get(Project, project_id)
+    if proj is None:
+        raise HTTPException(status_code=404, detail=MSG_PROJECT_MISSING)
+    gens = load_generations(db, project_id)
+    return preflight_service.build_report(db, proj, gens)
+
+
+@router.get("/{project_id}/export")
+def export_book(
+    project_id: int,
+    fmt: str | None = Query(None, alias="format"),
+    ai_label: str | None = None,
+    force: str | None = None,
+    db: Session = Depends(get_db),
+) -> Response:
+    """统一成品导出（txt / md / epub），AI 标识可开关，block 时 409（可 force 越闸）。
+
+    判定顺序即优先级：参数 422 → 项目 404 → 无正文 400 → preflight block 409 →
+    渲染 200。只读：不写库、不落导出记录、不调 LLM。
+    """
+    # 1) 参数解析（先于查库，非法参数不产生任何副作用）
+    format_name = "txt" if fmt is None else fmt.strip().lower()
+    if format_name not in _EXPORT_FORMATS:
+        raise HTTPException(status_code=422, detail="导出格式只接受 txt / md / epub")
+    ai_flag = _parse_bool_flag(ai_label, True, "ai_label")
+    force_flag = _parse_bool_flag(force, False, "force")
+
+    # 2) 项目是否存在
+    proj = db.get(Project, project_id)
+    if proj is None:
+        raise HTTPException(status_code=404, detail=MSG_PROJECT_MISSING)
+
+    # 3) 无任何非空正文 → 400（先于 preflight，force 也不放过）
+    gens = load_generations(db, project_id)
+    if not non_empty(gens):
+        raise HTTPException(status_code=400, detail=MSG_NO_BODY)
+
+    # 4-5) 发布前检查：block 且未 force → 409（detail 取首条 block 检查的 message）
+    report = preflight_service.build_report(db, proj, gens)
+    if report["status"] == "block" and not force_flag:
+        block = next(
+            (c for c in report["checks"] if c.get("status") == "block"), None
+        )
+        message = str((block or {}).get("message") or "")
+        raise HTTPException(
+            status_code=409, detail=f"{MSG_BLOCK_PREFIX}{message}"
+        )
+
+    # 6) AI 标识三态
+    ai_state = resolve_ai_label(ai_flag, gens)
+
+    # 7) 渲染 + 响应头
+    if format_name == "md":
+        content: str | bytes = render_markdown(proj, gens, ai_label=ai_state)
+        media_type = "text/markdown; charset=utf-8"
+    elif format_name == "epub":
+        content = render_epub(proj, gens, ai_label=ai_state)
+        media_type = "application/epub+zip"
+    else:
+        content = render_txt(proj, gens, ai_label=ai_state)
+        media_type = "text/plain; charset=utf-8"
+    headers = export_headers(
+        proj,
+        ext=format_name,
+        fmt=format_name,
+        ai_label=ai_state,
+        preflight_status=report["status"],
+    )
+    return Response(content=content, media_type=media_type, headers=headers)
 
 
 # ====================================================================

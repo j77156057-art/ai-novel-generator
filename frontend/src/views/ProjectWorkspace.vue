@@ -10,6 +10,11 @@ import { consentForCurrentPage } from "@/utils/ensembleConsent";
 import type { PlanGateStatus } from "@/api/client";
 import type { DimensionCandidate, VoiceCard, SceneType, GenerationQuality, NarrativeRuntimeReport, PlanProgressItem } from "@/api/types";
 import { errorText } from "@/utils/errors";
+import {
+  exportFormatLabel,
+  preflightCheckItems,
+  preflightStatusLabel,
+} from "@/utils/preflightDisplay";
 import { rewriteFeedbackLines } from "@/utils/assistantDisplay";
 import { actionRiskLabel, proposalTypeLabel, versionKindLabel } from "@/utils/workflowDisplay";
 import { BookOpen, Gamepad2, CircleCheck, AlertCircle, PenLine, Settings2, MessagesSquare, List, Minus, Plus, Maximize2, Minimize2, ClipboardCheck } from "@lucide/vue";
@@ -43,6 +48,8 @@ import type {
   AssistantReviewRecord,
   AssistantVersion,
   AuthorRunResult,
+  ExportFormat,
+  PreflightReport,
   BibleForeshadow,
   DistillJob,
   ForeshadowEntry,
@@ -3861,6 +3868,79 @@ async function runExport() {
   }
 }
 
+// ── 阶段 D：成品导出面板（TXT / Markdown / EPUB + AI 标识 + 发布前检查）──
+const exportPanelOpen = ref(false);
+const exportFormat = ref<ExportFormat>("txt");
+const exportAiLabel = ref(true);
+const lastExportFormat = ref<ExportFormat | null>(null);
+const preflightReport = ref<PreflightReport | null>(null);
+const preflightLoading = ref(false);
+const preflightError = ref<string | null>(null);
+const exportBusy = ref(false);
+
+const preflightChecksView = computed(() =>
+  (preflightReport.value?.checks || []).map((check) => {
+    const view = preflightCheckItems(check);
+    return {
+      check,
+      statusLabel: preflightStatusLabel(check.status),
+      lines: view.lines,
+      more: view.more,
+    };
+  }),
+);
+
+function openExportPanel(): void {
+  actionNotice.value = null;
+  exportFormat.value = lastExportFormat.value || "txt";
+  preflightReport.value = null;
+  preflightError.value = null;
+  exportPanelOpen.value = true;
+  void loadPreflight();
+}
+
+async function loadPreflight(): Promise<void> {
+  preflightLoading.value = true;
+  preflightError.value = null;
+  try {
+    preflightReport.value = await api.preflight(projectId);
+  } catch (err) {
+    preflightReport.value = null;
+    preflightError.value = errorText(err);
+  } finally {
+    preflightLoading.value = false;
+  }
+}
+
+function closeExportPanel(): void {
+  exportPanelOpen.value = false;
+  lastExportFormat.value = exportFormat.value;
+}
+
+async function runExportBook(force = false): Promise<void> {
+  if (exportBusy.value) return;
+  exportBusy.value = true;
+  actionNotice.value = null;
+  const fmt = exportFormat.value;
+  try {
+    await api.exportBook(projectId, {
+      format: fmt,
+      aiLabel: exportAiLabel.value,
+      force,
+      fallbackName: project.value?.title || "novel",
+    });
+    closeExportPanel();
+    actionNotice.value = {
+      kind: "ok",
+      text: `成品导出已开始（${exportFormatLabel(fmt)}），请在浏览器下载记录中查看。`,
+    };
+  } catch (err) {
+    showActionError("成品导出失败", err);
+  } finally {
+    exportBusy.value = false;
+  }
+}
+
 // ===========================================================================
 // 前情预检：把「真正下发的那份前情」摆到台面上
 // ---------------------------------------------------------------------------
@@ -7010,6 +7090,7 @@ onUnmounted(() => {
             {{ authorRunning ? authorStage || "作者编排中…" : "一键成章（含终审）" }}
           </button>
           <button class="btn" :disabled="!generations.length" @click="runExport">导出 txt</button>
+          <button class="btn" :disabled="!generations.length" @click="openExportPanel">导出成品…</button>
         </div>
         <div v-if="authorResult" class="author-run-result">
           <div class="author-run-line">
@@ -8497,6 +8578,99 @@ onUnmounted(() => {
           @click="submitRestore"
         >
           {{ restoreBusy ? "恢复中…" : restoreConfirm?.button }}
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===== 导出成品面板（格式 / AI 标识 / 发布前检查） ===== -->
+  <div v-if="exportPanelOpen" class="bible-modal-mask" @click.self="closeExportPanel">
+    <div
+      class="bible-modal export-panel"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="export-panel-title"
+    >
+      <div id="export-panel-title" class="card-title">
+        导出成品
+        <span class="hint">{{ project?.title || "未命名" }}</span>
+      </div>
+
+      <div class="export-panel-formats" role="radiogroup" aria-label="导出格式">
+        <label>
+          <input type="radio" value="txt" v-model="exportFormat" />
+          TXT（纯文本，与「导出 txt」相同）
+        </label>
+        <label><input type="radio" value="md" v-model="exportFormat" /> Markdown</label>
+        <label><input type="radio" value="epub" v-model="exportFormat" /> EPUB 3</label>
+      </div>
+
+      <div class="export-panel-ai">
+        <label><input type="checkbox" v-model="exportAiLabel" /> 标注 AI 生成内容</label>
+        <div class="hint">关闭后导出物内不含 AI 标识，请自行确认合规</div>
+      </div>
+
+      <div class="export-panel-checks">
+        <LoadingState
+          v-if="preflightLoading"
+          label="正在做发布前检查"
+          variant="inline"
+        />
+        <div v-else-if="preflightError" class="export-panel-error">
+          <span>{{ preflightError }}</span>
+          <button class="btn" @click="loadPreflight">重新检查</button>
+        </div>
+        <template v-else-if="preflightReport">
+          <div class="export-panel-status" :class="`status-${preflightReport.status}`">
+            <span class="tag">{{ preflightStatusLabel(preflightReport.status) }}</span>
+            <span v-if="preflightReport.status === 'block'">
+              发布前检查有阻断项，请先处理或选择「仍要导出」。
+            </span>
+            <span v-else-if="preflightReport.status === 'warn'">
+              有 {{ preflightReport.counts.warn }} 项建议先确认
+            </span>
+          </div>
+          <ul class="export-panel-list">
+            <li
+              v-for="entry in preflightChecksView"
+              :key="entry.check.id"
+              class="export-panel-check"
+            >
+              <div class="export-panel-check-head">
+                <span class="tag">{{ entry.statusLabel }}</span>
+                <strong>{{ entry.check.label }}</strong>
+                <span>{{ entry.check.message }}</span>
+              </div>
+              <ul v-if="entry.lines.length" class="export-panel-items">
+                <li v-for="(line, idx) in entry.lines" :key="idx">{{ line }}</li>
+              </ul>
+              <div v-if="entry.more > 0" class="hint">另有 {{ entry.more }} 条</div>
+            </li>
+          </ul>
+        </template>
+        <div v-else class="hint">尚未获取检查结果</div>
+      </div>
+
+      <div class="export-panel-actions">
+        <button class="btn" :disabled="preflightLoading || exportBusy" @click="loadPreflight">
+          重新检查
+        </button>
+        <span class="export-panel-spacer"></span>
+        <button class="btn" :disabled="exportBusy" @click="closeExportPanel">取消</button>
+        <button
+          v-if="preflightReport?.status === 'block'"
+          class="btn"
+          :disabled="exportBusy"
+          @click="runExportBook(true)"
+        >
+          仍要导出
+        </button>
+        <button
+          class="btn primary"
+          :disabled="exportBusy || preflightLoading || preflightReport?.status === 'block'"
+          @click="runExportBook(false)"
+        >
+          {{ exportBusy ? "正在导出…" : "导出" }}
         </button>
       </div>
     </div>
@@ -10017,5 +10191,80 @@ button.more-pages-item {
   .workspace-head > p {
     display: none;
   }
+}
+
+/* 阶段 D：导出成品面板 */
+.export-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap);
+}
+.export-panel-formats {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.export-panel-formats label,
+.export-panel-ai label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+.export-panel-ai .hint {
+  margin-top: 4px;
+}
+.export-panel-checks {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.export-panel-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.export-panel-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.export-panel-check {
+  border: var(--border-w) solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 8px 10px;
+}
+.export-panel-check-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.export-panel-items {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  color: var(--fg-muted);
+  font-size: var(--fs-xs);
+}
+.export-panel-error {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--danger);
+  flex-wrap: wrap;
+}
+.export-panel-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+}
+.export-panel-spacer {
+  flex: 1 1 auto;
 }
 </style>

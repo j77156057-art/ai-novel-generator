@@ -5820,3 +5820,56 @@ export interface EvalRunIn {
   project_id?: number | null;
   label?: string | null;
 }
+
+
+// ─── 阶段 D：成品导出 / 发布前检查 ───────────────────────────────────────
+
+export type ExportFormat = "txt" | "md" | "epub";
+export type AiLabelState = "applied" | "disabled" | "not_applicable";
+export type PreflightStatus = "ok" | "warn" | "block";
+export type PreflightCheckStatus = "ok" | "warn" | "info" | "block";
+
+/** preflight 5 项 items 的并集：字段全可选，前端按 check.id 文本化。 */
+export interface PreflightItem {
+  segment_no?: number;
+  chapter_range?: string | null;
+  chars?: number;
+  threshold?: number;
+  generation_id?: number;
+  key?: string;
+  check?: string;
+  severity?: string;
+  kind?: string;
+  message?: string;
+  reason?: string;
+  metric?: string;
+  label?: string;
+  direction?: "lower" | "higher";
+  baseline?: number;
+  current?: number;
+  delta?: number;
+}
+
+export interface PreflightCheck {
+  id: "body" | "word_count" | "coherence" | "continuity" | "eval_regression";
+  label: string;
+  status: PreflightCheckStatus;
+  message: string;
+  count: number;
+  items: PreflightItem[];
+}
+
+export interface PreflightReport {
+  project_id: number;
+  status: PreflightStatus;
+  counts: { block: number; warn: number; info: number };
+  checks: PreflightCheck[];
+  checked_at: string;
+}
+
+export interface ExportBookOpts {
+  format: ExportFormat;
+  aiLabel?: boolean;
+  force?: boolean;
+  fallbackName?: string;
+}

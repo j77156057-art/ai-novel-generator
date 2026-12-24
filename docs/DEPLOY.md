@@ -189,6 +189,8 @@ APP_VERSION=1.0.0 docker compose up -d
 | 看板今日/本月已用与本地日期不符 | `USAGE_UTC_OFFSET_HOURS` 不是你所在时区（默认 `8` = 东八区） |
 | 评测回 400「还没有可评测的正文」 | 该项目还没有非空生成章节：先写至少一章再评测 |
 | 评测回 400「超过单次上限 2000」 | 改用按项目分别评测（范围选某个项目） |
+| 导出回 409「发布前检查有阻断项」 | preflight 有 block（无正文 / 未确认的一致性 blocking finding）：回写作台处理并确认，或在导出面板点「仍要导出」（`force=true`） |
+| 导出回 400「尚无生成内容」 | 该项目还没有非空正文：先写至少一段再导出 |
 
 ## 11. 成本看板与预算护栏（阶段 B）
 
@@ -238,3 +240,21 @@ APP_VERSION=1.0.0 docker compose up -d
   历史评测保留在下方列表可随时点开对比。
 - **边界**：评的是已有正文，不替你重新生成样本（换模型要先生成再评）；指标是启发式代理，
   不等同文本来源鉴定；单次最多评 2000 章（全部项目太多时请按项目分别评）。
+
+## 13. 成品导出、AI 内容标识与发布前检查（阶段 D）
+
+入口：项目工作台 →「项目设置 → 生成控制台」→「导出成品…」（旧「导出 txt」按钮保持不变、行为不变）。
+
+- **统一导出**：`GET /api/projects/{id}/export?format=txt|md|epub&ai_label=true|false&force=false`
+  —— TXT 与旧 `export-txt` **逐字节一致**；参数非法 422、项目不存在 404、无正文 400。
+  响应头：`X-Export-Format`、`X-AI-Label`（`applied` / `disabled` / `not_applicable`）、
+  `X-Preflight-Status`（`ok|warn|block`）。
+- **AI 内容标识**：默认开启（`ai_label=true`），写入文件头 + 每章末 + EPUB 元数据与标识页；
+  `ai_label=false` 时导出物内不留任何 AI 痕迹（作者可控，合规兜底靠默认值）；
+  正文全部为作者手写（`source=user`）时为 `not_applicable`，不写标识。
+- **发布前检查**：`GET /api/projects/{id}/preflight`（只读、零 LLM、不落库），固定 5 项：
+  `body`（无正文 = block）、`word_count`（warn）、`coherence`（未确认 blocking finding = block）、
+  `continuity`（warn）、`eval_regression`（最近一次同范围评测有回归 = warn）。整体 `ok|warn|block`。
+- **阻断**：preflight 为 `block` 且 `force=false` → 导出 **409**（中文 detail）；`force=true` 可越闸；
+  `warn` 不阻断。
+- **注意**：导出只读、不落库、不调模型；评的是已落库正文，不会替你重新生成样本。

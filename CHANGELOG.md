@@ -176,3 +176,35 @@
   中性指标不做回归判定；`app.ai_detection.detect` 的 `overall_score` 依赖参考语料基线、
   无参考语料时恒为 0，故未采用为指标。
 - **全量门禁（5712 口径，XML）**：`tests=5712 failures=0 errors=0 skipped=2`。
+
+### 阶段 D · 成品导出、AI 内容标识与发布前检查（2026-12-25）
+
+把作品变成「能拿出去发布」的成品：TXT 之外新增 Markdown 与 EPUB 3；导出物默认带 AI
+生成内容标识（可关）；导出前一次调用给出发布前检查结论。**零 DDL、零新依赖**。
+
+- **统一导出** `GET /api/projects/{id}/export?format=txt|md|epub&ai_label=&force=`：TXT 与旧
+  `export-txt` **逐字节一致**（旧端点与前端「导出 txt」按钮行为不变）；参数非法 422 /
+  项目不存在 404 / 无正文 400；响应头 `X-Export-Format` / `X-AI-Label` / `X-Preflight-Status`。
+- **EPUB 3**：`backend/app/exporting.py` 用标准库 `zipfile` 生成（`mimetype` 首条 STORED、
+  `META-INF/container.xml`、`OEBPS/content.opf`、`nav.xhtml`、逐章 xhtml、固定时间戳，
+  `dc:identifier` = uuid5(项目 + plain_txt sha256)）；同输入逐字节可复现；章节分组与
+  `_export_body` 同口径。
+- **AI 生成内容标识**：默认开启（`ai_label=true`），写入文件头 + 每章末 + EPUB
+  `dc:description` / `dc:contributor` / `notice.xhtml`；`ai_label=false` 导出物不留任何 AI 痕迹；
+  正文全部为作者手写（`source=user`）时 `X-AI-Label: not_applicable`（不写标识）。
+- **发布前检查** `GET /api/projects/{id}/preflight`（`backend/app/preflight.py`；只读、零 LLM、
+  不落库）：固定 5 项 `body` / `word_count` / `coherence` / `continuity` / `eval_regression`，
+  聚合 `ok|warn|block`；block 仅两类（无正文、未确认的 coherence blocking finding）。
+- **阻断联动**：preflight 为 block 且 `force=false` → 导出 **409**（中文 detail）；
+  `force=true` 可越闸；warn 不阻断。
+- **前端**：`ProjectWorkspace.vue` 新增「导出成品…」按钮与导出面板（格式、AI 标识开关、检查结果、
+  block 时「仍要导出」）；展示纯函数抽到 `utils/preflightDisplay.ts`；原「导出 txt」一行未动。
+- **测试**：`tests/test_stage_d_export.py`（54 条）+ `frontend/tests/vitest/preflightDisplay.test.ts`
+  + `exportPanel.test.ts`（9 条）；既有 5712 条断言零改动。
+- **边界**：导出与检查都只读、不落库、不调模型（评的是已落库正文）；`dc:creator` 固定「未署名」；
+  关闭 AI 标识不留审计记录；跨章连续性报告 `stale` 一律跳过。
+- **全量门禁（5766 口径，XML）**：`tests=5766 failures=0 errors=0 skipped=2`
+  （`D:/Temp/gate-20261225-stage_d4.xml`）。前两轮各 1 条红是**本机环境噪声**：
+  会话设了 `PYTEST_DEBUG_TEMPROOT=D:/Temp/pytest-docmind`，旧临时目录累积后子进程
+  pytest 垃圾回收被 safe-delete 钩子拦下（>50 文件）→ `test_seed_dir_resolution` 退出码 1；
+  改用全新临时根后全绿（该脚本单独跑同样 exit 0，5 条断言全过）。
