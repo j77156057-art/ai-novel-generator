@@ -2614,7 +2614,12 @@ def _continuity_known_names(db, project: Project) -> list[str]:
         ).all()
         names.update(str(r[0]).strip() for r in rows if str(r[0] or "").strip())
     except Exception:  # noqa: BLE001
-        pass
+        # 2026-12-24：原先 pass。KG 查询失败返回空名单会让「已知人名」判据
+        # 静默变空 → 连续性检查漏报或误报，且无任何线索可查。
+        logging.getLogger(__name__).warning(
+            "读取 KG 角色名失败（project %s）：本次连续性判据退化为仅剧情圣经角色",
+            getattr(project, "id", None), exc_info=True,
+        )
     return sorted(names)
 
 
@@ -7485,7 +7490,13 @@ def _schedule_async_kg_judge(
                     segment_no=segment_no, novel_id=novel_id,
                 )
             except Exception:  # noqa: BLE001 —— 告警落库失败不影响审计本身
-                pass
+                # 2026-12-24：原先 pass。若不记日志，外层 except（:7490 附近）会
+                # 把「仅落库失败」也归因成「整个后台审计失败」，掩盖真实原因。
+                logging.getLogger(__name__).warning(
+                    "KG 巡检告警落库失败（project %s, seg %s）：审计本身已完成，"
+                    "但 findings 未持久化",
+                    project_id, segment_no, exc_info=True,
+                )
             s.commit()
         except Exception:  # noqa: BLE001
             s.rollback()
@@ -7788,6 +7799,13 @@ def _backfill_character_cards(db, project: Project, up_to_chapter: int | None) -
         db.commit()
     except Exception:  # noqa: BLE001
         db.rollback()
+        # 2026-12-24：原先无日志。回填丢失后角色卡缺失会被当成「本来就没有」，
+        # 后续生成少一份约束却无人知晓。
+        logging.getLogger(__name__).warning(
+            "角色卡回填落库失败（project %s, up_to_chapter %s）："
+            "本次推断的性别/首次出场章未写入",
+            getattr(project, "id", None), up_to_chapter, exc_info=True,
+        )
 
 
 def _appeared_character_names(
@@ -7942,13 +7960,22 @@ def _stop_sequences_for(project: Project) -> list[str]:
 
 
 def _persist_timeline_state(db, project: Project, st: TimelineState) -> None:
-    """把 state 序列化写回 project.plot_timeline。失败也不抛（generate 主流程不挂）。"""
+    """把 state 序列化写回 project.plot_timeline。失败也不抛（generate 主流程不挂）。
+
+    2026-12-24：原先失败只 `db.rollback()` 无任何日志。时间线状态不落库会让
+    下次请求读到过期 state → **闸门静默停摆**，表现为「时间线不推进」而非报错，
+    排查时完全无线索。现在补 warning。
+    """
     try:
         project.plot_timeline = state_to_dict(st)
         db.add(project)
         db.commit()
     except Exception:  # noqa: BLE001
         db.rollback()
+        logging.getLogger(__name__).warning(
+            "时间线状态落库失败（project %s）：下次请求会读到过期 state，"
+            "时间线闸门可能停摆", getattr(project, "id", None), exc_info=True,
+        )
 
 
 def _load_timeline_state_for_branch(db, project: Project, written_segments: int):
@@ -10229,10 +10256,31 @@ def _apply_style_card_feedback(
 
 
 def _apply_lens_feedback(db, project, quality, lens_used) -> int:
-    """自进化：按本章闸门结果更新镜头的 usage / win_rate / status（零 LLM）。
+    """自进化：按本章**真实失败信号**更新镜头的 usage / win_rate / status（零 LLM）。
 
-    指数平滑而不是增量平均：单章结果不会把胜率拉爆。usage ≥5 且胜率 <0.35
-    的 active 镜头自动 retired，下次渲染不再出现。
+    2026-12-24 修正信号错配。原先用 `quality["style_gate"]["passed"]` 判胜负：
+
+        row["win_rate"] = 0.8 * old + 0.2 * (1.0 if passed else 0.0)
+
+    但 `style_gate` 由 `generation_gate` 产出，而它只硬判两项结构指标
+    （`style/consistency.py:965` 的 `CHAPTER_GATE_METRICS` = 极短纯对白段占比 / 段数），
+    13 项文风指纹明确「单章只记录、不判违规」（`consistency.py:967`）。也就是
+    `passed` 与「镜头有没有判别力」无关——它衡量的是本章有没有极短纯对白段。
+    由于 `passed` 绝大多数为 True，win_rate 会持续向 1.0 收敛，
+    `usage>=5 and win_rate<0.35` 的 retire 条件**实际上永不触发**，整套自进化空转。
+
+    现在改为与 `_apply_narrative_rule_feedback`（:10113）同一套纪律：
+    **只在出现真失败信号时降权，通过时不升权**——因为「通过」无法区分
+    「镜头起作用」与「本章本来就好」，升权只会把噪声固化成高胜率。
+
+    失败信号取两个（与规则反馈同源，见 `_narrative_blame_dims` :10063/:10070）：
+      1. `style_gate` 未通过（结构性不达标）；
+      2. `ai_flavor_catalog.hits` 非空（AI 腔规则命中，含 high 强制档）。
+
+    无失败信号时只累加 `usage`，不触碰 `win_rate`，因此 retire 仍可能在
+    持续失败的镜头上触发，但不会因噪声误杀。
+
+    usage ≥5 且胜率 <0.35 的 active 镜头自动 retired，下次渲染不再出现。
     """
     if not lens_used:
         return 0
@@ -10242,7 +10290,17 @@ def _apply_lens_feedback(db, project, quality, lens_used) -> int:
     lenses = payload.get("lenses")
     if not isinstance(lenses, list):
         return 0
-    passed = bool(((quality or {}).get("style_gate") or {}).get("passed"))
+
+    gate = (quality or {}).get("style_gate") or {}
+    failed = not gate.get("passed")
+    if not failed:
+        hits = [
+            hit for hit in (
+                ((quality or {}).get("ai_flavor_catalog") or {}).get("hits") or []
+            ) if isinstance(hit, dict)
+        ]
+        failed = bool(hits)
+
     used_ids = {
         str(item.get("id") or "")
         for item in lens_used if isinstance(item, dict)
@@ -10265,13 +10323,15 @@ def _apply_lens_feedback(db, project, quality, lens_used) -> int:
         )
         if matched:
             usage = int(row.get("usage") or 0) + 1
-            old = float(row.get("win_rate") or 0.0)
-            row["win_rate"] = round(
-                0.8 * old + 0.2 * (1.0 if passed else 0.0), 4)
             row["usage"] = usage
+            # 只在失败时动 win_rate：通过时保持原值，不把「本章本来就好」
+            # 误记成「镜头起作用」。
+            if failed:
+                old = float(row.get("win_rate") or 0.0)
+                row["win_rate"] = round(0.8 * old, 4)
             if (
                 usage >= 5
-                and float(row["win_rate"]) < 0.35
+                and float(row["win_rate"] or 0.0) < 0.35
                 and row.get("status") == "active"
             ):
                 row["status"] = "retired"

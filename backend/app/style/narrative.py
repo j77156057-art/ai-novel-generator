@@ -5704,7 +5704,13 @@ def project_narrative(
         try:
             project.style_narrative = profile
         except Exception:  # noqa: BLE001
-            pass
+            # 2026-12-24：原先 pass。蒸馏档案不落库会让下次重新蒸馏（白烧 token），
+            # 且无任何线索说明「上次算好了但没写进去」。
+            logging.getLogger(__name__).warning(
+                "蒸馏档案写入 project.style_narrative 失败 project=%s："
+                "本次档案未缓存，下次会重新蒸馏",
+                getattr(project, "id", None), exc_info=True,
+            )
 
     # —— 统一收尾：任何一次「完成的蒸馏」都把产物落进全局蒸馏库（幂等 upsert）——
     # 「蒸馏完成的加一个库」的核心：无论命中项目缓存、命中蒸馏库、还是真实提取，

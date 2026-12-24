@@ -82,7 +82,13 @@ def test_rule_feedback_demotes_only_responsible_dims(monkeypatch):
 
 
 def test_lens_feedback_persists_usage_across_sessions():
-    """JSON 列必须用新对象赋值，原地改同一个 dict 不会落库。"""
+    """JSON 列必须用新对象赋值，原地改同一个 dict 不会落库。
+
+    2026-12-24：`win_rate` 断言从 0.6 改为 0.5（原样保留）。原实现对
+    `style_gate.passed=True` 也升权（0.5 → 0.6），而该 gate 只硬判两项结构指标
+    （`style/consistency.py:965`），与镜头判别力无关——修掉后「通过」不再动
+    win_rate。本测试的本意是验证 usage 跨会话落库，win_rate 只是顺带断言。
+    """
     from sqlalchemy import create_engine
     from sqlalchemy.orm import sessionmaker
     from sqlalchemy.pool import StaticPool
@@ -121,8 +127,129 @@ def test_lens_feedback_persists_usage_across_sessions():
     saved = check.get(Project, project_id)
     lens = (saved.narrative_lenses or {})["lenses"][0]
     assert lens["usage"] == 1
-    assert lens["win_rate"] == 0.6
+    # 通过时不再升权：0.5 保持 0.5（原实现会变 0.6）。
+    assert lens["win_rate"] == 0.5
     check.close()
+
+
+def _lens_db():
+    """建一个带单个 active 镜头的内存库，返回 (Session, project_id)。"""
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.pool import StaticPool
+
+    from app.db import Base
+    from app.models import Project
+
+    engine_db = create_engine(
+        "sqlite://", connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(engine_db)
+    Session = sessionmaker(bind=engine_db)
+    seed = Session()
+    project = Project(title="镜头信号", narrative_lenses={
+        "lenses": [{
+            "id": "l1", "name": "测试镜头", "status": "active",
+            "usage": 0, "win_rate": 0.5,
+        }],
+    })
+    seed.add(project)
+    seed.commit()
+    pid = project.id
+    seed.close()
+    return Session, pid
+
+
+def test_lens_feedback_demotes_on_gate_failure():
+    """闸门失败是真失败信号 → win_rate 必须下降。"""
+    Session, pid = _lens_db()
+    s = Session()
+    engine._apply_lens_feedback(
+        s, s.get(__import__("app.models", fromlist=["Project"]).Project, pid),
+        {"style_gate": {"passed": False, "reasons": ["句长均值偏离"]}},
+        [{"id": "l1", "name": "测试镜头"}],
+    )
+    s.close()
+    c = Session()
+    lens = (c.get(__import__("app.models", fromlist=["Project"]).Project, pid)
+            .narrative_lenses or {})["lenses"][0]
+    assert lens["usage"] == 1
+    assert lens["win_rate"] == 0.4, "失败必须降权（0.5 × 0.8）"
+    c.close()
+
+
+def test_lens_feedback_demotes_on_ai_flavor_hits():
+    """AI 腔规则命中也是真失败信号 → 即使 style_gate 通过也必须降权。
+
+    这是修复的核心：旧实现只看 `style_gate.passed`，AI 腔命中（gate 通过）
+    时会错误地给镜头**升权**。
+    """
+    Session, pid = _lens_db()
+    s = Session()
+    engine._apply_lens_feedback(
+        s, s.get(__import__("app.models", fromlist=["Project"]).Project, pid),
+        {"style_gate": {"passed": True},
+         "ai_flavor_catalog": {"hits": [
+             {"id": "p_colon_reveal", "label": "冒号揭示", "category": "prose",
+              "count": 5},
+         ]}},
+        [{"id": "l1", "name": "测试镜头"}],
+    )
+    s.close()
+    c = Session()
+    lens = (c.get(__import__("app.models", fromlist=["Project"]).Project, pid)
+            .narrative_lenses or {})["lenses"][0]
+    assert lens["win_rate"] == 0.4, "AI 腔命中必须降权，不能因 gate 通过而升权"
+    c.close()
+
+
+def test_lens_feedback_never_inflates_win_rate():
+    """回归护栏：任何信号组合都**不得**抬高 win_rate。
+
+    旧实现对 `passed=True` 升权（0.5→0.6），导致 win_rate 持续向 1.0 收敛，
+    使 `usage>=5 and win_rate<0.35` 的 retire 条件永不触发——整套自进化空转。
+    """
+    for quality in (
+        {"style_gate": {"passed": True}},
+        {"style_gate": {"passed": True}, "ai_flavor_catalog": {"hits": []}},
+        {},
+        {"style_gate": {"passed": False}},
+        {"style_gate": {"passed": True},
+         "ai_flavor_catalog": {"hits": [{"id": "x", "count": 1}]}},
+    ):
+        Session, pid = _lens_db()
+        s = Session()
+        Project = __import__("app.models", fromlist=["Project"]).Project
+        engine._apply_lens_feedback(
+            s, s.get(Project, pid), quality,
+            [{"id": "l1", "name": "测试镜头"}],
+        )
+        s.close()
+        c = Session()
+        lens = (c.get(Project, pid).narrative_lenses or {})["lenses"][0]
+        assert lens["win_rate"] <= 0.5, f"win_rate 被抬高：{quality} → {lens['win_rate']}"
+        c.close()
+
+
+def test_lens_feedback_can_retire_persistently_failing_lens():
+    """持续失败且 usage≥5 的镜头必须能 retired（旧实现因升权永不触发）。"""
+    Session, pid = _lens_db()
+    Project = __import__("app.models", fromlist=["Project"]).Project
+    for _ in range(6):
+        s = Session()
+        engine._apply_lens_feedback(
+            s, s.get(Project, pid),
+            {"style_gate": {"passed": False, "reasons": ["段数偏离"]}},
+            [{"id": "l1", "name": "测试镜头"}],
+        )
+        s.close()
+    c = Session()
+    lens = (c.get(Project, pid).narrative_lenses or {})["lenses"][0]
+    assert lens["usage"] == 6
+    assert lens["win_rate"] < 0.35, f"6 次失败后胜率应 <0.35，实际 {lens['win_rate']}"
+    assert lens["status"] == "retired", "持续失败的镜头必须能退役"
+    c.close()
 
 
 def test_interrupted_lens_notice_is_not_resumable():

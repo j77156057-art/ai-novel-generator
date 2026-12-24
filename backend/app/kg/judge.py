@@ -20,6 +20,7 @@
 """
 from __future__ import annotations
 
+import logging
 import re
 from dataclasses import dataclass, field
 
@@ -666,37 +667,37 @@ def judge_segment(db, project_id: int, text: str, segment_no: int,
     只读 KG，不改正文、不推进状态（状态推进由 sentinel + batch_worker 负责）。
     作者豁免的 (rule, entity) 不再报。失败静默兜底（调用方 try）。
     ``novel_id``：项目当前书；事件表按书过滤，避免两本书的事件混在一起巡检。
+
+    2026-12-24：原先 6 条规则各自 `except Exception: pass`，导致**规则崩了与
+    规则没发现问题在输出上完全不可区分**——巡检报告显示「无告警」时，无法
+    判断是真没问题还是某条规则抛异常了。现在仍保持「单规则失败不影响其他
+    规则」（这是有意设计），但每处失败都记 warning 并带规则名与异常栈，
+    让「规则失效」可查。
     """
     findings: list[JudgeFinding] = []
-    try:
-        findings += check_teleportation(db, project_id, text, segment_no,
-                                        novel_id=novel_id)
-    except Exception:  # noqa: BLE001 —— 单规则失败不影响其他
-        pass
-    try:
-        findings += check_unauthorized_knowledge(db, project_id, text, segment_no,
-                                                 novel_id=novel_id)
-    except Exception:  # noqa: BLE001
-        pass
-    try:
-        findings += check_secret_leak(db, project_id, text, segment_no,
-                                      novel_id=novel_id)
-    except Exception:  # noqa: BLE001
-        pass
-    try:
-        findings += check_impossible_sequences(db, project_id, text, segment_no,
-                                               novel_id=novel_id)
-    except Exception:  # noqa: BLE001
-        pass
-    try:
-        findings += check_foreshadow_expiry(db, project_id, text, segment_no,
-                                            current_chapter, novel_id=novel_id)
-    except Exception:  # noqa: BLE001
-        pass
-    try:
-        findings += check_language_mix(text)
-    except Exception:  # noqa: BLE001
-        pass
+    log = logging.getLogger(__name__)
+
+    def _run(rule: str, fn, *args, **kwargs) -> None:
+        try:
+            findings.extend(fn(*args, **kwargs))
+        except Exception:  # noqa: BLE001 —— 单规则失败不影响其他
+            log.warning(
+                "KG 巡检规则 %s 抛异常（段 %s / 项目 %s）：该规则本段未生效，"
+                "findings 里缺少它的结果——请勿当作「无告警」",
+                rule, segment_no, project_id, exc_info=True,
+            )
+
+    _run("check_teleportation", check_teleportation, db, project_id, text,
+         segment_no, novel_id=novel_id)
+    _run("check_unauthorized_knowledge", check_unauthorized_knowledge, db,
+         project_id, text, segment_no, novel_id=novel_id)
+    _run("check_secret_leak", check_secret_leak, db, project_id, text,
+         segment_no, novel_id=novel_id)
+    _run("check_impossible_sequences", check_impossible_sequences, db,
+         project_id, text, segment_no, novel_id=novel_id)
+    _run("check_foreshadow_expiry", check_foreshadow_expiry, db, project_id,
+         text, segment_no, current_chapter, novel_id=novel_id)
+    _run("check_language_mix", check_language_mix, text)
 
     # 作者豁免过滤：(rule, entity) 被豁免的告警不报
     exempt = _load_exemptions(db, project_id)

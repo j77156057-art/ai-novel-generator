@@ -5,6 +5,7 @@ MVP 实现：向量相似度在 Python 内对单本小说的分片计算（语�
 """
 
 import json
+import logging
 import math
 
 from sqlalchemy import select
@@ -61,7 +62,13 @@ def hybrid_search(db, novel_id: int, query: str, k: int = 10) -> list[dict]:
             if emb is not None:
                 vec_scores[i] = _cosine(qvec, emb)
     except Exception:  # noqa: BLE001 - 无嵌入则退化为纯 BM25
-        pass
+        # 2026-12-24：原先 pass。向量路失败后静默退化为纯 BM25，RAG 质量下降
+        # **无任何痕迹**——「以为在做混合检索、其实只有 BM25」是隐形失效。
+        # 降级本身仍保留（provider 不可用时检索必须能跑），只是让它可见。
+        logging.getLogger(__name__).warning(
+            "向量检索降级为纯 BM25（hybrid_search）：本次召回缺向量路",
+            exc_info=True,
+        )
 
     bm25_rank = sorted(range(len(chunks)), key=lambda i: -bm25[i])
     vec_rank = sorted(range(len(chunks)), key=lambda i: -vec_scores[i])
@@ -136,7 +143,11 @@ def weighted_search(
             if emb is not None:
                 vec_scores[i] = _cosine(qvec, emb)
     except Exception:  # noqa: BLE001 - 无嵌入则退化为纯 BM25
-        pass
+        # 2026-12-24：与 hybrid_search 同款降级，同样补可见性（两处是同一段逻辑的复制）。
+        logging.getLogger(__name__).warning(
+            "向量检索降级为纯 BM25（weighted_search）：本次召回缺向量路",
+            exc_info=True,
+        )
 
     max_b = max(bm25) if bm25 else 0.0
     max_v = max(vec_scores) if vec_scores else 0.0

@@ -7,7 +7,15 @@ pgvector==0.3.1
 psycopg2-binary==2.9.13
 pydantic==2.9.2
 pydantic-settings==2.5.2
-python-multipart==0.0.12
+# 2026-12-24 从 0.0.12 升级：OSV 实查 0.0.12 累计 8 个独立 CVE，一次升到 0.0.37 清空：
+#   0.0.18 CVE-2024-53981(HIGH 畸形 boundary DoS)｜0.0.22 CVE-2026-24486(HIGH 任意文件写)
+#   0.0.26 CVE-2026-40347(MOD)｜0.0.27 CVE-2026-42561(HIGH 无界 part header DoS)
+#   0.0.30 CVE-2026-53537/53538/53539｜0.0.31 CVE-2026-53540
+# 兼容性已实测：starlette 0.38.6 只用 `import multipart` + `multipart.multipart.parse_options_header`
+# + `multipart.QuerystringParser` + `multipart.MultipartParser`；0.0.37 的 wheel 同时提供
+# `multipart/`（shim：`from python_multipart import *`）与 `python_multipart/`，上述符号全部可解析。
+# 注意 shim 会先扫 sys.path 找同名 `multipart.py` 并优先加载它——本仓无此文件（已核）。
+python-multipart==0.0.37
 # 直接依赖：app/config.py 里 import yaml，不要依赖 uvicorn[standard] 间接带入
 PyYAML==6.0.3
 # 注：Embedding 调用走标准库 urllib，BM25/向量检索为纯 Python，无需新增依赖。
