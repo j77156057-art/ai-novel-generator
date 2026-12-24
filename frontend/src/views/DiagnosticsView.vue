@@ -92,8 +92,15 @@ async function runAction(action: "cancel" | "takeover" | "retry" | "resume"): Pr
 async function backup(download = false): Promise<void> {
   backupBusy.value = true; notice.value = "";
   try {
-    if (download) api.downloadDiagnosticsBackup();
-    else { const result = await api.createDiagnosticsBackup(); notice.value = `备份已创建 · ${result.filename}`; }
+    // 下载端点只发「已存在」的备份文件（不再每次 GET 现造一份整库），
+    // 所以「下载诊断备份」= 先建一份，再按它返回的 filename 去下。
+    const result = await api.createDiagnosticsBackup();
+    if (download) {
+      api.downloadDiagnosticsBackup(result.filename);
+      notice.value = `备份已创建并开始下载 · ${result.filename}`;
+    } else {
+      notice.value = `备份已创建 · ${result.filename}`;
+    }
   } catch (err) { notice.value = err instanceof Error ? err.message : String(err); }
   finally { backupBusy.value = false; }
 }

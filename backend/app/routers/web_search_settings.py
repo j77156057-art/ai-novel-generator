@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from app.db import get_db
 from app.models import AppSetting
 from app.schemas import StrictRequest
+from app.security.secret_box import encrypt_value, is_secret_key
 from app.text_values import mask_secret
 from app.web_search import service
 
@@ -74,12 +75,14 @@ def _mask(value: str) -> str:
 
 
 def _set(db: Session, key: str, value: str) -> None:
+    """upsert 一个联网搜索配置键；`web_search.api_key` 落库前加密（见 secret_box）。"""
+    stored = encrypt_value(value) if is_secret_key(key) else value
     db.flush()
     row = db.get(AppSetting, key)
     if row is None:
-        db.add(AppSetting(key=key, value=value))
+        db.add(AppSetting(key=key, value=stored))
     else:
-        row.value = value
+        row.value = stored
 
 
 def _payload(db: Session) -> dict:

@@ -1,0 +1,40 @@
+Copyright (c) 2026 AI 小说生成器 作者. 保留所有权利。
+
+本软件及其源代码、文档、构建产物（以下统称「本作品」）为专有软件，不采用任何开源许可。
+在未取得著作权人书面授权的情况下，任何人不得复制、分发、公开传播、出租、出借、反向工程、
+反编译、修改或创作衍生作品，亦不得将本作品或其任何部分用于商业用途。
+
+经著作权人**单独授权**的使用者（以下称「被授权方」），仅在授权文件明确约定的范围、期限、
+部署数量与用途内使用本作品；授权范围之外的一切权利仍归著作权人所有。被授权方不得移除或
+篡改本作品中的著作权声明与许可声明。
+
+本作品按「现状」提供，不附带任何明示或默示的担保，包括但不限于适销性、特定用途适用性及
+不侵权的担保。在任何情况下，著作权人均不对因使用或无法使用本作品而产生的任何索赔、损害
+或其他责任负责，无论该责任基于合同、侵权或其他法理。
+
+第三方依赖（如 FastAPI、SQLAlchemy、Vue 等）分别适用其自身的许可条款，详见各自的许可证；
+本文件仅约束本作品自身的著作权。
+
+---
+
+Copyright (c) 2026 The authors of AI Novel Generator. All rights reserved.
+
+This software, together with its source code, documentation and build artifacts (the "Work"), is
+proprietary. It is not distributed under any open-source license. Without the prior written
+permission of the copyright holder, no person may copy, distribute, publish, rent, lend, reverse
+engineer, decompile, modify or create derivative works of the Work, nor use the Work or any part
+of it for commercial purposes.
+
+A party separately authorized by the copyright holder (the "Licensee") may use the Work only
+within the scope, term, deployment count and purpose set out in the written authorization;
+all rights not expressly granted remain with the copyright holder. The Licensee shall not remove
+or alter any copyright or license notice in the Work.
+
+THE WORK IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT
+NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+NONINFRINGEMENT. IN NO EVENT SHALL THE COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES OR
+OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
+CONNECTION WITH THE WORK OR THE USE OR OTHER DEALINGS IN THE WORK.
+
+Third-party dependencies (e.g. FastAPI, SQLAlchemy, Vue) are governed by their own licenses; this
+file governs only the copyright in the Work itself.

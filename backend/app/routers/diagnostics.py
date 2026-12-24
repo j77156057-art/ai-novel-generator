@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import logging
 import os
 import hashlib
 import sqlite3
@@ -13,6 +14,7 @@ import shutil
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse
@@ -20,6 +22,7 @@ from sqlalchemy import case, func, select, text
 from sqlalchemy.orm import Session
 
 from app import health as health_mod
+from app.config import settings as app_settings
 from app.db import engine
 from app.db import get_db
 from app.llm.registry import ASSISTANT_ROLE, DISTILLER_ROLE, WRITER_ROLE
@@ -36,7 +39,16 @@ from app.web_search import service as web_search_service
 
 router = APIRouter(prefix="/api/diagnostics", tags=["diagnostics"])
 
-_BACKUP_DIR = Path(__file__).resolve().parents[3] / "experiments" / "diagnostics" / "backups"
+_log = logging.getLogger(__name__)
+
+#: 备份落盘目录。容器/私有化部署用 `BACKUP_DIR` 指到数据卷内
+#: （默认位置在仓库 `experiments/` 下，镜像里那不是持久卷）。
+#: 用模块级常量（而不是函数）是为了让测试照旧 `monkeypatch.setattr(diagnostics, "_BACKUP_DIR", ...)`。
+_BACKUP_DIR = Path(
+    os.environ.get("BACKUP_DIR")
+    or getattr(app_settings, "backup_dir", "")
+    or (Path(__file__).resolve().parents[3] / "experiments" / "diagnostics" / "backups")
+)
 _STALE_SECONDS = STALE_SECONDS
 
 
@@ -330,13 +342,41 @@ def create_backup() -> dict[str, Any]:
         "ok": True,
         **detail,
         "path": _safe_relative(target),
-        "download_url": "/api/diagnostics/backup/download",
+        # 下载必须指名文件：下载端点不再「每次 GET 现造一份整库备份」。
+        "download_url": f"/api/diagnostics/backup/download?filename={quote(target.name)}",
     }
 
 
 @router.get("/backup/download")
-def download_backup() -> FileResponse:
-    target = _make_backup()
+def download_backup(filename: str = "") -> FileResponse:
+    """下载**已存在**的备份文件。
+
+    以前这个端点是「GET 一次就现场拷一份整库」（`_make_backup()`）：一个 652MB 的
+    库被点几次就是几百 MB 的额外磁盘与 IO，而前端实际只想要「我刚建的那份」。
+    现在只发已存在的文件，文件名由 `POST /api/diagnostics/backup` 返回的
+    `download_url` 带过来。
+
+    Args:
+        filename: 备份文件名（不含目录）。缺失 / 含 `..` / 绝对路径 / 非 `.db` → 422。
+
+    Raises:
+        HTTPException: 422 文件名非法；404 文件不存在（或不在备份目录内）。
+    """
+    name = str(filename or "").strip()
+    if (
+        not name
+        or ".." in name
+        or "/" in name
+        or "\\" in name
+        or Path(name).is_absolute()
+        or Path(name).name != name
+        or not name.endswith(".db")
+    ):
+        raise HTTPException(status_code=422, detail="备份文件名无效")
+    # 目录白名单与存在性复用 `_backup_path`（preview / restore-to-copy 也在用，
+    # 别在这条路径上另写一套判断）。
+    target = _backup_path(name)
+    _log.info("event=backup.download filename=%s", target.name)
     return FileResponse(target, filename=target.name, media_type="application/x-sqlite3")
 
 

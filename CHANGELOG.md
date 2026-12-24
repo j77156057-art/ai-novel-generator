@@ -1,0 +1,78 @@
+# 变更记录
+
+格式：`## 版本（YYYY-MM-DD）` + 分组条目（新增 / 变更 / 修复 / 安全）。
+版本号与根目录 `VERSION` 一致，`/healthz` 的 `version` 字段就是它。
+
+## 1.0.0（2026-12-25）
+
+**阶段 A · 可私有化交付**：让这套东西能被「装到别人自己的机器上、数据不出门」地用起来。
+全部能力**默认关闭**——不设 `APP_PASSWORD` / `APP_SECRET_KEY` 时，行为与 0.x 逐字节等价，
+既有 5510 条断言零改动。
+
+> 唯一一处**有意的默认收紧**：CORS 不再默认放开（`allow_origins` 从 `["*"]` 变为
+> `APP_CORS_ORIGINS`，留空 = 同源不收跨站）。同源部署（Vite `/api` 代理、后端同源托管
+> 前端产物）不受影响；要跨端口/跨域直连见 `docs/DEPLOY.md` §3。详见下方「变更」。
+
+### 新增
+
+- **版本基线**：根 `VERSION`（`1.0.0`）+ `backend/app/version.py`
+  （`read_version()` / `resolve_build_id()`）；`/healthz` 新增 `version` / `version_source` /
+  `build_id` / `secrets_unreadable` 四个键（旧键一个不动）。
+  `ok` 判据要求 `build_id != "unknown"`：镜像里文件 mtime 是构建时间，光看 `build_time`
+  说明不了「跑的是不是当前代码」。
+- **登录门锁**（设 `APP_PASSWORD` 才启用）：`backend/app/security/auth.py` 纯 ASGI 中间件
+  （**不用** `BaseHTTPMiddleware`，否则与 SSE 流冲突）+ 进程内会话（12h TTL、最多 8 条、
+  超限淘汰最旧）+ 每 IP 5 次/60 秒失败限流。白名单三条：`/healthz`、`/api/auth/login`、
+  以及**前端壳与静态资源**（`GET`/`HEAD` 且非 `/api/*`，否则浏览器加载不出登录页）；
+  其余一律 401 `{"detail": "需要登录"}`——**业务数据全在 `/api/*` 后面**，
+  `/docs`、`/redoc`、`/openapi.json`、`/health` 这几条运维面也要登录。
+  新增 `POST /api/auth/login`、`POST /api/auth/logout`、`GET /api/auth/session`。
+- **密钥静态加密**（设 `APP_SECRET_KEY` 才启用）：`backend/app/security/secret_box.py`，
+  形态 `enc:v1:<Fernet>`，只加密 `*.api_key` 与 `web_search.api_key`；
+  **绝不动 `kg.worker.*`**（那边用 SQL 字符串比较时间戳，加密即崩）。
+  写入点 2 处、读取点 5 处全链路透明解密。离线回填工具 `scripts/encrypt_settings.py`
+  （默认预演，`--apply` 才写，幂等）。
+- **容器化与同源托管**：`Dockerfile`（node:22 构建前端 → python:3.12-slim 运行，非 root uid
+  10001，HEALTHCHECK 用镜像内 python 打 `/healthz`）、`.dockerignore`、
+  `docker-compose.yml` 的 `app` 服务（`db` 降级为 `--profile postgres`）；
+  `backend/app/spa.py` 同源托管前端产物（`STATIC_DIR` 存在才挂）；
+  `BACKUP_DIR` 可配（容器里落 `/data/backups`）。
+- **前端登录**：`frontend/src/views/LoginView.vue` + `/login` 路由 + 全局前置守卫；
+  三处 `fetch` 统一处理 401（含 SSE）避免「过期后一直转圈」。
+- **合规物**：根 `LICENSE`（专有许可，保留所有权利 + 单独授权）、`docs/LEGAL.md`
+  （许可范围 / 无担保 / 数据落盘清单 / 出网清单 / 不遥测声明 / 本阶段不做生成式 AI 备案的依据
+  与阶段 C 必须补的项）、`docs/DEPLOY.md`（部署 · 备份 · 升级回滚 · 丢 key 处置）。
+- `backend/app/config.py` 新增 `app_password` / `app_secret_key` / `app_session_ttl_hours` /
+  `app_cookie_secure` / `app_cors_origins` / `build_id` / `static_dir` / `backup_dir`；
+  `.env.example` 补齐这些说明与 5 个缺失的渠道 key 名。
+- 依赖新增 `cryptography==51.0.1`（仅加密功能用到，未设 `APP_SECRET_KEY` 时不初始化）。
+- `scripts/doctor.py` 增三项自检：口令是否设（且 ≥8 位）、加密口令是否设、备份目录/数据卷可写。
+
+### 变更
+
+- **备份下载不再现造整库**：`GET /api/diagnostics/backup/download` 改为**必须带 `filename`**
+  （缺失 / 含 `..` / 绝对路径 / 非 `.db` → 422；不存在 → 404），只发已存在的文件。
+  以前每次 GET 都现场拷一份整库（600MB+ 起）。
+  `POST /api/diagnostics/backup` 的 `download_url` 相应带上 `?filename=…`；
+  前端「下载诊断备份」= 先建一份再按返回的 filename 下载。
+- **CORS 收窄（有意的默认行为变更）**：`allow_origins` 从 `APP_CORS_ORIGINS`（逗号分隔）
+  来，**留空即不放开跨站**（同源托管不需要 CORS）。此前是 `["*"]`。
+  影响面：跨端口直连（Vite `5173 → 8000` **不走代理**、或以浏览器直连另一个源）会
+  预检 400、响应无 `ACAO`；要放开就把来源写进 `APP_CORS_ORIGINS`。
+  实际不受影响：Vite `/api` 代理同源、容器内前端产物由后端同源托管。
+  除此之外，不设 `APP_PASSWORD`/`APP_SECRET_KEY` 时行为与 0.x 一致。
+- 前端 `package.json` 版本 `0.1.0` → `1.0.0`（与 `VERSION` 对齐）。
+
+### 安全
+
+- 口令比较走 `sha256` + `hmac.compare_digest`（长度不同也常数时间）；登录/登出写审计日志
+  `event=auth.login …`，**不记口令**。登出在服务端**真删**会话记录（只清 cookie 等于没退）。
+- `APP_PASSWORD` 非空但 <8 字符 → 启动期 fail fast（不静默启用弱口令）。
+- `.dockerignore` 排除本机 `.env*` 与 `*.db`：真机密钥与真实数据不会随构建上下文进镜像层。
+
+### 已知边界
+
+- 会话在进程内：`--workers 1` 是硬要求，重启即登出；多 worker 需改用共享会话存储。
+- `APP_SECRET_KEY` 一旦产生了密文就**不能更换**（本期不做重加密迁移），丢了只能重新填 key。
+- 设了 `APP_PASSWORD` 后 `/docs`、`/redoc`、`/openapi.json`、`/health` 也要登录（只有
+  `/healthz`、登录接口、前端壳放行）。

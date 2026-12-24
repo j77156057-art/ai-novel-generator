@@ -9,7 +9,11 @@ import logging
 
 from app.db import init_db, SessionLocal
 from app import health as health_mod
+from app.config import settings as app_settings
 from app.log_redaction import install_secret_redaction
+from app.security.auth import AuthMiddleware
+from app.spa import mount_spa
+from app.routers import auth as auth_router
 from app.routers import novels
 from app.routers import projects
 from app.routers import generation
@@ -196,9 +200,33 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="AI 小说生成器 · M1–M4", lifespan=lifespan)
+
+
+def _cors_origins() -> list[str]:
+    """允许跨站携带 cookie 的来源（`APP_CORS_ORIGINS`，逗号分隔）。
+
+    **留空 = 不放开跨站**：同源托管（前端产物由本进程发，或 Vite 代理 /api）时
+    浏览器根本不发跨站请求，不需要 CORS。以前 `allow_origins=["*"]` 是「谁都能
+    带着浏览器里的请求打进来」——私有化部署里这句必须收窄。
+    """
+    raw = str(getattr(app_settings, "app_cors_origins", "") or "")
+    return [item.strip() for item in raw.split(",") if item.strip()]
+
+
+_CORS_ORIGINS = _cors_origins()
+
+# ⚠️ 中间件顺序：`add_middleware` 是 `insert(0)`，**后加的在外层**。
+# 鉴权先加、CORS 后加 ⇒ 请求先过 CORS 再到鉴权：401 也会带上 CORS 头，
+# 前端才能读到 `{"detail": "需要登录"}` 而不是一个被浏览器藏起来的错误。
+app.add_middleware(AuthMiddleware)
 app.add_middleware(
-    CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"]
+    CORSMiddleware,
+    allow_origins=_CORS_ORIGINS,
+    allow_credentials=bool(_CORS_ORIGINS),
+    allow_methods=["*"],
+    allow_headers=["*"],
 )
+app.include_router(auth_router.router)
 app.include_router(novels.router)
 app.include_router(projects.router)
 app.include_router(generation.router)
@@ -269,3 +297,8 @@ def health() -> dict:
 def healthz() -> dict:
     """进程是否旧于当前代码：`started_at >= build_time` 才是新代码。"""
     return health_mod.snapshot()
+
+
+# 同源托管前端产物：**必须在所有 include_router 之后**注册（catch-all 会把
+# 后面注册的路由吃掉）。产物目录不存在时不注册，开发/纯后端部署零变化。
+mount_spa(app)

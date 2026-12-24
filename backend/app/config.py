@@ -829,6 +829,47 @@ class Settings(BaseSettings):
     # ------------------------------------------------------------------
     power_guard_enabled: bool = True
 
+    # ------------------------------------------------------------------
+    # 阶段 A · 私有化交付（全部默认关闭/留空）
+    #
+    # 这一组字段的默认值就是「改造前的行为」：不设 APP_PASSWORD 时没有任何
+    # 鉴权（5510 条既有断言按原样跑）；不设 APP_SECRET_KEY 时密钥明文落库；
+    # 不设 STATIC_DIR / BACKUP_DIR 时走原来的路径。开了才生效，不是「默认收紧」。
+    # ------------------------------------------------------------------
+    #: 站点口令。**留空 = 不启用登录门锁**（默认）。非空时必须 ≥8 字符，
+    #: 否则 Settings 构造即抛错（启动期 fail fast，不留「设了个弱口令」的中间态）。
+    app_password: str = ""
+    #: 密钥静态加密口令（Fernet）。**留空 = 明文落库**（默认，与改造前一致）。
+    #: 一旦设过并写入了 `enc:v1:` 密文，就**不能再清空/更换**——清空后密文解不开，
+    #: 已存 key 会读成空并在 /healthz 的 secrets_unreadable 上报警（见 docs/DEPLOY.md）。
+    app_secret_key: str = ""
+    #: 会话有效期（小时），默认 12。
+    app_session_ttl_hours: int = 12
+    #: 会话 cookie 是否强制带 `Secure`（https 反代下 server 侧通常已自动带，
+    #: 但反代没传 X-Forwarded-Proto 时靠这个兜住）。内网 http 部署保持 False。
+    app_cookie_secure: bool = False
+    #: 允许跨站携带 cookie 的来源（逗号分隔，如 `https://novel.example.com`）。
+    #: **留空 = 不放开跨站（同源）**——同源托管时浏览器根本不发跨站请求。
+    app_cors_origins: str = ""
+    #: 构建标识（镜像里由 `docker build --build-arg BUILD_ID=` 注入）。
+    #: 留空 → 回落 `git rev-parse --short HEAD` → 再回落 "unknown"。
+    build_id: str = ""
+    #: 前端构建产物目录（同源托管用）。留空 → 仓库根 `frontend/dist`（不存在就不挂）。
+    static_dir: str = ""
+    #: 备份目录。留空 → 仓库 `experiments/diagnostics/backups`（改造前的路径）。
+    backup_dir: str = ""
+
+    @field_validator("app_password")
+    @classmethod
+    def _validate_app_password(cls, value: str) -> str:
+        """口令非空但太短 = 配置错误，启动即失败（不静默启用一个弱口令）。"""
+        raw = value or ""
+        if raw and len(raw) < 8:
+            raise ValueError(
+                "APP_PASSWORD 至少 8 个字符（留空 = 不启用登录门锁）。"
+            )
+        return raw
+
     def _legacy_channel_field(self, provider: str, field: str) -> str:
         """按渠道名取 legacy 字段值（Assistant / Distiller 的 api_key / base_url 回退用）。
 

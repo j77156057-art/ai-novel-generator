@@ -18,6 +18,18 @@
 mtime 是构建时间而非部署时间）、或 CI 用 ``git archive`` 之类不带原始 mtime 的
 方式产出时，这个判据不可用；那种场景应改成构建产物里写 build id，由进程读取
 并在 ``/healthz`` 返回，再与部署一致版本比对。
+
+阶段 A 起（私有化交付）在上面这套键之外**纯加法**补了 4 个键（旧键一个不动，
+``backend/check_healthz.py`` 与 ``scripts/doctor.py`` 逐字段读的是旧键）：
+
+- ``version`` / ``version_source``：仓库根 ``VERSION`` 的值与来源（file|default）。
+- ``build_id``：``BUILD_ID`` 环境变量 → git 短 sha → ``"unknown"``（见 ``app/version.py``）。
+- ``secrets_unreadable``：进程启动以来解不开的密文次数（0 = 正常）。非 0 通常意味着
+  ``APP_SECRET_KEY`` 被换过/清空了，见 docs/DEPLOY.md「丢 key 处置」。
+
+``ok`` 判据：仍要求 ``build_time <= started_at``（进程不旧于源码）；在此之上，
+``build_id`` 不是 ``"unknown"`` 才可能为 True——镜像里 mtime 判据失效时，构建标识
+缺失本身就该报不健康，而不是让人误以为「探针绿了就一定是当前代码」。
 """
 from __future__ import annotations
 
@@ -26,6 +38,9 @@ import subprocess
 import time
 from datetime import datetime
 from pathlib import Path
+
+from app import version as version_mod
+from app.security import secret_box
 
 APP_DIR = Path(__file__).resolve().parent
 BACKEND_DIR = APP_DIR.parent
@@ -109,9 +124,16 @@ def snapshot(started_at: float | None = None) -> dict:
     started = STARTED_AT if started_at is None else started_at
     build_time, build_file = latest_source_mtime()
     sha, dirty = git_info()
+    version, version_source = version_mod.read_version_with_source()
+    build_id = version_mod.resolve_build_id()
+    # fresh 保持旧口径（mtime 判据，逐字段被 check_healthz.py / doctor.py 读）；
+    # ok 在此之上多一条：build_id 必须是可追溯的标识（不是 "unknown"），
+    # 否则镜像里的「fresh」只是在拿构建时间自欺。
+    fresh = build_time <= started
+    ok = bool(fresh and build_id != version_mod.UNKNOWN_BUILD_ID)
     return {
-        "ok": build_time <= started,
-        "fresh": build_time <= started,
+        "ok": ok,
+        "fresh": fresh,
         "pid": os.getpid(),
         "git_sha": sha,
         "dirty": dirty,
@@ -120,6 +142,10 @@ def snapshot(started_at: float | None = None) -> dict:
         "build_time": _iso(build_time) if build_time else None,
         "build_time_epoch": build_time,
         "build_time_file": build_file,
+        "version": version,
+        "version_source": version_source,
+        "build_id": build_id,
+        "secrets_unreadable": secret_box.unreadable_count(),
         "scope": {
             "roots": ["backend/app/**/*.py", "backend/config/**/*.{yaml,yml,json}",
                       "backend/.env"],

@@ -42,18 +42,35 @@ def command_version(command: str, args: list[str]) -> str | None:
     return output[0] if output else None
 
 
-def env_keys(path: Path) -> set[str]:
-    keys: set[str] = set()
+def env_values(path: Path) -> dict[str, str]:
+    """读 `.env` 的 KEY=VALUE（不展开变量、不去引号——这里只判「有没有设」）。"""
+    values: dict[str, str] = {}
     if not path.exists():
-        return keys
+        return values
     for raw in path.read_text(encoding="utf-8", errors="ignore").splitlines():
         line = raw.strip()
         if not line or line.startswith("#") or "=" not in line:
             continue
-        key = line.split("=", 1)[0].strip()
+        key, _, value = line.partition("=")
+        key = key.strip()
         if key and key.replace("_", "").isalnum():
-            keys.add(key)
-    return keys
+            values[key] = value.strip()
+    return values
+
+
+def env_keys(path: Path) -> set[str]:
+    return set(env_values(path))
+
+
+def check_writable(label: str, path: Path) -> Check:
+    """目录是否可写（只读挂载 / 容器 uid 不匹配是「部署完就 500」最常见的原因）。"""
+    if not path.exists():
+        return Check(label, "info", f"目录还不存在：{path}", "首次启动/首次备份时自动创建")
+    if not path.is_dir():
+        return Check(label, "warn", f"不是目录：{path}", "改成目录或把它指到可写的路径")
+    if os.access(str(path), os.W_OK):
+        return Check(label, "ok", f"可写：{path}")
+    return Check(label, "warn", f"不可写：{path}", "检查挂载权限 / 容器运行用户 uid 是否匹配")
 
 
 def check_file(relative: str, *, required: bool = True) -> Check:
@@ -109,12 +126,49 @@ def run() -> int:
     checks.append(Check("frontend 依赖", "ok" if (ROOT / "frontend/node_modules").is_dir() else "warn", "已安装" if (ROOT / "frontend/node_modules").is_dir() else "未安装", "在 frontend 执行 npm ci"))
 
     env_path = ROOT / "backend" / ".env"
+    env_map: dict[str, str] = {}
     if not env_path.exists():
         checks.append(Check("backend/.env", "warn", "未创建，离线模板仍可启动", "复制 backend/.env.example 为 backend/.env"))
     else:
+        env_map = env_values(env_path)
         keys = env_keys(env_path)
         checks.append(Check("backend/.env", "ok", "已创建，密钥内容不会被输出"))
         checks.append(Check("数据库配置", "ok" if "DATABASE_URL" in keys else "warn", "已声明" if "DATABASE_URL" in keys else "使用默认 SQLite", "需要时在 backend/.env 声明 DATABASE_URL"))
+
+    # —— 阶段 A：私有化交付三件套（门锁口令 / 加密口令 / 数据卷可写）——
+    # 只判「设没设、够不够长」，**绝不**把值本身打印出来。
+    def _setting(name: str) -> str:
+        return (os.environ.get(name) or env_map.get(name) or "").strip()
+
+    password = _setting("APP_PASSWORD")
+    if not password:
+        checks.append(Check(
+            "登录门锁 APP_PASSWORD", "info", "未启用（本机开发态默认）",
+            "要暴露到局域网/公网请设 APP_PASSWORD（≥8 字符），设了之后除 /healthz 外全部要登录",
+        ))
+    elif len(password) < 8:
+        checks.append(Check(
+            "登录门锁 APP_PASSWORD", "warn", f"已设置但只有 {len(password)} 个字符",
+            "口令至少 8 个字符，否则服务启动即报错（启动期 fail fast）",
+        ))
+    else:
+        checks.append(Check("登录门锁 APP_PASSWORD", "ok", "已启用（口令内容不输出）"))
+
+    if _setting("APP_SECRET_KEY"):
+        checks.append(Check(
+            "密钥加密 APP_SECRET_KEY", "ok", "已启用（api_key 落库为 enc:v1 密文）",
+        ))
+    else:
+        checks.append(Check(
+            "密钥加密 APP_SECRET_KEY", "info", "未启用（api_key 明文落库，与改造前一致）",
+            "要加密历史明文 key：设 APP_SECRET_KEY 后跑 python scripts/encrypt_settings.py --apply",
+        ))
+
+    backup_dir = Path(_setting("BACKUP_DIR") or (ROOT / "experiments" / "diagnostics" / "backups"))
+    checks.append(check_writable("备份目录可写", backup_dir))
+    if Path("/data").exists():
+        # 容器里（docs/DEPLOY.md）：库文件与备份都在这个数据卷上
+        checks.append(check_writable("数据卷 /data 可写", Path("/data")))
 
     db = ROOT / "backend" / "novel_dev.db"
     checks.append(Check("SQLite 数据库", "ok" if db.exists() else "info", "已存在" if db.exists() else "首次启动时创建"))

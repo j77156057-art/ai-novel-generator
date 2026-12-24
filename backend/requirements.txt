@@ -18,6 +18,11 @@ pydantic-settings==2.5.2
 python-multipart==0.0.37
 # 直接依赖：app/config.py 里 import yaml，不要依赖 uvicorn[standard] 间接带入
 PyYAML==6.0.3
+# 密钥静态加密（阶段 A · app/security/secret_box.py）：AppSetting 里的 api_key
+# 落库前用 Fernet 加密，形态 `enc:v1:<token>`。只有设了 APP_SECRET_KEY 才启用，
+# 不设则明文落库（与改造前一致）。2026-12-24 在本仓 venv（Python 3.13.14）实测
+# 安装通过：cryptography 51.0.1（自动带入 cffi 2.1.1 / pycparser 3.12）。
+cryptography==51.0.1
 # 注：Embedding 调用走标准库 urllib，BM25/向量检索为纯 Python，无需新增依赖。
 # 正式中文分词：L4 技法词表推导（app/retrieval/l4_lexicon.py）硬依赖。
 # 纯 Python + 内置词典，无需编译；缺它时 build_cards 会明确报错而不是跳过词表。

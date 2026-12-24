@@ -1,0 +1,51 @@
+# 构建上下文瘦身 + 「绝不进镜像」的黑名单。
+# 镜像里只需要：backend 源码、frontend 源码与清单、data/seed。
+# 少拷 1GB 上下文的同时，也顺手堵住「本机 .env / 真实库 / 备份被烙进镜像」这类事故。
+
+# 版本库与本地工具
+.git
+.gitignore
+.workbuddy
+.cache
+.venv
+venv
+
+# 真机密钥：**绝不能进镜像**（镜像层是可被 docker save 导出翻的）
+.env
+.env.*
+backend/.env
+backend/.env.*
+!*.env.example
+
+# 真实数据库与备份（几百 MB，且是用户数据）
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+backend/novel_dev.db
+backend/novel_demo.db
+experiments
+backend/experiments
+*.bak
+*.backup*
+
+# 依赖与构建产物（镜像里现装/现构建，不用宿主的）
+frontend/node_modules
+frontend/dist
+backend/venv
+
+# 测试与产物（运行期不需要）
+tests
+backend/tests
+artifacts
+reports
+docs
+
+# 缓存与临时文件
+**/__pycache__
+**/*.pyc
+**/.pytest_cache
+**/.mypy_cache
+**/.ruff_cache
+**/.tmp_verify

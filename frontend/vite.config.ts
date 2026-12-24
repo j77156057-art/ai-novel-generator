@@ -3,7 +3,9 @@ import { defineConfig } from "vite";
 import vue from "@vitejs/plugin-vue";
 
 // 开发态把 /api 代理到 FastAPI 后端（默认 :8000）。
-// 后端已开 CORS(allow_origins=*)，所以也可跨端口直连；代理模式更贴近生产同源部署。
+// 后端**默认不收跨站 CORS**（`APP_CORS_ORIGINS` 留空 = 同源）⇒ 走代理才是开发态的正路。
+// 真要绕代理跨端口直连（5173 → 8000），得在 backend/.env 里把来源写进
+// `APP_CORS_ORIGINS=http://127.0.0.1:5173`，否则预检 400、响应也没有 ACAO 头。
 const API_TARGET = process.env.API_TARGET || "http://127.0.0.1:8000";
 
 export default defineConfig({

@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.models import AppSetting
+from app.security.secret_box import decrypt_value, is_secret_key
 from app.text_values import parse_bool
 from app.web_search.base import SearchBundle, SearchProviderError
 from app.web_search.clean import filter_results
@@ -108,7 +109,14 @@ def _db_value(db: Session | None, key: str) -> str | None:
         row = db.get(AppSetting, key)
     except Exception:  # noqa: BLE001 —— 配置读失败按未配置处理
         return None
-    return (row.value if row is not None else None)
+    if row is None:
+        return None
+    value = row.value
+    # `web_search.api_key` 在库里可能是 `enc:v1:` 密文（设了 APP_SECRET_KEY）；
+    # 其余键（provider / base_url / 数字…）一个字节都不碰。
+    if is_secret_key(key):
+        return decrypt_value(str(value or ""))
+    return value
 
 
 def _pick(db: Session | None, key: str, env_value: str) -> str:

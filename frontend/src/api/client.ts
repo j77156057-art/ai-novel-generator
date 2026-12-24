@@ -236,6 +236,19 @@ export class ApiError extends Error {
 /** 时间线写前闸门的三种 409 状态；界面据此给一键动作。 */
 export type PlanGateStatus = "needs_planning" | "needs_review" | "plan_exhausted";
 
+/** 登录态（`GET /api/auth/session`）。`auth_enabled=false` = 后端没设口令，不用登录。 */
+export interface AuthSession {
+  authenticated: boolean;
+  auth_enabled?: boolean;
+  expires_at: string | null;
+}
+
+/** 登录成功回执（`POST /api/auth/login`）。token 只在 HttpOnly cookie 里，不回前端。 */
+export interface LoginResult {
+  ok: boolean;
+  expires_at: string;
+}
+
 /** 从 409 detail 里取时间线闸门状态；不是这三种就返回 null。 */
 export function planGateStatus(err: unknown): PlanGateStatus | null {
   if (!(err instanceof ApiError) || err.status !== 409) return null;
@@ -247,6 +260,40 @@ export function planGateStatus(err: unknown): PlanGateStatus | null {
     status === "plan_exhausted"
     ? status
     : null;
+}
+
+/**
+ * 401 统一处理：后端开了登录门锁（`APP_PASSWORD`）之后，任何一次请求都可能
+ * 因为会话过期变成 401。三处 fetch 都走这里，别各自写一份。
+ *
+ * 真正的「跳登录页」由 router 注册的钩子做（`router/index.ts`），client 不 import
+ * router —— 那会绕成循环依赖。
+ */
+type UnauthorizedHandler = () => void;
+let unauthorizedHandler: UnauthorizedHandler | null = null;
+
+/** 注册 401 钩子（由 router 在启动时调用一次）。传 null 取消注册。 */
+export function setUnauthorizedHandler(handler: UnauthorizedHandler | null): void {
+  unauthorizedHandler = handler;
+}
+
+function notifyUnauthorized(): void {
+  if (!unauthorizedHandler) return;
+  try {
+    unauthorizedHandler();
+  } catch {
+    // 钩子自己抛错不该掩盖原本的 401。
+  }
+}
+
+/** 单次请求的可选行为。 */
+export interface RequestOpts {
+  /**
+   * 401 时不触发全局跳登录页。
+   * 路由守卫自己探会话状态时用：那一步**就是**在判断「要不要去登录页」，
+   * 让钩子再跳一次只会撞出重复导航。
+   */
+  skipAuthRedirect?: boolean;
 }
 
 // 短 TTL 读缓存：只缓存高频、体积大、短时间内不会变的 GET。
@@ -262,7 +309,7 @@ function isCacheableGet(path: string, init?: RequestInit): boolean {
   return /^\/projects(?:\/\d+)?$/.test(path) || path === "/novels";
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+async function request<T>(path: string, init?: RequestInit, opts: RequestOpts = {}): Promise<T> {
   const method = (init?.method ?? "GET").toUpperCase();
   if (isCacheableGet(path, init)) {
     const hit = getCache.get(path);
@@ -275,6 +322,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   }
 
   const res = await fetch(BASE + path, init);
+  if (res.status === 401 && !opts.skipAuthRedirect) notifyUnauthorized();
   const text = await res.text();
   const data = text ? safeJson(text) : null;
   if (!res.ok) {
@@ -384,6 +432,8 @@ async function streamSse(
   errorLabel: string,
 ): Promise<void> {
   const res = await fetch(url, init);
+  // SSE 也需要：会话过期时后端回的是 401（不是流），不跳登录页会一直转圈。
+  if (res.status === 401) notifyUnauthorized();
   if (!res.ok) throw await streamError(res, errorLabel);
   if (!res.body) throw new ApiError(500, "这次没有收到内容，请重试");
   const reader = res.body.getReader();
@@ -1411,6 +1461,7 @@ export const api = {
   // 导出为 txt：拿二进制流并触发浏览器下载
   exportTxt: async (projectId: number, filename: string) => {
     const res = await fetch(`${BASE}/projects/${projectId}/export-txt`);
+    if (res.status === 401) notifyUnauthorized();
     if (!res.ok) throw new ApiError(res.status, `导出失败（${res.status}）`);
     const blob = await res.blob();
     const url = URL.createObjectURL(blob);
@@ -1447,6 +1498,18 @@ export const api = {
       jsonInit("POST", { query }),
     ),
 
+  // ---------- 登录门锁（只有后端设了 APP_PASSWORD 才真的生效） ----------
+
+  /** 当前会话状态。未登录会 401（由路由守卫调用，故跳过全局跳转避免重复导航）。 */
+  getAuthSession: (opts: RequestOpts = { skipAuthRedirect: true }) =>
+    request<AuthSession>("/auth/session", undefined, opts),
+
+  /** 口令换会话 cookie（HttpOnly，前端读不到，只能靠后端认）。 */
+  login: (password: string) =>
+    request<LoginResult>("/auth/login", jsonInit("POST", { password }), { skipAuthRedirect: true }),
+
+  logout: () => request<{ ok: boolean }>("/auth/logout", jsonInit("POST", {})),
+
   getDiagnostics: () => request<DiagnosticsReport>("/diagnostics"),
   createDiagnosticsBackup: () => request<DiagnosticsBackup>("/diagnostics/backup", jsonInit("POST")),
   listDiagnosticsBackups: () => request<DiagnosticsBackupList>("/diagnostics/backups"),
@@ -1457,10 +1520,16 @@ export const api = {
   takeoverDiagnosticsRun: (runId: number) => request<DiagnosticsRunActionResult>(`/diagnostics/runs/${runId}/takeover`, jsonInit("POST")),
   retryDiagnosticsRun: (runId: number) => request<DiagnosticsRunActionResult>(`/diagnostics/runs/${runId}/retry`, jsonInit("POST")),
   resumeDiagnosticsRun: (runId: number) => request<DiagnosticsRunActionResult>(`/diagnostics/runs/${runId}/resume`, jsonInit("POST")),
-  downloadDiagnosticsBackup: () => {
+  /**
+   * 下载**已存在**的备份文件。
+   *
+   * 后端不再「GET 一次现造一份整库备份」，所以必须指名 filename：用
+   * `createDiagnosticsBackup()` 返回的 `filename`（或列表里的）。
+   */
+  downloadDiagnosticsBackup: (filename: string) => {
     const a = document.createElement("a");
-    a.href = `${BASE}/diagnostics/backup/download`;
-    a.download = "";
+    a.href = `${BASE}/diagnostics/backup/download?filename=${encodeURIComponent(filename)}`;
+    a.download = filename;
     document.body.appendChild(a);
     a.click();
     a.remove();

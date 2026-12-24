@@ -1,6 +1,15 @@
 import { createRouter, createWebHistory, type RouteLocationGeneric } from "vue-router";
+import { ApiError, api, setUnauthorizedHandler } from "@/api/client";
 
 const routes = [
+  {
+    // 登录页：只有后端设了 APP_PASSWORD 才会被用到（没设则守卫直接放行，
+    // 直接访问 /login 也只是看到一个「未启用登录」的提示页）。
+    path: "/login",
+    name: "login",
+    component: () => import("@/views/LoginView.vue"),
+    meta: { title: "登录" },
+  },
   // 书架是应用入口。先让作者确认当前作品，再进入正文、助手或文游，
   // 避免启动时静默挑选一个项目作为对话上下文。
   { path: "/", redirect: "/projects" },
@@ -160,3 +169,47 @@ export const router = createRouter({
   history: createWebHistory(),
   routes,
 });
+
+/**
+ * 登录态缓存（进程内，刷新即重探）：
+ *
+ * - `unknown`  → 还没问过后端，守卫会探一次 `GET /api/auth/session`；
+ * - `ok`       → 已确认可访问（含「后端没设口令」这一种，此时同样 ok）；
+ * - `required` → 上次收到过 401，先去登录页；下次导航会再探一次会话，
+ *                好让「刚在登录页登进来」能自愈，不用整页刷新。
+ */
+type AuthState = "unknown" | "ok" | "required";
+let authState: AuthState = "unknown";
+
+/** 登录页跳到原地时带上 `?next=`，避免登录成功把人丢回首页。 */
+function loginTarget(fullPath: string): { name: string; query?: Record<string, string> } {
+  const next = fullPath && fullPath !== "/" && !fullPath.startsWith("/login") ? fullPath : "";
+  return next ? { name: "login", query: { next } } : { name: "login" };
+}
+
+router.beforeEach(async (to) => {
+  // 登录页本身不拦：否则 401 → 跳 /login → 401 → 跳 /login，无限跳。
+  if (to.name === "login") return true;
+  if (authState === "ok") return true;
+  try {
+    await api.getAuthSession();
+    authState = "ok";
+    return true;
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 401) {
+      authState = "required";
+      return loginTarget(to.fullPath);
+    }
+    // 后端不可达 / 其它错误：不拦，让页面自己把错误显示出来（别把离线变成锁死）。
+    return true;
+  }
+});
+
+// 任何一次接口 401（会话过期 / 被踢下线）都回登录页；已经在登录页就不再跳。
+setUnauthorizedHandler(() => {
+  authState = "required";
+  const current = router.currentRoute.value;
+  if (current.name === "login") return;
+  void router.replace(loginTarget(current.fullPath));
+});
+

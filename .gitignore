@@ -109,5 +109,11 @@ artifacts/
 /rule_selection_report.html
 
 # 2026-11-25：设计文档与 Reports 整体移出仓库，仓库不再保留副本。
-/docs/
+# 2026-12-25（阶段 A 私有化交付）：**两份交付文档必须入库**——部署手册与合规说明
+# 是随软件一起交给被授权方的东西，不能只留在本地。只白名单这两个文件，
+# 其余 docs/ 仍按上面的口径不入库（白名单写法与 backend/.env.example 同规矩）。
+/docs/*
+!/docs/DEPLOY.md
+!/docs/LEGAL.md
+!/docs/research/
 /reports/

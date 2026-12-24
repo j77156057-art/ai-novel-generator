@@ -80,6 +80,7 @@ from app.llm.registry import (
 )
 from app.models import AppSetting
 from app.schemas import StrictRequest
+from app.security.secret_box import decrypt_value, encrypt_value, is_secret_key
 from app.text_values import mask_secret, parse_bool
 
 router = APIRouter(prefix="/api/settings", tags=["settings"])
@@ -551,7 +552,8 @@ def _current(db: Session) -> dict:
     for provider, field in _KEY_FIELD.items():
         env_val = getattr(settings, field, "") or ""
         db_row = db.get(AppSetting, f"llm.{field}")
-        db_val = (db_row.value if db_row else "") or ""
+        # 库里可能是 `enc:v1:` 密文（设了 APP_SECRET_KEY）；不设时原样返回。
+        db_val = decrypt_value((db_row.value if db_row else "") or "")
         val = db_val or env_val
         # command-code 的 key 通常只存在于进程环境变量里（不落库）。
         if not val and provider == "command-code":
@@ -684,14 +686,19 @@ def _set(db: Session, key: str, value: str) -> None:
     先 `flush()` 再 `get()`：同一事务里先前 `add` 的行还没发 SQL，直接
     `get` 会查不到而走 INSERT——同一个 key 两条 INSERT 撞 UNIQUE 直接 500。
     flush 不发 COMMIT，仍在同一事务内，安全。
+
+    密钥键（`*.api_key`）在这里**统一加密**（`app/security/secret_box.py`）：
+    写入口只有这一个函数，角色键 / legacy 键 / 任何未来新增的 key 都自动覆盖；
+    不设 `APP_SECRET_KEY` 时 `encrypt_value` 原样返回，落库仍是明文（老行为）。
     """
+    stored = encrypt_value(value) if is_secret_key(key) else value
     db.flush()
     row = db.get(AppSetting, key)
     if row is None:
-        row = AppSetting(key=key, value=value)
+        row = AppSetting(key=key, value=stored)
         db.add(row)
     else:
-        row.value = value
+        row.value = stored
 
 
 def _put_legacy(body: LlmConfigIn, provider: str, db: Session) -> dict:
@@ -1180,7 +1187,8 @@ def test_llm_config(body: LlmTestIn, db: Session = Depends(get_db)) -> dict:
         key_field = _KEY_FIELD.get(provider)
         if key_field:
             row = db.get(AppSetting, f"llm.{key_field}")
-            key = (row.value if row else "") or (getattr(settings, key_field, "") or "")
+            # 密文要先解开再拿去连通性测试，否则拿 `enc:v1:...` 当 key 发出去。
+            key = decrypt_value((row.value if row else "") or "") or (getattr(settings, key_field, "") or "")
     if not key and provider == "command-code":
         key = os.environ.get("COMMAND_CODE_GOAT_KEY", "").strip()
     model = (body.model or "").strip()
@@ -1225,7 +1233,12 @@ def load_persisted_llm_config(db: Session) -> None:
     （显式留空 → 按渠道名借 legacy key，dc39bbb 的行为不破）。
     """
     rows = db.execute(select(AppSetting)).scalars().all()
-    stored = {r.key: r.value for r in rows}
+    # 逐条判断：密钥键要先解密（没设 APP_SECRET_KEY 时是原样返回），
+    # 非密钥键一个字节都不碰（`kg.worker.*` 的心跳时间戳也在里面）。
+    stored = {
+        r.key: (decrypt_value(r.value) if is_secret_key(r.key) else r.value)
+        for r in rows
+    }
     if not stored:
         return
     from app.llm.thinking_models import THINKING_LEVELS
