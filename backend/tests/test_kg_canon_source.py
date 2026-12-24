@@ -773,9 +773,19 @@ def test_legacy_mode_does_not_normalize(monkeypatch):
 def test_hash_follows_content(monkeypatch, tmp_path):
     original = LAYERS.read_text(encoding="utf-8")
     copy = tmp_path / "canon_layers.json"
-    # newline="" 保留原始换行：Windows 上 write_text 默认会把 \n 翻成 \r\n，
-    # 那样副本字节与原件不同，hash 必然不等（测的就不是「内容」了）。
-    copy.write_text(original, encoding="utf-8", newline="")
+    # 副本必须与原件**逐字节相同**，本测试才能验「hash 跟内容走、不跟文件名走」。
+    #
+    # 2026-12-24 修正：原先用 `read_text()` + `write_text(newline="")` 造副本，
+    # 注释以为这样能保留原始换行——但 `read_text` 默认做 universal newlines
+    # 转换（CRLF→LF），所以副本实际写出的是 LF；而 `content_hash` 走
+    # `read_bytes()`，读到的工作区原件是 CRLF（`core.autocrlf=true`），
+    # 两者字节不同 ⇒ hash 必然不等。这条测试因此在 Windows 上恒红
+    # （Linux 上 autocrlf 不生效，所以一直是绿的）。
+    #
+    # 改用 read_bytes/write_bytes 逐字节复制：副本与原件字节相同，
+    # Windows（CRLF）与 Linux（LF）都成立。**不改动生产代码 content_hash**
+    # ——它对文件字节算 hash 是正确行为，问题只在测试造副本的方式。
+    copy.write_bytes(LAYERS.read_bytes())
 
     first = canon_source.content_hash(copy)
     assert first and first == canon_source.content_hash(LAYERS)

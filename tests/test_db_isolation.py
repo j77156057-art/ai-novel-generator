@@ -16,6 +16,7 @@ from __future__ import annotations
 import hashlib
 import os
 import sqlite3
+import warnings
 from pathlib import Path
 
 # 复用 conftest 的常量与函数（pytest 会把 conftest 所在目录放进导入路径）。
@@ -95,7 +96,12 @@ def test_real_dev_db_untouched_by_test_session(real_db_snapshot):
     checked = 0
     for path, before in real_db_snapshot.items():
         if before is None:
-            # 真实库不存在（干净检出）——没得比，跳过
+            # 2026-12-24：区分「文件不存在」与「文件在却算不出指纹」——后者是
+            # 护栏真失效，必须报错；前者是干净检出/CI 的正常状态，跳过。
+            assert not os.path.isfile(path), (
+                f"真实库 {path} 存在，但会话开始时算不出逻辑指纹——护栏失效"
+                f"（库打不开或已损坏），无法验证它未被测试改动。"
+            )
             continue
         after = _db_logical_fingerprint(path)
         assert after is not None, f"真实库 {path} 在跑测期间消失了！"
@@ -110,8 +116,25 @@ def test_real_dev_db_untouched_by_test_session(real_db_snapshot):
             f"真实库 {path} 的小表内容变了（除 kg.worker.* 心跳外也动了）——测试隔离失效！"
         )
         checked += 1
-    # 至少校验到一个真实库（否则这护栏形同虚设）
-    assert checked >= 1, "未找到任何可校验的真实库；护栏未生效"
+    # 2026-12-24：原先是 `assert checked >= 1`（「至少校验到一个真实库，否则
+    # 护栏形同虚设」），它在干净检出与 CI 上**恒红**——`*.db` 在 .gitignore:12，
+    # 这些环境里本来就没有真实库，checked 必然为 0。该断言把「环境里碰巧有
+    # 真实库」错当成「护栏有效」的必要条件，使护栏与 CI 结构性互斥：能让它绿
+    # 的只有本机有真实库，而那 CI 就永远红。
+    #
+    # 现在：checked == 0 是干净检出/CI 的正常状态（无对象可守），不再断言 ≥1；
+    # 上面循环里的 assert 已排除「库在却算不出指纹」这种真正的护栏失效。
+    # 「护栏形同虚设」由本文件其他用例覆盖，均不依赖真实库存在：
+    #   隔离机制 → test_test_db_is_isolated_to_temp_file
+    #             → test_child_process_does_not_reuse_this_sessions_db
+    #   指纹有效 → test_fingerprint_detects_change
+    #             → test_logical_fingerprint_ignores_only_heartbeat_rows
+    if checked == 0:
+        warnings.warn(
+            "本会话没有可校验的真实库（干净检出/CI）：护栏无对象可守；"
+            "隔离机制与指纹函数的有效性由本文件其他用例覆盖。",
+            RuntimeWarning, stacklevel=2,
+        )
 
 
 def test_fingerprint_detects_change(tmp_path):
