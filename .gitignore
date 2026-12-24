@@ -115,5 +115,7 @@ artifacts/
 /docs/*
 !/docs/DEPLOY.md
 !/docs/LEGAL.md
-!/docs/research/
+# 注意：**不要**加 `!/docs/research/`——原状是 `/docs/` 整目录忽略，已跟踪的
+# `docs/research/implicit-ai-detection-engine.md` 不受 ignore 影响照旧入库；
+# 加上它会放开一堆未跟踪的研究产物（_split/、ab-* 等），把 git status 弄脏。
 /reports/
