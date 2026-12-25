@@ -100,6 +100,7 @@ _PYTEST_COLLECTED = {
     "test_deslop_guard.py",
     "test_deslop_rounds.py",
     "test_deslop_restore.py",
+    "test_qa_core3_deslop.py",
 }
 
 #: 已知有缺陷的老脚本：**仍然跑**（让真实库守卫覆盖到它），但不作为通过条件。
