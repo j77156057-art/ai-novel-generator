@@ -653,6 +653,9 @@ export type ChapterState = {
   previous_event?: string;
   reason?: string;
 };
+/** 文风引擎三态开关：关 / 只报告 / 自动改写。 */
+export type DeslopMode = "off" | "report" | "rewrite";
+
 /** GET /generations/{id} 的 quality 字段。 */
 export interface GenerationQuality {
   chapter_state?: ChapterState;
@@ -797,6 +800,49 @@ export interface GenerationQuality {
   repetition?: Record<string, unknown>;
   length?: Record<string, unknown>;
   summary_style?: Record<string, unknown>;
+  /** 文风引擎（去 AI 味）留痕。老行没有这个键 → 键整体缺席。 */
+  deslop?: {
+    mode?: "report" | "rewrite";
+    hits?: number;
+    score?: number;
+    gaze_count?: number | null;
+    force_gaze?: boolean;
+    rules?: Array<{ id: string; label: string; count: number; severity: string; hint: string }>;
+    flagged?: Array<{
+      label: string;
+      rule_id?: string;
+      severity?: string;
+      sentence: string;
+      span?: [number, number];
+      paragraph?: number;
+    }>;
+    rewrite?: { applied?: boolean; reason?: string; attempt?: number } | null;
+    rounds?: number;
+    stop_reason?: string;
+    rounds_detail?: Array<{
+      round: number;
+      before_score?: number;
+      after_score?: number;
+      applied?: boolean;
+      reason?: string;
+      attempt?: number;
+    }>;
+    before_score?: number;
+    after_score?: number;
+    /** 引擎动手前的原稿（仅 applied 段有）。 */
+    original_text?: string;
+    original_summary?: string | null;
+    restored?: boolean;
+    restored_at?: string;
+  };
+  /** 35 条 AI 腔规则的命中情况。 */
+  ai_flavor_catalog?: {
+    hits?: Array<{
+      id: string; label: string; category: string;
+      severity: string; count: number; verdict: string;
+    }>;
+    enforced?: string[];
+  };
   truncated?: unknown;
   checked_at?: string | null;
   /** 一致性层；null = 未检测（老行 / 开关关闭）。 */

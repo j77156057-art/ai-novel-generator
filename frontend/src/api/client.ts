@@ -58,6 +58,7 @@ import type {
   BookDigestReviewDecision,
   BookDigestReviewResponse,
   BookDigestVerify,
+  DeslopMode,
   ChapterOutlineApplyRequest,
   ChapterOutlineDraftRequest,
   ChapterOutlineDraftResponse,
@@ -1310,6 +1311,28 @@ export const api = {
     }>(
       `/generations/${projectId}/${generationId}/continuity-decision`,
       jsonInit("POST", { key, decision, note, expected_text_version: expectedTextVersion }),
+    ),
+
+  /** 文风引擎三态开关（关 / 只报告 / 自动改写）。 */
+  deslopMode: (projectId: number) =>
+    request<{ mode: DeslopMode; options: DeslopMode[] }>(
+      `/projects/${projectId}/deslop-mode`,
+    ),
+  setDeslopMode: (projectId: number, mode: DeslopMode) =>
+    request<{ mode: DeslopMode; options: DeslopMode[] }>(
+      `/projects/${projectId}/deslop-mode`,
+      jsonInit("PUT", { mode }),
+    ),
+  /** 「还原这一段」：把正文与摘要一起退回引擎动手之前。 */
+  restoreDeslop: (projectId: number, generationId: number, expectedTextVersion: string) =>
+    request<{
+      generation_id: number;
+      text_version: string;
+      restored: boolean;
+      summary_tree?: unknown;
+    }>(
+      `/projects/${projectId}/generations/${generationId}/deslop-restore`,
+      jsonInit("POST", { expected_text_version: expectedTextVersion }),
     ),
 
   /** 定向返修计划（只读诊断，不调模型）。 */

@@ -387,3 +387,55 @@ describe("稿本审阅", () => {
     expect(hints).toContain("重复：相似句段过多，建议合并重复描写");
   });
 });
+
+// ── 文风引擎（A3–A7）────────────────────────────────────────────────────
+
+import { deslopLine } from "@/utils/manuscriptReview";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+
+describe("文风引擎", () => {
+  it("L1 只给一行可读状态，不编造", () => {
+    expect(deslopLine(undefined)).toBe("文风引擎：未触发");
+    expect(deslopLine({})).toBe("文风引擎：未触发");
+    expect(deslopLine({ deslop: { mode: "report", rounds: 0 } })).toBe("文风引擎：只报告，未改写");
+    expect(deslopLine({ deslop: {
+      rounds: 2, rewrite: { applied: true }, before_score: 7, after_score: 2,
+    } })).toBe("文风引擎：改写 2 轮，AI 味 7 → 2");
+    expect(deslopLine({ deslop: {
+      rounds: 3, rewrite: { applied: false }, stop_reason: "guard_rejected:字数越界",
+    } })).toBe("文风引擎：改写 3 轮未收敛，已保留原稿");
+    expect(deslopLine({ deslop: { rounds: 2, restored: true } })).toBe("文风引擎：已还原为原稿");
+  });
+
+  it("L3 细节只在质量报告里，护栏拒绝原因可读", () => {
+    const review = report({ deslop: {
+      mode: "rewrite", rounds: 2, rewrite: { applied: false },
+      rules: [{ id: "p_gaze", label: "凝视动作密集", count: 5, severity: "mid", hint: "" }],
+      rounds_detail: [
+        { round: 1, before_score: 7, after_score: 5, applied: true, reason: "", attempt: 1 },
+        { round: 2, before_score: 5, after_score: 5, applied: false, reason: "字数越界", attempt: 2 },
+      ],
+      stop_reason: "guard_rejected:字数越界",
+    } });
+    const check = review.results.find(item => item.label === "文风引擎")!;
+    expect(check.state).toBe("issue");
+    expect(check.detail).toContain("凝视动作密集");
+    expect(check.detail).toContain("第 2 轮字数越界");
+    expect(check.detail).toContain("guard_rejected:字数越界");
+  });
+
+  it("V7：正文卡片上关于文风引擎的常驻元素 ≤ 1 行文字 + 1 个开关", () => {
+    const source = readFileSync(
+      resolve(__dirname, "../../src/components/WritingPanel.vue"), "utf-8");
+    const line = source.match(/data-testid="deslop-line"/g) ?? [];
+    const sw = source.match(/data-testid="deslop-switch"/g) ?? [];
+    expect(line.length).toBe(1);
+    expect(sw.length).toBe(1);
+    // 「还原这一段」按钮不在常驻区：常驻区里不能出现还原入口。
+    const head = source.slice(source.indexOf('<header class="wp-head">'),
+      source.indexOf("</header>"));
+    expect(head).not.toContain("deslop-restore");
+    expect(head).not.toContain("restoreDeslop");
+  });
+});

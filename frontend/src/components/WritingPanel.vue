@@ -33,6 +33,8 @@ import EditReview from "@/components/EditReview.vue";
 import LoadingState from "@/components/LoadingState.vue";
 import { api, planGateStatus, WritingCancelled } from "@/api/client";
 import { consentForCurrentPage } from "@/utils/ensembleConsent";
+import { deslopLine } from "@/utils/manuscriptReview";
+import type { DeslopMode } from "@/api/types";
 import ChapterLedger from "./ChapterLedger.vue";
 import type { PlanGateStatus } from "@/api/client";
 import { errorText as textOf } from "@/utils/errors";
@@ -568,11 +570,45 @@ function selectSegment(no: number | null): void {
   footnoteItemOpen.value = {};
 }
 
+/**
+ * 文风引擎（去 AI 味）三态开关：关 / 只报告 / 自动改写。
+ * L2：这是正文卡片上**唯一常驻的控件**；L1 只有一行文字；细节在质量报告折叠节里。
+ */
+const DESLOP_OPTIONS: { value: DeslopMode; label: string }[] = [
+  { value: "off", label: "文风引擎：关" },
+  { value: "report", label: "文风引擎：只报告" },
+  { value: "rewrite", label: "文风引擎：自动改写" },
+];
+const deslopMode = ref<DeslopMode>("rewrite");
+const deslopStatus = ref("");
+const currentDeslopLine = computed(() => deslopLine(currentSegment.value?.quality));
+
+async function loadDeslopMode(): Promise<void> {
+  try {
+    deslopMode.value = (await api.deslopMode(props.projectId)).mode;
+  } catch {
+    // 读不到开关不阻塞写作：保持默认值，状态行仍如实显示引擎留痕。
+  }
+}
+
+async function changeDeslopMode(event: Event): Promise<void> {
+  const next = (event.target as HTMLSelectElement).value as DeslopMode;
+  const previous = deslopMode.value;
+  deslopMode.value = next;
+  deslopStatus.value = "";
+  try {
+    deslopMode.value = (await api.setDeslopMode(props.projectId, next)).mode;
+  } catch (err) {
+    deslopMode.value = previous;
+    deslopStatus.value = `切换失败：${textOf(err)}`;
+  }
+}
+
 async function bootstrap(): Promise<void> {
   loading.value = true;
   loadError.value = "";
   try {
-    await Promise.all([loadProject(), loadSegments()]);
+    await Promise.all([loadProject(), loadSegments(), loadDeslopMode()]);
     selectSegment(props.initialSegmentNo);
   } catch (err) {
     loadError.value = `读取失败：${textOf(err)}`;
@@ -1642,6 +1678,19 @@ watch(
           <span class="tag mono">
             {{ segments.length }} 段
           </span>
+          <span class="wp-deslop-line" data-testid="deslop-line">{{ currentDeslopLine }}</span>
+          <select
+            class="wp-select wp-deslop"
+            data-testid="deslop-switch"
+            aria-label="文风引擎"
+            :value="deslopMode"
+            @change="changeDeslopMode"
+          >
+            <option v-for="opt in DESLOP_OPTIONS" :key="opt.value" :value="opt.value">
+              {{ opt.label }}
+            </option>
+          </select>
+          <span v-if="deslopStatus" class="notice err">{{ deslopStatus }}</span>
           <button class="link-btn" type="button" @click="openGapDialog">
             缺失项{{ gaps.length ? ` ${gaps.length}` : "" }}
           </button>

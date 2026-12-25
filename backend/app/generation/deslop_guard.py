@@ -18,17 +18,6 @@ _DIALOGUE_RE = re.compile(r"“[^”]*”|「[^」]*」")
 _SECTION_END_RE = re.compile(
     r"【\s*(?:本节|本章|全文|全篇)?\s*(?:完|结束|终)\s*】\s*$"
 )
-_GAZE_RE = re.compile(r"看着|盯着|看了一眼|看了眼|望了|瞥了")
-_EMOTION_GESTURE_RE = re.compile(
-    r"(?:很|非常|有些|有点|十分)[^。！？\n]{0,8}"
-    r"(?:怒|气|慌|怕|急|难过|高兴|冷|热)"
-    r"[^。！？\n]{0,12}(?:攥|捏|握|咬|皱眉|低头|后退|咽)"
-)
-_DIALOGUE_EXPLAIN_RE = re.compile(
-    r"“[^”]{0,60}(?:因为|所以|就是|意思是|也就是说)[^”]{0,60}”"
-)
-#: 「冒号后不是引号」的裸冒号：叙述引出的对白（XX说：“…”）不算信息倒出。
-_BARE_COLON_RE = re.compile(r"：(?![“「])")
 
 #: 本轮定向改写必须真正下降的标记类：冒号倒信息、对白说理。
 #: 只靠「总分下降」容易被删别的高分句蒙混过去——第 30 章实测总分降了、
@@ -89,32 +78,68 @@ def _strip_output(text: str) -> str:
     return _SECTION_END_RE.sub("", text).strip()
 
 
-def _label(sentence: str) -> str | None:
-    if _GAZE_RE.search(sentence):
-        return "凝视动作"
-    if _BARE_COLON_RE.search(sentence):
-        return "冒号揭示"
-    if _EMOTION_GESTURE_RE.search(sentence):
-        return "情绪配动作"
-    if _DIALOGUE_EXPLAIN_RE.search(sentence):
-        return "对白解释"
-    return None
+def _rule_priority(report: dict | None) -> dict[str, tuple[int, int, str]]:
+    """规则优先级：high 在前、命中数多的在前、id 兜底定序。
+
+    只用于**排序**标记句，不改变任何判据（`hits` / `score` / `rules` 与改造前
+    逐字节相同）。
+    """
+    order: dict[str, tuple[int, int, str]] = {}
+    for rule in (report or {}).get("rules") or []:
+        if not isinstance(rule, dict) or not rule.get("id"):
+            continue
+        severity = str(rule.get("severity") or "")
+        rank = 0 if severity == catalog.SEVERITY_HIGH else 1
+        try:
+            count = int(rule.get("count") or 0)
+        except (TypeError, ValueError):
+            count = 0
+        order[str(rule["id"])] = (rank, -count, str(rule["id"]))
+    return order
 
 
-def flagged_sentences(text: str, limit: int = 12) -> list[dict]:
-    """抽出可指认的 AI 味句子；去重、保持原文顺序。"""
+def flagged_sentences(text: str, limit: int = 12, *, report: dict | None = None) -> list[dict]:
+    """抽出可指认的 AI 味句子；去重、保持原文顺序。
+
+    判定统一走 `catalog.locate_all()`（34 条可定位规则），**不看阈值**：
+    `p_colon_reveal` 阈值 3，而真实文本里 1 处冒号就该被指认——按 exceeded
+    过滤会让标记句整体消失。
+
+    Args:
+        text: 待检正文。
+        limit: 最多取几条（默认 12）。
+        report: 已算好的 `catalog.scan()` 结果，避免重复扫描；不传则内部自行 scan。
+
+    Returns:
+        `label` / `sentence` 是既有键（`_prompt()` 与 `engine.py` 读它们）；
+        `rule_id` / `severity` / `span` / `paragraph` 是新增键，只增不改。
+    """
+    source = text or ""
+    if not source.strip():
+        return []
+    spans = catalog.locate_all(source)
+    if not spans:
+        return []
+    order = _rule_priority(report if report is not None else catalog.scan(source))
+    spans.sort(key=lambda s: (order.get(s.rule_id, (1, 0, s.rule_id)), s.span[0]))
     out: list[dict] = []
-    seen: set[str] = set()
-    for sentence in _sentences(text):
-        if sentence in seen:
+    seen: set[tuple[str, str]] = set()
+    for span in spans:
+        key = (span.sentence, span.rule_id)
+        if key in seen:
             continue
-        label = _label(sentence)
-        if not label:
-            continue
-        seen.add(sentence)
-        out.append({"label": label, "sentence": sentence[:160]})
+        seen.add(key)
+        out.append({
+            "label": catalog.flag_label(span.rule_id),
+            "rule_id": span.rule_id,
+            "severity": span.severity,
+            "sentence": span.sentence,
+            "span": [span.span[0], span.span[1]],
+            "paragraph": span.paragraph,
+        })
         if len(out) >= limit:
             break
+    out.sort(key=lambda item: item["span"][0])
     return out
 
 
@@ -133,7 +158,7 @@ def build_report(text: str, reference_texts=None) -> dict:
              "severity": r["severity"], "hint": r["hint"]}
             for r in exceeded
         ],
-        "flagged": flagged_sentences(text),
+        "flagged": flagged_sentences(text, report=report),
     }
 
 

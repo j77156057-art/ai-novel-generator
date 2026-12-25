@@ -150,6 +150,45 @@ function recallCheck(r: NonNullable<GenerationQuality["recall_revision"]>): Chec
   return { label, state: "issue", detail: `与场记原文连续重复 ${r.before} 字。${count}保留原稿，${reasons[r.status] || "待核对"}` };
 }
 
+/**
+ * L1：正文卡片上**常驻的一行**文风引擎状态。
+ *
+ * 只读 `quality.deslop`，不编造：老行没有这个键 → 「未触发」。
+ * 「还原这一段」按钮不在这里（L3 折叠节内，不常驻）。
+ */
+export function deslopLine(q?: GenerationQuality | null): string {
+  const d = q?.deslop;
+  if (!d) return "文风引擎：未触发";
+  if (d.restored) return "文风引擎：已还原为原稿";
+  const rounds = Number(d.rounds ?? 0);
+  if (!rounds) {
+    return d.mode === "report" ? "文风引擎：只报告，未改写" : "文风引擎：未触发";
+  }
+  const before = d.before_score ?? d.rounds_detail?.[0]?.before_score;
+  const after = d.after_score ?? d.rounds_detail?.[d.rounds_detail.length - 1]?.after_score;
+  const applied = d.rewrite?.applied === true;
+  if (!applied) return `文风引擎：改写 ${rounds} 轮未收敛，已保留原稿`;
+  return `文风引擎：改写 ${rounds} 轮，AI 味 ${before ?? "?"} → ${after ?? "?"}`;
+}
+
+function deslopCheck(d: NonNullable<GenerationQuality["deslop"]>): Check {
+  const label = "文风引擎";
+  const rounds = Number(d.rounds ?? 0);
+  const labels = (d.rules ?? []).slice(0, 3).map(item => item.label).filter(Boolean);
+  const reasons = (d.rounds_detail ?? [])
+    .filter(item => item.applied === false && item.reason)
+    .map(item => `第 ${item.round} 轮${item.reason}`);
+  const detail = [
+    deslopLine({ deslop: d } as GenerationQuality).replace("文风引擎：", ""),
+    labels.length ? `触发：${labels.join("、")}` : "",
+    reasons.length ? `护栏拒绝：${reasons.join("；")}` : "",
+    d.stop_reason ? `停止原因：${d.stop_reason}` : "",
+  ].filter(Boolean).join(" · ");
+  if (d.restored) return { label, state: "unknown", detail };
+  if (rounds > 0 && d.rewrite?.applied !== true) return { label, state: "issue", detail };
+  return { label, state: rounds > 0 ? "ok" : "unknown", detail };
+}
+
 function checks(q?: GenerationQuality | null): Check[] {
   const results: Check[] = [];
   function verdict(label: string, report: Record<string, unknown> | undefined, issues: Record<string, string>) {
@@ -332,6 +371,8 @@ function checks(q?: GenerationQuality | null): Check[] {
     });
   }
   if (q?.truncated === true) results.push({ label: "结尾", state: "issue", detail: "可能被截断，请核对最后一句" });
+  // L3：文风引擎细节只在质量报告（折叠节）里可见，不常驻在正文卡片上。
+  if (q?.deslop) results.push(deslopCheck(q.deslop));
   return results;
 }
 
@@ -344,6 +385,7 @@ export function manuscriptReview(segment: Segment, history: Record<string, Creat
     : issues.length ? "有疑点" : results.every(c => c.state === "ok") ? "待确认"
     : results.every(c => c.state === "unknown") ? "未检测" : "部分未检测";
   return { segment, target, saved, results, status, issues,
+    deslopLine: deslopLine(segment.quality),
     pending: !!target && (!saved || saved.feedback === "revise") };
 }
 

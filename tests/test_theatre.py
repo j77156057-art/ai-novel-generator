@@ -443,3 +443,125 @@ def test_simulation_carries_public_state_until_deadline(env):
         data = dict(parent_id=result["summary"]["id"])
     assert result["summary"]["end"] and "六个时段" in result["rounds"][-1]["reason"]
     assert http.post(URL, json=dict(data,request_id=uuid4().hex)).status_code == 409
+
+
+# ── 世界状态引擎（B2 注入 + B9 校验 + B3 继承） ───────────────────────────
+
+
+def _host(*changes, **extra):
+    return json.dumps(dict(consequence="风吹灭了灯", hook="灯芯是谁换的",
+                           end=False, changes=list(changes), **extra))
+
+
+def _change(kind, target, after, reason="本轮行动"):
+    return dict(kind=kind, target=target, before="", after=after, reason=reason)
+
+
+def test_world_state_injected_and_item_survives_twenty_rounds(env):
+    """V2：第 1 轮获得的道具，第 20 轮的 public['world_state'] 仍含它。"""
+    http, factory, provider = env
+    with factory.begin() as db:
+        db.add(StoryCard(id=50, project_id=1, kind="item", title="旧船票", fields={}))
+    data = start(http)
+    replies = [actor("甲"), actor("乙"), _host(_change("item", "旧船票", "两张", "捡到"))]
+    for i in range(2, 21):
+        replies += [actor(f"甲{i}"), actor(f"乙{i}"),
+                    _host(_change("scene", f"地点{i}", "变化"))]
+    provider.chat.side_effect = replies
+    tip = play(http, **data)
+    for _ in range(19):
+        tip = play(http, parent_id=tip["summary"]["id"])
+    assert len(tip["rounds"]) == 20
+    context = json.loads(provider.chat.call_args_list[-1].args[1])
+    assert context["world_state"]["item"]["旧船票"] == {
+        "after": "两张", "reason": "捡到", "since_turn": tip["rounds"][0]["id"]}
+    assert tip["world_state"]["objects"]["item"]["旧船票"]["after"] == "两张"
+    assert tip["world_state"]["turn_count"] == 20
+
+
+def test_unknown_object_changes_are_dropped_with_readable_reason(env):
+    """V3：未知对象被丢弃，回合照常落库，payload 里有可读原因。"""
+    http, _, provider = env
+    provider.chat.side_effect = [
+        actor("甲"), actor("乙"),
+        _host(_change("item", "万能钥匙", "一把", "模型凭空给出"),
+              _change("scene", "北港", "夜色已深", "船离岸")),
+    ]
+    result = play(http, **start(http))
+    dropped = result["rounds"][0]["dropped"]
+    assert len(dropped) == 1
+    assert dropped[0]["target"] == "万能钥匙"
+    assert dropped[0]["accepted"] is False
+    assert "unknown_item" in dropped[0]["reject_reason"]
+    assert "万能钥匙" in dropped[0]["reject_reason"]
+    # 被拒的条目只进 ledger（可审计），绝不污染权威快照 objects。
+    assert "万能钥匙" not in json.dumps(result["world_state"]["objects"], ensure_ascii=False)
+    assert result["world_state"]["objects"]["scene"]["北港"]["after"] == "夜色已深"
+
+
+def test_changes_containing_a_seat_secret_are_dropped(env):
+    """R7：世界状态是跨轮权威事实，混入秘密会持续泄漏。"""
+    http, _, provider = env
+    provider.chat.side_effect = [
+        actor("甲"), actor("乙"),
+        _host(_change("character", "秋", "secret0", "说漏嘴"),
+              _change("character", "宋", "站在门口", "走进来")),
+    ]
+    result = play(http, **start(http))
+    assert [d["target"] for d in result["rounds"][0]["dropped"]] == ["秋"]
+    assert "contains_secret" in result["rounds"][0]["dropped"][0]["reject_reason"]
+    # 秘密不能留在 world_state 的任何一处，包括 ledger / dropped 审计留痕。
+    assert "secret0" not in json.dumps(result["world_state"], ensure_ascii=False)
+    assert result["world_state"]["objects"]["character"]["宋"]["after"] == "站在门口"
+
+
+def test_structured_quantity_is_computed_by_the_engine(env):
+    """V5：模型只声明「获得 / 消耗几个」，余额由引擎算，透支被拒。"""
+    http, factory, provider = env
+    with factory.begin() as db:
+        db.add(StoryCard(id=51, project_id=1, kind="item", title="旧船票", fields={}))
+    data = start(http)
+    provider.chat.side_effect = [
+        actor("甲"), actor("乙"),
+        _host(dict(kind="item", target="旧船票", before="", after="两张", reason="买到",
+                   op="gain", qty=2, unit="张", owner="秋")),
+    ]
+    root = play(http, **data)
+    assert root["world_state"]["objects"]["item"]["旧船票"]["after"] == {
+        "name": "旧船票", "qty": 2, "unit": "张", "owner": "秋"}
+    provider.chat.side_effect = [
+        actor("甲"), actor("乙"),
+        _host(dict(kind="item", target="旧船票", before="", after="三张", reason="送人",
+                   op="lose", qty=3, unit="张")),
+    ]
+    second = play(http, parent_id=root["summary"]["id"])
+    assert second["world_state"]["objects"]["item"]["旧船票"]["after"]["qty"] == 2
+    assert "insufficient" in second["rounds"][-1]["dropped"][0]["reject_reason"]
+
+
+def test_next_scene_inherits_world_state_seed(env):
+    """B3：跨场继承快照 + 血缘，不带 ledger；章节约束沿用既有 409。"""
+    http, factory, provider = env
+    with factory.begin() as db:
+        db.add(StoryCard(id=52, project_id=1, kind="item", title="旧船票", fields={}))
+    opening = start(http)
+    opening["opening"]["chapter"] = 3
+    provider.chat.side_effect = [
+        actor("甲"), actor("乙"), _host(_change("item", "旧船票", "两张", "捡到"))]
+    first = play(http, **opening)
+    keep = [x["id"] for x in first["recollections"] if x["kind"] in ("belief", "shift")]
+    data = transition(http, first, keep, chapter=4)
+    provider.chat.side_effect = [actor("接续甲"), actor("接续乙"), HOST]
+    second = play(http, **data)
+    seed = second["scene"]["world_state_seed"]
+    assert seed["version"] == "play-world-v1"
+    assert seed["from_turn_id"] == first["summary"]["id"]
+    assert seed["inherited_at_chapter"] == 4
+    assert "ledger" not in seed
+    entry = seed["objects"]["item"]["旧船票"]
+    assert entry["origin"] == "inherited"
+    assert entry["reason"].startswith("继承自第 3 场：")
+    assert second["world_state"]["objects"]["item"]["旧船票"]["after"] == "两张"
+    # 既有章节约束一行未改：更早的章节仍然 409。
+    earlier = transition(http, first, keep, chapter=2)
+    assert http.post(URL, json=earlier).status_code == 409

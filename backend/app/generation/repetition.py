@@ -1062,4 +1062,13 @@ def parse_quality(raw: str | None) -> dict:
            if isinstance(data.get("world_recall"), list) and data["world_recall"] else {}),
         **({"recall_revision": data["recall_revision"]}
            if isinstance(data.get("recall_revision"), dict) else {}),
+        # 去 AI 味三键（A3，用户拍板 D2）：形状由写入侧定义，读取侧原样透传。
+        # 老行没有这三个键 → **键整体缺席**（不是 None、不是 {}）：
+        # 「没测过」不能被读成「零问题」。
+        **({"deslop": data["deslop"]}
+           if isinstance(data.get("deslop"), dict) else {}),
+        **({"ai_flavor_catalog": data["ai_flavor_catalog"]}
+           if isinstance(data.get("ai_flavor_catalog"), dict) else {}),
+        **({"implicit_ai_detection": data["implicit_ai_detection"]}
+           if isinstance(data.get("implicit_ai_detection"), dict) else {}),
     }

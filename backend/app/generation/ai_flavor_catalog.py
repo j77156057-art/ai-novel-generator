@@ -399,6 +399,352 @@ def _exceeded(rule: Rule, value: float) -> bool:
     return value >= rule.threshold
 
 
+# ── 定位能力（A1）────────────────────────────────────────────────────────
+#
+# 现状 `_measure()` 只返回 `(value, count)`，35 条规则里只有 4 条能进定向重写
+# （`deslop_guard._label()` 的四条硬编码正则）。这里补上「指认到句」的能力：
+# **RULES / 阈值 / `_measure` / `scan` 一行不改**，只是把 `findall` 换成
+# `finditer`，所以 `scan()` 的 value / count / exceeded / conflict / enforced
+# 全部不变——这是「定位没有改变判据」的技术保证。
+#
+# `p_para_cv`（metric=paragraph_cv）**恒返回 []**：段长变异系数是全局统计量，
+# 原理上不存在「命中处」，它只作为提示级约束写进重写提示词。
+
+#: 标记句短标签。**键是 rule_id，不是正则**——判定统一走 `locate()`，
+#: 这里只决定提示词与前端显示哪个名字。覆盖历史 `deslop_guard._label()` 的
+#: 四类，其余规则回落 `Rule.label`。
+FLAG_LABELS: dict[str, str] = {
+    "p_gaze": "凝视动作",
+    "p_colon_reveal": "冒号揭示",
+    "p_emotion_gesture": "情绪配动作",
+    "p_dialogue_explain": "对白解释",
+}
+
+_RULE_BY_ID: dict[str, Rule] = {rule.id: rule for rule in RULES}
+_RULE_ORDER: dict[str, int] = {rule.id: index for index, rule in enumerate(RULES)}
+
+#: `p_gaze` / `p_emotion_gesture` / `p_dialogue_explain` / `p_colon_reveal` 的
+#: 内联正则。**与 `_measure()` 里的字面量逐字相同**（`_measure` 一行不改，
+#: 这里只是把同一条正则提成模块级常量给 `finditer` 用）。
+_GAZE_RE = re.compile(r"看着|盯着|看了一眼|看了眼|望了|瞥了")
+_EMOTION_GESTURE_RE = re.compile(
+    r"(?:很|非常|有些|有点|十分)[^。！？\n]{0,8}"
+    r"(?:怒|气|慌|怕|急|难过|高兴|冷|热)"
+    r"[^。！？\n]{0,12}(?:攥|捏|握|咬|皱眉|低头|后退|咽)"
+)
+_DIALOGUE_EXPLAIN_RE = re.compile(
+    r"“[^”]{0,40}(?:因为|所以|就是|意思是|也就是说)[^”]{0,40}”"
+)
+_COLON_REVEAL_RE = re.compile(r"：(?![“「])")
+_CLUE_WORDS_RE = re.compile(r"小票|杯底|背面|日期|03:00|时间|写着|备注")
+
+#: 与 `deslop_guard._sentences()` 同口径的切句正则（含「残引号并回上一句」）。
+_SENT_SPLIT = re.compile(r"(?<=[。！？!?])\s*")
+
+#: 严重度排序：high 在前。
+_SEVERITY_RANK = {SEVERITY_HIGH: 0, SEVERITY_MID: 1}
+
+
+@dataclass(frozen=True)
+class Span:
+    """一条规则在 text 中的一次命中。"""
+
+    rule_id: str
+    label: str
+    category: str
+    severity: str
+    #: 命中单元在 text 中的 `[start, end)`，左闭右开。
+    span: tuple[int, int]
+    #: 命中句（截断 160 字）。
+    sentence: str
+    #: 段序号（`paragraph_spans` 的下标，从 0 起）。
+    paragraph: int
+    #: "token" | "sentence" | "paragraph"
+    granularity: str
+
+
+def sentence_spans(text: str) -> list[tuple[int, int]]:
+    """带偏移的切句。
+
+    口径必须与 `deslop_guard._sentences()` **完全一致**（含「残引号并回上一句」）。
+    切句口径一旦漂移，标记句会整体消失，而护栏测试用的是 fake provider，
+    **测不出来**——所以这条 parity 由测试守着。
+    """
+    source = text or ""
+    pieces: list[tuple[int, int]] = []
+    cursor = 0
+    for match in _SENT_SPLIT.finditer(source):
+        pieces.append((cursor, match.start()))
+        cursor = match.end()
+    if cursor < len(source):
+        pieces.append((cursor, len(source)))
+
+    stripped: list[tuple[int, int]] = []
+    for start, end in pieces:
+        while start < end and source[start].isspace():
+            start += 1
+        while end > start and source[end - 1].isspace():
+            end -= 1
+        if start < end:
+            stripped.append((start, end))
+
+    out: list[tuple[int, int]] = []
+    for start, end in stripped:
+        if out and source[start] in "”」":
+            prev_start, _ = out[-1]
+            # 闭合引号并回上一句：上一句的 end 扩到该字符之后。
+            out[-1] = (prev_start, start + 1)
+            rest = start + 1
+            while rest < end and source[rest].isspace():
+                rest += 1
+            if rest < end:
+                out.append((rest, end))
+        else:
+            out.append((start, end))
+    return out
+
+
+def paragraph_spans(text: str) -> list[tuple[int, int]]:
+    """带偏移的切段。与 `_paragraphs()` 同口径：按任意换行切，丢弃空段。"""
+    source = text or ""
+    spans: list[tuple[int, int]] = []
+    cursor = 0
+    for line in source.split("\n"):
+        start, end = cursor, cursor + len(line)
+        cursor = end + 1
+        while start < end and source[start].isspace():
+            start += 1
+        while end > start and source[end - 1].isspace():
+            end -= 1
+        if start < end:
+            spans.append((start, end))
+    return spans
+
+
+def _delim_spans(sub: str) -> list[tuple[int, int]]:
+    """`_sentences()`（`_SENTENCE_DELIM` 口径）的带偏移版，段内使用。"""
+    pieces: list[tuple[int, int]] = []
+    cursor = 0
+    for match in _SENTENCE_DELIM.finditer(sub):
+        pieces.append((cursor, match.start()))
+        cursor = match.end()
+    if cursor < len(sub):
+        pieces.append((cursor, len(sub)))
+    out: list[tuple[int, int]] = []
+    for start, end in pieces:
+        while start < end and sub[start].isspace():
+            start += 1
+        while end > start and sub[end - 1].isspace():
+            end -= 1
+        if start < end:
+            out.append((start, end))
+    return out
+
+
+def _sentence_containing(
+    sents: list[tuple[int, int]],
+    start: int,
+    end: int,
+) -> tuple[int, int] | None:
+    for span in sents:
+        if span[0] <= start < span[1]:
+            return span
+    for span in sents:
+        if span[0] < end and span[1] > start:
+            return span
+    return None
+
+
+def _paragraph_index(paras: list[tuple[int, int]], offset: int) -> int:
+    for index, (start, end) in enumerate(paras):
+        if start <= offset < end:
+            return index
+    for index, (start, end) in enumerate(paras):
+        if start > offset:
+            return max(0, index - 1)
+    return max(0, len(paras) - 1)
+
+
+def _make_span(
+    rule: Rule,
+    text: str,
+    sents: list[tuple[int, int]],
+    paras: list[tuple[int, int]],
+    start: int,
+    end: int,
+    granularity: str,
+) -> Span:
+    sent = _sentence_containing(sents, start, end) or (start, end)
+    return Span(
+        rule_id=rule.id,
+        label=rule.label,
+        category=rule.category,
+        severity=rule.severity,
+        span=(start, end),
+        sentence=text[sent[0]:sent[1]].strip()[:160],
+        paragraph=_paragraph_index(paras, start),
+        granularity=granularity,
+    )
+
+
+def _finditer_spans(pattern, text: str) -> list[tuple[int, int]]:
+    return [match.span() for match in re.finditer(pattern, text)]
+
+
+def _locate_tokens(rule: Rule, text: str, sents, paras) -> list[Span]:
+    metric = rule.metric
+    if metric == "literal":
+        if not rule.pattern:
+            return []
+        hits = _finditer_spans(re.escape(rule.pattern), text)
+    elif metric == "regex":
+        if not rule.pattern:
+            return []
+        hits = _finditer_spans(rule.pattern, text)
+    elif metric == "dash_density":
+        hits = _finditer_spans("——", text)
+    elif metric == "punct_density":
+        hits = _finditer_spans(r"[：；]", text)
+    elif metric == "simile_density":
+        hits = [m.span() for m in _SIMILE_MARKERS.finditer(text)]
+    elif metric == "gaze_density":
+        hits = [m.span() for m in _GAZE_RE.finditer(text)]
+    elif metric == "colon_reveal":
+        hits = [m.span() for m in _COLON_REVEAL_RE.finditer(text)]
+    elif metric == "emotion_gesture":
+        hits = [m.span() for m in _EMOTION_GESTURE_RE.finditer(text)]
+    elif metric == "dialogue_explain":
+        hits = [m.span() for m in _DIALOGUE_EXPLAIN_RE.finditer(text)]
+    elif metric == "sequence_markers":
+        hits = [m.span() for m in _SEQUENCE_MARKERS.finditer(text)]
+    elif metric == "numbering":
+        hits = _finditer_spans(rule.pattern or _NUMBERING.pattern, text)
+    else:
+        return []
+    return [
+        _make_span(rule, text, sents, paras, start, end, "token")
+        for start, end in hits
+    ]
+
+
+def _locate_paragraphs(rule: Rule, text: str, sents, paras) -> list[Span]:
+    metric = rule.metric
+    out: list[Span] = []
+
+    if metric == "opening_repeat":
+        starts: Counter = Counter()
+        for start, end in paras:
+            body = text[start:end]
+            if body.startswith(("“", "「")) or len(body) < 4:
+                continue
+            starts[body[:4]] += 1
+        if not starts:
+            return []
+        # 出现次数最多；并列取字典序最小（与 `Counter.most_common` 的插入序不同）。
+        head = min(starts.items(), key=lambda kv: (-kv[1], kv[0]))[0]
+        if starts[head] < 2:
+            return []
+        for start, end in paras:
+            body = text[start:end]
+            if body.startswith(("“", "「")) or len(body) < 4 or body[:4] != head:
+                continue
+            sent = _sentence_containing(sents, start, start + 1) or (start, end)
+            out.append(_make_span(rule, text, sents, paras, sent[0], sent[1], "paragraph"))
+        return out
+
+    for start, end in paras:
+        body = text[start:end]
+        if metric == "uplift_ratio":
+            if len(body) < 4:
+                continue
+            pieces = _delim_spans(body)
+            if not pieces or not _UPLIFT_TAIL.search(body[pieces[-1][0]:pieces[-1][1]]):
+                continue
+            abs_span = (start + pieces[-1][0], start + pieces[-1][1])
+            out.append(_make_span(rule, text, sents, paras,
+                                  abs_span[0], abs_span[1], "paragraph"))
+            continue
+        if metric == "inventory_count":
+            measures = _ITEM_PATTERN.findall(body)
+            if len(measures) < 3 or len(set(measures)) < 2:
+                continue
+            first = _ITEM_PATTERN.search(body)
+        elif metric == "recall_count":
+            if not _RECALL_HEAD.match(body):
+                continue
+            first = None
+        elif metric == "dialogue_jam_count":
+            first = _DIALOGUE_JAM.search(body)
+            if first is None:
+                continue
+        elif metric == "clue_dump_count":
+            if len(_CLUE_WORDS_RE.findall(body)) < 3:
+                continue
+            first = _CLUE_WORDS_RE.search(body)
+        else:
+            continue
+        if first is None:
+            sent = _sentence_containing(sents, start, start + 1) or (start, end)
+        else:
+            offset = start + first.start()
+            sent = _sentence_containing(sents, offset, offset + 1) or (start, end)
+        out.append(_make_span(rule, text, sents, paras, sent[0], sent[1], "paragraph"))
+    return out
+
+
+_PARAGRAPH_METRICS = frozenset({
+    "uplift_ratio", "inventory_count", "recall_count",
+    "dialogue_jam_count", "clue_dump_count", "opening_repeat",
+})
+
+
+def locate(text: str, rule_id: str) -> list[Span]:
+    """某条规则在 text 中的全部命中位置，按 span 起点升序。
+
+    Args:
+        text: 待检正文。
+        rule_id: 规则 id。
+
+    Returns:
+        命中列表。`p_para_cv` 恒返回 `[]`（全局统计量，原理上不可定位）。
+
+    Raises:
+        KeyError: `rule_id` 不存在（fail loud，不返回 `[]` 掩盖写错 id）。
+    """
+    rule = _RULE_BY_ID[rule_id]
+    source = text or ""
+    if rule.metric == "paragraph_cv":
+        return []
+    sents = sentence_spans(source)
+    paras = paragraph_spans(source)
+    if rule.metric in _PARAGRAPH_METRICS:
+        spans = _locate_paragraphs(rule, source, sents, paras)
+    else:
+        spans = _locate_tokens(rule, source, sents, paras)
+    spans.sort(key=lambda item: (item.span[0], item.span[1]))
+    return spans
+
+
+def locate_all(text: str) -> list[Span]:
+    """全部 34 条可定位规则的命中，按 (规则优先级, span 起点) 排序。"""
+    out: list[Span] = []
+    for rule in RULES:
+        if rule.metric == "paragraph_cv":
+            continue
+        out.extend(locate(text, rule.id))
+    out.sort(key=lambda item: (
+        _SEVERITY_RANK.get(item.severity, 9),
+        _RULE_ORDER[item.rule_id],
+        item.span[0],
+    ))
+    return out
+
+
+def flag_label(rule_id: str) -> str:
+    """标记句短标签。`FLAG_LABELS` 覆盖历史四类，其余回落 `Rule.label`。"""
+    return FLAG_LABELS.get(rule_id) or _RULE_BY_ID[rule_id].label
+
+
 def scan(text: str, reference_texts: Iterable[str] | None = None) -> dict:
     """扫描一段正文，返回逐规则命中、是否超标、是否与参考语料冲突。
 

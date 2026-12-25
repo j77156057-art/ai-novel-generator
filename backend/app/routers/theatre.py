@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from app.agents.dialog.snapshot import text_hash
 from app.db import get_db
+from app.generation import play_world
 from app.generation import theatre as stage
 from app.llm.provider import get_assistant_provider, LocalFallbackLLMProvider
 from app.models import AssistantMessage as Message, Project
@@ -120,8 +121,16 @@ def branch(db, pid, row):
     rounds = [dict(id=r.id, **r.payload["round"]) for r in chain]
     plan_row = db.scalar(batches(pid, row.id).limit(1))
     plans = (plan_row.payload.get("plans") or []) if plan_row else []
+    # B8：状态面板读引擎投影，不再由前端自行折叠（消除前后端两套口径）。
+    # 老行没有 world_state → 用同一条分支的回合重算；纯函数 ⇒ detail() 幂等。
+    stored = row.payload.get("world_state")
+    world = play_world.from_payload(stored) if (
+        isinstance(stored, dict)
+        and stored.get("version") == play_world.WORLD_STATE_VERSION) else (
+        stage.world_of(scene, rounds))
     return dict(scene=scene, summary=summary(row, scene.get("chapter")), rounds=rounds,
-                recollections=stage.recollections(scene, rounds), plans=plans)
+                recollections=stage.recollections(scene, rounds), plans=plans,
+                world_state=play_world.to_payload(world))
 
 
 @router.post("/plans")
@@ -234,6 +243,21 @@ def play(pid: int, body: Turn, db: Session = Depends(get_db)):
                   dedupe_key=key, payload=data)
     db.add(row)
     try:
+        # B2 + B9：注入与校验同源。先 flush 拿自增主键，再把本回合的世界状态
+        # 与被丢弃条目写回 payload（JSON 列，flush 后可直接换对象再 commit）。
+        # ⚠️ 不能原地改 `data`：SQLAlchemy 的 JSON 列按**值相等**判断脏，
+        # 原地改会让 committed_state 一起变，UPDATE 静默不发出。
+        db.flush()
+        world = stage.world_of(scene, rounds)
+        world = play_world.apply_turn(
+            world, {"id": row.id, "changes": result.get("changes") or []},
+            scene=scene, secrets=stage.seat_secrets(scene))
+        row.payload = {
+            **data,
+            "round": {**result, "dropped": [
+                play_world.ledger_payload(item) for item in world.dropped]},
+            "world_state": play_world.to_payload(world),
+        }
         db.commit()
     except IntegrityError:
         db.rollback()

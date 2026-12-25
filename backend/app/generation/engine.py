@@ -2702,6 +2702,17 @@ def _run_continuity_check(
         return None
 
 
+def _segment_tokens(text: str, flagged: list[dict]) -> int:
+    """单段重写的 token 估算（输入 ≈ 原文 × 1.3，输出 ≈ 原文 × 1.0）。
+
+    按 2.2 token/字折算，再加标记句开销；只用于「超限即停手」的兜底闸，
+    不参与任何判据。
+    """
+    body = len(text or "")
+    marked = sum(len(str(item.get("sentence") or "")) for item in flagged or [])
+    return int((body * 2.2) + (marked * 2.2))
+
+
 def _deslop_guard(
     db,
     project: Project,
@@ -2710,20 +2721,47 @@ def _deslop_guard(
     *,
     max_chars: int | None,
     chapter: int | None,
+    summary: str | None = None,
 ) -> tuple[str, dict | None]:
-    """去 AI 味：report 只记录标记句；rewrite 只改被标记的句子。"""
+    """去 AI 味：report 只记录标记句；rewrite 检出即重写、最多 N 轮收敛。
+
+    每轮都从**当前 text** 重新 scan，天然把上一轮剩余的命中句重新标记喂回去；
+    护栏拒绝 / 边际收益衰减 / token 超限 / 轮数到顶即停手，并留下可读的
+    `stop_reason`——不烧第 N+1 轮。
+
+    `summary` 是引擎动手前的摘要（可能为 None：`_deslop_guard` 在
+    `provider.summarize(text)` 之前调用），用于「还原这一段」连摘要一起退。
+    """
     if not bool(getattr(settings, "deslop_enabled", True)):
         return text, None
     mode = str(getattr(settings, "deslop_mode", "report") or "report").lower()
     if mode not in ("report", "rewrite"):
         mode = "report"
+    # A5：项目级三态开关（L2）优先于全局配置。没设过则行为与改造前完全一致。
+    try:
+        bible = getattr(project, "plot_bible", None)
+        stored = str((bible or {}).get("deslop_mode") or "").strip().lower() \
+            if isinstance(bible, dict) else ""
+    except Exception:  # noqa: BLE001 —— 读不到项目偏好不能拖垮生成
+        stored = ""
+    if stored == "off":
+        return text, None
+    if stored in ("report", "rewrite"):
+        mode = stored
     try:
         from app.generation import deslop_guard
 
         reference_texts = _catalog_reference_texts(db, project)
-        report = deslop_guard.build_report(text, reference_texts)
         gaze_max = int(getattr(settings, "deslop_gaze_max", 6) or 6)
+        min_hits = int(getattr(settings, "deslop_min_hits", 3) or 3)
+        max_rounds = max(1, min(5, int(getattr(settings, "deslop_max_rounds", 3) or 3)))
+        token_cap = int(
+            getattr(settings, "deslop_max_tokens_per_segment", 131072) or 131072)
+        min_gain = float(getattr(settings, "deslop_min_gain_ratio", 0.10) or 0.0)
+
+        report = deslop_guard.build_report(text, reference_texts)
         force_gaze = int(report.get("gaze_count") or 0) > gaze_max
+        first_score = int(report.get("score") or 0)
         info = {
             "mode": mode,
             "hits": report["hits"],
@@ -2734,19 +2772,79 @@ def _deslop_guard(
             "flagged": report["flagged"][:8],
             "rewrite": None,
         }
-        if mode != "rewrite" or not report["flagged"]:
-            return text, info
-        min_hits = int(getattr(settings, "deslop_min_hits", 3) or 3)
-        if not force_gaze and report["hits"] < min_hits:
-            info["skipped"] = f"hits {report['hits']} < {min_hits}"
-            return text, info
-        candidate, rewrite = deslop_guard.deslop_rewrite_once(
-            provider, text, report["flagged"], max_chars,
-            reference_texts=reference_texts,
-            force_gaze=force_gaze, gaze_max=gaze_max)
-        info["rewrite"] = rewrite
-        if rewrite.get("applied"):
-            text = candidate
+        original_text, original_summary = text, summary
+        rounds_detail: list[dict] = []
+        rounds = 0
+        stop_reason = ""
+        last_rewrite: dict | None = None
+        applied_any = False
+
+        if mode != "rewrite":
+            stop_reason = "report_only"
+        else:
+            while rounds < max_rounds:
+                report = deslop_guard.build_report(text, reference_texts)
+                force_gaze = int(report.get("gaze_count") or 0) > gaze_max
+                info.update({
+                    "hits": report["hits"], "score": report["score"],
+                    "gaze_count": report.get("gaze_count"),
+                    "force_gaze": force_gaze,
+                    "rules": report["rules"][:8],
+                    "flagged": report["flagged"][:8],
+                })
+                if not force_gaze and report["hits"] < min_hits:
+                    stop_reason = "below_threshold"
+                    info["skipped"] = f"hits {report['hits']} < {min_hits}"
+                    break
+                if not report["flagged"]:
+                    stop_reason = "no_flagged"
+                    break
+                if _segment_tokens(text, report["flagged"]) > token_cap:
+                    stop_reason = "token_cap"
+                    break
+                candidate, rewrite = deslop_guard.deslop_rewrite_once(
+                    provider, text, report["flagged"], max_chars,
+                    reference_texts=reference_texts,
+                    force_gaze=force_gaze, gaze_max=gaze_max)
+                rounds_detail.append({
+                    "round": rounds + 1,
+                    "before_score": rewrite.get("before_score"),
+                    "after_score": rewrite.get("after_score"),
+                    "applied": bool(rewrite.get("applied")),
+                    "reason": rewrite.get("reason") or "",
+                    "attempt": rewrite.get("attempt"),
+                })
+                last_rewrite = rewrite
+                if not rewrite.get("applied"):
+                    # 护栏拒绝 → 停手，不再烧下一轮（V4）。
+                    stop_reason = "guard_rejected:" + (
+                        rewrite.get("reason") or "未采纳")
+                    break
+                before_score = int(rewrite.get("before_score") or 0)
+                after_score = int(rewrite.get("after_score") or 0)
+                gain = (before_score - after_score) / max(1, before_score)
+                text = candidate
+                rounds += 1
+                applied_any = True
+                if gain < min_gain:
+                    stop_reason = "marginal_gain"
+                    break
+            else:
+                stop_reason = "max_rounds"
+
+        info["rewrite"] = last_rewrite
+        info["rounds"] = rounds
+        info["stop_reason"] = stop_reason
+        info["rounds_detail"] = rounds_detail
+        info["before_score"] = (
+            rounds_detail[0]["before_score"] if rounds_detail else first_score)
+        info["after_score"] = (
+            rounds_detail[-1]["after_score"] if rounds_detail else first_score)
+        if applied_any:
+            # 只有真改过正文的段才需要原稿（体积：仅 applied 段翻倍）。
+            info["original_text"] = original_text
+            info["original_summary"] = original_summary
+        info["restored"] = False
         return text, info
     except Exception:  # noqa: BLE001 —— 去 AI 味失败不阻断生成
         logging.getLogger(__name__).warning(
@@ -9275,7 +9373,8 @@ def _refine_draft(
         text, deslop_info = _deslop_guard(
             db, project, provider, text,
             max_chars=max_chars,
-            chapter=_chapter_ordinal(chapter_range))
+            chapter=_chapter_ordinal(chapter_range),
+            summary=summary)
 
     revised = recall_revision.repair(db, project, provider, text, ctx, chapter_range,
                                      written + 1, fast_mode=fast_mode)

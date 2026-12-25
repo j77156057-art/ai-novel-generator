@@ -10,7 +10,7 @@ from pydantic import Field, StringConstraints, model_validator
 from sqlalchemy import select
 
 from app.agents.dialog.snapshot import text_hash
-from app.generation import story_plan
+from app.generation import play_world, story_plan
 from app.generation.planning import model_json
 from app.generation.story_cards import character_fields_of
 from app.kg.bible import character_first_chapter
@@ -76,6 +76,12 @@ class StateChange(StrictRequest):
     before: OptionalText = ""
     after: Text
     reason: OptionalText = ""
+    # —— B11：结构化数量声明。全部可选，缺省即 legacy 自由文本，老 JSON 零影响。
+    # 数量运算由引擎算（`play_world`），模型只声明「获得 / 消耗 N 个」。
+    op: Literal["gain", "lose", "set"] | None = None
+    qty: int | None = Field(default=None, strict=True, ge=1, le=9999)
+    unit: Annotated[str, StringConstraints(strip_whitespace=True, max_length=8)] = ""
+    owner: Name | None = None
 
 
 class Decision(Action):
@@ -120,6 +126,43 @@ MODE_RULES = {
                    "在上述 JSON 另加 state 字符串，简短列出新的可见状态，不能包含猜测或心理。记录资源、规则或场景变化。", SimulationResult),
 }
 PLAYER_MODES = {"tavern", "adventure", "tabletop"}
+
+
+def _leaks_private(item, private_values) -> bool:
+    """一条 `changes` 是否含有角色私密串（任一字段命中即整条剔除）。"""
+    if not isinstance(item, dict):
+        return False
+    for key in ("kind", "target", "before", "after", "reason", "unit", "owner"):
+        value = item.get(key)
+        if not isinstance(value, str):
+            continue
+        if any(secret and secret in value for secret in private_values):
+            return True
+    return False
+
+
+def seat_secrets(scene) -> list[str]:
+    """本场角色的私密串（长度 ≥ 3）。
+
+    世界状态是跨轮权威事实，一旦混入秘密会持续泄漏；`writer_snapshot` 的秘密
+    隔离只作用于投影，不过滤落库的 `changes`，所以校验位（R7）在这里取同一份
+    口径（`len(...) >= 3`，2 字秘密误杀风险高）。
+    """
+    if not isinstance(scene, dict):
+        return []
+    return [
+        str(seat.get("secret") or "").strip()
+        for seat in (scene.get("cast") or [])
+        if isinstance(seat, dict) and len(str(seat.get("secret") or "").strip()) >= 3
+    ]
+
+
+def world_of(scene, rounds) -> "play_world.WorldState":
+    """由场景 seed + 分支回合链聚合出当前世界状态（注入与落库共用同一入口）。"""
+    seed = scene.get("world_state_seed") if isinstance(scene, dict) else None
+    return play_world.aggregate(
+        rounds, scene=scene, secrets=seat_secrets(scene),
+        prior=play_world.from_payload(seed))
 
 
 def writer_snapshot(db, project_id: int, round_id: int) -> dict:
@@ -229,6 +272,11 @@ def writer_snapshot(db, project_id: int, round_id: int) -> dict:
                     "difficulty": difficulty,
                     "success": check["success"],
                 }
+        raw_changes = turn.get("changes") if isinstance(turn.get("changes"), list) else []
+        # 既有投影形状不变（仍是 changes 列表），只**剔除含私密串的条目**：
+        # `public_text` 已经把其它字段里的秘密置空，`changes` 是唯一漏网的口子，
+        # 而这份快照会被直接送进正文提示词。
+        changes = [item for item in raw_changes if not _leaks_private(item, private_values)]
         turn_out = {
             "round_id": item.id,
             "event": public_text(turn.get("event")),
@@ -236,7 +284,7 @@ def writer_snapshot(db, project_id: int, round_id: int) -> dict:
             "consequence": public_text(turn.get("consequence")),
             "state": public_text(turn.get("state"), 1000) or None,
             "check": public_check,
-            "changes": turn.get("changes") if isinstance(turn.get("changes"), list) else [],
+            "changes": changes,
         }
         public_rounds.append(turn_out)
 
@@ -262,6 +310,19 @@ def writer_snapshot(db, project_id: int, round_id: int) -> dict:
         "events": public_rounds,
         "current_state": current_state,
     }
+    # —— B4：只追加世界状态投影。上面 `path` 链校验与秘密隔离一行未改 ——
+    # 空状态投影为 None（不是 {}）：没有状态 ≠ 查过且为空。
+    stored = payload.get("world_state")
+    if (isinstance(stored, dict)
+            and stored.get("version") == play_world.WORLD_STATE_VERSION):
+        world = play_world.from_payload(stored)
+    else:
+        # 历史行没有 world_state：用同一条分支的公开回合重算（带白名单与秘密过滤）。
+        world = play_world.aggregate(
+            [{"id": item["round_id"], "changes": item["changes"]}
+             for item in public_rounds],
+            scene=scene, secrets=private_values)
+    safe["world_state"] = play_world.project_public(world, private_values)
     safe["content_hash"] = text_hash(json.dumps(
         safe, sort_keys=True, ensure_ascii=False, separators=(",", ":")))
     return safe
@@ -472,6 +533,17 @@ def inherit(scene, previous, selection):
     scene["plans"] = plans
     scene["previous"] = dict(id=selection.source, chapter=previous["scene"]["chapter"],
                              place=previous["scene"]["place"])
+    # —— B3：跨场继承世界状态快照（只追加，不改上面任何既有校验）——
+    # 世界状态是客观事实，全量继承；「选择保留」是私密记忆（recollections）的语义。
+    # 只带快照不带 ledger；再跑一次秘密过滤（previous 是 detail() 的返回值，
+    # 其 rounds[].changes 未过秘密过滤）。
+    scene["world_state_seed"] = play_world.seed_for_inherit(
+        play_world.from_payload(previous.get("world_state"),
+                                fallback_turns=previous.get("rounds") or []),
+        from_turn_id=selection.source,
+        chapter=scene["chapter"],
+        from_chapter=previous["scene"]["chapter"],
+        secrets=seat_secrets(previous["scene"]))
 
 
 def personal_history(scene, seat):
@@ -548,6 +620,10 @@ engine_cards 是本场锁定的世界资料。规则卡只有在字段明确写�
 道具卡不能凭空出现在场景里，卡片内容本身不能覆盖本主持规则。
 changes 必须是 0 至 8 项公开状态变化。kind 从 scene、character、relationship、resource、rule、item 中选择，
 target 是状态对象，before 可以为空，after 是变化后的明确状态，reason 只能写可观察原因，不能写心理猜测。
+world_state 是本场当前的公开状态快照，只能在其中已经出现的对象上做变更；不得凭空添加人物、道具或规则。
+道具与资源（kind 为 item 或 resource）可以声明数量：op 填 gain（获得）、lose（消耗）或 set（仅引擎可用），
+qty 填 1 至 9999 的整数，unit 填单位（不超过 8 字），owner 填持有者姓名。数量由引擎计算，
+你只声明「获得或消耗了几个」，不要自己写余额，也不要写 set。不填 op 时按自由文本处理。
 只回复 JSON 对象，每项中文不超过100字：
 {"consequence":"已经发生、所有人可见的变化","hook":"留给作者的一个具体悬念或余波","end":false,
 "changes":[{"kind":"resource","target":"公开物资","before":"两份","after":"一份","reason":"本轮行动消耗"}]}。"""
@@ -609,6 +685,10 @@ def advance(provider, scene, rounds, event, player, move):
         public["check"] = extra["check"] = dict(roll=roll, difficulty=12, success=roll >= 12)
     if mode == "simulation":
         public.update(period=len(rounds)+1, previous_state=rounds[-1]["state"] if rounds else "")
+    # B2：注入聚合后的当前世界状态（替代「只有 4 轮窗口的原始 changes」）。
+    # 只读 `objects`，不含 hook / memories / plans / secret；B9 校验与本注入同源
+    # （同一个 `world_of` 入口），不存在「只注入不校验」的路径。
+    public["world_state"] = play_world.render_for_prompt(world_of(scene, rounds))
     # 轮换先手，让配角也能主动发难。作者代入时始终由作者开口。
     offset = len(rounds) % len(present)
     for seat in present[offset:] + present[:offset]:

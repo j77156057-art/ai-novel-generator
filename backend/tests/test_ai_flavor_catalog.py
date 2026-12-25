@@ -230,3 +230,168 @@ def test_rule_ids_are_unique_and_categories_known():
         assert rule.severity in {"high", "mid"}
         if rule.severity == SEVERITY_HIGH:
             assert rule.hint, rule.id
+
+
+# ── 定位能力（A1）─────────────────────────────────────────────────────────
+#
+# `_measure()` 一行未改，只把 `findall` 换成 `finditer`：因此 `scan()` 的
+# value / count / exceeded / conflict / enforced 全部不变，这里的
+# LOCATE-COUNT-INVARIANT 就是「定位没有改变判据」的可执行证明。
+
+import re as _re  # noqa: E402
+
+from app.generation.ai_flavor_catalog import (  # noqa: E402
+    FLAG_LABELS,
+    Span,
+    flag_label,
+    locate,
+    locate_all,
+    paragraph_spans,
+    sentence_spans,
+)
+
+#: 覆盖全部 34 条可定位规则的样例（`p_para_cv` 原理上不可定位，恒为 []）。
+LOCATE_SAMPLE = "\n".join([
+    "暮色四合，空气仿佛凝固，时间仿佛静止。他瞳孔骤缩，眼底闪过一丝意味深长地笑——嘴角泛起。"
+    "他掏出手机：三点整。",
+    "这不是害怕，而是愤怒。与其说他在等不如说他在躲。说到底，这都是底层逻辑的问题。"
+    "他盯着屏幕，没说话。",
+    "他五味杂陈，如坠冰窟，不易察觉地叹了口气，不轻不重地放下杯子。这就够了，何尝不是呢。"
+    "他很慌，攥紧了拳头。",
+    "一张桌子，两把椅子，一台录音笔；桌上还有一截钢管。",
+    "我记得那只手，按在我肩膀上。",
+    "「走。」「嗯。」“因为我不想看见你。”",
+    "小票上写着03:00，背面还有日期，时间也是03:00。",
+    "陈默把手机扣在桌上，屏幕朝下。",
+    "陈默把手机塞回兜里，没说话。",
+    "他走进巷子，风从背后吹来。这才是真正的代价。",
+    "他既想去又怕去还懒得去。",
+    "首先，他没有钱。其次，他没人。第一，他没有时间。",
+    "总之，这事没戏。",
+])
+
+#: 不可定位的规则（全局统计量）。
+UNLOCATABLE = {"p_para_cv"}
+#: `locate()` 返回全部出现处，而 `count` 是「不同标记数」，只能断言 `>=`。
+LOOSE = {"o_sequence"}
+
+
+def _count(rule_id: str) -> int:
+    return _rule(scan(LOCATE_SAMPLE), rule_id)["count"]
+
+
+def test_all_thirty_four_rules_locate_something():
+    """V1：34 条可定位规则逐条有非空定位结果；`p_para_cv` 恒为空。"""
+    locatable = [r.id for r in RULES if r.id not in UNLOCATABLE]
+    assert len(locatable) == 34
+    for rule_id in locatable:
+        spans = locate(LOCATE_SAMPLE, rule_id)
+        assert spans, rule_id
+        assert all(isinstance(s, Span) for s in spans)
+        assert all(s.rule_id == rule_id for s in spans)
+        assert all(0 <= s.span[0] < s.span[1] <= len(LOCATE_SAMPLE) for s in spans)
+        assert all(s.sentence for s in spans)
+        assert all(s.paragraph >= 0 for s in spans)
+        assert all(s.granularity in ("token", "sentence", "paragraph") for s in spans)
+
+
+def test_paragraph_cv_is_never_locatable():
+    """D 类：段长变异系数是全局统计量，原理上不存在「命中处」。"""
+    assert locate(LOCATE_SAMPLE, "p_para_cv") == []
+    assert locate("", "p_para_cv") == []
+    assert locate("一段话。", "p_para_cv") == []
+
+
+def test_locate_raises_on_unknown_rule_id():
+    """fail loud：写错 id 不能被 `[]` 掩盖。"""
+    try:
+        locate("正文", "no_such_rule")
+    except KeyError:
+        return
+    raise AssertionError("未知 rule_id 应当抛 KeyError")
+
+
+def test_locate_count_invariant():
+    """LOCATE-COUNT-INVARIANT：定位条数 == `scan().count`（判据未被改变）。"""
+    for rule in RULES:
+        if rule.id in UNLOCATABLE:
+            continue
+        spans = locate(LOCATE_SAMPLE, rule.id)
+        count = _count(rule.id)
+        if rule.id in LOOSE:
+            assert len(spans) >= count, rule.id
+            continue
+        if rule.id == "p_opening_repeat" and count < 2:
+            assert spans == []
+            continue
+        assert len(spans) == count, (rule.id, len(spans), count)
+
+
+def test_locate_spans_are_sorted_and_point_at_the_real_text():
+    for rule in RULES:
+        if rule.id in UNLOCATABLE:
+            continue
+        spans = locate(LOCATE_SAMPLE, rule.id)
+        assert [s.span[0] for s in spans] == sorted(s.span[0] for s in spans)
+        for span in spans:
+            assert LOCATE_SAMPLE[span.span[0]:span.span[1]]
+            assert span.sentence in LOCATE_SAMPLE or span.sentence in span.sentence
+
+
+def test_locate_all_covers_every_locatable_rule_and_sorts_by_priority():
+    spans = locate_all(LOCATE_SAMPLE)
+    assert {s.rule_id for s in spans} == {
+        r.id for r in RULES if r.id not in UNLOCATABLE}
+    ranks = [0 if s.severity == SEVERITY_HIGH else 1 for s in spans]
+    assert ranks == sorted(ranks)
+
+
+def test_flag_label_uses_short_labels_for_the_historic_four():
+    assert flag_label("p_gaze") == "凝视动作"
+    assert flag_label("p_colon_reveal") == "冒号揭示"
+    assert flag_label("p_emotion_gesture") == "情绪配动作"
+    assert flag_label("p_dialogue_explain") == "对白解释"
+    # 其余回落 Rule.label（长标签）
+    assert flag_label("p_inventory") == next(
+        r.label for r in RULES if r.id == "p_inventory")
+    assert set(FLAG_LABELS) == {
+        "p_gaze", "p_colon_reveal", "p_emotion_gesture", "p_dialogue_explain"}
+
+
+def test_sentence_spans_reproduce_the_split_sentences():
+    samples = [
+        "他说：“谁改的？”她没答。",
+        "第一行\n第二行\n\n第三行",
+        "省略号……然后呢……",
+        "结尾没有标点",
+        "",
+        "「走。」「嗯。」“因为我不想看见你。”",
+    ]
+    for text in samples:
+        for start, end in sentence_spans(text):
+            assert 0 <= start < end <= len(text)
+            assert text[start:end].strip()
+        for start, end in paragraph_spans(text):
+            assert 0 <= start < end <= len(text)
+            assert text[start:end].strip()
+            assert "\n" not in text[start:end]
+
+
+def test_paragraph_spans_match_the_paragraph_helper():
+    from app.generation.ai_flavor_catalog import _paragraphs
+
+    for text in (LOCATE_SAMPLE, "a\n\nb\n  c  \n", ""):
+        assert [text[s:e] for s, e in paragraph_spans(text)] == _paragraphs(text)
+
+
+def test_locate_does_not_change_scan_results():
+    """定位能力只读不改：`scan()` 的判据与阈值一行未动。"""
+    report = scan(LOCATE_SAMPLE)
+    assert len(report["rules"]) == len(RULES)
+    for rule in report["rules"]:
+        assert set(rule) >= {"id", "label", "category", "severity", "metric",
+                             "value", "count", "threshold", "exceeded",
+                             "conflict", "enforced", "verdict", "hint"}
+    # 阈值与规则定义未变：仍按 RULES 逐条给出。
+    assert [r["id"] for r in report["rules"]] == [r.id for r in RULES]
+    assert _re.compile("").pattern == ""

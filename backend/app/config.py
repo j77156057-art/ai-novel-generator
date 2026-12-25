@@ -661,6 +661,13 @@ class Settings(BaseSettings):
     deslop_min_hits: int = 3
     #: 「看着/盯着/看了一眼」全章硬上限；超过就强制触发定向改写。
     deslop_gaze_max: int = 6
+    #: 检出即重写的最多轮数（Q1 定稿 3，可配 1–5）。第 3 轮仍不收敛通常说明
+    #: 护栏与规则冲突（字数下限 92% / 段数 ±10%），继续重试只是重复烧钱。
+    deslop_max_rounds: int = Field(default=3, ge=1, le=5)
+    #: 单段重写的 token 上限（Q2）。按 max_chars 折算：约 2.2 token/字 + 标记句开销。
+    deslop_max_tokens_per_segment: int = Field(default=131072, ge=4096, le=262144)
+    #: 单轮 AI 味总分下降不足此比例即停手（边际收益衰减）。
+    deslop_min_gain_ratio: float = Field(default=0.10, ge=0.0, le=1.0)
     #: `report` 模式下**单独升级为阻断**的结构 reason code（默认空 = 只报告）。
     #: 支持的 code：`outline_missing`（章纲缺失）、`premature_material`（越章材料）、
     #: `character_early`（角色提前出场）、`beat_missing` / `beat_fallback_low`、

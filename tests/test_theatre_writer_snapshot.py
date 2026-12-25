@@ -149,3 +149,93 @@ def test_snapshot_rejects_cross_project_and_broken_paths(db):
     with pytest.raises(HTTPException) as duplicate_path:
         writer_snapshot(db, 1, 5)
     assert duplicate_path.value.status_code == 409
+
+
+# ── 世界状态投影（B4，只追加） ────────────────────────────────────────────
+
+
+@pytest.fixture
+def db_with_world():
+    engine = create_engine(
+        "sqlite://", poolclass=StaticPool,
+        connect_args={"check_same_thread": False},
+    )
+    Base.metadata.create_all(engine)
+    with Session(engine) as session:
+        session.add_all([
+            Project(id=1, title="Harbor"),
+            AssistantMessage(
+                id=1, project_id=1, role="assistant", kind=KIND, text="Harbor",
+                payload={
+                    "path": [], "mode": "scene",
+                    "scene": {
+                        "chapter": 3, "place": "Lower deck", "conflict": "Stop the courier",
+                        "cast": [
+                            {"name": "Lin", "secret": "TOP SECRET", "goal": "", "boundary": ""},
+                            {"name": "Mo", "secret": "", "goal": "", "boundary": ""},
+                        ],
+                        "engine_cards": [
+                            {"id": 7, "kind": "item", "title": "Ticket", "fields": {}},
+                        ],
+                    },
+                    "round": {
+                        "event": "The bell rings", "moves": [], "memories": [],
+                        "consequence": "The courier drops the letter",
+                        "hook": "BACKSTAGE HOOK", "end": False,
+                        "changes": [
+                            {"kind": "item", "target": "Ticket", "before": "",
+                             "after": "两张", "reason": "捡到"},
+                            {"kind": "character", "target": "Lin", "before": "",
+                             "after": "TOP SECRET 已写进状态", "reason": "说漏嘴"},
+                        ],
+                    },
+                },
+            ),
+            AssistantMessage(
+                id=2, project_id=1, role="assistant", kind=KIND, text="Harbor",
+                payload={
+                    "path": [1], "mode": "scene",
+                    "round": {
+                        "event": "The tide rises", "moves": [], "memories": [],
+                        "consequence": "Flooded", "hook": "PRIVATE SECOND HOOK", "end": False,
+                        "changes": [
+                            {"kind": "scene", "target": "Lower deck", "before": "",
+                             "after": "进水", "reason": "潮水"},
+                        ],
+                    },
+                },
+            ),
+        ])
+        session.commit()
+        yield session
+    engine.dispose()
+
+
+def test_snapshot_world_state_is_none_when_there_are_no_changes(db):
+    """空状态投影为 None（不是 {}）：没有状态 ≠ 查过且为空。"""
+    assert writer_snapshot(db, 1, 2)["world_state"] is None
+
+
+def test_snapshot_projects_public_world_state_without_private_strings(db_with_world):
+    snapshot = writer_snapshot(db_with_world, 1, 2)
+    serialized = json.dumps(snapshot, ensure_ascii=False)
+    world = snapshot["world_state"]
+    assert world is not None
+    assert world["version"] == "play-world-v1"
+    assert "ledger" not in world
+    assert world["objects"]["item"]["Ticket"]["after"] == "两张"
+    assert world["objects"]["scene"]["Lower deck"]["after"] == "进水"
+    # 混入秘密的条目整条被丢弃，秘密不出现在任何字段里。
+    assert "Lin" not in world["objects"].get("character", {})
+    assert "TOP SECRET" not in serialized
+    # 内容哈希仍稳定、兄弟分支仍隔离。
+    assert writer_snapshot(db_with_world, 1, 2)["content_hash"] == snapshot["content_hash"]
+
+
+def test_snapshot_world_state_recomputed_from_rounds_when_payload_lacks_it(db_with_world):
+    """历史行没有 world_state 键 → 用同一条分支的公开回合重算。"""
+    row = db_with_world.get(AssistantMessage, 2)
+    assert "world_state" not in row.payload
+    world = writer_snapshot(db_with_world, 1, 2)["world_state"]
+    assert world["objects"]["item"]["Ticket"]["after"] == "两张"
+    assert world["turn_count"] == 2
