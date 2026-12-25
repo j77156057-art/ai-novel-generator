@@ -296,6 +296,16 @@ def bind_root(pid: int, sid: int, body: BindBody, db: Session = Depends(get_db),
         raise HTTPException(404, "找不到这段排演")
     if (root.payload or {}).get("path") not in ([], None):
         raise HTTPException(409, "只能绑定这场戏的根回合，不能绑到中间某一轮。")
+    # B2-O1：一个根只能被一局占用。否则两局会指向同一场戏（`performance`
+    # 完全相同、`mode` 还对不上），作者会以为「另开了一局」其实没有。
+    taken = db.scalar(
+        sessions(db, pid).where(
+            Message.id != row.id,
+            Message.payload["root_id"].as_integer() == root.id,
+        ).limit(1)
+    )
+    if taken is not None:
+        raise HTTPException(409, "这场排演已经属于另一局，请另开一场。")
     data["root_id"] = root.id
     row.payload = data
     db.commit()

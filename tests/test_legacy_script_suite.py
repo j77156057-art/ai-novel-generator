@@ -94,6 +94,12 @@ _PYTEST_COLLECTED = {
     "test_style_replay.py",
     "test_voice_cards.py",
     "test_voice_exemplars.py",
+    # 批次 1/2 新增（2026-12-25）：pytest 风格，已由根收集真正执行，
+    # 不能再被当子进程白跑一次。**新增同类文件时两边同步。**
+    "test_ai_flavor_catalog.py",
+    "test_deslop_guard.py",
+    "test_deslop_rounds.py",
+    "test_deslop_restore.py",
 }
 
 #: 已知有缺陷的老脚本：**仍然跑**（让真实库守卫覆盖到它），但不作为通过条件。

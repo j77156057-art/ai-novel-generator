@@ -565,3 +565,37 @@ def test_next_scene_inherits_world_state_seed(env):
     # 既有章节约束一行未改：更早的章节仍然 409。
     earlier = transition(http, first, keep, chapter=2)
     assert http.post(URL, json=earlier).status_code == 409
+
+
+def test_world_state_warning_is_injected_after_a_mass_rejection(env):
+    """QA-F3（ARCH §3.5.3）：上一轮丢弃率 > 50% 且 changes ≥ 4 → 下一轮提示词带警告。"""
+    http, _, provider = env
+    provider.chat.side_effect = [
+        actor("甲"), actor("乙"),
+        _host(_change("item", "万能钥匙", "一把"), _change("item", "黑名单", "一张"),
+              _change("item", "假船票", "三张"), _change("scene", "北港", "夜色已深")),
+        actor("甲"), actor("乙"), HOST,
+    ]
+    root = play(http, **start(http))
+    assert len(root["rounds"][0]["dropped"]) == 3
+    play(http, parent_id=root["summary"]["id"])
+    context = json.loads(provider.chat.call_args_list[-1].args[1])
+    warning = context["world_state_warning"]
+    assert "3 条状态变化未通过校验" in warning
+    assert "unknown_item" in warning
+    assert "不要凭空添加" in warning
+
+
+def test_world_state_warning_is_absent_below_the_threshold(env):
+    """双向：丢弃率没到 50%（或 changes < 4）时不注入警告。"""
+    http, _, provider = env
+    provider.chat.side_effect = [
+        actor("甲"), actor("乙"),
+        _host(_change("item", "万能钥匙", "一把"), _change("scene", "北港", "夜色已深")),
+        actor("甲"), actor("乙"), HOST,
+    ]
+    root = play(http, **start(http))
+    assert len(root["rounds"][0]["dropped"]) == 1
+    play(http, parent_id=root["summary"]["id"])
+    context = json.loads(provider.chat.call_args_list[-1].args[1])
+    assert "world_state_warning" not in context

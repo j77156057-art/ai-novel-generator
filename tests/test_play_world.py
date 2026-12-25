@@ -469,3 +469,74 @@ def test_r7_redacts_the_leaking_field_only():
     entry = state.dropped[0]
     assert entry.after == ""
     assert entry.target == "秋" and entry.reason == "正常原因"
+
+
+# ── B12：物品来源白名单就是 `runtime_cards()` ─────────────────────────────
+
+
+def test_b12_item_whitelist_comes_from_engine_cards_only():
+    """B12：`runtime_cards()` 之外的物品一律丢弃（模型不能凭空造物）。"""
+    known = pw.known_objects(SCENE, pw.empty_state())
+    assert known["item"] == {"旧船票"}
+    accepted, dropped = pw.validate_changes(
+        [change("item", "旧船票", "两张"), change("item", "万能钥匙", "一把")], known)
+    assert [c["target"] for c in accepted] == ["旧船票"]
+    assert dropped[0].reject_reason.startswith("unknown_item")
+
+
+def test_b12_non_item_cards_do_not_whitelist_items():
+    """规则卡 / 势力卡 / 自定义卡都不算物品来源。"""
+    scene = {"cast": [{"name": "秋"}], "engine_cards": [
+        {"id": 1, "kind": "rule", "title": "宵禁", "fields": {}},
+        {"id": 2, "kind": "faction", "title": "船帮", "fields": {}},
+        {"id": 3, "kind": "custom", "title": "潮汐", "fields": {}},
+    ]}
+    known = pw.known_objects(scene, pw.empty_state())
+    assert known["item"] == set()
+    _, dropped = pw.validate_changes([change("item", "宵禁", "生效")], known)
+    assert dropped[0].reject_reason.startswith("unknown_item")
+
+
+def test_b12_previously_seen_item_stays_usable():
+    """已经进过状态的对象不再受卡片白名单限制（否则换场就断）。"""
+    prior = pw.aggregate([turn(1, change("item", "旧船票", "两张"))], scene=SCENE)
+    known = pw.known_objects({"cast": [], "engine_cards": []}, prior)
+    assert known["item"] == {"旧船票"}
+
+
+# ── B8：与前端同一份输入、同一张映射表 ───────────────────────────────────
+
+
+def test_frontend_and_backend_agree_on_the_same_input():
+    """口径一致性：后端 `aggregate()` 的映射 == 前端 `worldState.test.ts` 的期望。
+
+    前端**不再自己折叠**（`latestChanges` 已删），只读后端投影；这条测试把
+    「同一份输入 → 同一张 `(kind, target) → 展示文本` 映射」钉在两边。
+    """
+    changes = [
+        {"kind": "item", "target": "旧船票", "before": "", "after": "两张",
+         "reason": "捡到", "op": "gain", "qty": 2, "unit": "张", "owner": "秋"},
+        {"kind": "scene", "target": "北港", "before": "", "after": "夜色已深",
+         "reason": "船离岸"},
+        {"kind": "item", "target": "旧船票", "before": "两张", "after": "一张",
+         "reason": "用掉", "op": "lose", "qty": 1, "unit": "张"},
+    ]
+    state = pw.aggregate([turn(1, changes[0]), turn(2, changes[1], changes[2])],
+                         scene=SCENE)
+    payload = pw.to_payload(state)
+
+    def text_of(kind: str, target: str) -> str:
+        after = payload["objects"][kind][target]["after"]
+        if isinstance(after, dict):
+            unit = after.get("unit") or ""
+            owner = after.get("owner") or ""
+            return " · ".join(x for x in (f"{after['qty']}{unit}", owner) if x)
+        return str(after)
+
+    mapping = {
+        f"{kind}/{target}": text_of(kind, target)
+        for kind, bucket in payload["objects"].items()
+        for target in bucket
+    }
+    assert mapping == {"scene/北港": "夜色已深", "item/旧船票": "1张 · 秋"}
+    assert payload["turn_count"] == 2

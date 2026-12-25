@@ -165,6 +165,55 @@ def world_of(scene, rounds) -> "play_world.WorldState":
         prior=play_world.from_payload(seed))
 
 
+#: 触发「上一轮状态变化大面积被拒」提示的门槛（ARCH §3.5.3）。
+WARNING_MIN_CHANGES = 4
+WARNING_DROP_RATIO = 0.5
+
+
+def _tabletop_check(scene, present, player, roll, world, turn_no):
+    """跑团检定（B13–B15）：属性/技能修正 + 规则卡难度 + 成长写回。
+
+    骰子由调用方掷好传入——ruleset 不掷骰（ARCH §3.8.1 硬约束）。
+    无规则配置时 `difficulty == 12`、修正 0 → `roll=12` 时 `success=True`。
+    """
+    from app.generation.rulesets import tabletop as rules
+
+    cards = scene.get("engine_cards") or []
+    ruleset = rules.load_rules(cards)
+    seat = next((c for c in present if c.get("name") == player), None)
+    state = rules.load_actor_state(seat, cards, prior=world)
+    result = rules.resolve_check(roll=roll, actor=player, actor_state=state, rules=ruleset)
+    grown = rules.apply_growth(state, result, ruleset)
+    growth = None
+    if grown.skills != state.skills:
+        growth = rules.growth_change(grown, result, turn_id=turn_no)
+    return result, growth
+
+
+def world_state_warning(rounds) -> str:
+    """上一轮丢弃率 > 50% 且 `changes` ≥ 4 条时的提示词层收敛（不阻断）。
+
+    丢弃的条目本身已经进了 `round["dropped"]`（可读原因）；这里只把「模型上一轮
+    大面积越界」这件事回灌给下一轮，避免它继续凭空造对象。
+    """
+    if not rounds:
+        return ""
+    last = rounds[-1] if isinstance(rounds[-1], dict) else {}
+    changes = last.get("changes") if isinstance(last.get("changes"), list) else []
+    dropped = last.get("dropped") if isinstance(last.get("dropped"), list) else []
+    if len(changes) < WARNING_MIN_CHANGES:
+        return ""
+    if len(dropped) <= len(changes) * WARNING_DROP_RATIO:
+        return ""
+    reasons = "；".join(
+        str(item.get("reject_reason") or "").strip()
+        for item in dropped[:3] if isinstance(item, dict)
+    )
+    tail = f"：{reasons}" if reasons else ""
+    return (f"上一轮有 {len(dropped)} 条状态变化未通过校验{tail}。"
+            "请只对 world_state 里已经出现的对象做变更，不要凭空添加人物、道具或规则。")
+
+
 def writer_snapshot(db, project_id: int, round_id: int) -> dict:
     """Freeze one selected theatre branch as public, author-approved story state.
 
@@ -680,15 +729,28 @@ def advance(provider, scene, rounds, event, player, move):
     extra = {}
     if mode in PLAYER_MODES:
         public["player"] = player
-    if mode == "tabletop":
-        roll = secrets.randbelow(20) + 1
-        public["check"] = extra["check"] = dict(roll=roll, difficulty=12, success=roll >= 12)
-    if mode == "simulation":
-        public.update(period=len(rounds)+1, previous_state=rounds[-1]["state"] if rounds else "")
     # B2：注入聚合后的当前世界状态（替代「只有 4 轮窗口的原始 changes」）。
     # 只读 `objects`，不含 hook / memories / plans / secret；B9 校验与本注入同源
     # （同一个 `world_of` 入口），不存在「只注入不校验」的路径。
-    public["world_state"] = play_world.render_for_prompt(world_of(scene, rounds))
+    # 放在 tabletop 检定之前：检定要读已落库的成长（B13）。
+    world = world_of(scene, rounds)
+    if mode == "tabletop":
+        # 骰子仍在这里掷，**恰好一次**（tests/test_theatre.py:421 断言
+        # `roll.assert_called_once_with(20)`）；ruleset 只接收 roll，不自己掷。
+        roll = secrets.randbelow(20) + 1
+        check, growth = _tabletop_check(scene, present, player, roll, world, len(rounds) + 1)
+        public["check"] = extra["check"] = dict(
+            roll=check.roll, difficulty=check.difficulty, success=check.success)
+        if growth:
+            extra["_growth"] = growth
+    if mode == "simulation":
+        public.update(period=len(rounds)+1, previous_state=rounds[-1]["state"] if rounds else "")
+    public["world_state"] = play_world.render_for_prompt(world)
+    # QA-F3（ARCH §3.5.3）：上一轮丢弃率 > 50% 且 changes ≥ 4 条 → 提示词层收敛。
+    # 不阻断、不报错，只把「哪些变化没通过校验」告诉模型。
+    warning = world_state_warning(rounds)
+    if warning:
+        public["world_state_warning"] = warning
     # 轮换先手，让配角也能主动发难。作者代入时始终由作者开口。
     offset = len(rounds) % len(present)
     for seat in present[offset:] + present[:offset]:
@@ -712,6 +774,11 @@ def advance(provider, scene, rounds, event, player, move):
     if isinstance(result, AdventureResult) and not reason:
         extra["choices"] = result.choices
     extra["changes"] = [change.model_dump() for change in result.changes]
+    growth = extra.pop("_growth", None)
+    if growth:
+        # B13：成长写回走 engine origin（R9：模型不能直接改余额）。
+        # 排在最前：R12 按 index 丢弃超限条目，排前面不会被裁掉。
+        extra["changes"] = [growth, *extra["changes"]]
     if isinstance(result, SimulationResult):
         extra["state"] = result.state
     return dict(event=event, player=player, moves=moves, memories=memories,

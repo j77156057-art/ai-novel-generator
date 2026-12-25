@@ -1,0 +1,375 @@
+# -*- coding: utf-8 -*-
+"""跑团（tabletop）检定规则集：纯函数，零 LLM、零 DB、零 IO。
+
+## 为什么单独一个模块
+
+`theatre.advance()` 原来的检定是一句硬编码：
+
+    public["check"] = dict(roll=roll, difficulty=12, success=roll >= 12)
+
+角色卡上写的「体魄 12」「潜行 3」对裁决毫无影响，规则卡（`StoryCard(kind="rule")`）
+也读不到。这里把「属性修正 / 技能修正 / 难度来源 / 成长」拆成可单测的纯函数。
+
+## 三条硬约束（ARCH §3.8.1）
+
+1. **骰子仍在 `theatre.advance()` 里掷，恰好一次**（`secrets.randbelow(20) + 1`）。
+   本模块**只接收 `roll`**，绝不自己掷骰——`tests/test_theatre.py:421` 断言
+   `roll.assert_called_once_with(20)`。
+2. **`public["check"]` 的三字段形状不变**（`roll` / `difficulty` / `success`），
+   `writer_snapshot` 的校验（`theatre.py:223-231`）不受影响。
+3. **默认值必须让既有测试绿**：无规则配置 → `difficulty=12`、修正 0 →
+   `roll=12` 时 `total=12 >= 12` → `success=True`。
+
+## 公式（ARCH §3.8.3）
+
+| 项 | 规则 |
+| --- | --- |
+| 属性修正 | `clamp((value - 10) // 2, -5, +5)`；缺属性 → `value=10` → 0 |
+| 技能修正 | `clamp(rank, 0, 5)`；缺技能 → 0 |
+| `total` | `roll + attr_mod + skill_mod` |
+| `success` | `total >= difficulty` |
+| `difficulty` | `declared_dc` → `rules.dc_table[skill]` → `rules.default_dc`，钳制到 `[1, 100]` |
+| 成长 | `success=True` 且 `skill` 非空 → `skills[skill] = min(rank + 1, 5)` |
+"""
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass, field, replace
+
+DEFAULT_DC = 12
+DEFAULT_ATTRIBUTE_VALUE = 10
+DEFAULT_ATTRIBUTES = ("体魄", "心智", "社交")
+MAX_SKILL_RANK = 5
+MODIFIER_FLOOR = -5
+MODIFIER_CEIL = 5
+DC_FLOOR = 1
+DC_CEIL = 100
+
+#: 规则卡 `fields` 里可能出现的键（中英文都认，卡是人手写的）。
+_DC_KEYS = ("dc", "DC", "难度", "dc_table")
+_ATTR_KEYS = ("属性", "attributes", "attrs")
+_SKILL_KEYS = ("技能", "skill", "skills")
+_DEFAULT_DC_KEYS = ("default_dc", "默认难度", "基础难度")
+
+_PAIR_SPLIT = re.compile(r"[,，;；\n]+")
+_KV_SPLIT = re.compile(r"[:：=]")
+
+
+@dataclass(frozen=True)
+class Rules:
+    """一套检定规则（来自规则卡或内置缺省）。"""
+
+    attributes: tuple[str, ...] = DEFAULT_ATTRIBUTES
+    dc_table: dict[str, int] = field(default_factory=dict)
+    default_dc: int = DEFAULT_DC
+    source: str = "default"
+    #: 没有显式指定技能时用哪个技能（规则卡 `技能` 字段）。
+    default_skill: str = ""
+
+
+@dataclass(frozen=True)
+class ActorState:
+    """一个角色的可检定状态。"""
+
+    name: str
+    attributes: dict[str, int] = field(default_factory=dict)
+    skills: dict[str, int] = field(default_factory=dict)
+    attributes_missing: bool = False
+
+
+@dataclass(frozen=True)
+class CheckResult:
+    """一次检定的结论。`roll` / `difficulty` / `success` 是落库的三字段。"""
+
+    roll: int
+    difficulty: int
+    success: bool
+    modifier: int
+    attribute: str | None
+    skill: str | None
+    breakdown: dict = field(default_factory=dict)
+
+
+def _clamp(value: int, low: int, high: int) -> int:
+    return max(low, min(high, int(value)))
+
+
+def _as_int(value, default: int | None = None) -> int | None:
+    if isinstance(value, bool):
+        return default
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    if isinstance(value, str):
+        text = value.strip()
+        if text.lstrip("+-").isdigit():
+            return int(text)
+    return default
+
+
+def _parse_pairs(raw) -> dict[str, int]:
+    """把 `"撬锁:15,说服:10"` / `{"撬锁": 15}` 解析成 `{名称: 整数}`。"""
+    out: dict[str, int] = {}
+    if isinstance(raw, dict):
+        for key, value in raw.items():
+            number = _as_int(value)
+            if number is not None and str(key).strip():
+                out[str(key).strip()] = number
+        return out
+    if isinstance(raw, (list, tuple)):
+        for item in raw:
+            out.update(_parse_pairs(item))
+        return out
+    if not isinstance(raw, str):
+        return out
+    text = raw.strip()
+    if not text:
+        return out
+    if text.startswith("{"):
+        try:
+            return _parse_pairs(json.loads(text))
+        except (TypeError, ValueError):
+            return out
+    for chunk in _PAIR_SPLIT.split(text):
+        parts = _KV_SPLIT.split(chunk.strip(), maxsplit=1)
+        if len(parts) != 2:
+            continue
+        name, number = parts[0].strip(), _as_int(parts[1])
+        if name and number is not None:
+            out[name] = number
+    return out
+
+
+def _parse_names(raw) -> tuple[str, ...]:
+    """把 `"体魄,心智,社交"` / `["体魄"]` 解析成名称元组。"""
+    if isinstance(raw, (list, tuple)):
+        names = [str(item).strip() for item in raw if str(item).strip()]
+        return tuple(names)
+    if isinstance(raw, str):
+        names = [item.strip() for item in _PAIR_SPLIT.split(raw) if item.strip()]
+        return tuple(names)
+    return ()
+
+
+def _first_field(fields: dict, keys: tuple[str, ...]):
+    for key in keys:
+        if key in fields and str(fields[key]).strip():
+            return fields[key]
+    return None
+
+
+def load_rules(engine_cards: list[dict] | None) -> Rules:
+    """从 `scene["engine_cards"]` 里读规则卡（B15）。
+
+    优先级：第一张 `kind="rule"` 且**能解析出至少一项**的卡；解析失败回落
+    `Rules()` 缺省并记 `source="default"`（不静默当成「没规则」）。
+    """
+    for card in engine_cards or []:
+        if not isinstance(card, dict) or str(card.get("kind") or "") != "rule":
+            continue
+        fields = card.get("fields") if isinstance(card.get("fields"), dict) else {}
+        if not fields:
+            continue
+        dc_table = _parse_pairs(_first_field(fields, _DC_KEYS))
+        attributes = _parse_names(_first_field(fields, _ATTR_KEYS))
+        skill_names = _parse_names(_first_field(fields, _SKILL_KEYS))
+        default_dc = _as_int(_first_field(fields, _DEFAULT_DC_KEYS))
+        if not dc_table and not attributes and not skill_names and default_dc is None:
+            continue
+        # 规则卡只写了「技能：潜行」时，难度取 default_dc（12）。
+        return Rules(
+            attributes=attributes or DEFAULT_ATTRIBUTES,
+            dc_table=dc_table,
+            default_dc=_clamp(default_dc if default_dc is not None else DEFAULT_DC,
+                              DC_FLOOR, DC_CEIL),
+            source="card",
+            default_skill=skill_names[0] if skill_names else "",
+        )
+    return Rules()
+
+
+def _persisted(prior, name: str) -> dict:
+    """已落库的成长（`objects["character"][name].after` 是结构化 dict 时）。"""
+    if prior is None or not name:
+        return {}
+    objects = getattr(prior, "objects", None)
+    if not isinstance(objects, dict):
+        return {}
+    entry = (objects.get("character") or {}).get(name)
+    after = getattr(entry, "after", None)
+    return after if isinstance(after, dict) else {}
+
+
+def load_actor_state(
+    seat: dict | None,
+    cards: list[dict] | None = None,
+    *,
+    prior=None,
+) -> ActorState:
+    """读一个角色的属性与技能（B14）。
+
+    来源优先级（ARCH §3.8.4）：
+      1. 已落库的成长（`prior` 的 `objects["character"][name].after`）；
+      2. `seat["profile"]` 里键为 `体魄` / `心智` / `社交` 的整数值；
+      3. `seat["profile"]["attributes"]` 形如 `"体魄:12,心智:9"` 的字符串；
+      4. `cards`（`StoryCard(kind="character").fields`，`roster()` 已合并进 profile）；
+      5. 缺失 → `DEFAULT_ATTRIBUTE_VALUE` + `attributes_missing=True`。
+
+    Args:
+        seat: `scene["cast"]` 里的一项。
+        cards: 角色卡字段（可选，profile 已含时是冗余兜底）。
+        prior: 上一回合的世界状态（读成长写回）。
+    """
+    data = seat if isinstance(seat, dict) else {}
+    name = str(data.get("name") or "").strip()
+    profile = data.get("profile") if isinstance(data.get("profile"), dict) else {}
+
+    attributes: dict[str, int] = {}
+    skills: dict[str, int] = {}
+
+    persisted = _persisted(prior, name)
+    if isinstance(persisted.get("attributes"), dict):
+        attributes.update(_parse_pairs(persisted["attributes"]))
+    if isinstance(persisted.get("skills"), dict):
+        skills.update(_parse_pairs(persisted["skills"]))
+
+    # 2) profile 直读（键就是属性名）
+    for key in DEFAULT_ATTRIBUTES:
+        number = _as_int(profile.get(key))
+        if number is not None:
+            attributes.setdefault(key, number)
+    # 3) profile["attributes"] 字符串 / 字典
+    attributes.update({
+        key: value for key, value in _parse_pairs(profile.get("attributes")).items()
+        if key not in attributes
+    })
+    # 4) 角色卡字段兜底
+    for card in cards or []:
+        fields = card.get("fields") if isinstance(card, dict) else None
+        if not isinstance(fields, dict):
+            continue
+        for key in DEFAULT_ATTRIBUTES:
+            number = _as_int(fields.get(key))
+            if number is not None:
+                attributes.setdefault(key, number)
+        for key, value in _parse_pairs(fields.get("attributes")).items():
+            attributes.setdefault(key, value)
+
+    return ActorState(
+        name=name,
+        attributes=attributes,
+        skills=skills,
+        attributes_missing=not attributes,
+    )
+
+
+def resolve_check(
+    *,
+    roll: int,
+    actor: str | None = None,
+    actor_state: ActorState | None = None,
+    rules: Rules | None = None,
+    attribute: str | None = None,
+    skill: str | None = None,
+    declared_dc: int | None = None,
+) -> CheckResult:
+    """按 `roll + 属性修正 + 技能修正 >= 难度` 裁决。
+
+    `roll` 由调用方（`theatre.advance()`）掷出并传入——本函数**不掷骰**。
+    """
+    if not isinstance(roll, int) or not 1 <= roll <= 20:
+        raise ValueError(f"roll 必须在 1..20（收到 {roll!r}）")
+    table = rules if isinstance(rules, Rules) else Rules()
+    state = actor_state if isinstance(actor_state, ActorState) else ActorState(
+        name=str(actor or ""), attributes={}, skills={}, attributes_missing=True)
+
+    attr_name = attribute or (table.attributes[0] if table.attributes else None)
+    value = DEFAULT_ATTRIBUTE_VALUE
+    if attr_name:
+        parsed = _as_int(state.attributes.get(attr_name))
+        # ⚠️ 不能用 `or` 兜底：属性值 0 是合法整数，`0 or 10` 会把它悄悄改成 10。
+        value = DEFAULT_ATTRIBUTE_VALUE if parsed is None else parsed
+    attr_mod = _clamp((value - DEFAULT_ATTRIBUTE_VALUE) // 2,
+                      MODIFIER_FLOOR, MODIFIER_CEIL)
+
+    skill_name = skill or (table.default_skill or None)
+    rank = _as_int(state.skills.get(skill_name), 0) if skill_name else 0
+    skill_mod = _clamp(rank or 0, 0, MAX_SKILL_RANK)
+
+    if declared_dc is not None:
+        difficulty, dc_source = int(declared_dc), "declared"
+    elif skill_name and skill_name in table.dc_table:
+        difficulty, dc_source = int(table.dc_table[skill_name]), "dc_table"
+    else:
+        difficulty, dc_source = int(table.default_dc), "default"
+    difficulty = _clamp(difficulty, DC_FLOOR, DC_CEIL)
+
+    total = roll + attr_mod + skill_mod
+    return CheckResult(
+        roll=roll,
+        difficulty=difficulty,
+        success=total >= difficulty,
+        modifier=attr_mod + skill_mod,
+        attribute=attr_name,
+        skill=skill_name,
+        breakdown={
+            "attr_mod": attr_mod,
+            "skill_mod": skill_mod,
+            "total": total,
+            "dc_source": dc_source,
+            "rules_source": table.source,
+        },
+    )
+
+
+def apply_growth(
+    actor_state: ActorState,
+    result: CheckResult,
+    rules: Rules | None = None,
+) -> ActorState:
+    """成功且有技能 → 该技能 +1（封顶 `MAX_SKILL_RANK`）。
+
+    返回**新的** `ActorState`；调用方比对 `skills` 判断有没有真的成长。
+    """
+    if not isinstance(actor_state, ActorState) or not isinstance(result, CheckResult):
+        return actor_state
+    if not result.success or not result.skill:
+        return actor_state
+    rank = _as_int(actor_state.skills.get(result.skill), 0) or 0
+    if rank >= MAX_SKILL_RANK:
+        return actor_state
+    skills = dict(actor_state.skills)
+    skills[result.skill] = rank + 1
+    return replace(actor_state, skills=skills)
+
+
+def growth_change(
+    actor_state: ActorState,
+    result: CheckResult,
+    *,
+    turn_id: int,
+) -> dict | None:
+    """把成长包成一条 **engine origin** 的世界状态变更（R9：模型不能改余额）。
+
+    没有成长返回 `None`。`after` 是结构化 dict（`attributes` / `skills`），
+    `play_world` 只对 `origin="engine"` 放行 dict 形态的 `after`。
+    """
+    if not isinstance(actor_state, ActorState) or not isinstance(result, CheckResult):
+        return None
+    if not result.skill or not result.success:
+        return None
+    return {
+        "kind": "character",
+        "target": actor_state.name,
+        "before": "",
+        "after": {
+            "name": actor_state.name,
+            "attributes": dict(actor_state.attributes),
+            "skills": dict(actor_state.skills),
+        },
+        "reason": f"检定成长：{result.skill} +1",
+        "origin": "engine",
+        "origin_ref": f"check:{int(turn_id)}",
+    }

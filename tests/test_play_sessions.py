@@ -421,3 +421,65 @@ def test_theatre_never_creates_sessions_on_its_own(env):
     with factory() as db:
         assert db.scalars(select(AssistantMessage).where(
             AssistantMessage.kind == "play_session")).all() == []
+
+
+# ── B2-O1：一个根只能被一局占用 ──────────────────────────────────────────
+
+
+def test_a_root_can_only_be_bound_by_one_session(env):
+    """B2-O1：两个 session 绑同一个根 → 第二次 409（否则两局其实是同一场戏）。"""
+    http, _, provider = env
+    root = open_scene(http, provider).json()["summary"]["id"]
+    first = http.post(PLAY, json={"request_id": uuid4().hex,
+                                  "genre": "theatre", "mode": "scene"}
+                      ).json()["session"]
+    second = http.post(PLAY, json={"request_id": uuid4().hex,
+                                   "genre": "adventure", "mode": "adventure"}
+                       ).json()["session"]
+    assert http.post(f"{PLAY}/{first['id']}/bind",
+                     json={"root_id": root}).status_code == 200
+    conflict = http.post(f"{PLAY}/{second['id']}/bind", json={"root_id": root})
+    assert conflict.status_code == 409
+    assert "另一局" in conflict.json()["detail"]
+    # 被拒的那一局仍然是未绑定状态，没有半途写入。
+    assert http.get(f"{PLAY}/{second['id']}").json()["session"]["root_id"] is None
+    # 自己重复绑同一个根仍然幂等 200。
+    assert http.post(f"{PLAY}/{first['id']}/bind",
+                     json={"root_id": root}).status_code == 200
+
+
+# ── B7：从存档点继续不继承存档点之后的变更 ────────────────────────────────
+
+
+def test_continue_from_checkpoint_does_not_inherit_later_changes(env):
+    """V4：从存档点继续 → 新分支的 `world_state` 不含存档点之后的变更。"""
+    http, _, provider = env
+    session = http.post(PLAY, json={"request_id": uuid4().hex,
+                                    "genre": "theatre"}).json()["session"]
+    root = open_scene(http, provider, change("scene", "北港", "开场")).json()["summary"]["id"]
+    http.post(f"{PLAY}/{session['id']}/bind", json={"root_id": root})
+
+    provider.chat.side_effect = [actor("甲"), actor("乙"),
+                                 host(change("scene", "北港", "第二轮"))]
+    child = http.post(THEATRE, json={"request_id": uuid4().hex,
+                                     "parent_id": root}).json()["summary"]["id"]
+
+    marked = http.post(f"{PLAY}/{session['id']}/checkpoints",
+                       json={"turn_id": root, "label": "开场"})
+    assert marked.status_code == 200
+
+    # 从存档点（根）继续：新分支只继承根及之前的状态
+    provider.chat.side_effect = [actor("甲"), actor("乙"),
+                                 host(change("scene", "北港", "分支"))]
+    branch = http.post(THEATRE, json={"request_id": uuid4().hex,
+                                      "parent_id": root}).json()
+    assert branch["world_state"]["objects"]["scene"]["北港"]["after"] == "分支"
+    assert "第二轮" not in json.dumps(branch["world_state"], ensure_ascii=False)
+
+    # 存档点之后的那条分支仍然看得到自己的变更（互不影响）
+    detail = http.get(f"{THEATRE}/{child}").json()
+    assert detail["world_state"]["objects"]["scene"]["北港"]["after"] == "第二轮"
+
+    # 会话详情把 `world_state.checkpoint` 覆盖成本分支上最近的存档点
+    performance = http.get(f"{PLAY}/{session['id']}").json()["performance"]
+    assert performance["world_state"]["checkpoint"] == root

@@ -242,7 +242,10 @@ def _validate_one(
     if not isinstance(target, str) or not target.strip():
         return "malformed：target 为空"
     after = change.get("after")
-    if not isinstance(after, str):
+    # 只有 **engine origin** 可以写结构化 `after`（B13 成长写回：属性/技能）。
+    # 模型侧仍只允许文本，老自由文本走 legacy 分支，445 行既有测试零影响。
+    if not isinstance(after, str) and not (
+            isinstance(after, dict) and str(change.get("origin") or "") == "engine"):
         return "malformed：after 必须是文本"
     reason = change.get("reason")
     if reason is not None and not isinstance(reason, str):
@@ -394,6 +397,16 @@ def _compute_after(
             "origin_ref": origin_ref,
             "mixed": bool(mixed),
             "depleted": int(after.get("qty") or 0) == 0,
+        }, ""
+
+    # —— engine 的结构化 after（成长写回）——
+    raw_after = change.get("after")
+    if isinstance(raw_after, dict) and origin == "engine":
+        return dict(raw_after), {
+            "origin": "engine",
+            "origin_ref": origin_ref,
+            "mixed": bool(prev.mixed) if prev is not None else False,
+            "depleted": False,
         }, ""
 
     # —— legacy：自由文本 ——
@@ -690,11 +703,17 @@ def render_for_prompt(
         flat = flat[: max(0, int(limit))]
     out: dict[str, dict[str, dict]] = {kind: {} for kind in OBJECT_KINDS}
     for entry in flat:
-        out.setdefault(entry.kind, {})[entry.target] = {
+        item = {
             "after": entry.after,
             "reason": entry.reason,
             "since_turn": entry.turn_id,
         }
+        # B13：角色的属性/技能是结构化 after，提到顶层让模型直接看到（§3.10）。
+        if entry.kind == "character" and isinstance(entry.after, dict):
+            for key in ("attributes", "skills"):
+                if isinstance(entry.after.get(key), dict):
+                    item[key] = entry.after[key]
+        out.setdefault(entry.kind, {})[entry.target] = item
     out["truncated"] = truncated
     return out
 

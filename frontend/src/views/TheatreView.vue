@@ -3,13 +3,15 @@ import {computed, nextTick, onMounted, onUnmounted, ref} from "vue";
 import {useRoute} from "vue-router";
 import {ArrowRight, Check, ChevronLeft, CirclePlus, Feather, GitBranch, History, LoaderCircle, LockKeyhole, Play, Search, X} from "@lucide/vue";
 import {api} from "@/api/client";
-import type {CastMember, Lobby, Performance, StateChange, TheatreCard, TheatreInput} from "@/api/theatre";
+import type {CastMember, Lobby, Performance, PlayCheckpoint, TheatreCard, TheatreInput} from "@/api/theatre";
 import {groupCards, profileLabels} from "@/utils/theatre";
 import {errorText} from "@/utils/errors";
 import TheatreExcerpt from "@/components/TheatreExcerpt.vue";
 import TheatreMemory from "@/components/TheatreMemory.vue";
 import ProjectNav from "@/components/ProjectNav.vue";
 import {matchingCard, memoryKinds} from "@/utils/theatreMemory";
+import {characterSheet, stateCount, stateGroups, stateText} from "@/utils/worldState";
+import {branchTree, flattenTree, treeDepth} from "@/utils/playBranch";
 
 const route = useRoute();
 const pid = Number(route.params.id);
@@ -104,25 +106,43 @@ const present = computed(()=>members.value.filter(c=>!absent.value.has(c.name)))
 const branches = computed(()=>room.value?.history.filter(r=>r.parent_id===current.value?.summary.id) || []);
 const siblings = computed(()=>room.value?.history.filter(r=>r.parent_id && r.parent_id===current.value?.summary.parent_id && r.id!==last.value?.id) || []);
 const filteredHistory = computed(()=>room.value?.history.filter(r=>(r.place+r.hook).includes(filter.value.trim())));
-const allChanges = computed<StateChange[]>(()=>current.value?.rounds.flatMap(round=>round.changes || []) || []);
-const latestChanges = computed<StateChange[]>(()=>{
-  const latest = new Map<string, StateChange>();
-  for (const change of allChanges.value) latest.set(change.kind+"\u0000"+change.target, change);
-  return [...latest.values()];
-});
-const stateGroups = computed(()=>({
-  scene: latestChanges.value.filter(change=>change.kind==="scene"),
-  character: latestChanges.value.filter(change=>change.kind==="character"),
-  relationship: latestChanges.value.filter(change=>change.kind==="relationship"),
-  resource: latestChanges.value.filter(change=>change.kind==="resource"),
-  rule: latestChanges.value.filter(change=>change.kind==="rule"),
-  item: latestChanges.value.filter(change=>change.kind==="item"),
+// —— B8：状态面板读**后端**投影（`world_state.objects`），前端不再自己折叠 ——
+// 折叠（后写覆盖前写）只存在于 `play_world.aggregate()`；这里只分组 + 渲染。
+const worldState = computed(()=>current.value?.world_state);
+const worldGroups = computed(()=>stateGroups(worldState.value));
+const worldCount = computed(()=>stateCount(worldState.value));
+const characterStates = computed(()=>members.value.map(member=>{
+  const item = worldGroups.value.character.find(entry=>entry.target===member.name);
+  return {
+    name: member.name,
+    status: absent.value.has(member.name) ? "已离场" : "在场",
+    text: item ? stateText(item) : "",
+    sheet: item ? characterSheet(item) : {attributes:{}, skills:{}},
+  };
 }));
-const characterStates = computed(()=>members.value.map(member=>({
-  name: member.name,
-  status: absent.value.has(member.name) ? "已离场" : "在场",
-  change: latestChanges.value.find(change=>change.kind==="character" && change.target===member.name),
-})));
+// —— B7：分支树（≥3 层可读、节点可跳转）——
+const branchNodes = computed(()=>flattenTree(branchTree(room.value?.history)));
+const branchDepth = computed(()=>treeDepth(branchTree(room.value?.history)));
+// —— B7：显式存档点（只有从分区首页进来、绑定了 session 才可用）——
+const checkpoints = ref<PlayCheckpoint[]>([]);
+const checkpointBusy = ref(false);
+async function loadCheckpoints():Promise<void>{
+  if (!hasSession) return;
+  try { checkpoints.value = (await api.playSession(pid, sessionId)).session.checkpoints; }
+  catch { /* 读不到存档点不阻塞排演 */ }
+}
+async function markCheckpoint(turnId:number):Promise<void>{
+  if (!hasSession || checkpointBusy.value) return;
+  checkpointBusy.value = true;
+  try {
+    const result = await api.addPlayCheckpoint(pid, sessionId, turnId, "第 "+turnId+" 回");
+    checkpoints.value = result.session.checkpoints;
+  } catch (err) {
+    error.value = "存档点保存失败：" + errorText(err);
+  } finally {
+    checkpointBusy.value = false;
+  }
+}
 const warning = computed(()=>{
   if (!current.value) {
     if (cast.value.length<2) return "请选 2 至 4 位人物";
@@ -277,7 +297,7 @@ async function load() {
     }
   });
 }
-onMounted(load);
+onMounted(async()=>{ await load(); await loadCheckpoints(); });
 async function more() {
   await run("读取往期",async()=>{
     const data=await api.theatre(pid, room.value!.before!);
@@ -419,12 +439,12 @@ const ideas=[
     <small v-else class="model-note">每回合将产生真实模型调用</small>
   </section>
   <section v-if="current" class="state-dashboard" aria-label="当前世界状态">
-    <div class="dashboard-heading"><div><div class="section-kicker">运行快照 · 第 {{roundNumber}} 回</div><h2>当前世界状态</h2></div><small>{{latestChanges.length}} 个状态对象已追踪</small></div>
+    <div class="dashboard-heading"><div><div class="section-kicker">运行快照 · 第 {{roundNumber}} 回</div><h2>当前世界状态</h2></div><small>{{worldCount}} 个状态对象已追踪</small></div>
     <div class="dashboard-grid">
-      <article class="state-card characters-card"><div class="state-card-head"><span class="state-symbol">◉</span><b>角色</b><small>{{present.length}} 人在场</small></div><div class="character-state-list"><div v-for="item in characterStates" :key="item.name" class="character-state-row"><span class="mini-seal">{{item.name[0]}}</span><div><b>{{item.name}}</b><small>{{item.status}}{{item.change ? ' · '+item.change.after : ''}}</small></div></div></div></article>
-      <article class="state-card"><div class="state-card-head"><span class="state-symbol">↔</span><b>关系</b><small>{{stateGroups.relationship.length}} 项</small></div><div v-if="stateGroups.relationship.length" class="state-change-list"><div v-for="change in stateGroups.relationship" :key="change.target" class="state-change-item"><b>{{change.target}}</b><span>{{change.after}}</span></div></div><p v-else class="state-empty">关系会在可观察的行动后更新。</p></article>
-      <article class="state-card"><div class="state-card-head"><span class="state-symbol">◇</span><b>资源与道具</b><small>{{stateGroups.resource.length+stateGroups.item.length}} 项</small></div><div v-if="stateGroups.resource.length || stateGroups.item.length" class="state-change-list"><div v-for="change in [...stateGroups.resource,...stateGroups.item]" :key="change.kind+change.target" class="state-change-item"><b>{{change.target}}</b><span>{{change.after}}</span></div></div><p v-else class="state-empty">还没有公开资源变化。</p></article>
-      <article class="state-card"><div class="state-card-head"><span class="state-symbol">⌁</span><b>规则与场景</b><small>{{stateGroups.rule.length+stateGroups.scene.length}} 项</small></div><div v-if="stateGroups.rule.length || stateGroups.scene.length" class="state-change-list"><div v-for="change in [...stateGroups.rule,...stateGroups.scene]" :key="change.kind+change.target" class="state-change-item"><b>{{change.target}}</b><span>{{change.after}}</span></div></div><p v-else class="state-empty">规则卡会在满足条件时留下记录。</p></article>
+      <article class="state-card characters-card"><div class="state-card-head"><span class="state-symbol">◉</span><b>角色</b><small>{{present.length}} 人在场</small></div><div class="character-state-list"><div v-for="item in characterStates" :key="item.name" class="character-state-row"><span class="mini-seal">{{item.name[0]}}</span><div><b>{{item.name}}</b><small>{{item.status}}{{item.text ? ' · '+item.text : ''}}</small></div></div></div></article>
+      <article class="state-card"><div class="state-card-head"><span class="state-symbol">↔</span><b>关系</b><small>{{worldGroups.relationship.length}} 项</small></div><div v-if="worldGroups.relationship.length" class="state-change-list"><div v-for="item in worldGroups.relationship" :key="item.target" class="state-change-item"><b>{{item.target}}</b><span>{{stateText(item)}}</span></div></div><p v-else class="state-empty">关系会在可观察的行动后更新。</p></article>
+      <article class="state-card"><div class="state-card-head"><span class="state-symbol">◇</span><b>资源与道具</b><small>{{worldGroups.resource.length+worldGroups.item.length}} 项</small></div><div v-if="worldGroups.resource.length || worldGroups.item.length" class="state-change-list"><div v-for="item in [...worldGroups.resource,...worldGroups.item]" :key="item.kind+item.target" class="state-change-item"><b>{{item.target}}</b><span>{{stateText(item)}}</span></div></div><p v-else class="state-empty">还没有公开资源变化。</p></article>
+      <article class="state-card"><div class="state-card-head"><span class="state-symbol">⌁</span><b>规则与场景</b><small>{{worldGroups.rule.length+worldGroups.scene.length}} 项</small></div><div v-if="worldGroups.rule.length || worldGroups.scene.length" class="state-change-list"><div v-for="item in [...worldGroups.rule,...worldGroups.scene]" :key="item.kind+item.target" class="state-change-item"><b>{{item.target}}</b><span>{{stateText(item)}}</span></div></div><p v-else class="state-empty">规则卡会在满足条件时留下记录。</p></article>
     </div>
   </section>
   <section class="engine-protocol" aria-label="引擎运行协议">
@@ -627,6 +647,32 @@ const ideas=[
             <small>已有的后续 · 继续演会保留这些分支</small>
             <button v-for="r in branches" :key="r.id" class="link-btn" :disabled="!!busy" @click="open(r.id)">#{{r.id}}　{{r.hook}}</button>
           </div>
+          <!-- B7：分支树（≥3 层可读、节点可跳转） -->
+          <section v-if="branchNodes.length" class="branch-tree" data-testid="branch-tree" aria-label="分支树">
+            <div class="branch-tree-head">
+              <small>分支树 · {{branchNodes.length}} 个节点 · {{branchDepth}} 层</small>
+              <button v-if="hasSession" class="link-btn" type="button" :disabled="checkpointBusy || !!busy"
+                      data-testid="mark-checkpoint" @click="markCheckpoint(current?.summary.id || 0)">存一个档</button>
+            </div>
+            <ul>
+              <li v-for="node in branchNodes" :key="node.record.id"
+                  :class="{current: node.record.id === current?.summary.id}"
+                  :style="{marginLeft: (node.depth * 16) + 'px'}"
+                  :data-depth="node.depth">
+                <button class="link-btn" type="button" :disabled="!!busy" @click="open(node.record.id)">
+                  <span class="branch-depth">{{node.depth + 1}}层</span>
+                  #{{node.record.id}}　{{node.record.place}}　{{node.record.hook}}
+                  <span v-if="node.record.end" class="branch-end">落幕</span>
+                </button>
+              </li>
+            </ul>
+          </section>
+          <!-- B7：显式存档点（可从存档点继续；不继承存档点之后的变更） -->
+          <section v-if="hasSession && checkpoints.length" class="checkpoints" data-testid="checkpoints" aria-label="存档点">
+            <small>存档点 · 从这里继续不会带上之后的变更</small>
+            <button v-for="mark in checkpoints" :key="mark.turn_id" class="link-btn" type="button"
+                    :disabled="!!busy" @click="open(mark.turn_id)">#{{mark.turn_id}}　{{mark.label || '存档点'}} →</button>
+          </section>
         </template>
         <div v-if="error" role="alert" class="notice err">{{error}}
           <router-link v-if="error.includes('模型')" to="/settings">模型设置</router-link>
@@ -935,4 +981,12 @@ dialog::backdrop{background:#091b1b76;backdrop-filter:blur(3px)}
 @media(max-width:760px){.engine-protocol{grid-template-columns:1fr;gap:10px}.protocol-track{justify-content:flex-start;overflow:auto;padding-bottom:2px}.inventory{justify-content:flex-start}}
 @media(max-width:950px){.dashboard-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:520px){.dashboard-grid{grid-template-columns:1fr}.dashboard-heading{display:grid;gap:4px}.dashboard-heading>small{margin:0}}
+.branch-tree,.checkpoints{margin:10px 0 0;padding:10px 12px;border:1px solid var(--border);border-radius:10px;background:var(--bg-elev)}
+.branch-tree-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:6px}
+.branch-tree ul{list-style:none;margin:0;padding:0;display:grid;gap:2px}
+.branch-tree li.current>button{color:var(--accent-ink);font-weight:600}
+.branch-depth{display:inline-block;min-width:2.4em;color:var(--fg-faint);font-size:10px}
+.branch-end{margin-left:6px;padding:1px 5px;border-radius:4px;background:var(--bg-sunken);color:var(--fg-muted);font-size:10px}
+.checkpoints{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.checkpoints>small{width:100%;color:var(--fg-muted);font-size:11px}
 </style>
