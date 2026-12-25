@@ -653,6 +653,7 @@ class TimeEvent(StrictRequest):
     time_label: Line                                 # 故事内时间（取代自由文本 Event.time 的硬约束部分）
     kind: Literal["plant", "echo", "resolve", "loop_enter", "loop_exit", "anchor", "reveal"]
     anchored: bool = False                           # 收束事件（不可改）
+    failed_attempt: bool = False                     # C4 判定用：该事件是「注定失败」的尝试（team-lead 拍板补，ARCH §8-U1）
     cause: list[str] = Field(default_factory=list, max_length=4)   # 因果入边（id 引用）
     effect: list[str] = Field(default_factory=list, max_length=4)  # 因果出边
 
