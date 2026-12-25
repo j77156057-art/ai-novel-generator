@@ -17,7 +17,7 @@
 
 | # | 坑 | 证据 | 处置 |
 | --- | --- | --- | --- |
-| **Z1** | **`tests/test_play_sessions.py:125` 断言幂等重放也是 201**（`assert first.status_code == again.status_code == 201`） | `tests/test_play_sessions.py:125` | 修 B2-O2（重放返回 200）**必然**要改这一行的期望值。这是修正预期、不是放宽断言。**需 team-lead 确认**（§7-U1） |
+| **Z1** | **`tests/test_play_sessions.py:125` 断言幂等重放也是 201**（`assert first.status_code == again.status_code == 201`） | `tests/test_play_sessions.py:125` | 修 B2-O2（重放返回 200）**必然**要改这一行的期望值。这是修正预期、不是放宽断言。**✅ team-lead 已批准（见 §7-U1）** |
 | **Z2** | `outline_proposal.generate()` 干净返回时 `info["violations"]` 仍是上一轮的残留 | `outline_proposal.py:217-222`（`info["violations"] = violations` 写在 `if not violations: return` **之后**） | B4-O2：把赋值上移到 `if` 之前（一行） |
 | **Z3** | `POST /outline/qa/gate` 吃的 `outline: list[str]` 是**章纲**。提案态没有章纲（`project.outline` 为空 / 提案只有 volumes）→ 硬套 `evaluate_gate` 会被 `if not outline: blocking.append("章纲为空")` **必然 block** | `routers/outline_qa.py:197-226`；`outline_qa/gate.py:113-114` | C10 的「提案通过门禁」改为**分卷级确定性门禁** `outline_proposal.proposal_gate()`，复用 `similarity.find_adjacent_duplicates` + `titles.check_titles`（§4.3） |
 | **Z4** | `watchQaJob(jobId, kind)` 的 `kind` 守卫**只有 `audit` / `dedup`**：`if (... \|\| (kind !== "audit" && kind !== "dedup")) { rememberQaJob(null,null); return }` | `ChapterOutlineView.vue:778-783` | C10 的 repair 前端入口必须**同时**扩 `kind` 联合与 `rememberQaJob` 类型，否则点了按钮静默什么都不发生 |
@@ -976,15 +976,18 @@ graph TD
 
 ---
 
-## 7. 待明确事项（3 项）
+## 7. 待明确事项 —— **全部已拍板（team-lead 已批准，实现时按下表结论执行，不要再问）**
 
-| # | 事项 | 我的判断 | 理由 | 需谁拍板 |
+> 2026-10 定稿：U1 / U2 / U3 由 team-lead 明确批准按本表「我的判断」列执行；U4 / U5 记录备查。
+> **工程师开工时这三项是已决事项，不是开放问题。**
+
+| # | 事项 | 结论（已批准） | 理由 | 状态 |
 | --- | --- | --- | --- | --- |
-| **U1** | 修 B2-O2 必须改 `tests/test_play_sessions.py:125` 的期望值（`== 201` → 首次 201 / 重放 200） | **改**。这是修正预期值，不是放宽断言（201→200 是**更严格**的语义：幂等重放不该宣称「创建」） | 铁律是「不放宽断言、不加 skip、不改期望值让测试变绿」——但这里是**行为变了、期望值跟着变**（正是 PRD/QA 要求的行为）。不改则 B2-O2 无法修 | team-lead |
-| **U2** | `deslop-rerun` 成功后摘要与正文不一致（rerun 不改摘要，restore 才改） | **不静默**：置 `quality["deslop"]["summary_stale"] = true`，响应带 `summary_stale: true`，L3 显示「摘要未同步，可重生成本段摘要」。**不在 rerun 里调 `provider.summarize`**（会多烧一次 LLM） | rerun 是「再改一次正文」，摘要仍是上一版正文的摘要。静默会让摘要说 A、正文是 B——正是 §2.5 记载的那条教训。走 `summarize` 又会把「作者点一下」变成「多一次模型调用」 | team-lead（可接受 `summary_stale` 标记即可） |
-| **U3** | C10 的「提案门禁」是否接受改成分卷级 `proposal_gate()`（复用 `find_adjacent_duplicates` + `check_titles`），而不是 `evaluate_gate` | **接受**。`evaluate_gate` 对空章纲必然 `block("章纲为空")`，硬套等于「提案永不允许深入」= 功能死 | 见 §4.2.1（Z3）。另一条路是等提案被接受并生成章纲后再跑 gate（那已经是「深入之后」了，不满足「通过门禁才允许深入」） | team-lead / PM |
-| **U4**（补） | `places` 邻接表「全联通兜底」是否可在作者未声明 `neighbors` 时自动生效 | **可**，但 `adjacency` 字段必须写明 `"fallback_fully_connected"`，且 HOST 提示词在兜底态**不下发** `move` 约束（不鼓励无图乱走） | 没有兜底则「作者只建了场景卡没写邻接表 → 地图完全走不动」= 假功能；有兜底但不标注则作者无法分辨 | 记录即可，不需要单独拍板 |
-| **U5**（补） | B2-O4（N+1）是否顺手修 | **不修**，只记录 | 局数极少（一项目通常 1–3 局），改善接近零，改动反而多一个函数签名（`_row_out(db, pid, row, turns=None)`） | 记录即可 |
+| **U1** | 修 B2-O2 必须改 `tests/test_play_sessions.py:125` 的期望值（`== 201` → 首次 201 / 重放 200） | **改**。这是修正预期值，不是放宽断言（201→200 是**更严格**的语义：幂等重放不该宣称「创建」） | 铁律是「不放宽断言、不加 skip、不改期望值让测试变绿」——但这里是**行为变了、期望值跟着变**（正是 PRD/QA 要求的行为）。不改则 B2-O2 无法修 | ✅ team-lead 已批准；已核实该行原文是 `assert first.status_code == again.status_code == 201` |
+| **U2** | `deslop-rerun` 成功后摘要与正文不一致（rerun 不改摘要，restore 才改） | **不静默**：置 `quality["deslop"]["summary_stale"] = true`，响应带 `summary_stale: true`，L3 显示「摘要未同步，可重生成本段摘要」。**不在 rerun 里调 `provider.summarize`** | rerun 是「再改一次正文」，摘要仍是上一版正文的摘要。静默会让摘要说 A、正文是 B——正是 §2.5 记载的那条教训。走 `summarize` 又会把「作者点一下」变成「多一次模型调用」 | ✅ team-lead 已批准（「不额外烧 LLM」） |
+| **U3** | C10 的「提案门禁」是否接受改成分卷级 `proposal_gate()`（复用 `find_adjacent_duplicates` + `check_titles`），而不是 `evaluate_gate` | **接受**。`evaluate_gate` 对空章纲必然 `block("章纲为空")`，硬套等于「提案永不允许深入」= 功能死 | 见 §4.2.1（Z3）。另一条路是等提案被接受并生成章纲后再跑 gate（那已经是「深入之后」了，不满足「通过门禁才允许深入」） | ✅ team-lead 已批准；已核实 `gate.py:113` 确为 `if not outline: blocking.append("章纲为空")` |
+| **U4**（补） | `places` 邻接表「全联通兜底」是否可在作者未声明 `neighbors` 时自动生效 | **可**，但 `adjacency` 字段必须写明 `"fallback_fully_connected"`，且 HOST 提示词在兜底态**不下发** `move` 约束（不鼓励无图乱走） | 没有兜底则「作者只建了场景卡没写邻接表 → 地图完全走不动」= 假功能；有兜底但不标注则作者无法分辨 | ✅ 记录备查 |
+| **U5**（补） | B2-O4（N+1）是否顺手修 | **不修**，只记录 | 局数极少（一项目通常 1–3 局），改善接近零，改动反而多一个函数签名（`_row_out(db, pid, row, turns=None)`） | ✅ 记录备查 |
 
 ---
 
