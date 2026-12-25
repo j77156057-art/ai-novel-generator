@@ -98,7 +98,8 @@ def _rule_priority(report: dict | None) -> dict[str, tuple[int, int, str]]:
     return order
 
 
-def flagged_sentences(text: str, limit: int = 12, *, report: dict | None = None) -> list[dict]:
+def flagged_sentences(text: str, limit: int = 12, *, report: dict | None = None,
+                      exempt=()) -> list[dict]:
     """抽出可指认的 AI 味句子；去重、保持原文顺序。
 
     判定统一走 `catalog.locate_all()`（34 条可定位规则），**不看阈值**：
@@ -109,6 +110,7 @@ def flagged_sentences(text: str, limit: int = 12, *, report: dict | None = None)
         text: 待检正文。
         limit: 最多取几条（默认 12）。
         report: 已算好的 `catalog.scan()` 结果，避免重复扫描；不传则内部自行 scan。
+        exempt: 已豁免的 rule_id（A9）→ 透传 `locate_all()`。
 
     Returns:
         `label` / `sentence` 是既有键（`_prompt()` 与 `engine.py` 读它们）；
@@ -117,7 +119,7 @@ def flagged_sentences(text: str, limit: int = 12, *, report: dict | None = None)
     source = text or ""
     if not source.strip():
         return []
-    spans = catalog.locate_all(source)
+    spans = catalog.locate_all(source, exempt=exempt)
     if not spans:
         return []
     order = _rule_priority(report if report is not None else catalog.scan(source))
@@ -143,8 +145,15 @@ def flagged_sentences(text: str, limit: int = 12, *, report: dict | None = None)
     return out
 
 
-def build_report(text: str, reference_texts=None) -> dict:
-    report = catalog.scan(text, reference_texts=reference_texts)
+def build_report(text: str, reference_texts=None, *, exempt=()) -> dict:
+    """一次扫描 + 报告。
+
+    `exempt`（A9）**必须同时传给 `scan` 与 `flagged_sentences`**——只传一处
+    会让被豁免规则留在另一侧（例如 marked 句还在、但 rules 里没了），
+    `deslop_rewrite_once` 的 before/after 就会按两套口径比分数。
+    """
+    skip = tuple(str(item) for item in (exempt or ()) if str(item))
+    report = catalog.scan(text, reference_texts=reference_texts, exempt=skip)
     exceeded = [r for r in report["rules"] if r["exceeded"]]
     gaze = next(
         (int(r.get("count") or 0) for r in report["rules"]
@@ -158,15 +167,19 @@ def build_report(text: str, reference_texts=None) -> dict:
              "severity": r["severity"], "hint": r["hint"]}
             for r in exceeded
         ],
-        "flagged": flagged_sentences(text, report=report),
+        "flagged": flagged_sentences(text, report=report, exempt=skip),
+        # 只读回显：本次被豁免的 rule_id（不进 `scan()` 的 rules）。
+        "exempted": sorted(set(skip)),
     }
 
 
 def _prompt(text: str, flagged: list[dict], gaze_count: int,
-            gaze_max: int) -> tuple[str, str]:
+            gaze_max: int, *, lessons: str = "") -> tuple[str, str]:
+    """`lessons`（A12）= 上一次「改了还会犯」的教训块；空串时 prompt 与改造前逐字节相同。"""
     lines = "\n".join(
         f"- [{item['label']}] {item['sentence']}" for item in flagged
     ) or "（无）"
+    block = f"\n\n【上一轮没改动的教训】\n{lessons}" if (lessons or "").strip() else ""
     user = f"""下面这段正文有一些 AI 味句子。请只改这些句子，其余逐字保留。
 
 【标记句】
@@ -188,7 +201,7 @@ def _prompt(text: str, flagged: list[dict], gaze_count: int,
 5. 只输出完整正文，不要解释、不要 Markdown 标记。
 
 【原文】
-{text}
+{text}{block}
 """
     return _SYSTEM, user
 
@@ -202,9 +215,12 @@ def deslop_rewrite_once(
     reference_texts=None,
     force_gaze: bool = False,
     gaze_max: int = 6,
+    exempt=(),
+    lessons: str = "",
 ) -> tuple[str, dict]:
     """一次定向去 AI 味；不达标保留原稿。"""
-    before = build_report(text, reference_texts)
+    # before / after 必须用**同一份** exempt，否则分数可比性失真。
+    before = build_report(text, reference_texts, exempt=exempt)
     strict_ids = [rid for rid in _STRICT_RULE_IDS
                   if _rule_count(before, rid) > 0]
     info = {
@@ -238,7 +254,8 @@ def deslop_rewrite_once(
     before_paras = _paragraph_count(text)
     before_dialogue = _dialogue_chars(text)
 
-    system, user = _prompt(text, flagged, before["gaze_count"], gaze_max)
+    system, user = _prompt(text, flagged, before["gaze_count"], gaze_max,
+                           lessons=lessons)
     try:
         prov = provider.variant(thinking_off=True, max_tokens=131072)
     except Exception:  # noqa: BLE001
@@ -280,7 +297,7 @@ def deslop_rewrite_once(
             last = {"reason": "对白被整段删掉"}
             continue
 
-        after = build_report(got, reference_texts)
+        after = build_report(got, reference_texts, exempt=exempt)
         if force_gaze and after["gaze_count"] >= before["gaze_count"]:
             last = {
                 "reason": (f"凝视动作未下降 {before['gaze_count']} → "

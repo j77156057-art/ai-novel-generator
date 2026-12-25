@@ -307,6 +307,28 @@ def accept_proposal(pid: int, oid: int, body: AcceptBody,
     if _in_flight_run(db, pid, oid):
         raise HTTPException(409, "这份提案的深入构造正在进行中，请等待它完成。")
 
+    if body.deep:
+        # C10-a（U3）：提案态的分卷级门禁。`block` → 409 且**提案仍 pending**
+        # （不消费它，作者还能改一改再确认）。`warn` / `pass` 放行并留回执。
+        # `deep=false`（快速粗纲）不拦 —— 门禁的意义在「深入」。
+        try:
+            candidate = proposal_lib.Proposal.model_validate({
+                "answer": data.get("answer") or "",
+                "overview": data.get("overview") or {},
+                "volumes": data.get("volumes") or [],
+            })
+        except ValueError:
+            candidate = None
+        if candidate is not None:
+            gate = proposal_lib.proposal_gate(candidate)
+            if gate["status"] == "block":
+                raise HTTPException(
+                    409, "提案未通过门禁：" + "；".join(gate["blocking"][:3]))
+            data["gate"] = {**gate, "generated_at": _now()}
+            row.payload = data
+            db.commit()
+            db.refresh(row)
+
     if not body.deep:
         # 快速粗纲：把分卷走向写成大纲条目（不跑多 Agent 深入构造）。
         project.outline = [

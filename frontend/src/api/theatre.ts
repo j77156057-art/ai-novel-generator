@@ -140,6 +140,31 @@ export interface WorldState {
   checkpoint?: number | null;
   turn_count?: number;
   dropped?: LedgerEntry[];
+  /** B16：地图（新顶层键）；未启用地图时**不出这个键**。 */
+  places?: WorldPlaces;
+}
+
+/** B16：地点节点（字段名照抄后端 snake_case）。 */
+export interface PlaceNode {
+  location: string; time: string; atmosphere: string; senses: string;
+  card_id: number | null; neighbors: string[]; origin: string;
+}
+
+/** B16：一次移动的留痕（含被拒的）。 */
+export interface MoveLog {
+  turn_id: number; seq: number; to: string; origin_from: string;
+  cost: number; reason: string; accepted: boolean; reject_reason: string;
+}
+
+/** B16：本分支的地图 + 当前位置 + 移动留痕。 */
+export interface WorldPlaces {
+  current: string | null;
+  nodes: Record<string, PlaceNode>;
+  moves: MoveLog[];
+  spent: number;
+  adjacency: string;
+  budget: number | null;
+  origin: string;
 }
 
 export type PlayGenre = "adventure"|"tabletop"|"simulation"|"theatre";

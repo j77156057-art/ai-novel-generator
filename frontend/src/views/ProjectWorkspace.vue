@@ -23,6 +23,7 @@ import RevisionStudio from "@/components/RevisionStudio.vue";
 import PlotEvidence from "@/components/PlotEvidence.vue";
 import PlanEvidence from "@/components/PlanEvidence.vue";
 import LiteraryReading from "@/components/LiteraryReading.vue";
+import DeslopReport from "@/components/DeslopReport.vue";
 import CandidateAdjudication from "@/components/CandidateAdjudication.vue";
 import WorldEvidence from "@/components/WorldEvidence.vue";
 import WorldMemory from "@/components/WorldMemory.vue";
@@ -271,6 +272,17 @@ const morePages = computed(() => {
  * 不维护第二套写作 UI。
  */
 const writingOpen = ref(false);
+/** B18：从文游「送入正文」带来的回合 id（`?theatre_round=`）。 */
+const writingTheatreRound = ref<number | null>(null);
+
+function consumeTheatreRound(): void {
+  const raw = route.query.theatre_round;
+  const value = Number(Array.isArray(raw) ? raw[0] : raw);
+  if (!Number.isFinite(value) || value <= 0) return;
+  writingTheatreRound.value = value;
+  writingMode.value = "view";
+  writingOpen.value = true;
+}
 const writingMode = ref<"view" | "continue" | "regenerate">("view");
 const writingSegmentNo = ref<number | null>(null);
 const writingRunKey = ref(0);
@@ -5145,6 +5157,9 @@ async function initialize() {
 }
 
 onMounted(initialize);
+// B18：从文游「送入正文」跳过来时带 `?theatre_round=<id>` —— 打开写作面板并预填下拉。
+onMounted(consumeTheatreRound);
+watch(() => route.query.theatre_round, consumeTheatreRound);
 
 // keep-alive 回来时只轻量刷新正文列表：助手那边可能生成/改写过段落。
 // 首次挂载也会触发 onActivated，用标记跳过，避免和 initialize 重复拉一遍。
@@ -5436,6 +5451,13 @@ onUnmounted(() => {
           <LiteraryReading v-if="readingSegment?.quality?.literary_review" :key="'reading-' + readingSegment.id"
             :report="readingSegment.quality.literary_review" :segment="readingSegment.segment_no"
             @discuss="reviewInAssistant" />
+          <DeslopReport
+            v-if="readingSegment && (readingSegment.quality?.deslop || readingSegment.quality?.implicit_ai_detection)"
+            :key="'deslop-' + readingSegment.id"
+            :project-id="projectId" :generation-id="readingSegment.id"
+            :text-version="readingSegment.text_version || ''" :text="readingSegment.text || ''"
+            :deslop="readingSegment.quality?.deslop" :implicit="readingSegment.quality?.implicit_ai_detection"
+            @restored="() => afterRevision([])" @rerun="() => afterRevision([])" />
           <CandidateAdjudication v-if="readingSegment?.quality?.candidate_selection?.literary_adjudication"
             :key="'candidate-literary-' + readingSegment.id"
             :selection="readingSegment.quality.candidate_selection"
@@ -8418,6 +8440,7 @@ onUnmounted(() => {
     :instruction="writingInstruction"
     :expected-chapter="writingExpectedChapter"
     :resume-run-id="writingResumeRunId"
+    :initial-theatre-round="writingTheatreRound"
     @close="closeWritingPanel"
     @updated="onWritingUpdated"
   />

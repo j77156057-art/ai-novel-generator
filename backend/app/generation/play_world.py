@@ -23,7 +23,8 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, field
+import re
+from dataclasses import dataclass, field, replace
 from typing import Any, Iterable
 
 #: 落库 schema 版本；不符则由 `from_payload` 回退重算。
@@ -85,6 +86,57 @@ class LedgerEntry:
     reject_reason: str
 
 
+#: 移动留痕保留条数（B16）。
+PLACES_MOVES_LIMIT = 20
+#: 一张地图最多多少个地点节点（避免把整个设定集塞进提示词）。
+MAX_PLACE_NODES = 24
+#: 单次移动的代价范围。
+MOVE_COST_MIN, MOVE_COST_MAX = 1, 5
+
+
+@dataclass(frozen=True)
+class PlaceNode:
+    """一个地点节点（B17 由 `freeze()` 从 `StoryCard(kind="scene")` 冻结）。"""
+
+    name: str
+    location: str = ""
+    time: str = ""
+    atmosphere: str = ""
+    senses: str = ""
+    card_id: int | None = None
+    neighbors: tuple[str, ...] = ()
+    origin: str = "card"
+
+
+@dataclass(frozen=True)
+class MoveLog:
+    """一次移动的留痕（含被拒的）。与 `theatre.PlaceMove`（模型声明）区分。"""
+
+    turn_id: int
+    seq: int
+    to: str
+    origin_from: str
+    cost: int
+    reason: str
+    accepted: bool
+    reject_reason: str
+
+
+@dataclass(frozen=True)
+class Places:
+    """本分支的地图 + 当前位置 + 移动留痕。`nodes` 为空 = 地图未启用。"""
+
+    current: str | None = None
+    nodes: dict[str, PlaceNode] = field(default_factory=dict)
+    moves: tuple[MoveLog, ...] = ()
+    spent: int = 0
+    #: "" | "declared" | "fallback_fully_connected"
+    adjacency: str = ""
+    budget: int | None = None
+    #: "" | "card" | "opening" | "inherited"
+    origin: str = ""
+
+
 @dataclass(frozen=True)
 class WorldState:
     """一条分支上的聚合世界状态。"""
@@ -96,6 +148,8 @@ class WorldState:
     turn_count: int = 0
     #: 仅**本回合**被丢弃的条目。
     dropped: tuple[LedgerEntry, ...] = ()
+    #: B16 地图（新顶层键，不进 `objects`）。节点数为 0 = 未启用 → 三个投影都不出键。
+    places: Places = field(default_factory=Places)
 
 
 # ── 小工具 ────────────────────────────────────────────────────────────────
@@ -103,6 +157,16 @@ class WorldState:
 
 def _text(value: Any) -> str:
     return value if isinstance(value, str) else ""
+
+
+def _as_int(value: Any) -> int | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str) and value.strip().lstrip("+-").isdigit():
+        return int(value.strip())
+    return None
 
 
 def _clean_secrets(secrets: Iterable[str] | None) -> tuple[str, ...]:
@@ -480,6 +544,140 @@ def empty_state() -> WorldState:
     return WorldState()
 
 
+_PLACE_TEXT_FIELDS = ("location", "time", "atmosphere", "senses")
+
+
+def _place_names(raw) -> tuple[str, ...]:
+    """邻接表字段的四种写法都认：list / 逗号 / 顿号 / 斜杠 / 换行。"""
+    if isinstance(raw, (list, tuple)):
+        items = [str(item).strip() for item in raw]
+    elif isinstance(raw, str):
+        items = [part.strip() for part in re.split(r"[,，、/\n;；]+", raw)]
+    else:
+        return ()
+    return tuple(dict.fromkeys(item for item in items if item))
+
+
+def build_places(scene: dict | None, prior: Places | None = None) -> Places:
+    """从冻结的 `scene["place_nodes"]` 建初始图（B16/B17）。零 IO、零 LLM。
+
+    - **`place_nodes` 为空 → 地图未启用**（返回空 `Places`）。这条是硬约束：
+      未启用地图时 `to_payload` / `render_for_prompt` / `project_public` 三者
+      都不出 `"places"` 键，逐字节等于改造前。
+    - 邻接表：正向声明补**反向边**（无向图）。
+    - 全部节点都没声明邻接 → `adjacency="fallback_fully_connected"`
+      （任意两节点互通；不标注就是「有图走不动」的假功能，标注了才不会误导）。
+    - `current`：优先 `prior.current`；否则匹配 `scene["place"]`；否则由
+      `scene["place"]` 合成一个 `origin="opening"` 节点。
+    - `budget`：`engine_cards` 里 `kind="rule"` 且 `fields` 含「移动预算」的整数。
+    """
+    data = scene if isinstance(scene, dict) else {}
+    base = prior if isinstance(prior, Places) else Places()
+    nodes: dict[str, PlaceNode] = dict(base.nodes)
+    origin = base.origin or ""
+    for raw in list(data.get("place_nodes") or [])[:MAX_PLACE_NODES]:
+        if not isinstance(raw, dict):
+            continue
+        name = str(raw.get("name") or "").strip()[:80]
+        if not name or name in nodes:
+            continue
+        nodes[name] = PlaceNode(
+            name=name,
+            location=str(raw.get("location") or "").strip()[:300],
+            time=str(raw.get("time") or "").strip()[:300],
+            atmosphere=str(raw.get("atmosphere") or "").strip()[:300],
+            senses=str(raw.get("senses") or "").strip()[:300],
+            card_id=raw.get("card_id") if isinstance(raw.get("card_id"), int) else None,
+            neighbors=_place_names(raw.get("neighbors")),
+            origin=str(raw.get("origin") or "card"),
+        )
+    if not nodes:
+        return Places()
+
+    place = str(data.get("place") or "").strip()[:80]
+    if place and place not in nodes and len(nodes) < MAX_PLACE_NODES:
+        nodes[place] = PlaceNode(name=place, origin="opening")
+
+    # 反向边补齐（无向图）
+    linked: dict[str, set[str]] = {name: set(node.neighbors) for name, node in nodes.items()}
+    for name, node in list(nodes.items()):
+        for target in node.neighbors:
+            if target in linked:
+                linked[target].add(name)
+    declared_any = any(node.neighbors for node in nodes.values())
+    normalized = {
+        name: replace(node, neighbors=tuple(sorted(linked[name])))
+        for name, node in nodes.items()
+    }
+
+    current = base.current if base.current in normalized else (place if place in normalized else None)
+    if current is None:
+        current = next(iter(normalized), None)
+    budget = base.budget if isinstance(base.budget, int) else None
+    if budget is None:
+        for card in (data.get("engine_cards") or []):
+            fields = card.get("fields") if isinstance(card, dict) else None
+            if not isinstance(fields, dict) or str(card.get("kind") or "") != "rule":
+                continue
+            value = _as_int(fields.get("移动预算"))
+            if value is not None and value > 0:
+                budget = value
+                break
+    return Places(
+        current=current,
+        nodes=normalized,
+        moves=tuple(base.moves),
+        spent=int(base.spent or 0),
+        adjacency="declared" if declared_any else "fallback_fully_connected",
+        budget=budget,
+        origin=origin or ("inherited" if base.nodes else "card"),
+    )
+
+
+def _apply_move(
+    places: Places,
+    move: dict,
+    *,
+    turn_id: int,
+    seq: int,
+    secrets: tuple[str, ...],
+) -> Places:
+    """把一次移动声明折进地图（R13–R17）。被拒 → 记留痕、`current` 不变。"""
+    to = str(move.get("to") or "").strip()
+    reason = str(move.get("reason") or "").strip()
+    cost = _as_int(move.get("cost"))
+    current = places.current or ""
+
+    def rejected(code: str) -> Places:
+        log = MoveLog(turn_id=turn_id, seq=seq, to=to, origin_from=current,
+                      cost=cost if isinstance(cost, int) else 0, reason=reason,
+                      accepted=False, reject_reason=code)
+        return replace(places, moves=(*places.moves, log)[-PLACES_MOVES_LIMIT:])
+
+    if not places.nodes:
+        return rejected("unknown_place：本场没有启用场景地图")
+    if not to or len(to) > 80:
+        return rejected("malformed_move：目标地点为空")
+    if cost is None or not MOVE_COST_MIN <= cost <= MOVE_COST_MAX:
+        return rejected(
+            f"malformed_move：移动代价必须是 {MOVE_COST_MIN}–{MOVE_COST_MAX} 的整数")
+    if secrets and (_contains_secret(to, secrets) or _contains_secret(reason, secrets)):
+        return rejected("move_contains_secret：移动声明里出现了角色私密串")
+    if to not in places.nodes:
+        return rejected(f"unknown_place：地图里没有「{to}」")
+    if places.adjacency != "fallback_fully_connected":
+        node = places.nodes.get(current)
+        if node is not None and to != current and to not in node.neighbors:
+            return rejected(f"not_adjacent：「{current}」与「{to}」不相邻")
+    if places.budget is not None and places.spent + cost > places.budget:
+        return rejected(
+            f"move_budget_exhausted：预算 {places.budget}，已用 {places.spent}，本次 {cost}")
+    log = MoveLog(turn_id=turn_id, seq=seq, to=to, origin_from=current,
+                  cost=cost, reason=reason, accepted=True, reject_reason="")
+    return replace(places, current=to, spent=places.spent + cost,
+                   moves=(*places.moves, log)[-PLACES_MOVES_LIMIT:])
+
+
 def aggregate(
     turns: list[dict],
     *,
@@ -507,11 +705,18 @@ def aggregate(
     ledger: list[LedgerEntry] = list(base.ledger)
     clean_secrets = _clean_secrets(secrets)
     dropped: list[LedgerEntry] = []
+    places = build_places(scene, base.places)
     rows = turns if isinstance(turns, list) else []
     for turn in rows:
         if not isinstance(turn, dict):
             continue
         dropped = _apply(objects, ledger, turn, scene, clean_secrets)
+        move = turn.get("move")
+        if isinstance(move, dict) and places.nodes:
+            turn_id = turn.get("id")
+            places = _apply_move(
+                places, move, turn_id=turn_id if isinstance(turn_id, int) else 0,
+                seq=len(places.moves) + 1, secrets=clean_secrets)
     return WorldState(
         version=WORLD_STATE_VERSION,
         objects=objects,
@@ -519,6 +724,7 @@ def aggregate(
         checkpoint=base.checkpoint,
         turn_count=base.turn_count + len(rows),
         dropped=tuple(dropped),
+        places=places,
     )
 
 
@@ -578,7 +784,7 @@ def to_payload(state: WorldState) -> dict:
     键按字典序排，保证同一状态多次序列化逐字节相同。
     """
     objects = state.objects if isinstance(state, WorldState) else {}
-    return {
+    payload = {
         "version": WORLD_STATE_VERSION,
         "objects": {
             kind: {
@@ -592,6 +798,92 @@ def to_payload(state: WorldState) -> dict:
         "turn_count": int(state.turn_count),
         "dropped": [_ledger_to_payload(item) for item in state.dropped],
     }
+    places = _places_payload(state.places)
+    if places is not None:
+        payload["places"] = places
+    return payload
+
+
+def _places_payload(places: Places | None) -> dict | None:
+    """落库形状；**节点数为 0 返回 None（调用方据此不出键）**。"""
+    if not isinstance(places, Places) or not places.nodes:
+        return None
+    return {
+        "current": places.current,
+        "nodes": {
+            name: {
+                "location": node.location, "time": node.time,
+                "atmosphere": node.atmosphere, "senses": node.senses,
+                "card_id": node.card_id, "neighbors": list(node.neighbors),
+                "origin": node.origin,
+            }
+            for name, node in sorted(places.nodes.items())
+        },
+        "moves": [
+            {"turn_id": item.turn_id, "seq": item.seq, "to": item.to,
+             "origin_from": item.origin_from, "cost": item.cost,
+             "reason": item.reason, "accepted": bool(item.accepted),
+             "reject_reason": item.reject_reason}
+            for item in places.moves
+        ],
+        "spent": int(places.spent),
+        "adjacency": places.adjacency,
+        "budget": places.budget,
+        "origin": places.origin,
+    }
+
+
+def _places_from_payload(raw: Any) -> Places:
+    """读回落库的 `places`；形状坏掉 → 空 `Places()`，不抛。"""
+    if not isinstance(raw, dict):
+        return Places()
+    raw_nodes = raw.get("nodes")
+    if not isinstance(raw_nodes, dict):
+        return Places()
+    nodes: dict[str, PlaceNode] = {}
+    for name in list(raw_nodes)[:MAX_PLACE_NODES]:
+        data = raw_nodes[name]
+        if not isinstance(data, dict):
+            continue
+        key = str(name).strip()[:80]
+        if not key:
+            continue
+        nodes[key] = PlaceNode(
+            name=key,
+            location=_text(data.get("location"))[:300],
+            time=_text(data.get("time"))[:300],
+            atmosphere=_text(data.get("atmosphere"))[:300],
+            senses=_text(data.get("senses"))[:300],
+            card_id=data.get("card_id") if isinstance(data.get("card_id"), int) else None,
+            neighbors=_place_names(data.get("neighbors")),
+            origin=_text(data.get("origin")) or "card",
+        )
+    if not nodes:
+        return Places()
+    moves: list[MoveLog] = []
+    for item in (raw.get("moves") or [])[-PLACES_MOVES_LIMIT:]:
+        if not isinstance(item, dict):
+            continue
+        moves.append(MoveLog(
+            turn_id=item.get("turn_id") if isinstance(item.get("turn_id"), int) else 0,
+            seq=item.get("seq") if isinstance(item.get("seq"), int) else 0,
+            to=_text(item.get("to")), origin_from=_text(item.get("origin_from")),
+            cost=item.get("cost") if isinstance(item.get("cost"), int) else 0,
+            reason=_text(item.get("reason")),
+            accepted=bool(item.get("accepted")),
+            reject_reason=_text(item.get("reject_reason")),
+        ))
+    current = raw.get("current")
+    current = str(current).strip()[:80] if isinstance(current, str) else None
+    if current not in nodes:
+        current = next(iter(sorted(nodes)), None)
+    return Places(
+        current=current, nodes=nodes, moves=tuple(moves),
+        spent=_as_int(raw.get("spent")) or 0,
+        adjacency=_text(raw.get("adjacency")),
+        budget=_as_int(raw.get("budget")),
+        origin=_text(raw.get("origin")),
+    )
 
 
 def _entry_from_payload(kind: str, target: str, data: Any) -> ObjectEntry | None:
@@ -673,6 +965,7 @@ def from_payload(
                 checkpoint=checkpoint if isinstance(checkpoint, int) else None,
                 turn_count=turn_count if isinstance(turn_count, int) else 0,
                 dropped=dropped,
+                places=_places_from_payload(payload.get("places")),
             )
     if fallback_turns:
         return aggregate(fallback_turns)
@@ -715,6 +1008,20 @@ def render_for_prompt(
                     item[key] = entry.after[key]
         out.setdefault(entry.kind, {})[entry.target] = item
     out["truncated"] = truncated
+    places = state.places if isinstance(state, WorldState) else Places()
+    if places.nodes:
+        # 无节点时**不出键**：未启用地图时输出与改造前逐字节相同。
+        out["places"] = {
+            "current": places.current,
+            "nodes": {
+                name: {"neighbors": list(node.neighbors),
+                       "location": node.location, "atmosphere": node.atmosphere}
+                for name, node in sorted(places.nodes.items())
+            },
+            "adjacency": places.adjacency,
+            "budget_left": (None if places.budget is None
+                            else max(0, places.budget - places.spent)),
+        }
     return out
 
 
@@ -759,11 +1066,50 @@ def project_public(
             }
     if not projected:
         return None
-    return {
+    out = {
         "version": WORLD_STATE_VERSION,
         "objects": projected,
         "checkpoint": state.checkpoint,
         "turn_count": int(state.turn_count),
+    }
+    public_places = _places_public(state.places, secrets)
+    if public_places is not None:
+        out["places"] = public_places
+    return out
+
+
+def _places_public(places: Places | None, secrets: list[str]) -> dict | None:
+    """`writer_snapshot` 用的地图投影；节点数为 0 / 全被过滤 → None（不出键）。
+
+    每个字段过 `_public_text`（命中私密串即置空）；**名字命中私密串的节点整条丢弃**
+    （字段为空不丢节点——裸节点是合法的）。
+    """
+    if not isinstance(places, Places) or not places.nodes:
+        return None
+    nodes: dict[str, dict] = {}
+    for name in sorted(places.nodes):
+        node = places.nodes[name]
+        public_name = _public_text(name, secrets, 80)
+        if not public_name:
+            continue
+        row = {
+            "location": _public_text(node.location, secrets, 300),
+            "time": _public_text(node.time, secrets, 300),
+            "atmosphere": _public_text(node.atmosphere, secrets, 300),
+            "senses": _public_text(node.senses, secrets, 300),
+            "neighbors": [n for n in node.neighbors if _public_text(n, secrets, 80)],
+        }
+        # 字段为空不丢节点（裸节点是合法的）；**名字命中私密串才整条丢弃**。
+        nodes[public_name] = {key: value for key, value in row.items() if value}
+    if not nodes:
+        return None
+    return {
+        "current": _public_text(places.current or "", secrets, 80) or None,
+        "nodes": nodes,
+        "spent": int(places.spent),
+        "adjacency": places.adjacency,
+        "budget": places.budget,
+        "origin": places.origin,
     }
 
 
@@ -809,9 +1155,30 @@ def seed_for_inherit(
                 "mixed": bool(entry.mixed),
                 "depleted": bool(entry.depleted),
             }
-    return {
+    seed = {
         "version": WORLD_STATE_VERSION,
         "from_turn_id": int(from_turn_id),
         "inherited_at_chapter": int(chapter),
         "objects": seed_objects,
     }
+    places = previous_state.places if isinstance(previous_state, WorldState) else Places()
+    if places.nodes:
+        # 跨场继承地图：留痕清空（上一场的移动不带进新场），current / spent 保留。
+        seed["places"] = {
+            "current": places.current,
+            "nodes": {
+                name: {
+                    "location": node.location, "time": node.time,
+                    "atmosphere": node.atmosphere, "senses": node.senses,
+                    "card_id": node.card_id, "neighbors": list(node.neighbors),
+                    "origin": "inherited",
+                }
+                for name, node in sorted(places.nodes.items())
+            },
+            "moves": [],
+            "spent": int(places.spent),
+            "adjacency": places.adjacency,
+            "budget": places.budget,
+            "origin": "inherited",
+        }
+    return seed

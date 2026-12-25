@@ -599,3 +599,80 @@ def test_world_state_warning_is_absent_below_the_threshold(env):
     play(http, parent_id=root["summary"]["id"])
     context = json.loads(provider.chat.call_args_list[-1].args[1])
     assert "world_state_warning" not in context
+
+
+def test_b3_o2_warning_does_not_emit_empty_punctuation():
+    """B3-O2：`reject_reason` 为空时不该拼出「：；；」这种不可读文案。"""
+    from app.generation import theatre as stage
+
+    rounds = [{"changes": [{} for _ in range(4)],
+               "dropped": [{"reject_reason": ""} for _ in range(3)]}]
+    warning = stage.world_state_warning(rounds)
+    assert "：；" not in warning and "；；" not in warning
+    assert warning.endswith("请只对 world_state 里已经出现的对象做变更，不要凭空添加人物、道具或规则。")
+
+    with_reason = [{"changes": [{} for _ in range(4)],
+                    "dropped": [{"reject_reason": "unknown_item：道具卡里没有「钥匙」"},
+                                {"reject_reason": ""},
+                                {"reject_reason": "   "}]}]
+    readable = stage.world_state_warning(with_reason)
+    assert "unknown_item" in readable
+    assert "；；" not in readable and "：；" not in readable
+
+
+# ── B16 / B17：地图与场景移动 ─────────────────────────────────────────────
+
+
+def test_scene_cards_are_frozen_into_place_nodes_not_engine_cards(env):
+    """B17：`place_nodes` 冻结在根行，**不进 `engine_cards`**（32 张上限不动）。"""
+    http, _, provider = env
+    provider.chat.side_effect = [actor("甲"), actor("乙"), HOST]
+    root = play(http, **start(http))
+    scene = root["scene"]
+    assert [node["name"] for node in scene["place_nodes"]] == ["码头"]
+    assert scene["place_nodes"][0]["card_id"] == 4
+    assert all(card["kind"] != "scene" for card in scene["engine_cards"])
+
+
+def test_round_has_no_move_key_without_a_move_and_prompt_stays_unchanged(env):
+    """无移动时 `round` 不出 `move` 键；地图未声明邻接 → HOST prompt 不加约束。"""
+    http, _, provider = env
+    provider.chat.side_effect = [actor("甲"), actor("乙"), HOST]
+    result = play(http, **start(http))
+    assert "move" not in result["rounds"][0]
+    host_prompt = provider.chat.call_args_list[-1].args[0]
+    assert "场景地图" not in host_prompt
+    # 地图仍然可用（2 个节点：场景卡「码头」+ 开场地点「北港」）
+    places = result["world_state"]["places"]
+    assert places["current"] == "北港"
+    assert set(places["nodes"]) == {"码头", "北港"}
+    assert places["adjacency"] == "fallback_fully_connected"
+
+
+def test_move_is_persisted_and_moves_the_current_place(env):
+    """带 `move` 时 `round.move` 落库，且 `world_state.places.current` 跟着走。"""
+    http, _, provider = env
+    provider.chat.side_effect = [
+        actor("甲"), actor("乙"),
+        json.dumps({**json.loads(HOST), "move": {"to": "码头", "cost": 2,
+                                                 "reason": "跟到码头"}}),
+    ]
+    result = play(http, **start(http))
+    assert result["rounds"][0]["move"] == {"to": "码头", "cost": 2, "reason": "跟到码头"}
+    assert result["world_state"]["places"]["current"] == "码头"
+    assert result["world_state"]["places"]["spent"] == 2
+    assert result["world_state"]["places"]["moves"][-1]["accepted"] is True
+
+
+def test_declared_neighbours_add_the_move_rule_to_the_host_prompt(env):
+    """作者写了邻接表 → HOST prompt 追加 move 约束（无邻接表时不加）。"""
+    http, factory, provider = env
+    with factory.begin() as db:
+        card = db.get(StoryCard, 4)
+        card.fields = {"notes": "谜底", "neighbors": "北港"}
+    data = start(http)
+    provider.chat.side_effect = [actor("甲"), actor("乙"), HOST]
+    result = play(http, **data)
+    host_prompt = provider.chat.call_args_list[-1].args[0]
+    assert "场景地图" in host_prompt and "move" in host_prompt
+    assert result["world_state"]["places"]["adjacency"] == "declared"

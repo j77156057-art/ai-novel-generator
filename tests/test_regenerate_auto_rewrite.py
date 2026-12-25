@@ -102,7 +102,8 @@ def _isolate(monkeypatch) -> None:
     monkeypatch.setattr(engine_mod, "_require_distill_ready", lambda db, p: None)
     monkeypatch.setattr(engine_mod, "_style_narrative", lambda db, p: None)
     monkeypatch.setattr(engine_mod, "_catalog_reference_texts", lambda db, p: [])
-    monkeypatch.setattr(engine_mod, "_catalog_rewrite_reasons", lambda text, refs: [])
+    monkeypatch.setattr(engine_mod, "_catalog_rewrite_reasons",
+                    lambda text, refs, exempt=(): [])
     monkeypatch.setattr(engine_mod, "_item_holding_text", lambda db, p, n: "")
     monkeypatch.setattr(
         engine_mod, "_enqueue_v3_extraction", lambda *a, **k: {"enqueued": False})

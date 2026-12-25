@@ -42,7 +42,7 @@ class Turn(StrictRequest):
     request_id: str = Field(pattern=r"^[A-Za-z0-9_-]{8,64}$")
     parent_id: int | None = Field(default=None, gt=0)
     message: str = Field(min_length=1, max_length=3000)
-    mode: Literal["discuss", "draft", "manual"]
+    mode: Literal["discuss", "draft", "manual", "propose"]
     section: story.Section | None = None
     plan: story.Plan | None = None
     restart: bool = False
@@ -409,7 +409,17 @@ def detail(pid: int, tid: int, db: Session = Depends(get_db)):
         }
         pipeline["consistency_repair_candidates"] = repair_candidates
         payload["planning_pipeline"] = pipeline
+    proposal = None
+    if payload.get("proposal_id"):
+        from app.generation import outline_proposal as proposal_mod
+        from app.routers import outline_proposal as proposal_api
+
+        row_p = db.get(AssistantMessage, int(payload["proposal_id"]))
+        if (row_p is not None and row_p.project_id == pid
+                and row_p.kind == proposal_mod.KIND):
+            proposal = proposal_api._out(row_p)
     return dict(id=tid, conversation=lineage(db, pid, row), audit=audit,
+                proposal=proposal,
                 **{k: v for k, v in payload.items() if k not in (
                     "signature", "report", "report_source", "edit_number", "preserve")})
 
@@ -631,6 +641,14 @@ def create(pid: int, body: Turn, db: Session = Depends(get_db)):
         raise HTTPException(422, "请先整理出一版全书总纲再局部调整")
     if body.mode == "draft" and discussion_only(body.message):
         raise HTTPException(422, "你要求先讨论，请选择「只讨论」")
+    if body.mode == "propose":
+        if body.section or body.plan is not None:
+            raise HTTPException(422, "先出提案只接受方向说明，不能指定局部字段或提交完整总纲")
+        if discussion_only(body.message):
+            raise HTTPException(422, "你要求先讨论，请选择「只讨论」")
+        return _create_proposal_turn(
+            db, pid, body, project=project, active=active, draft=draft,
+            basis=basis, parent_id=parent_id, memo=memo, key=key, signature=signature)
     if body.plan:
         new = body.plan.model_dump()
         answer = "已另存你的手改稿，可以继续讨论。"
@@ -674,6 +692,48 @@ def create(pid: int, body: Turn, db: Session = Depends(get_db)):
                 applied_at=None, plan=new, restart=body.restart, preserve=editor.inherit(basis, new))
     row = save(db, AssistantMessage(project_id=pid, kind=story.TURN, role="assistant",
                                    text=answer, payload=data, dedupe_key=key), signature)
+    return detail(pid, row.id, db)
+
+
+def _create_proposal_turn(db, pid, body, *, project, active, draft, basis,
+                          parent_id, memo, key, signature):
+    """C9：`mode="propose"` —— 只出提案，不动总纲（V3）。
+
+    落**两条行**：① `outline_proposal`（提案本体，供既有 accept/revise/reject
+    复用）② `story_turn`（本轮对话，`payload["proposal_id"]` 指向 ①）。
+    为什么要两条：`detail()` / `lineage()` / `get_turn()` / `rows()` 全部只认
+    `story.TURN`；只写提案行会让 `/story-room` 的会话连续性断掉。
+    """
+    from app.generation import outline_proposal as proposal_mod
+    from app.routers import outline_proposal as proposal_api
+
+    provider = get_assistant_provider()
+    if not provider or isinstance(provider, LocalFallbackLLMProvider):
+        raise HTTPException(503, "请先在模型设置里配置助手模型，已有版本仍可查看和手改。")
+    context = proposal_api._context(
+        project, body.message.strip(),
+        previous=draft if isinstance(draft, dict) else None)
+    db.rollback()
+    try:
+        proposal, info = proposal_mod.generate(provider, context)
+    except ValueError as exc:
+        raise HTTPException(502, str(exc))
+    project, active = book(db, pid)
+    if story.fingerprint(project, active) != body.base:
+        raise HTTPException(409, "讨论期间作品已更新，请刷新后重试。")
+    proposal_row = proposal_api._persist(
+        db, pid, signature=signature, fingerprint=story.fingerprint(project, active),
+        proposal=proposal, info=info, parent_id=None, source="story_room",
+        request_id=body.request_id)
+    new = draft or {}
+    changed = [k for k in story.Plan.model_fields if new and new[k] != (draft or {}).get(k)]
+    data = dict(base=body.base, signature=signature, parent_id=parent_id, mode="propose",
+                draft_id=parent_id, message=body.message.strip(), memo=memo, section=None,
+                changed=changed, applied_at=None, plan=new, restart=body.restart,
+                preserve=editor.inherit(basis, new), proposal_id=proposal_row.id)
+    row = save(db, AssistantMessage(project_id=pid, kind=story.TURN, role="assistant",
+                                   text=proposal.answer, payload=data, dedupe_key=key),
+               signature)
     return detail(pid, row.id, db)
 
 

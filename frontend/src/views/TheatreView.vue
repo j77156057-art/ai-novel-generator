@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import {computed, nextTick, onMounted, onUnmounted, ref} from "vue";
-import {useRoute} from "vue-router";
+import {useRoute, useRouter} from "vue-router";
 import {ArrowRight, Check, ChevronLeft, CirclePlus, Feather, GitBranch, History, LoaderCircle, LockKeyhole, Play, Search, X} from "@lucide/vue";
 import {api} from "@/api/client";
 import type {CastMember, Lobby, Performance, PlayCheckpoint, TheatreCard, TheatreInput} from "@/api/theatre";
@@ -14,6 +14,7 @@ import {characterSheet, stateCount, stateGroups, stateText} from "@/utils/worldS
 import {branchTree, flattenTree, treeDepth} from "@/utils/playBranch";
 
 const route = useRoute();
+const router = useRouter();
 const pid = Number(route.params.id);
 // 从分区首页（`/play/:sid`）进来时，把开演拿到的根回合回填给这一局。
 // 没有 sid（旧的 `/play` 直链）时行为与改造前完全一致。
@@ -120,6 +121,27 @@ const characterStates = computed(()=>members.value.map(member=>{
     sheet: item ? characterSheet(item) : {attributes:{}, skills:{}},
   };
 }));
+// —— B16：地图（无 `places` 时整段不渲染）——
+const places = computed(()=>worldState.value?.places || null);
+const reachable = computed(()=>{
+  const data = places.value;
+  if (!data) return [];
+  const current = data.current || "";
+  const node = data.nodes?.[current];
+  if (node?.neighbors?.length) return node.neighbors;
+  // 兜底全联通态：所有其它节点都可达
+  return Object.keys(data.nodes || {}).filter(name=>name!==current);
+});
+const recentMoves = computed(()=>(places.value?.moves || []).slice(-3).reverse());
+function goTo(name:string){
+  // 只预填 action，**不自动发请求**（玩家自己再点行动）
+  action.value = "去" + name;
+}
+// —— B18：一键送入正文 ——
+function sendToWriting(roundId:number){
+  void router.push({name:"workspace", params:{id:pid},
+    query:{theatre_round:String(roundId)}});
+}
 // —— B7：分支树（≥3 层可读、节点可跳转）——
 const branchNodes = computed(()=>flattenTree(branchTree(room.value?.history)));
 const branchDepth = computed(()=>treeDepth(branchTree(room.value?.history)));
@@ -667,6 +689,28 @@ const ideas=[
               </li>
             </ul>
           </section>
+          <!-- B16：地点面板（本场没有 `places` → 整段不渲染） -->
+          <section v-if="places" class="places-panel" data-testid="places-panel" aria-label="地点">
+            <div class="places-head">
+              <small>地点 · 当前在「{{places.current || "未知"}}」</small>
+              <small v-if="places.adjacency === 'fallback_fully_connected'">未声明相邻关系（全联通）</small>
+            </div>
+            <div v-if="reachable.length" class="places-chips">
+              <button v-for="name in reachable" :key="name" type="button" class="link-btn"
+                      data-testid="place-chip" :disabled="!!busy" @click="goTo(name)">去{{name}}</button>
+            </div>
+            <ul v-if="recentMoves.length" class="places-moves" data-testid="places-moves">
+              <li v-for="move in recentMoves" :key="move.turn_id + '-' + move.seq">
+                {{move.origin_from}} → {{move.to}}（代价 {{move.cost}}）
+                <span v-if="!move.accepted">未成行：{{move.reject_reason}}</span>
+              </li>
+            </ul>
+          </section>
+          <!-- B18：一键送入正文 -->
+          <div v-if="current" class="send-to-writing">
+            <button class="link-btn" type="button" data-testid="theatre-to-writing"
+                    :disabled="!!busy" @click="sendToWriting(current.summary.id)">送入正文</button>
+          </div>
           <!-- B7：显式存档点（可从存档点继续；不继承存档点之后的变更） -->
           <section v-if="hasSession && checkpoints.length" class="checkpoints" data-testid="checkpoints" aria-label="存档点">
             <small>存档点 · 从这里继续不会带上之后的变更</small>

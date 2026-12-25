@@ -207,7 +207,8 @@ def test_create_is_idempotent_and_signature_mismatch_is_409(env):
     body = {"request_id": key, "genre": "tabletop"}
     first = http.post(PLAY, json=body)
     again = http.post(PLAY, json=body)
-    assert first.status_code == again.status_code == 201
+    # B2-O2（U1 已批准）：首次 201（创建）、幂等重放 200（不是「又创建了一次」）
+    assert first.status_code == 201 and again.status_code == 200
     assert again.json()["session"]["id"] == first.json()["session"]["id"]
     assert len(http.get(PLAY).json()["sessions"]) == 1
     changed = http.post(PLAY, json={**body, "title": "改了个标题"})

@@ -669,3 +669,15 @@ def test_quick_accept_still_works_on_a_fresh_proposal(env):
     assert response.status_code == 200
     assert len(_in_flight_runs(factory)) == 0
     assert jobs == []
+
+
+def test_b4_o2_clean_retry_clears_previous_violations():
+    """B4-O2：干净返回时 `info["violations"]` 必须是空的，不是上一轮残留。"""
+    leaky = payload(answer="第3章里主角会发现真相，伏笔在这里埋设。")
+    provider = Mock()
+    provider.chat.side_effect = [json.dumps(leaky, ensure_ascii=False),
+                                 json.dumps(GOOD, ensure_ascii=False)]
+    _, info = lib.generate(provider, {"作品": "夜渡"})
+    assert info["truncated"] is False
+    assert info["violations"] == []
+    assert info["attempts"] == 2

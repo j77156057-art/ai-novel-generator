@@ -177,3 +177,195 @@ def restore(pid: int, gid: int, body: RestoreBody, db: Session = Depends(get_db)
         "restored": True,
         "summary_tree": summary_tree,
     }
+
+
+# ── A9：规则豁免（`plot_bible["ai_flavor_exemptions"]`，值是 rule_id）──────
+
+#: `plot_bible` 里存豁免列表的键；**值是 rule_id 不是 label**（label 是文案）。
+EXEMPT_KEY = "ai_flavor_exemptions"
+MAX_EXEMPTIONS = 8
+
+
+class ExemptionsBody(StrictRequest):
+    exemptions: list[str] = Field(default_factory=list, max_length=MAX_EXEMPTIONS)
+
+
+def _exemptions(project: Project) -> list[str]:
+    """项目级豁免列表（只保留规则库里真实存在的 rule_id）。"""
+    from app.generation import ai_flavor_catalog as catalog
+
+    bible = project.plot_bible if isinstance(project.plot_bible, dict) else {}
+    raw = bible.get(EXEMPT_KEY)
+    if not isinstance(raw, (list, tuple)):
+        return []
+    valid = {rule.id for rule in catalog.RULES}
+    return [str(item) for item in raw if str(item) in valid]
+
+
+@router.get("/deslop-exemptions")
+def get_exemptions(pid: int, db: Session = Depends(get_db)):
+    """已有豁免 + 可选规则清单（前端只显示 label，提交时回 id）。"""
+    from app.generation import ai_flavor_catalog as catalog
+
+    book = _project(db, pid)
+    return {
+        "exemptions": _exemptions(book),
+        "rules": [{"id": rule.id, "label": rule.label,
+                   "category": rule.category, "severity": rule.severity}
+                  for rule in catalog.RULES],
+    }
+
+
+@router.put("/deslop-exemptions")
+def put_exemptions(pid: int, body: ExemptionsBody, db: Session = Depends(get_db),
+                   request: Request = None):
+    """写 `plot_bible["ai_flavor_exemptions"]`。
+
+    独立端点（**不复用 `PUT /deslop-mode`**）：`ModeBody.mode` 是单值枚举，
+    塞 `list[str]` 进去会破坏它的 `StrictRequest` 契约与既有 L2 开关调用方。
+    """
+    from app.generation import ai_flavor_catalog as catalog
+
+    _same_origin(request)
+    book = _project(db, pid)
+    valid = {rule.id for rule in catalog.RULES}
+    unknown = [item for item in body.exemptions if item not in valid]
+    if unknown:
+        raise HTTPException(422, f"未知的规则编号：{unknown[0]}")
+    bible = dict(book.plot_bible) if isinstance(book.plot_bible, dict) else {}
+    bible[EXEMPT_KEY] = list(dict.fromkeys(body.exemptions))  # 去重、保序
+    book.plot_bible = bible
+    db.commit()
+    return {"exemptions": bible[EXEMPT_KEY]}
+
+
+# ── A11：再跑一次（借 `engine._deslop_guard` 的多轮循环，不复制第二套）────
+
+#: `quality["deslop"]["rerun"]` 的历史保留条数。
+RERUN_PASSES_LIMIT = 3
+#: 与 `engine._deslop_guard` 的 `info` 里要覆盖到 `quality["deslop"]` 的键。
+_RERUN_CARRY = (
+    "mode", "hits", "score", "gaze_count", "force_gaze", "rules", "flagged",
+    "rewrite", "rounds", "stop_reason", "rounds_detail",
+    "before_score", "after_score",
+)
+
+
+class RerunBody(StrictRequest):
+    expected_text_version: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+@router.post("/generations/{gid}/deslop-rerun")
+def rerun(pid: int, gid: int, body: RerunBody, db: Session = Depends(get_db),
+          request: Request = None):
+    """再跑一次（A11）：作者显式重跑去 AI 味，借 `_deslop_guard(force_mode="rewrite")`。
+
+    ⚠️ **不在这里写多轮循环**——那会是第二套口径（护栏 / stop_reason /
+    original_text 各一份）。本文件只做「校验 → 借循环 → CAS 落库」。
+    ⚠️ **不改摘要**（U2）：rerun 改的是正文，`provider.summarize` 不在范围内
+    → 置 `summary_stale=True` 并在响应里带出去，由前端提示「可重生成本段摘要」。
+    """
+    _same_origin(request)
+    project = _project(db, pid)
+    gen = db.get(Generation, gid)
+    if gen is None or gen.project_id != pid:
+        raise HTTPException(404, "找不到这段正文")
+
+    before_text = gen.text or ""
+    if text_version(before_text) != body.expected_text_version:
+        raise HTTPException(409, "正文已更新，请刷新后重试")
+
+    if _effective_mode(project) == "off":
+        raise HTTPException(409, "文风引擎已关闭，请先在写作面板打开")
+
+    from app.llm.provider import LocalFallbackLLMProvider, get_llm_provider
+
+    provider = get_llm_provider()
+    if not provider or isinstance(provider, LocalFallbackLLMProvider):
+        raise HTTPException(503, "请先配置写作模型")
+
+    before_raw = gen.quality_json
+    before_summary = gen.summary
+    chapter_range = gen.chapter_range
+
+    # 不在模型调用期间占用数据库连接（学 `routers/theatre.py` 的做法）。
+    db.rollback()
+
+    from app.generation.engine import _deslop_guard
+    from app.generation import plot_progress
+
+    try:
+        new_text, info = _deslop_guard(
+            db, project, provider, before_text,
+            max_chars=None,
+            chapter=plot_progress.single_chapter(chapter_range),
+            summary=before_summary,
+            force_mode="rewrite",
+        )
+    except Exception as exc:  # noqa: BLE001 —— 引擎异常要说清原因，不静默
+        _logger.warning("去 AI 味再跑失败（project %s）", pid, exc_info=True)
+        raise HTTPException(409, f"再跑一次失败：{exc}") from exc
+    if info is None:
+        raise HTTPException(409, "这一段没有可再跑的文风引擎记录，请刷新后重试")
+
+    quality = _load_quality(before_raw)
+    previous = quality.get("deslop") if isinstance(quality.get("deslop"), dict) else {}
+    rounds = int(info.get("rounds") or 0)
+
+    if rounds <= 0:
+        # 一轮都没采纳：**不写正文**，也不动原稿与 rerun 计数。
+        return {"generation_id": gid, "text_version": text_version(before_text),
+                "applied": False, "summary_stale": False, "deslop": previous}
+
+    merged = dict(previous)
+    # 原稿只在首次写入（= 引擎第一次动手之前的正文）；已有则保留不动。
+    if not isinstance(previous.get("original_text"), str):
+        merged["original_text"] = before_text
+        merged["original_summary"] = before_summary
+    merged["restored"] = False
+    merged["restored_at"] = None
+    for key in _RERUN_CARRY:
+        if key in info:
+            merged[key] = info[key]
+    rerun_history = previous.get("rerun") if isinstance(previous.get("rerun"), dict) else {}
+    passes = list(rerun_history.get("passes") or [])
+    passes.append({
+        "rounds": rounds,
+        "stop_reason": info.get("stop_reason") or "",
+        "before_score": info.get("before_score"),
+        "after_score": info.get("after_score"),
+        "rounds_detail": info.get("rounds_detail") or [],
+    })
+    merged["rerun"] = {
+        "count": int(rerun_history.get("count") or 0) + 1,
+        "at": datetime.now(timezone.utc).isoformat(),
+        "before_text_version": body.expected_text_version,
+        "applied": True,
+        "passes": passes[-RERUN_PASSES_LIMIT:],
+    }
+    # U2：正文变了、摘要没动 → 明确标出来（不静默）。
+    merged["summary_stale"] = True
+
+    new_quality = dict(quality)
+    new_quality["deslop"] = merged
+    new_raw = json.dumps(new_quality, ensure_ascii=False)
+
+    result = db.execute(
+        update(Generation)
+        .where(Generation.id == gid, Generation.project_id == pid,
+               Generation.text == before_text,
+               Generation.quality_json == before_raw)
+        .values(text=new_text, quality_json=new_raw)
+    )
+    if result.rowcount != 1:
+        db.rollback()
+        raise HTTPException(409, "正文已更新，请刷新后重试")
+    db.commit()
+    db.refresh(gen)
+    return {
+        "generation_id": gid,
+        "text_version": text_version(gen.text or ""),
+        "applied": True,
+        "summary_stale": True,
+        "deslop": merged,
+    }

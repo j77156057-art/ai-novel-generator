@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import secrets
 from typing import Annotated, Literal
 
@@ -90,11 +91,24 @@ class Decision(Action):
     shift: Shift | None = None
 
 
+class PlaceMove(StrictRequest):
+    """一次场景移动声明（B16）。**可选字段**：老 JSON 不带 → 行为不变。
+
+    注意与前端 TS `Move`（角色行动 `{action,speech,leave}`）区分：不同层不同语义。
+    留痕类叫 `play_world.MoveLog`。
+    """
+
+    to: Name
+    cost: int = Field(default=1, strict=True, ge=1, le=5)
+    reason: OptionalText = ""
+
+
 class Result(StrictRequest):
     consequence: Text
     hook: Text
     end: bool = Field(strict=True)
     changes: list[StateChange] = Field(default_factory=list, max_length=8)
+    move: PlaceMove | None = None
 
 
 class AdventureResult(Result):
@@ -170,6 +184,19 @@ WARNING_MIN_CHANGES = 4
 WARNING_DROP_RATIO = 0.5
 
 
+def _place_rule(places) -> str:
+    """地图启用时的 HOST 追加约束；无地图 / 全联通兜底 → `""`（prompt 逐字节不变）。"""
+    if places is None or not getattr(places, "nodes", None):
+        return ""
+    if getattr(places, "adjacency", "") == "fallback_fully_connected":
+        # 兜底态不下发 move 约束（不鼓励无图乱走）。
+        return ""
+    return ("\n本场有已冻结的场景地图。人物要换地点时，在 JSON 另加 move 对象："
+            "{\"to\":\"相邻地点名\",\"cost\":1,\"reason\":\"可观察原因\"}。"
+            "只能移动到 places.current 的 neighbours 里列出的地点；"
+            "当前地点不许直接跳到不相邻处，也不要自行发明地点名。不要在没有移动时写 move。")
+
+
 def _tabletop_check(scene, present, player, roll, world, turn_no):
     """跑团检定（B13–B15）：属性/技能修正 + 规则卡难度 + 成长写回。
 
@@ -205,9 +232,12 @@ def world_state_warning(rounds) -> str:
         return ""
     if len(dropped) <= len(changes) * WARNING_DROP_RATIO:
         return ""
+    # B3-O2：空 reason 要先滤掉，否则拼出「：；；」这种不可读的东西。
     reasons = "；".join(
-        str(item.get("reject_reason") or "").strip()
-        for item in dropped[:3] if isinstance(item, dict)
+        reason for reason in (
+            str(item.get("reject_reason") or "").strip()
+            for item in dropped[:3] if isinstance(item, dict)
+        ) if reason
     )
     tail = f"：{reasons}" if reasons else ""
     return (f"上一轮有 {len(dropped)} 条状态变化未通过校验{tail}。"
@@ -496,6 +526,59 @@ def runtime_cards(db, project) -> list[dict]:
     return result
 
 
+#: 场景卡里读邻接表的字段名（作者手写，几种写法都认）。
+_PLACE_NEIGHBOR_KEYS = ("neighbors", "neighbours", "相邻", "links")
+
+
+def _place_neighbors(fields: dict) -> list[str]:
+    for key in _PLACE_NEIGHBOR_KEYS:
+        raw = fields.get(key)
+        if isinstance(raw, (list, tuple)):
+            items = [str(item).strip() for item in raw]
+        elif isinstance(raw, str) and raw.strip():
+            items = [part.strip() for part in re.split(r"[,，、/\n;；]+", raw)]
+        else:
+            continue
+        cleaned = list(dict.fromkeys(item for item in items if item))
+        if cleaned:
+            return cleaned
+    return []
+
+
+def runtime_places(db, project) -> list[dict]:
+    """把启用的**场景卡**冻结成地点节点定义（B17）。
+
+    `fields` 里读 `location` / `time` / `atmosphere` / `senses`（沿用
+    `roster()` 的字段名）；邻接表读 `neighbors` / `neighbours` / `相邻` / `links`。
+
+    ⚠️ **不进 `engine_cards`**：`runtime_cards()` 有 32 张上限、kinds 也不含
+    `scene`；塞进去会挤掉其它卡，还会改 `writer_snapshot` 的 `scene.cards`
+    投影与 `public["engine_cards"]` 的提示词内容。新键零风险。
+    """
+    rows = db.scalars(select(StoryCard).where(
+        StoryCard.project_id == project.id,
+        StoryCard.enabled.is_(True),
+        StoryCard.kind == "scene",
+    ).order_by(StoryCard.sort_order, StoryCard.id).limit(play_world.MAX_PLACE_NODES)).all()
+    result: list[dict] = []
+    for row in rows:
+        fields = row.fields if isinstance(row.fields, dict) else {}
+        name = str(row.title or "").strip()[:80]
+        if not name:
+            continue
+        result.append({
+            "name": name,
+            "location": str(fields.get("location") or "").strip()[:300],
+            "time": str(fields.get("time") or "").strip()[:300],
+            "atmosphere": str(fields.get("atmosphere") or "").strip()[:300],
+            "senses": str(fields.get("senses") or "").strip()[:300],
+            "card_id": row.id,
+            "neighbors": _place_neighbors(fields),
+            "origin": "card",
+        })
+    return result
+
+
 def freeze(db, project, opening):
     cards, _ = roster(db, project)
     index = {card["key"]: card for card in cards}
@@ -512,7 +595,8 @@ def freeze(db, project, opening):
         names.add(name)
         cast.append({**card, **seat.model_dump()})
     return dict(chapter=opening.chapter, place=opening.place, conflict=opening.conflict,
-                cast=cast, mode=opening.mode, engine_cards=runtime_cards(db, project))
+                cast=cast, mode=opening.mode, engine_cards=runtime_cards(db, project),
+                place_nodes=runtime_places(db, project))
 
 
 def recollections(scene, rounds):
@@ -765,7 +849,8 @@ def advance(provider, scene, rounds, event, player, move):
                      Decision, seat["secret"])
         moves.append(dict(name=name, **choice.model_dump(include=set(Action.model_fields))))
         memories.append(dict(name=name, **choice.model_dump(exclude=set(Action.model_fields), exclude_none=True)))
-    result = ask(provider, HOST + host_rule, public, schema)
+    result = ask(provider, HOST + host_rule + _place_rule(world.places),
+                 public, schema)
     remaining = len(present) - sum(m["leave"] for m in moves)
     reason = ("在场不足两人" if remaining < 2 else "已达回合上限" if len(rounds)+1 >= LIMIT
               else "玩家离场" if mode in PLAYER_MODES and move.leave
@@ -774,6 +859,10 @@ def advance(provider, scene, rounds, event, player, move):
     if isinstance(result, AdventureResult) and not reason:
         extra["choices"] = result.choices
     extra["changes"] = [change.model_dump() for change in result.changes]
+    if result.move is not None:
+        # 无移动时**不出 `move` 键**（老形状不变）。
+        extra["move"] = {"to": result.move.to, "cost": result.move.cost,
+                         "reason": result.move.reason}
     growth = extra.pop("_growth", None)
     if growth:
         # B13：成长写回走 engine origin（R9：模型不能直接改余额）。

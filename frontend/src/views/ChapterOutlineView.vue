@@ -621,7 +621,7 @@ const qaTo = ref("");
 const qaPrefix = ref("0");
 const qaScanNames = ref(false);
 const qaShowAll = ref(false);
-const qaRunning = ref<"gate" | "audit" | "dedup" | "apply" | null>(null);
+const qaRunning = ref<"gate" | "audit" | "dedup" | "apply" | "repair" | null>(null);
 const qaError = ref<string | null>(null);
 const qaGate = ref<OutlineQaGateResult | null>(null);
 const qaAudit = ref<OutlineQaAuditReport | null>(null);
@@ -633,6 +633,7 @@ const qaRunningLabel = computed(() => {
   if (qaRunning.value === "gate") return "运行门禁";
   if (qaRunning.value === "audit") return "语义体检";
   if (qaRunning.value === "dedup") return "生成去重计划";
+  if (qaRunning.value === "repair") return "修复章纲";
   if (qaRunning.value === "apply") return "应用改写";
   return "";
 });
@@ -686,7 +687,7 @@ const qaAuditMetrics = computed(() => {
   return parts.join(" · ");
 });
 
-function rememberQaJob(jobId: number | null, kind: "audit" | "dedup" | null): void {
+function rememberQaJob(jobId: number | null, kind: "audit" | "dedup" | "repair" | null): void {
   try {
     if (jobId && kind) sessionStorage.setItem(qaJobKey, JSON.stringify({ jobId, kind }));
     else sessionStorage.removeItem(qaJobKey);
@@ -719,7 +720,7 @@ async function jumpToChapter(chapter: number): Promise<void> {
   });
 }
 
-async function watchQaJob(jobId: number, kind: "audit" | "dedup"): Promise<void> {
+async function watchQaJob(jobId: number, kind: "audit" | "dedup" | "repair"): Promise<void> {
   let stopByUnmount = false;
   try {
     let job = await api.getOutlineQaJob(projectId.value, jobId);
@@ -744,6 +745,16 @@ async function watchQaJob(jobId: number, kind: "audit" | "dedup"): Promise<void>
         kind: "ok",
         text: `语义体检完成：${qaAudit.value?.issues.length ?? 0} 条问题`,
       };
+    } else if (kind === "repair") {
+      // repair 的 job.result 形状与 audit 不同（语义修复 + 连续性修复的回执），
+      // 这里只给一句可读结论并刷新章纲与 QA 报告。
+      const result = (job.result ?? {}) as Record<string, unknown>;
+      const keys = Object.keys(result).filter(key => result[key]);
+      flash.value = {
+        kind: "ok",
+        text: `章纲已按体检结论局部修复${keys.length ? `（${keys.join("、")}）` : ""}，请复核后决定是否启用。`,
+      };
+      await load();
     } else {
       qaPlan.value = (job.result as OutlineQaDedupPlan) ?? null;
       flash.value = {
@@ -777,13 +788,15 @@ async function resumeStoredQaJob(): Promise<void> {
   }
   const jobId = Number(data.jobId);
   const kind = data.kind;
-  if (!Number.isInteger(jobId) || jobId <= 0 || (kind !== "audit" && kind !== "dedup")) {
+  if (!Number.isInteger(jobId) || jobId <= 0
+      || !["audit", "dedup", "repair"].includes(kind || "")) {
     rememberQaJob(null, null);
     return;
   }
-  qaRunning.value = kind;
+  const runKind = kind as "audit" | "dedup" | "repair";
+  qaRunning.value = runKind;
   try {
-    await watchQaJob(jobId, kind);
+    await watchQaJob(jobId, runKind);
   } catch (err) {
     qaError.value = describeError(err);
     qaRunning.value = null;
@@ -851,6 +864,29 @@ async function runQaDedup(): Promise<void> {
     if (!created.job_id) throw new Error("任务创建失败，请重试");
     rememberQaJob(created.job_id, "dedup");
     await watchQaJob(created.job_id, "dedup");
+  } catch (err) {
+    qaError.value = describeError(err);
+    qaRunning.value = null;
+    rememberQaJob(null, null);
+  }
+}
+
+async function runQaRepair(): Promise<void> {
+  if (qaRunning.value !== null) return;
+  qaRunning.value = "repair";
+  qaError.value = null;
+  try {
+    const from = parseChapter(fromInput.value) ?? 1;
+    const to = parseChapter(toInput.value) ?? 0;
+    const created = await api.startOutlineQaRepair(projectId.value, {
+      from_chapter: from,
+      ...(to ? { to_chapter: to } : {}),
+      severity: ["high", "medium"],
+      max_chapters: 10,
+    });
+    if (!created.job_id) throw new Error("任务创建失败，请重试");
+    rememberQaJob(created.job_id, "repair");
+    await watchQaJob(created.job_id, "repair");
   } catch (err) {
     qaError.value = describeError(err);
     qaRunning.value = null;
@@ -1225,6 +1261,15 @@ onUnmounted(() => {
           @click="runQaDedup"
         >
           生成去重计划
+        </button>
+        <button
+          type="button"
+          class="btn"
+          data-testid="qa-repair"
+          :disabled="qaRunning !== null"
+          @click="runQaRepair"
+        >
+          修复章纲
         </button>
         <button
           type="button"

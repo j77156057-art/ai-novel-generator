@@ -215,10 +215,12 @@ def generate(provider, context: dict, *, attempts: int = 2) -> tuple[Proposal, d
             proposal = None
             continue
         violations = scan_detail_leak(proposal)
+        # B4-O2：赋值必须在 `if not violations` **之前**——否则干净返回时
+        # `info["violations"]` 会残留上一轮的违规列表。
+        info["violations"] = violations
         if not violations:
             info["chars"] = proposal_chars(proposal)
             return proposal, info
-        info["violations"] = violations
         last_error = "越界写了章级细节：" + "、".join(violations[:3])
 
     if proposal is None:
@@ -261,3 +263,77 @@ def to_architecture(proposal: Proposal) -> dict:
         volumes=proposal.volumes,
         timeline=events,
     ).model_dump()
+
+
+# ── C10-a：提案态的分卷级确定性门禁 ──────────────────────────────────────
+
+
+def _bigram_overlap(a: str, b: str) -> float:
+    """两段文本的字符二元组重合度（0–1）；任一侧过短 → 0。"""
+    text_a = re.sub(r"[^\u4e00-\u9fffA-Za-z0-9]+", "", a or "")
+    text_b = re.sub(r"[^\u4e00-\u9fffA-Za-z0-9]+", "", b or "")
+    if len(text_a) < 2 or len(text_b) < 2:
+        return 0.0
+    grams_a = {text_a[i:i + 2] for i in range(len(text_a) - 1)}
+    grams_b = {text_b[i:i + 2] for i in range(len(text_b) - 1)}
+    if not grams_a or not grams_b:
+        return 0.0
+    return len(grams_a & grams_b) / len(grams_a | grams_b)
+
+
+def proposal_gate(proposal: Proposal) -> dict:
+    """提案态的分卷级确定性门禁（**不跑 `evaluate_gate`**，C10-a）。
+
+    为什么不用 `evaluate_gate`：它吃的是**章纲**（`project.outline`），而提案态
+    `project.outline` 必然为空 → 它必然 `block("章纲为空")`，等于「提案永不允许
+    深入」= 功能死。这里改成**分卷级**判据，复用 `outline_qa` 的确定性算法
+    （不新写相似度算法）：
+
+      - `find_adjacent_duplicates(rows, threshold=0.4)` → 相邻卷模板化重复 → blocking
+      - `check_titles(title_rows)` → 卷名重复 / 重复种数 → warning
+      - synopsis 与 ending 的二元组重合 ≥ 0.8 → warning（结局只是复述梗概）
+
+    ⚠️ `rows` 用「卷」不用「章」：`evaluate_gate._chapter_numbers` 认 `第N章`。
+       但 `check_titles` 的 `_TITLE_RE` 只认 `第N章《…》` —— 所以**标题检查单独
+       用一份 `第N章《卷名》` 的行**（它只读标题，不参与相似度）。
+
+    Returns:
+        `{"status": "pass"|"warn"|"block", "blocking": [...], "warnings": [...],
+        "checks": {...}, "source": "proposal_gate_v1"}`
+    """
+    from app.outline_qa import similarity, titles
+
+    rows = [
+        f"第{volume.start}卷《{volume.title}》：{volume.goal}；转折：{volume.turn}"
+        for volume in proposal.volumes
+    ]
+    title_rows = [f"第{volume.start}章《{volume.title}》" for volume in proposal.volumes]
+
+    blocking: list[str] = []
+    warnings: list[str] = []
+
+    duplicates = similarity.find_adjacent_duplicates(rows, threshold=0.4, stopwords=[])
+    blocking.extend(issue.reason for issue in duplicates)
+
+    title_issues = titles.check_titles(title_rows)
+    warnings.extend(issue.reason for issue in title_issues)
+
+    overlap = _bigram_overlap(proposal.overview.synopsis, proposal.overview.ending)
+    if overlap >= 0.8:
+        warnings.append(f"终局几乎复述了简介（重合 {overlap:.0%}）")
+    if proposal.volumes[-1].end < 2:
+        blocking.append("全书至少 2 章")
+
+    status = "block" if blocking else ("warn" if warnings else "pass")
+    return {
+        "status": status,
+        "blocking": blocking,
+        "warnings": warnings,
+        "checks": {
+            "adjacent_duplicates": [issue.reason for issue in duplicates],
+            "titles": [issue.reason for issue in title_issues],
+            "ending_overlap": round(overlap, 3),
+            "volumes": len(proposal.volumes),
+        },
+        "source": "proposal_gate_v1",
+    }

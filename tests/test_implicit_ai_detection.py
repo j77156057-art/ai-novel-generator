@@ -86,3 +86,23 @@ def test_corpus_report_preserves_book_mapping_and_reference_selection():
     assert set(report["reference_group_baselines"]) == {"romance", "dragon"}
     assert {book["title"] for book in report["books"]} == {"参考言情", "参考龙族", "生成样本"}
     json.dumps(report, ensure_ascii=False)
+
+
+def test_status_follows_mode_and_shadow_is_the_default():
+    """A10：`detect()` 的 `status` 跟随 `mode`；缺省 `shadow` 逐字节不变。"""
+    text = "他显然非常紧张，情绪复杂，内心充满了孤独和希望。\n这一刻，命运仿佛被重新书写。"
+    default = detect(text)
+    shadow = detect(text, mode="shadow")
+    assert default["status"] == "shadow"
+    assert default["mode"] == "shadow"
+    # 缺省路径与显式 shadow 完全相同（零回归基线）
+    assert json.dumps(default, ensure_ascii=False, sort_keys=True) == \
+        json.dumps(shadow, ensure_ascii=False, sort_keys=True)
+    for mode in ("report", "rewrite"):
+        got = detect(text, mode=mode)
+        assert got["status"] == mode
+        assert got["mode"] == mode
+        # 除 mode/status 外其余字段与 shadow 相同
+        rest_got = {k: v for k, v in got.items() if k not in ("mode", "status")}
+        rest_shadow = {k: v for k, v in shadow.items() if k not in ("mode", "status")}
+        assert rest_got == rest_shadow

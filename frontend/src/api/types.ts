@@ -653,6 +653,49 @@ export type ChapterState = {
   previous_event?: string;
   reason?: string;
 };
+/** A9：规则豁免列表 + 可选规则清单。 */
+export interface DeslopExemptions {
+  exemptions: string[];
+  rules: { id: string; label: string; category: string; severity: string }[];
+}
+
+/** A11：再跑一次的留痕。 */
+export interface DeslopRerun {
+  count: number;
+  at: string;
+  before_text_version: string;
+  applied: boolean;
+  passes: Array<{
+    rounds: number;
+    stop_reason: string;
+    before_score: number;
+    after_score: number;
+    rounds_detail: Array<{
+      round: number; before_score: number; after_score: number;
+      applied: boolean; reason: string; attempt?: number;
+    }>;
+  }>;
+}
+
+/** A11 再跑端点的响应。 */
+export interface DeslopRerunResult {
+  generation_id: number;
+  text_version: string;
+  applied: boolean;
+  summary_stale?: boolean;
+  deslop?: GenerationQuality["deslop"];
+}
+
+/** C10-a：提案态分卷级门禁回执。 */
+export interface OutlineProposalGate {
+  status: "pass" | "warn" | "block";
+  blocking: string[];
+  warnings: string[];
+  checks?: Record<string, unknown>;
+  source?: string;
+  generated_at?: string;
+}
+
 /** 大纲两段式提案（C1–C6）：先定方向，确认后才展开细节。 */
 export interface OutlineProposal {
   id: number;
@@ -667,7 +710,8 @@ export interface OutlineProposal {
   /** U3：时间线骨架由分卷走向合成（不是模型产出），深入构造时会被细化。 */
   synthesized_timeline: boolean;
   parent_proposal_id: number | null;
-  source: "agent" | "http" | string;
+  source: "agent" | "http" | "story_room" | string;
+  gate?: OutlineProposalGate | null;
   base_fingerprint: string;
   created_at: string | null;
 }
@@ -853,6 +897,12 @@ export interface GenerationQuality {
     original_summary?: string | null;
     restored?: boolean;
     restored_at?: string;
+    /** A11：再跑一次的留痕（历史最多 3 条）。 */
+    rerun?: DeslopRerun;
+    /** U2：再跑改了正文但没改摘要 → 明确标出来（不静默）。 */
+    summary_stale?: boolean;
+    /** A9：本次被豁免的 rule_id（只读回显）。 */
+    exempted?: string[];
   };
   /** 35 条 AI 腔规则的命中情况。 */
   ai_flavor_catalog?: {

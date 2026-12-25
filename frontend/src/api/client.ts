@@ -59,6 +59,8 @@ import type {
   BookDigestReviewResponse,
   BookDigestVerify,
   DeslopMode,
+  DeslopExemptions,
+  DeslopRerunResult,
   OutlineProposal,
   ChapterOutlineApplyRequest,
   ChapterOutlineDraftRequest,
@@ -1338,6 +1340,17 @@ export const api = {
       jsonInit("POST", { key, decision, note, expected_text_version: expectedTextVersion }),
     ),
 
+  // ── 文风引擎 A9 / A11 ────────────────────────────────────────────────
+  deslopExemptions: (projectId: number) =>
+    request<DeslopExemptions>(`/projects/${projectId}/deslop-exemptions`),
+  setDeslopExemptions: (projectId: number, exemptions: string[]) =>
+    request<{ exemptions: string[] }>(`/projects/${projectId}/deslop-exemptions`,
+      jsonInit("PUT", { exemptions })),
+  deslopRerun: (projectId: number, generationId: number, expectedTextVersion: string) =>
+    request<DeslopRerunResult>(
+      `/projects/${projectId}/generations/${generationId}/deslop-rerun`,
+      jsonInit("POST", { expected_text_version: expectedTextVersion })),
+
   // ── 大纲两段式提案（C3/C4/C8）────────────────────────────────────────
   outlineProposals: (pid: number) =>
     request<{ proposals: OutlineProposal[] }>(`/projects/${pid}/outline-proposals`),
@@ -2576,6 +2589,13 @@ export const api = {
     ),
 
   /** 章纲体检：按最近审计生成去重计划（后台跑）。 */
+  /** C10-b：只修不重生成（对已有章纲跑语义修复 + 连续性修复）。 */
+  startOutlineQaRepair: (
+    projectId: number,
+    body: { from_chapter?: number; to_chapter?: number; severity?: string[]; max_chapters?: number },
+  ) =>
+    request<{ status: string; job_id?: number }>(
+      `/projects/${projectId}/outline/qa/repair`, jsonInit("POST", body)),
   startOutlineQaDedup: (
     projectId: number,
     body: {

@@ -78,7 +78,7 @@ async function backToAudit(id:number){
   await load(id);
   if(turn.value?.id===id)openEditor();
 }
-const mode=ref<"discuss"|"draft">("discuss");
+const mode=ref<"discuss"|"draft"|"propose">("discuss");
 const scope=ref<Section|"">("");
 const busy=ref("");
 const message=ref("");
@@ -269,6 +269,8 @@ async function acceptStoryTurn(result:StoryTurn){
   }
   if(result.mode!=="discuss")pane.value="book";
   await setTurn(result);
+  // C9：提案分支产出的是提案行 —— 刷新提案面板，让作者在同一页确认 / 改一改。
+  if(result.proposal) await loadProposals();
 }
 async function resumeDeep(jobId:number){
   return run("恢复大纲规划",async()=>acceptStoryTurn(await waitDeepJob(jobId,true)));
@@ -773,6 +775,9 @@ function askThread(i:number){
         <div class="modes">
           <button type="button" :aria-pressed="mode==='discuss'" @click="mode='discuss'">只讨论</button>
           <button type="button" :aria-pressed="mode==='draft'" @click="mode='draft'">整理总纲</button>
+          <button type="button" data-testid="propose-mode" :aria-pressed="mode==='propose'"
+                  title="只出全书简介与分卷走向，确认后再展开细节"
+                  @click="mode='propose'">先出提案</button>
           <select v-if="mode==='draft'&&plan&&!restart" v-model="scope" aria-label="调整范围">
             <option value="">全书</option>
             <option v-for="(label,k) in sections" :key="k" :value="k">只改{{label}}</option>
@@ -787,7 +792,7 @@ function askThread(i:number){
             <small>架构、人物、关系、伏笔、独立审查和整合 Agent 会分别调用模型，并按每 10 章一段扩写全书章纲。实际调用次数随篇幅增加。</small>
           </span>
         </label>
-        <div class="actions"><small>{{message.length>3000?"超出 "+(message.length-3000)+" 字，请精简":mode==="discuss"?"保留底稿，只聊想法":"另存草案，等你确认"}}</small>
+        <div class="actions"><small>{{message.length>3000?"超出 "+(message.length-3000)+" 字，请精简":mode==="discuss"?"保留底稿，只聊想法":mode==="propose"?"只出全书简介与分卷走向":"另存草案，等你确认"}}</small>
           <button class="btn primary" :disabled="!!busy||!message.trim()||message.length>3000||deepMode&&!deepConsent" aria-label="发送"><ArrowUp :size="18"/></button></div>
       </form>
     </aside>

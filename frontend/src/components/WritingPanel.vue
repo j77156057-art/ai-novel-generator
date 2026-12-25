@@ -64,6 +64,8 @@ const props = withDefaults(
     open?: boolean;
     /** 打开时定位到哪一段；null = 最新一段。 */
     initialSegmentNo?: number | null;
+    /** B18：从文游「送入正文」带过来的回合 id（预填 theatreRoundId）。 */
+    initialTheatreRound?: number | null;
     /** view = 只看；continue = 打开后立即续写；regenerate = 立即重生成定位段。 */
     mode?: "view" | "continue" | "regenerate";
     /** 单调递增：同一面板再次从卡片打开时用它触发新一轮生成。 */
@@ -75,6 +77,7 @@ const props = withDefaults(
   {
     open: true,
     initialSegmentNo: null,
+    initialTheatreRound: null,
     mode: "view",
     runKey: 0,
     instruction: "",
@@ -604,12 +607,33 @@ async function changeDeslopMode(event: Event): Promise<void> {
   }
 }
 
+/** 只拉一次文游大厅（B18 预填下拉要有记录，否则选择器是空的）。 */
+async function loadTheatreOnce(): Promise<void> {
+  if (theatreLoaded.value || theatreLoading.value) return;
+  theatreLoading.value = true;
+  theatreError.value = "";
+  try {
+    const lobby = await api.theatre(props.projectId);
+    theatreRecords.value = lobby.history;
+    theatreBefore.value = lobby.before;
+    theatreLoaded.value = true;
+  } catch (err) {
+    theatreError.value = textOf(err);
+  } finally {
+    theatreLoading.value = false;
+  }
+}
+
 async function bootstrap(): Promise<void> {
   loading.value = true;
   loadError.value = "";
   try {
     await Promise.all([loadProject(), loadSegments(), loadDeslopMode()]);
     selectSegment(props.initialSegmentNo);
+    if (props.initialTheatreRound) {
+      theatreRoundId.value = String(props.initialTheatreRound);
+      await loadTheatreOnce();
+    }
   } catch (err) {
     loadError.value = `读取失败：${textOf(err)}`;
   } finally {
@@ -1625,6 +1649,15 @@ watch(
   () => props.open,
   (open) => {
     if (open) void autoCheckGaps();
+  },
+);
+
+watch(
+  () => props.initialTheatreRound,
+  (round) => {
+    if (!round) return;
+    theatreRoundId.value = String(round);
+    void loadTheatreOnce();
   },
 );
 

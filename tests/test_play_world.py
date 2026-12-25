@@ -540,3 +540,181 @@ def test_frontend_and_backend_agree_on_the_same_input():
     }
     assert mapping == {"scene/北港": "夜色已深", "item/旧船票": "1张 · 秋"}
     assert payload["turn_count"] == 2
+
+
+# ── B16 地图与场景移动 ────────────────────────────────────────────────────
+
+MAP_SCENE = {
+    "chapter": 1, "place": "北港码头",
+    "cast": [{"name": "秋", "secret": "秋的私密"}, {"name": "宋", "secret": ""}],
+    "engine_cards": [{"id": 1, "kind": "item", "title": "旧船票", "fields": {}}],
+    "place_nodes": [
+        {"name": "北港码头", "card_id": 4, "neighbors": "旧仓库", "location": "渡口",
+         "time": "深夜", "atmosphere": "潮气", "senses": "浪声"},
+        {"name": "旧仓库", "card_id": 7, "neighbors": ""},
+    ],
+}
+
+
+def moved(tid: int, to: str, cost: int = 1, reason: str = "绕到后巷") -> dict:
+    return {"id": tid, "changes": [], "move": {"to": to, "cost": cost, "reason": reason}}
+
+
+def test_build_places_adds_reverse_edges():
+    places = pw.build_places(MAP_SCENE)
+    assert set(places.nodes) == {"北港码头", "旧仓库"}
+    assert places.nodes["北港码头"].neighbors == ("旧仓库",)
+    # 反向边补齐（无向图）
+    assert places.nodes["旧仓库"].neighbors == ("北港码头",)
+    assert places.adjacency == "declared"
+    assert places.current == "北港码头"
+    node = places.nodes["北港码头"]
+    assert (node.location, node.time, node.atmosphere, node.senses) == (
+        "渡口", "深夜", "潮气", "浪声")
+    assert node.card_id == 4
+
+
+def test_build_places_falls_back_to_fully_connected():
+    scene = copy.deepcopy(MAP_SCENE) if False else {
+        **MAP_SCENE,
+        "place_nodes": [
+            {"name": "北港码头", "card_id": 4, "neighbors": ""},
+            {"name": "旧仓库", "card_id": 7, "neighbors": ""},
+        ],
+    }
+    places = pw.build_places(scene)
+    assert places.adjacency == "fallback_fully_connected"
+    state = pw.aggregate([moved(1, "旧仓库")], scene=scene, prior=pw.from_payload(None))
+    assert state.places.current == "旧仓库"
+
+
+def test_build_places_synthesizes_the_opening_place():
+    scene = {**MAP_SCENE, "place": "渡口亭"}
+    places = pw.build_places(scene)
+    assert places.nodes["渡口亭"].origin == "opening"
+    assert places.current == "渡口亭"
+
+
+def test_no_places_key_when_the_scene_has_no_place_nodes():
+    """空则不出键（Z5）：三者都不含 `places`，与改造前逐字节相同。"""
+    state = pw.aggregate([turn(1, change("scene", "北港", "夜"))], scene=SCENE)
+    assert "places" not in pw.to_payload(state)
+    assert "places" not in pw.render_for_prompt(state)
+    assert "places" not in pw.project_public(state, [])
+
+
+def test_places_key_appears_once_the_map_is_enabled():
+    state = pw.aggregate([turn(1, change("scene", "北港", "夜"))], scene=MAP_SCENE)
+    assert pw.to_payload(state)["places"]["current"] == "北港码头"
+    assert pw.render_for_prompt(state)["places"]["current"] == "北港码头"
+    assert pw.project_public(state, [])["places"]["nodes"]
+    assert pw.to_payload(state)["places"]["adjacency"] == "declared"
+
+
+def test_legacy_payload_without_places_is_read_as_empty():
+    state = pw.from_payload({"version": "play-world-v1",
+                             "objects": {"scene": {"北港": {
+                                 "after": "夜", "reason": "", "turn_id": 1, "seq": 1}}}})
+    assert state.places.nodes == {}
+    assert pw.from_payload({"version": pw.WORLD_STATE_VERSION, "objects": {},
+                            "places": "不是字典"}).places.nodes == {}
+
+
+def test_valid_move_updates_current_and_logs():
+    state = pw.aggregate([moved(1, "旧仓库", cost=2)], scene=MAP_SCENE)
+    assert state.places.current == "旧仓库"
+    assert state.places.spent == 2
+    log = state.places.moves[-1]
+    assert (log.to, log.origin_from, log.cost, log.accepted) == (
+        "旧仓库", "北港码头", 2, True)
+    assert log.reject_reason == ""
+
+
+def test_r13_unknown_place_is_rejected():
+    state = pw.aggregate([moved(1, "不存在的地方")], scene=MAP_SCENE)
+    assert state.places.current == "北港码头"
+    assert state.places.moves[-1].reject_reason.startswith("unknown_place")
+
+
+def test_r14_not_adjacent_is_rejected():
+    scene = {**MAP_SCENE, "place_nodes": [
+        {"name": "北港码头", "card_id": 4, "neighbors": "旧仓库"},
+        {"name": "旧仓库", "card_id": 7, "neighbors": ""},
+        {"name": "灯塔", "card_id": 9, "neighbors": ""},
+    ]}
+    state = pw.aggregate([moved(1, "灯塔")], scene=scene)
+    assert state.places.current == "北港码头"
+    assert state.places.moves[-1].reject_reason.startswith("not_adjacent")
+
+
+def test_r15_move_budget_exhausted():
+    scene = {**MAP_SCENE, "engine_cards": [
+        {"id": 1, "kind": "rule", "title": "宵禁", "fields": {"移动预算": 2}}]}
+    state = pw.aggregate([moved(1, "旧仓库", cost=2),
+                          moved(2, "北港码头", cost=1)], scene=scene)
+    assert state.places.budget == 2
+    assert state.places.spent == 2
+    assert state.places.current == "旧仓库"
+    assert state.places.moves[-1].reject_reason.startswith("move_budget_exhausted")
+
+
+def test_r16_move_contains_secret():
+    state = pw.aggregate([moved(1, "旧仓库", reason="因为秋的私密")],
+                         scene=MAP_SCENE, secrets=["秋的私密"])
+    assert state.places.current == "北港码头"
+    assert state.places.moves[-1].reject_reason.startswith("move_contains_secret")
+    assert "秋的私密" not in json.dumps(pw.render_for_prompt(state), ensure_ascii=False)
+
+
+@pytest.mark.parametrize("bad", [
+    {"to": "", "cost": 1, "reason": ""},
+    {"to": "旧仓库", "cost": 0, "reason": ""},
+    {"to": "旧仓库", "cost": 9, "reason": ""},
+    {"to": "旧仓库", "cost": "x", "reason": ""},
+])
+def test_r17_malformed_move(bad):
+    state = pw.aggregate([{"id": 1, "changes": [], "move": bad}], scene=MAP_SCENE)
+    assert state.places.current == "北港码头"
+    assert state.places.moves[-1].reject_reason.startswith("malformed_move")
+
+
+def test_sibling_branches_do_not_share_the_current_place():
+    root = turned = [turn(1, change("scene", "北港", "开场"))]
+    moved_branch = pw.aggregate(root + [moved(2, "旧仓库")], scene=MAP_SCENE)
+    still_branch = pw.aggregate(root + [turn(2, change("scene", "北港", "另一分支"))],
+                                scene=MAP_SCENE)
+    assert moved_branch.places.current == "旧仓库"
+    assert still_branch.places.current == "北港码头"
+    assert "旧仓库" not in json.dumps(still_branch.places.moves, ensure_ascii=False)
+
+
+def test_seed_for_inherit_carries_the_map_without_moves():
+    state = pw.aggregate([moved(1, "旧仓库", cost=2)], scene=MAP_SCENE)
+    seed = pw.seed_for_inherit(state, from_turn_id=9, chapter=4, from_chapter=3)
+    places = seed["places"]
+    assert places["current"] == "旧仓库"
+    assert places["moves"] == []
+    assert places["spent"] == 2
+    assert places["origin"] == "inherited"
+    assert all(node["origin"] == "inherited" for node in places["nodes"].values())
+
+
+def test_places_roundtrip_through_payload():
+    state = pw.aggregate([moved(1, "旧仓库", cost=2)], scene=MAP_SCENE)
+    payload = pw.to_payload(state)
+    restored = pw.from_payload(payload)
+    assert restored.places.current == "旧仓库"
+    assert restored.places.spent == 2
+    assert pw.to_payload(restored) == payload
+
+
+def test_project_public_filters_secrets_out_of_places():
+    scene = {**MAP_SCENE, "place_nodes": [
+        {"name": "秋的私密", "card_id": 1, "neighbors": "北港码头"},
+        {"name": "北港码头", "card_id": 4, "neighbors": "秋的私密"},
+    ]}
+    state = pw.aggregate([turn(1, change("scene", "北港", "夜"))],
+                         scene=scene, secrets=["秋的私密"])
+    projected = pw.project_public(state, ["秋的私密"])
+    assert "秋的私密" not in json.dumps(projected, ensure_ascii=False)
+    assert "北港码头" in projected["places"]["nodes"]

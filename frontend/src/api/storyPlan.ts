@@ -17,7 +17,7 @@ export type Section = keyof StoryPlan;
 export const sections:Record<Section,string> = {
   overview:"全书概况", volumes:"分卷推进", timeline:"时间线", characters:"人物弧光", relationships:"人物关系", threads:"伏笔与回收",
 };
-export type Mode = "discuss"|"draft"|"manual";
+export type Mode = "discuss"|"draft"|"manual" | "propose";
 export interface StoryReview {result:"resolved"|"partial"|"unresolved"; reason:string; quote:string}
 export interface StoryCheck {
   state:"missing"|"ambiguous"|"matched"|"check"|"oversized"; hits:string[]; chapter:number; question:string; review:StoryReview|null;
@@ -65,6 +65,8 @@ export interface ConsistencyRepairCandidate {
 }
 export interface StoryTurn extends Omit<StoryHistory,"created_at"> {
   audit?:StoryAudit|null;
+  /** C9：这一轮对话产出的提案（`mode="propose"` 才有）；只增不改。 */
+  proposal?:import("./types").OutlineProposal|null;
   trial?:{label:string;before:string;after:string;why:string;cost:string};
   links?:StoryEdge[];
   parent_id:number|null; base:string; memo:string; plan:StoryPlan|null; changed:Section[]; restart:boolean;

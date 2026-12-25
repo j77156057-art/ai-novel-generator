@@ -249,9 +249,12 @@ def play(pid: int, body: Turn, db: Session = Depends(get_db)):
         # 原地改会让 committed_state 一起变，UPDATE 静默不发出。
         db.flush()
         world = stage.world_of(scene, rounds)
+        # B16：本回合的移动声明要与 changes 一起折进世界状态（无 move 时不出键）。
+        turn_payload = {"id": row.id, "changes": result.get("changes") or []}
+        if isinstance(result.get("move"), dict):
+            turn_payload["move"] = result["move"]
         world = play_world.apply_turn(
-            world, {"id": row.id, "changes": result.get("changes") or []},
-            scene=scene, secrets=stage.seat_secrets(scene))
+            world, turn_payload, scene=scene, secrets=stage.seat_secrets(scene))
         row.payload = {
             **data,
             "round": {**result, "dropped": [

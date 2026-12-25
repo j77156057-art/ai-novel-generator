@@ -725,11 +725,16 @@ def locate(text: str, rule_id: str) -> list[Span]:
     return spans
 
 
-def locate_all(text: str) -> list[Span]:
-    """全部 34 条可定位规则的命中，按 (规则优先级, span 起点) 排序。"""
+def locate_all(text: str, *, exempt: Iterable[str] = ()) -> list[Span]:
+    """全部 34 条可定位规则的命中，按 (规则优先级, span 起点) 排序。
+
+    `exempt` = 已豁免的 **rule_id** 集合（A9）：被豁免的规则不产生标记句。
+    缺省 `()` → 与改造前逐字节相同。
+    """
+    skip = {str(item) for item in (exempt or ()) if str(item)}
     out: list[Span] = []
     for rule in RULES:
-        if rule.metric == "paragraph_cv":
+        if rule.metric == "paragraph_cv" or rule.id in skip:
             continue
         out.extend(locate(text, rule.id))
     out.sort(key=lambda item: (
@@ -745,7 +750,8 @@ def flag_label(rule_id: str) -> str:
     return FLAG_LABELS.get(rule_id) or _RULE_BY_ID[rule_id].label
 
 
-def scan(text: str, reference_texts: Iterable[str] | None = None) -> dict:
+def scan(text: str, reference_texts: Iterable[str] | None = None,
+         *, exempt: Iterable[str] = ()) -> dict:
     """扫描一段正文，返回逐规则命中、是否超标、是否与参考语料冲突。
 
     Args:
@@ -753,6 +759,10 @@ def scan(text: str, reference_texts: Iterable[str] | None = None) -> dict:
         reference_texts: 参考语料正文（可选）。给了就做冲突裁决：
             参考侧密度 ≥ 生成侧 × 0.8 且参考侧命中 ≥ 2 ⇒ 视为参考作者
             本来就这么写，不进入强制重写。
+        exempt: 已豁免的 **rule_id** 集合（A9，不是 label）。被豁免的规则
+            **不进 `rules`**（→ 不进 `enforced` / `rewrite_reasons`）。
+            豁免先于冲突裁决（`if rule.id in skip: continue` 在最前），
+            两者正交。缺省 `()` → 返回结果与改造前**逐字节相同**。
 
     Returns:
         `{"chars", "reference_chars", "rules": [...], "enforced": [...],
@@ -762,9 +772,14 @@ def scan(text: str, reference_texts: Iterable[str] | None = None) -> dict:
     refs = [str(t or "") for t in (reference_texts or []) if str(t or "").strip()]
     ref_text = "\n".join(refs)
     has_ref = bool(ref_text)
+    # 豁免放在 scan 内部而不是各调用方：scan 有 5 个消费点，写在调用方
+    # = 5 处漂移，其中 after 那一路漏了会直接错判护栏。
+    skip = {str(item) for item in (exempt or ()) if str(item)}
 
     rules: list[dict] = []
     for rule in RULES:
+        if rule.id in skip:
+            continue
         value, count = _measure(rule, text)
         if has_ref:
             ref_value, ref_count = _measure(rule, ref_text)
@@ -823,13 +838,14 @@ def scan(text: str, reference_texts: Iterable[str] | None = None) -> dict:
     }
 
 
-def rewrite_reasons(text: str, reference_texts: Iterable[str] | None = None) -> list[str]:
+def rewrite_reasons(text: str, reference_texts: Iterable[str] | None = None,
+                    *, exempt: Iterable[str] = ()) -> list[str]:
     """强制重写理由；没有强制项返回空列表。
 
     只输出「超标 + 未被参考语料豁免 + high 严重度」的规则，最多 3 条，
     让重写提示词可以照着具体项改，而不是笼统说一句「去 AI 腔」。
     """
-    report = scan(text, reference_texts=reference_texts)
+    report = scan(text, reference_texts=reference_texts, exempt=exempt)
     enforced = sorted(
         report["enforced"],
         key=lambda r: (-float(r["count"]), r["id"]),

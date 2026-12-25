@@ -35,7 +35,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import Field
 from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
@@ -203,9 +203,12 @@ def list_sessions(pid: int, db: Session = Depends(get_db)):
 
 
 @router.post("/sessions", status_code=201)
-def create_session(pid: int, body: CreateBody, db: Session = Depends(get_db),
-                   request: Request = None):
-    """开一局。幂等键 `play-session:<request_id>`；签名不符 → 409。"""
+def create_session(pid: int, body: CreateBody, response: Response = None,
+                   db: Session = Depends(get_db), request: Request = None):
+    """开一局。幂等键 `play-session:<request_id>`；签名不符 → 409。
+
+    首次创建 → 201；幂等重放 → **200**（B2-O2：重放不该再宣称「创建」）。
+    """
     _same_origin(request)
     _project(db, pid)
     genre = body.genre.strip().lower()
@@ -223,6 +226,8 @@ def create_session(pid: int, body: CreateBody, db: Session = Depends(get_db),
     if existing is not None:
         if (existing.payload or {}).get("signature") != signature:
             raise HTTPException(409, "这次请求编号已用于另一局")
+        if response is not None:
+            response.status_code = 200
         return {"session": _row_out(db, pid, existing)}
 
     row = Message(
@@ -238,6 +243,8 @@ def create_session(pid: int, body: CreateBody, db: Session = Depends(get_db),
         db.rollback()
         existing = db.scalar(sessions(db, pid).where(Message.dedupe_key == key))
         if existing is not None and (existing.payload or {}).get("signature") == signature:
+            if response is not None:
+                response.status_code = 200
             return {"session": _row_out(db, pid, existing)}
         raise HTTPException(409, "这一局已由另一次请求创建。")
     db.refresh(row)

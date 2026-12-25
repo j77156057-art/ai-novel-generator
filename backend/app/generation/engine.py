@@ -2722,6 +2722,7 @@ def _deslop_guard(
     max_chars: int | None,
     chapter: int | None,
     summary: str | None = None,
+    force_mode: str | None = None,
 ) -> tuple[str, dict | None]:
     """去 AI 味：report 只记录标记句；rewrite 检出即重写、最多 N 轮收敛。
 
@@ -2731,6 +2732,11 @@ def _deslop_guard(
 
     `summary` 是引擎动手前的摘要（可能为 None：`_deslop_guard` 在
     `provider.summarize(text)` 之前调用），用于「还原这一段」连摘要一起退。
+
+    `force_mode`（A11）：作者显式点「再跑一次」时用 `"rewrite"` 覆盖三态开关
+    （否则 `report` / 全局 `report` 会把手工请求挡掉）。
+    ⚠️ 项目级开关为 `"off"` 时 **`force_mode` 不覆盖**（关 = 明确不想跑），
+    端点据此返回 409。缺省 `None` → 行为与改造前完全一致。
     """
     if not bool(getattr(settings, "deslop_enabled", True)):
         return text, None
@@ -2745,9 +2751,12 @@ def _deslop_guard(
     except Exception:  # noqa: BLE001 —— 读不到项目偏好不能拖垮生成
         stored = ""
     if stored == "off":
+        # ⚠️ `force_mode` 不越过项目级 "off"（关 = 明确不想跑）。
         return text, None
     if stored in ("report", "rewrite"):
         mode = stored
+    if force_mode in ("report", "rewrite"):
+        mode = force_mode
     try:
         from app.generation import deslop_guard
 
@@ -2759,7 +2768,10 @@ def _deslop_guard(
             getattr(settings, "deslop_max_tokens_per_segment", 131072) or 131072)
         min_gain = float(getattr(settings, "deslop_min_gain_ratio", 0.10) or 0.0)
 
-        report = deslop_guard.build_report(text, reference_texts)
+        # A9 / A12：豁免与教训在函数头算一次，全轮次共用同一份（同口径）。
+        exempt = _flavor_exemptions(project)
+        lessons = _deslop_lessons(db, project)
+        report = deslop_guard.build_report(text, reference_texts, exempt=exempt)
         force_gaze = int(report.get("gaze_count") or 0) > gaze_max
         first_score = int(report.get("score") or 0)
         info = {
@@ -2783,7 +2795,8 @@ def _deslop_guard(
             stop_reason = "report_only"
         else:
             while rounds < max_rounds:
-                report = deslop_guard.build_report(text, reference_texts)
+                report = deslop_guard.build_report(text, reference_texts,
+                                                   exempt=exempt)
                 force_gaze = int(report.get("gaze_count") or 0) > gaze_max
                 info.update({
                     "hits": report["hits"], "score": report["score"],
@@ -2805,7 +2818,8 @@ def _deslop_guard(
                 candidate, rewrite = deslop_guard.deslop_rewrite_once(
                     provider, text, report["flagged"], max_chars,
                     reference_texts=reference_texts,
-                    force_gaze=force_gaze, gaze_max=gaze_max)
+                    force_gaze=force_gaze, gaze_max=gaze_max,
+                    exempt=exempt, lessons=lessons)
                 rounds_detail.append({
                     "round": rounds + 1,
                     "before_score": rewrite.get("before_score"),
@@ -5397,8 +5411,48 @@ def _style_calibration_prompt(db, project, *, before_segment: int | None = None)
     return ""
 
 
+def _flavor_exemptions(project) -> tuple[str, ...]:
+    """项目级「豁免这条规则」（A9）：`plot_bible["ai_flavor_exemptions"]`。
+
+    值是 **rule_id**（不是 label）；只保留规则库里真实存在的 id。
+    读不到 / 形状坏 → `()`（= 没豁免，逐字节等于改造前）。
+    """
+    try:
+        from app.generation import ai_flavor_catalog as catalog
+
+        bible = getattr(project, "plot_bible", None)
+        raw = bible.get("ai_flavor_exemptions") if isinstance(bible, dict) else None
+        if not isinstance(raw, (list, tuple)):
+            return ()
+        valid = {rule.id for rule in catalog.RULES}
+        return tuple(dict.fromkeys(
+            str(item) for item in raw if str(item) in valid))
+    except Exception:  # noqa: BLE001 —— 读不到项目偏好不能拖垮生成
+        logging.getLogger(__name__).warning("AI 腔豁免读取失败，按未豁免处理", exc_info=True)
+        return ()
+
+
+def _deslop_lessons(db, project) -> str:
+    """把 `ai_flavor_memory` 里「试过还会犯」的教训渲染成重写提示词块（A12）。
+
+    与 `routers/assistant_generation.py` 同一口径（`exclude_flagged=True`
+    → 已知无效的建议不再喂给模型）。读不到 / 无记忆 → `""`（prompt 逐字节不变）。
+    """
+    if db is None:
+        return ""
+    try:
+        from app.agents import ai_flavor_memory
+
+        items = ai_flavor_memory.load_memories(
+            db, getattr(project, "id", None), exclude_flagged=True)
+        return ai_flavor_memory.render_memory_block(items)
+    except Exception:  # noqa: BLE001 —— 记忆是旁路，读不到不能拖垮生成
+        logging.getLogger(__name__).warning("AI 腔记忆读取失败", exc_info=True)
+        return ""
+
+
 def _catalog_rewrite_reasons(
-    text: str, reference_texts: list[str] | None
+    text: str, reference_texts: list[str] | None, *, exempt=()
 ) -> list[str]:
     """AI 腔规则库（腔调/写法/排序）的强制重写理由；无强制项返回 []。
 
@@ -5407,7 +5461,8 @@ def _catalog_rewrite_reasons(
     try:
         from app.generation import ai_flavor_catalog as catalog
 
-        return catalog.rewrite_reasons(text, reference_texts=reference_texts)
+        return catalog.rewrite_reasons(text, reference_texts=reference_texts,
+                                       exempt=exempt)
     except Exception:  # noqa: BLE001 —— 规则库失败不能拖垮重写调度
         logging.getLogger(__name__).warning("AI 腔规则库扫描失败，跳过", exc_info=True)
         return []
@@ -7186,7 +7241,8 @@ def _rewrite_rounds(
     catalog_refs = _catalog_reference_texts(db, project)
     need, reasons = _should_rewrite(
         text, forbidden, reference_texts=catalog_refs)
-    catalog_reasons = _catalog_rewrite_reasons(text, catalog_refs)
+    catalog_reasons = _catalog_rewrite_reasons(
+        text, catalog_refs, exempt=_flavor_exemptions(project))
     if catalog_reasons:
         need = True
         reasons = reasons + catalog_reasons
@@ -7350,7 +7406,8 @@ def _rewrite_rounds(
         gate = generation_gate(text, max_chars, gate_limits=gate_limits)
         need, reasons = _should_rewrite(
             text, forbidden, reference_texts=catalog_refs)
-        catalog_reasons = _catalog_rewrite_reasons(text, catalog_refs)
+        catalog_reasons = _catalog_rewrite_reasons(
+            text, catalog_refs, exempt=_flavor_exemptions(project))
         if catalog_reasons:
             need = True
             reasons = reasons + catalog_reasons
@@ -12037,7 +12094,8 @@ def regenerate_segment_stream(
     _catalog_refs = _catalog_reference_texts(db, project)
     _style_need, _reasons = _should_rewrite(
         text, _regen_forbidden, reference_texts=_catalog_refs)
-    _catalog_reasons = _catalog_rewrite_reasons(text, _catalog_refs)
+    _catalog_reasons = _catalog_rewrite_reasons(
+        text, _catalog_refs, exempt=_flavor_exemptions(project))
     if _catalog_reasons:
         _style_need = True
         _reasons = _reasons + _catalog_reasons
@@ -12124,7 +12182,8 @@ def regenerate_segment_stream(
         # 重写后复检：还剩什么如实告警，不再二次重写（与续写「无改善即停」同口径）。
         _style_need, _reasons = _should_rewrite(
             text, _regen_forbidden, reference_texts=_catalog_refs)
-        _catalog_reasons = _catalog_rewrite_reasons(text, _catalog_refs)
+        _catalog_reasons = _catalog_rewrite_reasons(
+            text, _catalog_refs, exempt=_flavor_exemptions(project))
         if _catalog_reasons:
             _style_need = True
             _reasons = _reasons + _catalog_reasons

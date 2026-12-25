@@ -133,7 +133,7 @@ def detect(
             # available when a legacy or very short corpus cannot be grouped.
             scene_calibration = None
     return {
-        "engine": "implicit-ai-flavor-v1", "mode": mode, "status": "shadow",
+        "engine": "implicit-ai-flavor-v1", "mode": mode, "status": mode,
         "overall_score": overall,
         "risk_level": "high" if overall >= 0.32 else "review" if overall >= 0.15 else "low",
         "features": current, "baseline": profile, "findings": findings,

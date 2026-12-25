@@ -238,8 +238,8 @@ def test_generate_retries_once_and_accepts_a_clean_second_reply():
     assert provider.calls == 2 and info["attempts"] == 2
     assert info["truncated"] is False
     assert proposal.volumes[0].goal == MY["volumes"][0]["goal"]
-    # 记录（B4-O2）：`violations` 是**上一轮**的，成功返回时不清空
-    assert info["violations"] and "volumes[0].goal" in info["violations"][0]
+    # B4-O2 已修：干净返回时 `violations` 为 []（不再是上一轮残留）
+    assert info["violations"] == []
 
 
 def test_generate_truncates_when_the_retry_is_still_dirty():

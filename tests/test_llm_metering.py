@@ -342,7 +342,10 @@ def test_budget_ignores_unpriced_calls(db):
     assert st["blocked"] is False
 
 
-def test_pre_call_guard_raises_budget_exceeded_with_payload(db):
+def test_pre_call_guard_raises_budget_exceeded_with_payload(db, monkeypatch):
+    # 钉住「现在」：`pre_call_guard` 读真实时钟，而本文件的数据都记在 NOW 那天。
+    # 不钉住的话这条用例只在「本地日 == 2026-12-25」当天才绿（跨日即红的时间炸弹）。
+    monkeypatch.setattr(metering, "_utcnow", lambda: NOW)
     _set_pricing(db)
     metering.save_usage_config(db, {"daily_limit_cny": 1.0, "enforce": True})
     _record(db)
@@ -518,7 +521,9 @@ def test_provider_guard_runs_before_any_http_request(monkeypatch):
     assert provider_mod is not None
 
 
-def test_provider_budget_guard_blocks_only_when_blocked(db):
+def test_provider_budget_guard_blocks_only_when_blocked(db, monkeypatch):
+    # 同上：钉住「现在」，避免跨日变红。
+    monkeypatch.setattr(metering, "_utcnow", lambda: NOW)
     _set_pricing(db)
     p = _stub_provider("writer")
     p._budget_guard()  # 未设预算 → 直接通过

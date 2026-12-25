@@ -122,7 +122,8 @@ def test_create_session_is_idempotent_and_signature_checked(env):
     payload = {"request_id": uuid4().hex, "genre": "theatre", "mode": "tavern"}
     first = http.post(PLAY, json=payload)
     again = http.post(PLAY, json=payload)
-    assert first.status_code == again.status_code == 201
+    # B2-O2（U1 已批准）：首次 201（创建）、幂等重放 200（不是「又创建了一次」）
+    assert first.status_code == 201 and again.status_code == 200
     assert first.json() == again.json()
     conflict = http.post(PLAY, json={**payload, "mode": "scene"})
     assert conflict.status_code == 409
