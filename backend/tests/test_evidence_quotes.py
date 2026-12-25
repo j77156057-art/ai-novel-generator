@@ -23,9 +23,9 @@ LLM 输出证据时常把原文用**引号包裹**，且引号类型五花八门
 """
 import os
 import pathlib
-import os
-import pathlib
 import sys
+
+import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -47,6 +47,9 @@ def _corpus(name: str) -> pathlib.Path:
     return _CORPUS_DIRS[0] / name
 
 CORPUS = _corpus("雪中悍刀行.txt")
+#: 语料缺失时**整文件 skip 而不是 fail**（CI 里没有 data/seed/*.txt）。
+#: 必须是 skip 不是 pass —— 别让它变成假绿。
+pytestmark = pytest.mark.skipif(not CORPUS.exists(), reason="语料不随仓库分发（data/seed/*.txt 被 .gitignore 忽略）；设 NOVEL_DIR 或把 雪中悍刀行.txt 放到 data/seed/ 才跑这几条。")
 _TEXT = None
 
 

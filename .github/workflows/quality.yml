@@ -16,6 +16,10 @@ jobs:
         working-directory: frontend
     steps:
       - uses: actions/checkout@v4
+        with:
+          # 浅克隆（默认 depth=1）拿不到历史提交，而 tests/test_qa_attack_ai_flavor_loop.py
+          # 要用 `git show 4227c73^:...` 比对旧版提示词 → exit 128。这里取全历史。
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -30,6 +34,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          # 同上：pytest 里有 `git show 4227c73^:...` 的历史比对，浅克隆会失败。
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -39,7 +46,7 @@ jobs:
         run: python -m pip install -r backend/requirements.txt
       - name: Compile Python modules
         run: python -m compileall -q backend/app backend/tests scripts
-      - name: Run 6376-scope pytest gate
+      - name: Run 6374-scope pytest gate
         env:
           DATABASE_URL: sqlite:///./ci-novel.db
         run: |
