@@ -146,13 +146,19 @@ PLOT_BIBLE = {
 #:      「省略号/感叹号是例外：参考书自己常用的标点按【文风档案】的密度数字使用，
 #:      不按「节制」压掉。」（与 `test_qa_attack_ai_flavor_loop.py::test_e1` 的
 #:      cf9574a_additions 同源）。重生成路径其余口径未动。
+#:   ⑮ 2026-12-25 upgrade2（U-D / 文档 `docs/ARCH-upgrade2.md` §4.1.2）：
+#:      抒情与升华解耦的两处措辞——“也不要用总结句、抒情句或「从此……」式收尾提前结束。”
+#:      → “也不要用总结句、判断句或「从此……」式句子提前结束（写意象、动作、物件收尾
+#:      不受此限）。”；“禁止段尾升华：…习惯性地总结、拔高、抒情。”→“…**下判断、做总结**…
+#:      段落收在**具体的物件、动作或感官**上是可以的…”。是**提示词口径的有意变更**，
+#:      与 `test_qa_attack_ai_flavor_loop.py` 的 v25_deltas 同源。
 #:   以上全部是**提示词口径的有意变更**，与本次「重生成不再白跑 RAG」的改动无关
 #:   （后者只搬移 constraints 的组装位置，不产生字符）。
 # Runtime continuity guidance is now part of regeneration prompts whenever the
 # project has author-owned characters, story cards, or scene state.
 # v25 与 b2823c8 同夹具逐行核对。变化限于去除机械闲笔、对白工艺、
 # 短应答和消息配额，以及新增场景行文指引。
-PROMPT_SHA256 = "f5538084caba544950fdebfc8f61ddfc83bf9ec4c71d85ede78160cf967dfaed"
+PROMPT_SHA256 = "f08a7d22c18f067c02b245d54e189d2f9a696740c5ae6a24f9834f1c17c66324"
 
 
 class RecordingProvider:

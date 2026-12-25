@@ -83,6 +83,8 @@ def test_integrator_is_fixed_before_chapter_expansion_and_reviews_do_not_anchor(
 def test_resume_discards_chapter_outline_from_an_unknown_plan_revision(monkeypatch):
     artifacts = _artifacts()
     artifacts.update(_reviews())
+    # upgrade2：`time` 阶段也是一个 artifact；此处只为跳过该阶段（直接续跑 integrated）。
+    artifacts["time"] = {"time_model": None}
     artifacts["integrated"] = {"answer": "已整合", "memo": "", "plan": copy.deepcopy(PLAN)}
     artifacts["chapter_outline"] = ["旧版计划生成的章纲"]
     regenerated = ["第1章《渡口》：按整合版总纲重建"]
@@ -175,14 +177,15 @@ def test_all_specialists_run_from_empty_checkpoint(monkeypatch):
     provider.chat.side_effect = list(map(json.dumps, [
         _artifacts()["architecture"], {"characters": PLAN["characters"]},
         {"relationships": []}, {"threads": [thread]},
-        *[{"findings": []} for _ in range(3)],
+        {"time_model": None},
+        *[{"findings": []} for _ in range(4)],
         {"answer": "保留骨架", "memo": "保留未决选项", "patch": {}},
         {"findings": []},
     ]))
     monkeypatch.setattr(pipeline, "_expand_chapters", lambda *_: ["待审蓝图"] * 6)
     monkeypatch.setattr(pipeline, "_review_chapter_consistency", lambda *_: ([], 0))
     result, checkpoint = pipeline.run(provider, {"project": object()}, {}, lambda *_: None)
-    assert provider.chat.call_count == 9
+    assert provider.chat.call_count == 11
     assert result["plan"]["threads"][0]["echo"] == 3
     assert result["chapter_outline"] == ["待审蓝图"] * 6
     assert set(pipeline._REVIEWERS) <= checkpoint.keys()
@@ -604,3 +607,85 @@ def test_routing_does_not_repeat_a_hit_already_confirmed_with_exact_evidence():
 def test_broad_data_cannot_supply_its_own_plan_evidence_for_repair():
     broad = [dict(_broad_hit(2), basis_chapter=6, basis_quote=PLAN["threads"][0]["answer"])]
     assert pipeline._partition_repairs(PLAN, broad, []) == ([], broad)
+
+
+# ── upgrade2（T6.8）：`time` 阶段 + `time_review` ──────────────────────────
+TIME_STRUCTURE = {
+    "time_model": {
+        "kind": "fixed_loop",
+        "rules": [{"id": "r1", "kind": "reset", "text": "每次回到雨夜只留知识与记忆不留物件"}],
+        "rewinds": [{
+            "id": "w1", "name": "渡口回摆", "reach": "same_line_any",
+            "cost": "忘掉一个人的名字", "precondition": "手里握着旧船票",
+        }],
+    },
+    "loop_layers": [
+        {"depth": 0, "span_start": 1, "span_end": 6, "rounds": 3,
+         "entry": "trigger", "exit": "resolve", "carry": "knowledge",
+         "reset": ["item"], "exclusive": ["渡口只在雨夜出现"]},
+        {"depth": 1, "span_start": 2, "span_end": 6, "rounds": 2,
+         "entry": "voluntary", "exit": "resolve", "carry": "memory",
+         "reset": [], "exclusive": []},
+    ],
+    "time_events": [
+        {"id": "t1", "chapter": 1, "layer": 0, "pass_no": 1,
+         "time_label": "雨夜·第一轮", "kind": "loop_enter", "anchored": False,
+         "failed_attempt": False, "cause": [], "effect": ["t2"]},
+        {"id": "t2", "chapter": 6, "layer": 0, "pass_no": 3,
+         "time_label": "黎明·第三轮", "kind": "anchor", "anchored": True,
+         "failed_attempt": False, "cause": ["t1"], "effect": []},
+    ],
+    "trick_points": [
+        {"id": "k1", "kind": "double_loop", "plant": 1, "reveal": 6,
+         "fair_clues": ["褪色印章", "旧船票"], "reader_believed": "阿澄第一次来到渡口",
+         "truth": "阿澄已经在同一天来过三次", "layer": 0},
+    ],
+}
+
+
+def test_time_stage_artifact_is_merged_into_plan_and_not_rerun_on_resume(monkeypatch):
+    from unittest.mock import Mock
+
+    provider = Mock()
+    provider.chat.side_effect = list(map(json.dumps, [
+        *[{"findings": []} for _ in range(4)],
+        {"answer": "保留骨架", "memo": "保留未决选项", "patch": {}},
+        {"findings": []},
+    ]))
+    monkeypatch.setattr(pipeline, "_expand_chapters", lambda *_: ["待审蓝图"] * 6)
+    monkeypatch.setattr(pipeline, "_review_chapter_consistency", lambda *_: ([], 0))
+    artifacts = {**_artifacts(), "time": copy.deepcopy(TIME_STRUCTURE)}
+    result, saved = pipeline.run(provider, {"project": object()}, artifacts, lambda *_: None)
+
+    plan = result["plan"]
+    assert plan["time_model"]["kind"] == "fixed_loop"
+    assert [layer["rounds"] for layer in plan["loop_layers"]] == [3, 2]
+    assert [event["id"] for event in plan["time_events"]] == ["t1", "t2"]
+    assert plan["trick_points"][0]["id"] == "k1"
+    # 4 个审查（含 time_review）+ 1 次整合 + 1 次章纲审读；`time` 阶段因 artifact 已存在不再调用。
+    assert provider.chat.call_count == 6
+    assert all(not call.args[0].startswith(pipeline._TIME)
+               for call in provider.chat.call_args_list)
+    assert any(call.args[0].startswith(pipeline._REVIEWERS["time_review"])
+               for call in provider.chat.call_args_list)
+    assert "time_review" in saved and saved["time_review"] == {"findings": []}
+
+
+def test_non_time_time_artifact_is_discarded_and_the_stage_reruns(monkeypatch):
+    from unittest.mock import Mock
+
+    provider = Mock()
+    provider.chat.side_effect = list(map(json.dumps, [
+        copy.deepcopy(TIME_STRUCTURE),
+        {"answer": "保留骨架", "memo": "保留未决选项", "patch": {}},
+        {"findings": []},
+    ]))
+    monkeypatch.setattr(pipeline, "_expand_chapters", lambda *_: ["待审蓝图"] * 6)
+    monkeypatch.setattr(pipeline, "_review_chapter_consistency", lambda *_: ([], 0))
+    artifacts = {**_artifacts(), **_reviews(), "time": {"findings": []}}
+    result, saved = pipeline.run(provider, {"project": object()}, artifacts, lambda *_: None)
+
+    assert result["plan"]["time_model"]["kind"] == "fixed_loop"
+    assert saved["time"]["loop_layers"][0]["depth"] == 0
+    assert provider.chat.call_count == 3
+    assert provider.chat.call_args_list[0].args[0].startswith(pipeline._TIME)

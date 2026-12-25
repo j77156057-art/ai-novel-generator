@@ -66,7 +66,9 @@ SYSTEM = """你是与作者长期共创中文小说的剧情编辑。作者有�
  "overview":{"premise":"一句话前提","synopsis":"全书简介","ending":"终局落点"},
  "volumes":[{"title":"卷名","start":1,"end":3,"goal":"这一卷要达成什么","turn":"这一卷结束时局势怎么变"}]}。
 分卷从第 1 章开始连续、不重叠、不留空，全书至少 2 章；卷数不超过 8，每卷 goal 与 turn 各不超过 60 字，
-简介不超过 400 字，整份输出不超过 800 字。不要输出 Markdown 或正文。"""
+简介不超过 400 字，整份输出不超过 800 字。不要输出 Markdown 或正文。
+若题材涉及时间，在 answer 里先声明 time_model.kind 的候选方向（fixed_loop / branching / overwrite / plastic），
+循环层、时间节点与诡计细节不在本轮产出。"""
 
 
 class ProposalOverview(Overview):

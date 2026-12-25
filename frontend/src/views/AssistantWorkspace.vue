@@ -34,6 +34,9 @@ import { computed, provide, nextTick, onActivated, onDeactivated, onMounted, onU
 import { useRoute, useRouter } from "vue-router";
 import { ApiError, api, WritingCancelled } from "@/api/client";
 import { consentForCurrentPage } from "@/utils/ensembleConsent";
+import type { ExecEvent, ExecPhase, ExecStep } from "@/api/types";
+import { applyExecEvent, type ExecState } from "@/utils/execEvents";
+import ExecActivity from "@/components/ExecActivity.vue";
 import AssistantActionCard from "@/components/AssistantActionCard.vue";
 import AssistantDataChips from "@/components/AssistantDataChips.vue";
 import AssistantDataDetail from "@/components/AssistantDataDetail.vue";
@@ -312,6 +315,16 @@ interface Turn {
   interrupted?: boolean;
   /** 后端在正文前下发的读取步骤（检索过程）；比 evidence 反推更及时。 */
   liveSteps?: AgentStep[];
+  /** 本轮真实执行步数（`exec_event.tool`，按 seq 去重排序；upgrade2 / U-A）。 */
+  execSteps?: ExecStep[];
+  /** 本轮执行阶段（`exec_event.phase`）。 */
+  phase?: ExecPhase;
+  /** 已收到的 `exec_event.seq`：同一 seq 重复到达丢弃（VA5）。 */
+  execSeen?: Record<number, boolean>;
+  /** 最近一条带 thinking 的 `exec_event`（心跳）。 */
+  execThinking?: { chars: number; elapsed_ms: number } | null;
+  /** 本轮耗时（ms）：取最后一次 `exec_event.at_ms`。 */
+  durationMs?: number | null;
   /** 正文开始前拿到的证据条数：用于提前显示证据徽标。 */
   liveEvidenceCount?: number;
   /** 创作引导的一步（卡片）；与普通问答互斥。 */
@@ -575,6 +588,17 @@ function makeUserTurn(text: string): Turn {
   };
 }
 
+/** 把 turn 上已折叠的 exec 状态取出（供 `applyExecEvent` 折叠）。 */
+function turnExecState(turn: Turn): ExecState {
+  return {
+    phase: turn.phase ?? "queued",
+    steps: turn.execSteps ?? [],
+    seen: turn.execSeen ?? {},
+    thinking: turn.execThinking ?? null,
+    durationMs: turn.durationMs ?? null,
+  };
+}
+
 function makeAssistantTurn(): Turn {
   return {
     key: nextKey("a"),
@@ -603,6 +627,11 @@ function makeAssistantTurn(): Turn {
     error: null,
     loading: true,
     streaming: false,
+    execSteps: [],
+    phase: "queued",
+    execSeen: {},
+    execThinking: null,
+    durationMs: null,
   };
 }
 
@@ -2686,18 +2715,22 @@ async function send(): Promise<void> {
             detail: step.detail ?? "",
           }));
           if (append) {
-            // 增量进度：第一条到达时先清掉「进行中」占位，再逐条追加。
-            const onlyPlaceholder =
-              turn.liveSteps?.length === 1 && turn.liveSteps[0]?.meta === "进行中";
-            turn.liveSteps = [
-              ...(onlyPlaceholder ? [] : (turn.liveSteps ?? [])),
-              ...mapped,
-            ];
+            // 增量进度：逐条追加（占位已改为 exec_event，见 onExec 回调）。
+            turn.liveSteps = [...(turn.liveSteps ?? []), ...mapped];
           } else {
             // 整轮覆盖：后端最后会发一次完整列表，用于校正增量结果。
             turn.liveSteps = mapped;
           }
           void scrollToBottom();
+        },
+        (ev) => {
+          // exec_event（upgrade2 / U-A）：同 seq 重复到达丢弃、steps 按 tool.seq 排序（VA5）。
+          const next = applyExecEvent(turnExecState(turn), ev);
+          turn.phase = next.phase;
+          turn.execSteps = next.steps;
+          turn.execSeen = next.seen;
+          turn.execThinking = next.thinking;
+          turn.durationMs = next.durationMs;
         },
       );
     } catch (streamErr) {
@@ -4983,6 +5016,16 @@ onMounted(async () => {
           <AssistantDataChips v-if="turn.loading || turn.streaming"
             :chips="turnChips(turn)" @open="(kind) => openDetail(turn, kind)" />
 
+          <!-- 三层收敛的「真实执行」活动条（upgrade2 / U-A / UA4：L1 一行 → L2 步骤 → L3 单步） -->
+          <ExecActivity
+            v-if="turn.streaming || (turn.execSteps?.length ?? 0) > 0"
+            :phase="turn.phase ?? 'queued'"
+            :steps="turn.execSteps ?? []"
+            :thinking="turn.execThinking ?? null"
+            :duration-ms="turn.durationMs ?? null"
+            :streaming="!!turn.streaming"
+          />
+
           <div
             v-if="turn.loading && !turn.answer && !displaySteps(turn).length"
             class="loading-line"
@@ -5046,6 +5089,9 @@ onMounted(async () => {
               <button class="btn primary sm" :disabled="!transfer.id || !transfer.instruction.trim() || transfer.instruction.length > 4000">打开比稿</button>
             </div>
           </form>
+          <div v-if="turn.execThinking && turn.streaming" class="reply-meta exec-thinking">
+            <span>思考 {{ (turn.execThinking.elapsed_ms / 1000).toFixed(1) }}s · {{ turn.execThinking.chars }} 字</span>
+          </div>
           <details v-if="!turn.loading && !turn.streaming && (turnChips(turn).length || turn.thinking || turn.agentRunId || turn.toolMode === 'deterministic')" class="reply-details">
             <summary><ChevronRight :size="14" />回答依据<span v-if="turn.evidence.length"> · {{ turn.evidence.length }} 条证据</span></summary>
             <AssistantDataChips :chips="turnChips(turn)" @open="(kind) => openDetail(turn, kind)" />

@@ -370,3 +370,73 @@ def test_other_modes_are_untouched_by_the_ruleset():
         result = theatre.advance(provider, data, [], "开场", player,
                                  move() if player else None)
         assert "check" not in result, mode
+
+
+# ── upgrade2（U-C / T6.6）：preview_check 与难度档 ────────────────────────
+
+
+def test_preview_check_formula_and_risk_bands():
+    """UC7：`need = difficulty - modifier`；`probability = clamp(21-need,0,20)/20`。"""
+    base = rules.preview_check()
+    assert base == {"difficulty": 12, "modifier": 0, "need": 12,
+                    "probability": 0.45, "risk": "mid"}
+    low = rules.preview_check(declared_dc=5)
+    assert low["need"] == 5 and low["probability"] == 0.8 and low["risk"] == "low"
+    high = rules.preview_check(declared_dc=20)
+    assert high["need"] == 20 and high["probability"] == 0.05 and high["risk"] == "high"
+    # 极难也永远落在 0..1（不是负数）
+    assert rules.preview_check(declared_dc=99)["probability"] == 0.0
+
+
+def test_preview_check_and_resolve_check_share_one_math():
+    state = rules.ActorState(name="秋", attributes={"体魄": 14}, skills={"潜行": 3})
+    table = rules.Rules(attributes=("体魄",), default_skill="潜行", default_dc=12)
+    preview = rules.preview_check(actor_state=state, rules=table)
+    result = rules.resolve_check(roll=10, actor_state=state, rules=table)
+    assert preview["modifier"] == result.modifier
+    assert preview["difficulty"] == result.difficulty
+    assert result.success == (10 >= preview["need"])
+
+
+def test_dc_offset_shifts_difficulty_only():
+    base = rules.resolve_check(roll=11)
+    light = rules.resolve_check(roll=11, dc_offset=-2)
+    hard = rules.resolve_check(roll=11, dc_offset=3)
+    brutal = rules.resolve_check(roll=11, dc_offset=5)
+    assert base.difficulty == 12 and base.success is False       # Z12：default 不变
+    assert light.difficulty == 10 and light.success is True
+    assert hard.difficulty == 15 and brutal.difficulty == 17
+    assert base.modifier == light.modifier == hard.modifier == 0
+    # None / 0 与改造前逐字节相同
+    assert rules.resolve_check(roll=11, dc_offset=None) == base
+    assert rules.resolve_check(roll=11, dc_offset=0) == base
+
+
+def test_difficulty_offsets_table():
+    assert rules.DIFFICULTY_OFFSETS == {"default": 0, "light": -2, "hard": 3, "brutal": 5}
+    assert rules.difficulty_offset(None) == 0
+    assert rules.difficulty_offset("unknown-level") == 0
+    assert rules.difficulty_offset("brutal") == 5
+
+
+def test_round_progress_is_recorded_with_real_numbers():
+    data = scene()
+    data["mode"] = "tabletop"
+    provider = _FakeProvider([actor(), host()])
+    result = theatre.advance(provider, data, [], "开场", "秋", move())
+    progress = result["progress"]
+    assert [item["key"] for item in progress] == [
+        "read_cards", "actor_turns", "host_verdict", "apply_state"]
+    assert [item["step"] for item in progress] == [1, 2, 3, 4]
+    for item in progress:
+        assert isinstance(item["ms"], int) and item["ms"] >= 0
+        assert item["ok"] is True and item["label"]
+    assert progress[1]["count"] == 1
+
+
+def test_opening_difficulty_reaches_the_check():
+    data = scene()
+    data["mode"] = "tabletop"
+    data["difficulty"] = "hard"
+    result = theatre.advance(_FakeProvider([actor(), host()]), data, [], "开场", "秋", move())
+    assert result["check"]["difficulty"] == 15

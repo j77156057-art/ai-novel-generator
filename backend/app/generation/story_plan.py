@@ -5,6 +5,7 @@ import json
 import logging
 import re
 import unicodedata
+from dataclasses import dataclass
 from typing import Annotated, Literal
 
 from pydantic import Field, StringConstraints, model_validator
@@ -128,10 +129,250 @@ class Architecture(StrictRequest):
         return self
 
 
+# ── U-E：时间题材结构（upgrade2）────────────────────────────────────────
+#
+# 上限的**单一真相源**（PRD §6.4 全表）。超限一律由 `validate_limits` 报出
+# 可读违规项，**绝不静默截断**。
+TIME_LAYER_MAX = 3                  # depth 0..3
+LOOP_LAYERS_MAX = 4                 # loop_layers 列表 max_length
+LOOP_ROUNDS_MAX = 12
+LOOP_EXCLUSIVE_MAX = 6
+TIME_EVENTS_MAX = 120
+TIME_EVENT_EDGES_MAX = 4            # cause / effect 各自
+TRICK_POINTS_MAX = 5
+TRICK_FAIR_CLUES_MIN, TRICK_FAIR_CLUES_MAX = 2, 6
+PLAN_JSON_CHARS_MAX = 160_000       # ⚠️ 待校准（PRD 自标）
+
+#: 上限违规的稳定枚举（前端可直接映射）。
+LIMIT_CODES = (
+    "too_many_loop_layers", "layer_depth_out_of_range", "rounds_over_limit",
+    "exclusive_over_limit", "too_many_time_events", "edges_over_limit",
+    "too_many_trick_points", "fair_clues_out_of_range", "pass_no_over_limit",
+    "duplicate_id", "bad_span", "plan_json_too_large",
+    "threads_over_limit", "volumes_over_limit", "characters_over_limit",
+)
+
+
+class TimeRule(StrictRequest):
+    id: str = Field(pattern=r"^r\d{1,3}$")
+    kind: Literal["carry", "reset", "anchor", "cost", "reachability"]
+    text: Line
+
+
+class RewindKind(StrictRequest):
+    id: str = Field(pattern=r"^w\d{1,2}$")
+    name: Line
+    reach: Literal["same_body_only", "same_line_any", "material", "consciousness"]
+    cost: Line
+    precondition: Line
+
+
+class TimeModel(StrictRequest):
+    """时间理论（kind 必须显式——开篇选一种）。"""
+
+    kind: Literal["fixed_loop", "branching", "overwrite", "plastic"]
+    rules: list[TimeRule] = Field(default_factory=list, max_length=8)
+    rewinds: list[RewindKind] = Field(default_factory=list, max_length=4)
+
+
+class LoopLayer(StrictRequest):
+    depth: int = Field(strict=True, ge=0, le=TIME_LAYER_MAX)
+    span_start: Chapter
+    span_end: Chapter
+    rounds: int = Field(strict=True, ge=1, le=LOOP_ROUNDS_MAX)
+    entry: Literal["trigger", "voluntary", "death", "timeout"]
+    exit: Literal["resolve", "escape", "collapse"]
+    carry: Literal["knowledge", "memory", "item", "none"]
+    reset: list[Literal["knowledge", "memory", "item", "relationship", "scene", "world"]] = Field(
+        default_factory=list)
+    exclusive: list[str] = Field(default_factory=list, max_length=LOOP_EXCLUSIVE_MAX)
+
+
+class TimeEvent(StrictRequest):
+    id: str = Field(pattern=r"^t\d{1,3}$")
+    chapter: Chapter
+    layer: int = Field(strict=True, ge=0, le=TIME_LAYER_MAX)
+    pass_no: int = Field(strict=True, ge=1, le=LOOP_ROUNDS_MAX)
+    time_label: Line
+    kind: Literal["plant", "echo", "resolve", "loop_enter", "loop_exit",
+                  "anchor", "reveal"]
+    anchored: bool = False
+    #: C4 的判定式需要（PRD §6.3 已补 / §8-U1 已批准）。
+    failed_attempt: bool = False
+    cause: list[str] = Field(default_factory=list, max_length=TIME_EVENT_EDGES_MAX)
+    effect: list[str] = Field(default_factory=list, max_length=TIME_EVENT_EDGES_MAX)
+
+
+class TrickPoint(StrictRequest):
+    id: str = Field(pattern=r"^k\d{1,2}$")
+    kind: Literal["narrator_identity", "dual_pov", "time_displacement",
+                  "unreliable", "double_loop"]
+    plant: Chapter
+    reveal: Chapter
+    fair_clues: list[Line] = Field(min_length=TRICK_FAIR_CLUES_MIN,
+                                   max_length=TRICK_FAIR_CLUES_MAX)
+    reader_believed: Line
+    truth: Line
+    layer: int = Field(strict=True, ge=0, le=TIME_LAYER_MAX)
+
+
+@dataclass(frozen=True)
+class LimitViolation:
+    """一条上限违规（可读、可定位）。"""
+
+    code: str
+    path: str
+    limit: int
+    actual: int
+    message: str
+
+
+def validate_limits(plan: dict) -> list[LimitViolation]:
+    """PRD §6.4 全表。超限**返回可读违规项**，绝不静默截断。"""
+    out: list[LimitViolation] = []
+    data = plan if isinstance(plan, dict) else {}
+
+    def add(code: str, path: str, limit: int, actual: int, message: str) -> None:
+        out.append(LimitViolation(code=code, path=path, limit=limit,
+                                  actual=actual, message=message))
+
+    layers = data.get("loop_layers") or []
+    if isinstance(layers, list):
+        if len(layers) > LOOP_LAYERS_MAX:
+            add("too_many_loop_layers", "loop_layers", LOOP_LAYERS_MAX, len(layers),
+                f"循环层最多 {LOOP_LAYERS_MAX} 层，当前 {len(layers)} 层")
+        depths = []
+        for index, layer in enumerate(layers):
+            if not isinstance(layer, dict):
+                continue
+            depth = layer.get("depth")
+            depths.append(depth)
+            if not isinstance(depth, int) or not 0 <= depth <= TIME_LAYER_MAX:
+                add("layer_depth_out_of_range", f"loop_layers[{index}].depth",
+                    TIME_LAYER_MAX, depth if isinstance(depth, int) else 0,
+                    f"第 {index + 1} 层的 depth 必须在 0..{TIME_LAYER_MAX}")
+            rounds = layer.get("rounds")
+            if isinstance(rounds, int) and rounds > LOOP_ROUNDS_MAX:
+                add("rounds_over_limit", f"loop_layers[{index}].rounds",
+                    LOOP_ROUNDS_MAX, rounds,
+                    f"第 {index + 1} 层最多 {LOOP_ROUNDS_MAX} 轮，当前 {rounds}")
+            exclusive = layer.get("exclusive") or []
+            if isinstance(exclusive, list) and len(exclusive) > LOOP_EXCLUSIVE_MAX:
+                add("exclusive_over_limit", f"loop_layers[{index}].exclusive",
+                    LOOP_EXCLUSIVE_MAX, len(exclusive),
+                    f"第 {index + 1} 层的 exclusive 最多 {LOOP_EXCLUSIVE_MAX} 条")
+            start, end = layer.get("span_start"), layer.get("span_end")
+            if isinstance(start, int) and isinstance(end, int) and start > end:
+                add("bad_span", f"loop_layers[{index}].span_start", end, start,
+                    f"第 {index + 1} 层的 span_start({start}) 不能晚于 span_end({end})")
+        if depths and sorted(d for d in depths if isinstance(d, int)) != list(range(len(layers))):
+            add("layer_depth_out_of_range", "loop_layers", len(layers) - 1, len(depths),
+                f"循环层 depth 必须从 0 连续递增到 {len(layers) - 1}")
+
+    events = data.get("time_events") or []
+    if isinstance(events, list):
+        if len(events) > TIME_EVENTS_MAX:
+            add("too_many_time_events", "time_events", TIME_EVENTS_MAX, len(events),
+                f"时间节点最多 {TIME_EVENTS_MAX} 个，当前 {len(events)} 个")
+        seen: set[str] = set()
+        for index, event in enumerate(events):
+            if not isinstance(event, dict):
+                continue
+            eid = event.get("id")
+            if isinstance(eid, str):
+                if eid in seen:
+                    add("duplicate_id", f"time_events[{index}].id", 1, 2,
+                        f"时间节点 id 重复：{eid}")
+                seen.add(eid)
+            for key in ("cause", "effect"):
+                edges = event.get(key) or []
+                if isinstance(edges, list) and len(edges) > TIME_EVENT_EDGES_MAX:
+                    add("edges_over_limit", f"time_events[{index}].{key}",
+                        TIME_EVENT_EDGES_MAX, len(edges),
+                        f"节点 {eid or index} 的 {key} 最多 {TIME_EVENT_EDGES_MAX} 条")
+            pass_no = event.get("pass_no")
+            if isinstance(pass_no, int) and pass_no > LOOP_ROUNDS_MAX:
+                add("pass_no_over_limit", f"time_events[{index}].pass_no",
+                    LOOP_ROUNDS_MAX, pass_no,
+                    f"节点 {eid or index} 的 pass_no 最多 {LOOP_ROUNDS_MAX}")
+
+    tricks = data.get("trick_points") or []
+    if isinstance(tricks, list):
+        if len(tricks) > TRICK_POINTS_MAX:
+            add("too_many_trick_points", "trick_points", TRICK_POINTS_MAX, len(tricks),
+                f"诡计揭示点最多 {TRICK_POINTS_MAX} 个，当前 {len(tricks)} 个")
+        seen_tricks: set[str] = set()
+        for index, trick in enumerate(tricks):
+            if not isinstance(trick, dict):
+                continue
+            kid = trick.get("id")
+            if isinstance(kid, str):
+                if kid in seen_tricks:
+                    add("duplicate_id", f"trick_points[{index}].id", 1, 2,
+                        f"诡计点 id 重复：{kid}")
+                seen_tricks.add(kid)
+            clues = trick.get("fair_clues") or []
+            if isinstance(clues, list) and not (
+                    TRICK_FAIR_CLUES_MIN <= len(clues) <= TRICK_FAIR_CLUES_MAX):
+                add("fair_clues_out_of_range", f"trick_points[{index}].fair_clues",
+                    TRICK_FAIR_CLUES_MAX, len(clues),
+                    f"诡计点 {kid or index} 的公平线索需 {TRICK_FAIR_CLUES_MIN}–"
+                    f"{TRICK_FAIR_CLUES_MAX} 条，当前 {len(clues)} 条")
+
+    model = data.get("time_model")
+    if isinstance(model, dict):
+        rules = model.get("rules") or []
+        seen_rules: set[str] = set()
+        for index, rule in enumerate(rules if isinstance(rules, list) else []):
+            rid = rule.get("id") if isinstance(rule, dict) else None
+            if isinstance(rid, str):
+                if rid in seen_rules:
+                    add("duplicate_id", f"time_model.rules[{index}].id", 1, 2,
+                        f"时间规则 id 重复：{rid}")
+                seen_rules.add(rid)
+        rewinds = model.get("rewinds") or []
+        seen_rewinds: set[str] = set()
+        for index, item in enumerate(rewinds if isinstance(rewinds, list) else []):
+            wid = item.get("id") if isinstance(item, dict) else None
+            if isinstance(wid, str):
+                if wid in seen_rewinds:
+                    add("duplicate_id", f"time_model.rewinds[{index}].id", 1, 2,
+                        f"回溯方式 id 重复：{wid}")
+                seen_rewinds.add(wid)
+
+    for key, code, limit in (("threads", "threads_over_limit", 60),
+                             ("volumes", "volumes_over_limit", 40),
+                             ("characters", "characters_over_limit", 60)):
+        value = data.get(key)
+        if isinstance(value, list) and len(value) > limit:
+            add(code, key, limit, len(value), f"{key} 最多 {limit} 条，当前 {len(value)} 条")
+
+    try:
+        size = len(json.dumps(data, ensure_ascii=False))
+    except (TypeError, ValueError):
+        size = 0
+    if size > PLAN_JSON_CHARS_MAX:
+        add("plan_json_too_large", "plan", PLAN_JSON_CHARS_MAX, size,
+            f"总纲 JSON {size} 字符，超过上限 {PLAN_JSON_CHARS_MAX}")
+    return out
+
+
+#: story-room「整理总纲」的 patch 口径。**不能**用 `Plan.model_fields`：时间结构
+#: 字段只由 pipeline 的 `time` 阶段与 integrator 产出，不该要求模型在每次
+#: 「整理总纲」都回 10 个 patch key。
+PATCH_SECTIONS = ("overview", "volumes", "timeline", "characters",
+                  "relationships", "threads")
+
+
 class Plan(Architecture):
     characters: list[Character] = Field(min_length=1, max_length=60)
     relationships: list[Relationship] = Field(default_factory=list, max_length=180)
     threads: list[Thread] = Field(max_length=60)
+    # ── U-E：时间结构（**全部带默认值** → 老大纲 JSON 反序列化不炸）──
+    time_model: TimeModel | None = None
+    loop_layers: list[LoopLayer] = Field(default_factory=list, max_length=LOOP_LAYERS_MAX)
+    time_events: list[TimeEvent] = Field(default_factory=list, max_length=TIME_EVENTS_MAX)
+    trick_points: list[TrickPoint] = Field(default_factory=list, max_length=TRICK_POINTS_MAX)
 
     @model_validator(mode="after")
     def validate_story_threads(self):

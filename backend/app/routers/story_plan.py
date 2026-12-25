@@ -653,7 +653,9 @@ def create(pid: int, body: Turn, db: Session = Depends(get_db)):
         new = body.plan.model_dump()
         answer = "已另存你的手改稿，可以继续讨论。"
     else:
-        scope = ([body.section] if body.section else list(story.Plan.model_fields)) if body.mode == "draft" else []
+        # Z5：不能用 `Plan.model_fields`（加了时间结构字段后会变成 10 个 patch key，
+        # 会要求模型每轮都回 10 个键）。用显式的 PATCH_SECTIONS 六元组。
+        scope = ([body.section] if body.section else list(story.PATCH_SECTIONS)) if body.mode == "draft" else []
         context = {
             "作品": [project.title, project.genre, project.style, project.premise,
                     project.target_length],

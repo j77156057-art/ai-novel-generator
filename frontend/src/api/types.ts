@@ -719,9 +719,50 @@ export interface OutlineProposal {
 /** 文风引擎三态开关：关 / 只报告 / 自动改写。 */
 export type DeslopMode = "off" | "report" | "rewrite";
 
+/** 执行阶段（upgrade2 / U-A）：SSE `exec_event.phase` 的枚举。 */
+export type ExecPhase =
+  | "queued" | "retrieving" | "thinking" | "tool" | "writing"
+  | "finalizing" | "done" | "error" | "needs_human";
+
+/** 一个工具步骤（来自 `exec_event.tool`）。 */
+export interface ExecStep {
+  step: number;
+  seq: number;
+  name: string;
+  status: string;
+  latency_ms: number;
+  cached: boolean;
+  args_preview: string;
+  message?: string;
+}
+
+/** SSE `exec_event`（与既有 `steps` 事件并存）。 */
+export interface ExecEvent {
+  seq: number;
+  phase: ExecPhase;
+  status?: string;
+  at_ms: number;
+  tool?: ExecStep;
+  thinking?: { chars: number; elapsed_ms: number };
+  message?: string;
+}
+
+/** 叙事层信号（upgrade2 / U-D / UD3）：6 个可回归到文本证据的数值 + 证据。 */
+export interface NarrativeSignals {
+  theme_statement: number;
+  subplot_count: number;
+  nonlinearity: number;
+  body_emotion_ratio: number;
+  moral_ambiguity: number;
+  fourth_wall: number;
+  evidence?: Array<{ signal: string; quote: string; start?: number; end?: number; chapter?: number }>;
+  unreached_checkpoints?: Array<{ chapter: number; checkpoint: string; reason: string }>;
+}
+
 /** GET /generations/{id} 的 quality 字段。 */
 export interface GenerationQuality {
   chapter_state?: ChapterState;
+  narrative_signals?: NarrativeSignals;
   ensemble?: {
     status: "completed" | "partial" | "fallback";
     actors: string[];

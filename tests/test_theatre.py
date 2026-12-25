@@ -676,3 +676,83 @@ def test_declared_neighbours_add_the_move_rule_to_the_host_prompt(env):
     host_prompt = provider.chat.call_args_list[-1].args[0]
     assert "场景地图" in host_prompt and "move" in host_prompt
     assert result["world_state"]["places"]["adjacency"] == "declared"
+
+
+# ── upgrade2（U-C / T6.6）：难度档 + preview-check ────────────────────────
+
+
+def test_difficulty_level_shifts_dc_and_keeps_scene_text(env, monkeypatch):
+    """VC4：default → hard 后 cast/place/conflict 文本不变，只有 check.difficulty 变。"""
+    http, _, provider = env
+    roll = Mock(return_value=11)
+    monkeypatch.setattr(theatre.stage.secrets, "randbelow", roll)
+
+    base = start(http)
+    base["opening"]["mode"] = "tabletop"
+    provider.chat.side_effect = [actor("A"), HOST]
+    default_turn = play(http, **base, player="秋", move=ACT)
+    assert default_turn["rounds"][0]["check"] == dict(roll=12, difficulty=12, success=True)
+    assert roll.call_count == 1
+    assert roll.call_args.args == (20,)
+
+    hard = start(http)
+    hard["opening"]["mode"] = "tabletop"
+    hard["opening"]["difficulty"] = "hard"
+    provider.chat.side_effect = [actor("A"), HOST]
+    hard_turn = play(http, **hard, player="秋", move=ACT)
+    assert hard_turn["rounds"][0]["check"]["difficulty"] == 15
+    assert hard_turn["scene"]["cast"] == default_turn["scene"]["cast"]
+    assert hard_turn["scene"]["place"] == default_turn["scene"]["place"]
+    assert hard_turn["scene"]["conflict"] == default_turn["scene"]["conflict"]
+    assert roll.call_count == 2          # 每次 advance 恰好一次 randbelow(20)
+
+
+def test_default_difficulty_stays_out_of_the_idempotency_signature(env, monkeypatch):
+    """Z11：`difficulty == "default"` 不进签名 → 老请求重放不 409。"""
+    http, _, provider = env
+    monkeypatch.setattr(theatre.stage.secrets, "randbelow", Mock(return_value=11))
+    data = start(http)
+    data["opening"]["mode"] = "tabletop"
+    provider.chat.side_effect = [actor("A"), HOST]
+    result = play(http, **data, player="秋", move=ACT)
+    assert result["scene"]["difficulty"] == "default"
+    # 老客户端不带 `difficulty` 字段、新客户端带默认值 → 同一份签名（不 409）。
+    explicit = json.loads(json.dumps(data))
+    explicit["opening"]["difficulty"] = "default"
+    replay = http.post(URL, json={**explicit, "player": "秋", "move": ACT})
+    assert replay.is_success, replay.text
+    assert replay.json()["summary"]["id"] == result["summary"]["id"]
+    assert provider.chat.call_count == 2
+    # 换成 hard 就是另一份签名 → 409（同一 request_id 不能用于另一轮排演）
+    other = json.loads(json.dumps(data))
+    other["opening"]["difficulty"] = "hard"
+    conflict = http.post(URL, json={**other, "player": "秋", "move": ACT})
+    assert conflict.status_code == 409
+
+
+def test_round_progress_and_preview_check_endpoint(env, monkeypatch):
+    http, factory, provider = env
+    monkeypatch.setattr(theatre.stage.secrets, "randbelow", Mock(return_value=8))
+    data = start(http)
+    data["opening"]["mode"] = "tabletop"
+    provider.chat.side_effect = [actor("A"), HOST]
+    result = play(http, **data, player="秋", move=ACT)
+    progress = result["rounds"][0]["progress"]
+    assert [item["key"] for item in progress] == [
+        "read_cards", "actor_turns", "host_verdict", "apply_state"]
+    assert all(isinstance(item["ms"], int) and item["ms"] >= 0 for item in progress)
+
+    tid = result["summary"]["id"]
+    before = http.get(URL).json()["history"]
+    got = http.post(f"{URL}/{tid}/preview-check", json={"actor": "秋"})
+    assert got.is_success, got.text
+    body = got.json()
+    assert set(body) == {"difficulty", "modifier", "need", "probability", "risk"}
+    assert body["need"] == body["difficulty"] - body["modifier"]
+    assert 0.0 <= body["probability"] <= 1.0
+    assert body["risk"] in {"low", "mid", "high"}
+    # 只读：历史条数与内容都不变
+    assert http.get(URL).json()["history"] == before
+    # 未知角色也不会 500
+    bad = http.post(f"{URL}/{tid}/preview-check", json={"actor": "查无此人"})
+    assert bad.is_success and bad.json()["difficulty"] == body["difficulty"]

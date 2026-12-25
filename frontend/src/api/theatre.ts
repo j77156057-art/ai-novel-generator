@@ -94,6 +94,30 @@ export interface Round {
   state?: string;
   check?: {roll:number; difficulty:number; success:boolean};
   changes?: StateChange[];
+  /** upgrade2（U-C / UC5 + U-A / UA9）：回合里四段真实进度（老回合没有 → 不渲染）。 */
+  progress?: RoundProgressStep[];
+}
+
+/** 回合里的一个进度段（`ms` 由后端 `perf_counter` 实测）。 */
+export interface RoundProgressStep {
+  step: number;
+  key: string;
+  label: string;
+  ok: boolean;
+  ms: number;
+  count?: number;
+}
+
+/** 会话级难度档（upgrade2 / U-C / UC8）。 */
+export type PlayDifficulty = "default" | "light" | "hard" | "brutal";
+
+/** 不掷骰的成功概率预告（upgrade2 / U-C / UC7）。 */
+export interface CheckPreview {
+  difficulty: number;
+  modifier: number;
+  need: number;
+  probability: number;
+  risk: "low" | "mid" | "high";
 }
 export interface StateChange {
   kind: "scene"|"character"|"relationship"|"resource"|"rule"|"item";

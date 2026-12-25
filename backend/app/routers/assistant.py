@@ -1147,7 +1147,7 @@ def _qa_answer_with_tools_iter(
 
     生成器形态：每完成一个工具就 yield 一条 `("event", 进度)`，最后 yield
     `("result", outcome)`。这样流式聊天能在工具轮运行期间就更新前端进度，
-    而不是等整轮结束才一次性给（此前只有一条「进行中」要干等十几秒）。
+    而不是等整轮结束才一次性给（此前只有一个静态占位要干等十几秒）。
 
     同一步内的多个工具**并发执行**（每个线程独立 session）；同样参数的重复调用
     命中本次问答内的缓存，不再执行。主线程按原顺序收拢结果，trace 顺序可预测。
@@ -1508,7 +1508,7 @@ def _qa_answer_with_tools_iter(
                 "content": tool_message,
             })
             # 实时进度：每完成一个工具就推一条，前端增量追加，
-            # 不必等整轮结束（此前只有一条「进行中」要干等十几秒）。
+            # 不必等整轮结束（此前只有一个静态占位要干等十几秒）。
             yield ("event", {
                 "name": name,
                 "meta": f"第 {entry['step']} 步 · " + (
@@ -1516,6 +1516,10 @@ def _qa_answer_with_tools_iter(
                 ),
                 "detail": str(entry.get("arguments") or ""),
             })
+            # upgrade2（U-A）：同一个 entry 另发一条 `exec`（全字段：step/seq/
+            # name/status/latency_ms/cached/arguments），`steps` 的 3 字段形状
+            # 不变（Q5）。消费侧据此补发 `exec_event`。
+            yield ("exec", dict(entry))
 
         # 换思路告警发出后仍被拦够次数 → 收尾，不再无限重试。
         # 与 `react_loop` 的 `redirect_blocked` 同口径：模型确实参与并循环过，
@@ -2210,6 +2214,177 @@ def _sse_event(ev: dict[str, Any]) -> str:
     return f"data: {json.dumps(ev, ensure_ascii=False, default=str)}\n\n"
 
 
+# ── upgrade2（U-A / T6.2）：`exec_event` 协议 ────────────────────────────
+#
+# 前端要能看到「这一轮到底在做什么」，而不是一条写死的静态占位。
+# `exec_event` 与既有 `steps` 事件**并存**（Q5）：同一个工具 entry 发两条，
+# `steps` 保持原 3 字段形状（老前端与既有 SSE 测试零影响），`exec_event`
+# 带全字段（latency / cached / args_preview / seq / at_ms）。
+
+_PHASE_ORDER = ("queued", "retrieving", "thinking", "tool", "writing",
+                "finalizing", "done", "error", "needs_human")
+
+#: 合法转移表（顺序即先后；允许自反与 `tool→thinking` 回环）。
+_LEGAL_TRANSITIONS: dict[str, frozenset[str]] = {
+    "queued": frozenset({"queued", "retrieving", "thinking", "done",
+                         "finalizing", "needs_human", "error"}),
+    "retrieving": frozenset({"retrieving", "thinking", "tool", "writing",
+                             "finalizing", "done", "error", "needs_human"}),
+    "thinking": frozenset({"thinking", "tool", "writing", "finalizing", "done",
+                           "error", "needs_human", "retrieving"}),
+    "tool": frozenset({"tool", "thinking", "writing", "finalizing", "done",
+                       "error", "needs_human", "retrieving"}),
+    "writing": frozenset({"writing", "finalizing", "done", "error",
+                          "needs_human", "thinking"}),
+    "finalizing": frozenset({"finalizing", "done", "error", "needs_human",
+                             "writing"}),
+    "needs_human": frozenset({"done", "finalizing", "writing", "thinking",
+                              "error"}),
+    "done": frozenset({"done"}),
+    "error": frozenset({"error"}),
+}
+
+#: 每轮 `exec_event` 总上限（VA7）。`phase()` 不受此限（收尾事件必发），
+#: `tool()` / `thinking()` 在预算内才发 —— 预留 8 条给收尾的 phase 事件。
+_EXEC_EVENT_LIMIT = 200
+_EXEC_TOOL_BUDGET = _EXEC_EVENT_LIMIT - 8
+_THINK_INTERVAL_MS = 500
+_THINK_HEARTBEAT_LIMIT = 20
+
+
+def _cjk_len(text: Any) -> int:
+    """只数**字数**（思考增量），绝不保留内容。"""
+    return len(str(text or "").strip())
+
+
+class _ExecPhase:
+    """SSE `exec_event` 的**唯一**发射器。纯内存状态机，不碰 DB。
+
+    只有 `_emit()` 会写 `seq`，保证**严格递增不复用**；只有 `phase()` 会改
+    `current`，`current` 变化**必发**（不受任何节流）。
+    """
+
+    def __init__(self, t0: float):
+        self.t0 = float(t0)
+        self.seq = 0
+        self.current = ""
+        self._beats = 0
+        self._last_beat_ms = -10**9
+
+    # ── 内部 ──────────────────────────────────────────────────────────
+    def _now_ms(self) -> int:
+        return max(0, int((time.monotonic() - self.t0) * 1000))
+
+    def _emit(self, phase: str, *, status: str = "", tool: dict | None = None,
+              thinking: dict | None = None, message: str = "") -> str:
+        self.seq += 1
+        self.current = phase
+        payload: dict[str, Any] = {
+            "type": "exec_event",
+            "seq": self.seq,
+            "phase": phase,
+            "status": status,
+            "at_ms": self._now_ms(),
+        }
+        if tool is not None:
+            payload["tool"] = tool
+        if thinking is not None:
+            payload["thinking"] = thinking
+        if message:
+            payload["message"] = message
+        return _sse_event(payload)
+
+    # ── 对外 ──────────────────────────────────────────────────────────
+    def phase(self, name: str, *, status: str = "", message: str = "") -> str | None:
+        """改阶段并发一条 `exec_event`（`phase` 变化**必发**，不节流）。"""
+        if name not in _PHASE_ORDER:
+            raise ValueError(f"未知的 exec phase：{name}")
+        return self._emit(name, status=status, message=message)
+
+    def tool(self, entry: dict) -> str | None:
+        """一个工具完成：发一条 `phase="tool"`（同一 entry 不合并）。"""
+        if self.seq >= _EXEC_TOOL_BUDGET:
+            return None
+        payload = {
+            "step": int(entry.get("step") or 0),
+            "seq": int(entry.get("seq") or 0),
+            "name": str(entry.get("name") or ""),
+            "status": str(entry.get("status") or ""),
+            "latency_ms": int(entry.get("latency_ms") or 0),
+            "cached": bool(entry.get("cached")),
+            "args_preview": str(entry.get("arguments") or ""),
+        }
+        return self._emit("tool", status=payload["status"], tool=payload)
+
+    def thinking(self, chars: int) -> str | None:
+        """`thinking` 心跳：到间隔才发，且条数 ≤ 上限。"""
+        if self._beats >= _THINK_HEARTBEAT_LIMIT:
+            return None
+        if self.seq >= _EXEC_TOOL_BUDGET:
+            return None
+        now_ms = self._now_ms()
+        if now_ms - self._last_beat_ms < _THINK_INTERVAL_MS:
+            return None
+        self._last_beat_ms = now_ms
+        self._beats += 1
+        return self._emit("thinking", thinking={
+            "chars": max(0, int(chars or 0)),
+            "elapsed_ms": now_ms,
+        })
+
+    def finish(self, phase: str, message: str = "") -> str | None:
+        """收尾事件（`done` / `error` / `needs_human`）。"""
+        return self.phase(phase, message=message)
+
+    def events_sent(self) -> int:
+        return self.seq
+
+
+_ITER_END = ("__end__", None)
+
+
+def _iter_with_heartbeat(events, *, phase: _ExecPhase,
+                         timeout_s: float = 0.25):
+    """把 provider 的事件流放进后台线程，主生成器带超时轮询。
+
+    `provider.stream_chat*` 是**同步生成器**：等首帧时消费者卡在 `next()`，
+    没有代码能跑（heartbeat 产不出来）。所以把迭代放线程、主线程 `get(timeout)`。
+
+    Yields:
+        `("event", (kind, text))` 或 `("heartbeat", None)`。
+
+    线程只做「取事件 → `queue.put`」，不碰 `phase` / DB / SSE；
+    provider 抛出的异常经队列送回主线程再抛（**不吞**）。
+    """
+    import queue
+    import threading
+
+    channel: "queue.Queue[tuple[str, Any]]" = queue.Queue()
+
+    def pump() -> None:
+        try:
+            for item in events:
+                channel.put(("event", item))
+        except BaseException as exc:  # noqa: BLE001 —— 异常必须送回主线程
+            channel.put(("error", exc))
+        finally:
+            channel.put(_ITER_END)
+
+    worker = threading.Thread(target=pump, daemon=True)
+    worker.start()
+    while True:
+        try:
+            kind, payload = channel.get(timeout=timeout_s)
+        except queue.Empty:
+            yield ("heartbeat", None)
+            continue
+        if kind == "__end__":
+            return
+        if kind == "error":
+            raise payload
+        yield ("event", payload)
+
+
 def _thinking_meta(provider: Any) -> dict[str, Any] | None:
     """把模型「正文前的推理」压成一行客观元信息。
 
@@ -2591,6 +2766,9 @@ def assistant_chat_stream(
     def event_stream():
         from app.db import SessionLocal
 
+        # upgrade2（U-A / T6.2）：本轮唯一的 exec_event 发射器（纯内存状态机）。
+        phase = _ExecPhase(time.monotonic())
+        yield phase.phase("queued")
         sdb = SessionLocal()
         run: AgentRun | None = None
         parts: list[str] = []
@@ -2656,14 +2834,8 @@ def assistant_chat_stream(
                 not body.attachment_ids and _needs_tool_round(query)
             )
             if gather_attempted:
-                yield _sse_event({
-                    "type": "steps",
-                    "steps": [{
-                        "name": "工具检索",
-                        "meta": "进行中",
-                        "detail": "模型正在选择只读工具",
-                    }],
-                })
+                yield phase.phase("retrieving")
+                yield phase.phase("thinking")
                 try:
                     gather = None
                     for kind, payload in _qa_answer_with_tools_iter(
@@ -2689,13 +2861,18 @@ def assistant_chat_stream(
                         auto_pilot=body.auto_pilot,
                     ):
                         if kind == "event":
-                            # 增量进度：每完成一个工具就推一条，前端实时追加，
-                            # 不用等整轮结束（此前只有一条「进行中」要干等）。
+                            # 增量进度：每完成一个工具就推一条，前端实时追加。
+                            # 形状不变（3 字段）——老前端与既有 SSE 测试零影响。
                             yield _sse_event({
                                 "type": "steps",
                                 "steps": [payload],
                                 "append": True,
                             })
+                        elif kind == "exec":
+                            # 同一个 entry 的 `exec_event`（全字段，Q5 并存）。
+                            frame = phase.tool(payload)
+                            if frame:
+                                yield frame
                         elif kind == "result":
                             gather = payload
                     if gather is None:
@@ -2743,6 +2920,7 @@ def assistant_chat_stream(
             if search_cfg.enabled:
                 if search_cfg.configured and web_search_service.should_search(query):
                     # 检索本身可能要几秒；先把「正在检索」发给前端，别让人干等。
+                    yield phase.phase("retrieving")
                     yield _sse_event({
                         "type": "steps",
                         "steps": [{
@@ -2804,7 +2982,7 @@ def assistant_chat_stream(
                 }
             )
             # 「检索过程」：在正文流开始前把已读取的资料逐项发给前端。
-            # 工具轮跑过时即使 context_steps 为空也要发一次，清掉「进行中」占位。
+            # 工具轮跑过时即使 context_steps 为空也要发一次，覆盖掉首轮占位。
             if context_steps or gather_attempted:
                 yield _sse_event({"type": "steps", "steps": context_steps})
 
@@ -2878,10 +3056,42 @@ def assistant_chat_stream(
                 )
             except Exception:  # noqa: BLE001 —— 协议摘要失败不阻断旧聊天链路
                 logger.warning("assistant/chat 注入 Agent 契约失败", exc_info=True)
-            for chunk in provider.stream_chat(stream_system, user):
-                text = chunk if isinstance(chunk, str) else str(chunk or "")
+            # upgrade2（U-A）：改走 `stream_chat_events`（拿得到 reasoning 增量），
+            # 并用 `_iter_with_heartbeat` 在「等首帧」的空档里产 `thinking` 心跳。
+            reasoning_chars = 0
+            thinking_started = False
+            writing_started = False
+            # 有 `stream_chat_events` 就用（能拿到 reasoning 增量）；老 provider
+            # （以及测试里的假 provider）只实现 `stream_chat` → 回落到纯正文流。
+            events_source = getattr(provider, "stream_chat_events", None)
+            if callable(events_source):
+                stream_events = events_source(stream_system, user)
+            else:
+                stream_events = (
+                    ("content", chunk)
+                    for chunk in provider.stream_chat(stream_system, user)
+                )
+            for kind, payload in _iter_with_heartbeat(stream_events, phase=phase):
+                if kind == "heartbeat":
+                    frame = phase.thinking(reasoning_chars)
+                    if frame:
+                        yield frame
+                    continue
+                item = payload if (isinstance(payload, tuple) and len(payload) == 2) else ("content", payload)
+                item_kind, item_text = item[0], item[1]
+                if item_kind == "reasoning":
+                    # 只记字数，绝不落正文（VA 的「不读 provider 内部 stats」）。
+                    reasoning_chars += _cjk_len(item_text)
+                    if not thinking_started:
+                        thinking_started = True
+                        yield phase.phase("thinking")
+                    continue
+                text = item_text if isinstance(item_text, str) else str(item_text or "")
                 if not text:
                     continue
+                if not writing_started:
+                    writing_started = True
+                    yield phase.phase("writing")
                 parts.append(text)
                 # 【写设定】标记及之后的 JSON 先扣住，别让半截结构闪给用户。
                 safe = marker_filter.feed(text)
@@ -2889,6 +3099,7 @@ def assistant_chat_stream(
                     yield _sse_event({"type": "delta", "text": safe})
 
             held_tail = marker_filter.flush()
+            yield phase.phase("finalizing")
             raw_answer = "".join(parts)
             answer, bible_payload, marker_hit = split_bible_marker(raw_answer)
             answer = answer.strip()
@@ -3020,6 +3231,11 @@ def assistant_chat_stream(
                 except Exception as exc:  # noqa: BLE001 - 记忆失败不影响回答
                     logger.warning("assistant/chat 自动记忆抽取异常：%s", exc)
 
+            # upgrade2（U-A）：有待确认卡 / 追问 → 停止「正在工作」动效（needs_human），
+            # 再以 done 收尾（VA3 要求最后一个 phase 仍是 done/error）。
+            if pending_actions:
+                yield phase.phase("needs_human")
+            yield phase.phase("done")
             yield _sse_event(
                 {
                     "type": "done",
@@ -3073,6 +3289,13 @@ def assistant_chat_stream(
                     sdb.commit()
                 except Exception:  # noqa: BLE001 - 收尾失败不覆盖原始错误
                     sdb.rollback()
+            # upgrade2（U-A）：异常也要收尾（phase 序列必须以 error 结束）。
+            try:
+                error_frame = phase.finish("error", message=str(exc)[:160])
+                if error_frame:
+                    yield error_frame
+            except Exception:  # noqa: BLE001 —— 收尾失败不覆盖原始错误
+                logger.warning("assistant/chat 发 error exec_event 失败", exc_info=True)
             yield _sse_event({"type": "error", "message": str(exc)})
         finally:
             sdb.close()

@@ -271,7 +271,7 @@ LOCATE_SAMPLE = "\n".join([
 ])
 
 #: 不可定位的规则（全局统计量）。
-UNLOCATABLE = {"p_para_cv"}
+UNLOCATABLE = {"p_para_cv", "p_syllable_rhythm", "p_low_freq"}
 #: `locate()` 返回全部出现处，而 `count` 是「不同标记数」，只能断言 `>=`。
 LOOSE = {"o_sequence"}
 
@@ -283,7 +283,7 @@ def _count(rule_id: str) -> int:
 def test_all_thirty_four_rules_locate_something():
     """V1：34 条可定位规则逐条有非空定位结果；`p_para_cv` 恒为空。"""
     locatable = [r.id for r in RULES if r.id not in UNLOCATABLE]
-    assert len(locatable) == 34
+    assert len(locatable) == 36
     for rule_id in locatable:
         spans = locate(LOCATE_SAMPLE, rule_id)
         assert spans, rule_id
@@ -395,3 +395,83 @@ def test_locate_does_not_change_scan_results():
     # 阈值与规则定义未变：仍按 RULES 逐条给出。
     assert [r["id"] for r in report["rules"]] == [r.id for r in RULES]
     assert _re.compile("").pattern == ""
+
+
+# ── upgrade2（U-D / T6.1）：抒情与升华解耦 + 4 条新判据 ────────────────────
+
+
+def test_positive_lyric_close_counts_object_ending_and_never_flags_uplift():
+    """VD1：物件收束进 `positive`，且**不会**抬高 `p_uplift`。"""
+    from app.generation.ai_flavor_catalog import POSITIVE_RULES
+
+    lyric = "雨水顺着瓦到檐角，一滴一滴敲在门前的铁皮上。"
+    judge = "夜色真正沉下来了，这才是真正的代价。"
+
+    report_lyric = scan(lyric)
+    assert "positive" in report_lyric
+    positive = next(r for r in report_lyric["positive"] if r["id"] == "p_lyric_close")
+    assert positive["count"] >= 1
+    assert _rule(report_lyric, "p_uplift")["count"] == 0
+    assert "p_lyric_close" not in {r.id for r in RULES}
+    assert "p_lyric_close" in {r.id for r in POSITIVE_RULES}
+
+    report_judge = scan(judge)
+    assert _rule(report_judge, "p_uplift")["count"] >= 1
+    positive_judge = next(
+        r for r in report_judge["positive"] if r["id"] == "p_lyric_close")
+    assert positive_judge["count"] == 0
+
+
+def test_simile_type_ratio_is_arbitrated_by_reference_corpus():
+    """VD2：参考语料同样明喻成堆时 → `conflict is True`（不判 AI 腔）。"""
+    text = "他像一堵墙。雨点像针。风宛如刀子。灯影好似水。"
+    plain = scan(text)
+    rule = _rule(plain, "p_simile_type")
+    assert rule["exceeded"] is True
+    assert rule["conflict"] is False
+
+    with_ref = scan(text, reference_texts=[text])
+    ref_rule = _rule(with_ref, "p_simile_type")
+    assert ref_rule["conflict"] is True
+
+    # 也有不达标的一侧：比喻里明喻占比低（多数是隐喻/借喻）。
+    mixed = scan("他是一堵墙。雨成了帘子。风是刀子。灯影是水。他又像在等谁。")
+    assert _rule(mixed, "p_simile_type")["value"] < 0.75
+
+
+def test_new_rules_are_registered_with_both_threshold_sides():
+    """4 条新判据：`RULES` 39 条、可定位 36 条、两条全局统计量不可定位。"""
+    from app.generation.ai_flavor_catalog import locate
+
+    ids = [r.id for r in RULES]
+    assert len(RULES) == 39
+    for rule_id in ("p_simile_type", "p_simile_word", "p_syllable_rhythm", "p_low_freq"):
+        assert rule_id in ids
+    assert locate("他像一堵墙。", "p_syllable_rhythm") == []
+    assert locate("他像一堵墙。", "p_low_freq") == []
+    assert locate("他像一堵墙。", "p_simile_type")
+
+
+def test_scan_without_positive_flag_is_byte_identical_to_before():
+    text = "他盯着门口，瞳孔骤缩。"
+    with_positive = scan(text)
+    without = scan(text, include_positive=False)
+    assert "positive" not in without
+    assert {k: v for k, v in with_positive.items() if k != "positive"} == without
+
+
+def test_lyric_close_is_never_enforced_and_enforced_only_walks_rules():
+    """VD6：行为级 + 源码级。"""
+    import inspect
+    import pathlib
+
+    text = "雨水顺着瓦到檐角，一滴一滴敲在门前的铁皮上。\n灯影落在桌沿，他把杯沿擦了又擦。"
+    report = scan(text)
+    assert [r["id"] for r in report["enforced"]] == [
+        r["id"] for r in report["rules"] if r["enforced"]]
+    assert "p_lyric_close" not in {r["id"] for r in report["enforced"]}
+    assert "p_lyric_close" not in rewrite_reasons(text)
+
+    source = pathlib.Path(inspect.getsourcefile(scan)).read_text(encoding="utf-8")
+    assert "POSITIVE_RULES" in source
+    assert 'out["positive"] = [entry(rule) for rule in POSITIVE_RULES]' in source

@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import re
 import secrets
+import time
 from typing import Annotated, Literal
 
 from fastapi import HTTPException
@@ -54,6 +55,8 @@ class Opening(StrictRequest):
     seats: list[Seat] = Field(min_length=2, max_length=4)
     continuity: Continuity | None = None
     mode: Literal["scene", "adventure", "tavern", "tabletop", "simulation"] = "scene"
+    #: upgrade2 / U-C / UC8：会话级难度档（只做 DC 偏移；`default` 下行为不变）。
+    difficulty: Literal["default", "light", "hard", "brutal"] = "default"
 
 
 class Action(StrictRequest):
@@ -209,7 +212,9 @@ def _tabletop_check(scene, present, player, roll, world, turn_no):
     ruleset = rules.load_rules(cards)
     seat = next((c for c in present if c.get("name") == player), None)
     state = rules.load_actor_state(seat, cards, prior=world)
-    result = rules.resolve_check(roll=roll, actor=player, actor_state=state, rules=ruleset)
+    result = rules.resolve_check(
+        roll=roll, actor=player, actor_state=state, rules=ruleset,
+        dc_offset=rules.difficulty_offset(scene.get("difficulty")))
     grown = rules.apply_growth(state, result, ruleset)
     growth = None
     if grown.skills != state.skills:
@@ -596,7 +601,8 @@ def freeze(db, project, opening):
         cast.append({**card, **seat.model_dump()})
     return dict(chapter=opening.chapter, place=opening.place, conflict=opening.conflict,
                 cast=cast, mode=opening.mode, engine_cards=runtime_cards(db, project),
-                place_nodes=runtime_places(db, project))
+                place_nodes=runtime_places(db, project),
+                difficulty=opening.difficulty)
 
 
 def recollections(scene, rounds):
@@ -789,6 +795,7 @@ def ask(provider, system, context, schema, secret=""):
 
 def advance(provider, scene, rounds, event, player, move):
     """依次行动。只投影公开字段，主持人的悬念也不作为人物知识。"""
+    started = time.perf_counter()
     exited = {m["name"] for r in rounds for m in r["moves"] if m["leave"]}
     present = [c for c in scene["cast"] if c["name"] not in exited]
     if len(rounds) >= LIMIT or (rounds and rounds[-1]["end"]) or len(present) < 2:
@@ -835,7 +842,14 @@ def advance(provider, scene, rounds, event, player, move):
     warning = world_state_warning(rounds)
     if warning:
         public["world_state_warning"] = warning
+    # upgrade2 / U-A（UA9）：四段真实进度（每段的 ms 都是实测，不是写死的）。
+    progress: list[dict] = [
+        {"step": 1, "key": "read_cards", "label": "读取卡片", "ok": True,
+         "ms": max(0, int((time.perf_counter() - started) * 1000))},
+    ]
     # 轮换先手，让配角也能主动发难。作者代入时始终由作者开口。
+    actors_started = time.perf_counter()
+    actor_count = 0
     offset = len(rounds) % len(present)
     for seat in present[offset:] + present[:offset]:
         name = seat["name"]
@@ -849,8 +863,20 @@ def advance(provider, scene, rounds, event, player, move):
                      Decision, seat["secret"])
         moves.append(dict(name=name, **choice.model_dump(include=set(Action.model_fields))))
         memories.append(dict(name=name, **choice.model_dump(exclude=set(Action.model_fields), exclude_none=True)))
+        actor_count += 1
+    progress.append({
+        "step": 2, "key": "actor_turns", "label": "推理行动", "ok": True,
+        "ms": max(0, int((time.perf_counter() - actors_started) * 1000)),
+        "count": actor_count,
+    })
+    verdict_started = time.perf_counter()
     result = ask(provider, HOST + host_rule + _place_rule(world.places),
                  public, schema)
+    progress.append({
+        "step": 3, "key": "host_verdict", "label": "裁决后果", "ok": True,
+        "ms": max(0, int((time.perf_counter() - verdict_started) * 1000)),
+    })
+    settle_started = time.perf_counter()
     remaining = len(present) - sum(m["leave"] for m in moves)
     reason = ("在场不足两人" if remaining < 2 else "已达回合上限" if len(rounds)+1 >= LIMIT
               else "玩家离场" if mode in PLAYER_MODES and move.leave
@@ -870,5 +896,10 @@ def advance(provider, scene, rounds, event, player, move):
         extra["changes"] = [growth, *extra["changes"]]
     if isinstance(result, SimulationResult):
         extra["state"] = result.state
+    progress.append({
+        "step": 4, "key": "apply_state", "label": "记账与续接", "ok": True,
+        "ms": max(0, int((time.perf_counter() - settle_started) * 1000)),
+    })
     return dict(event=event, player=player, moves=moves, memories=memories,
-                consequence=result.consequence, hook=result.hook, end=bool(reason), reason=reason, **extra)
+                consequence=result.consequence, hook=result.hook, end=bool(reason), reason=reason,
+                progress=progress, **extra)

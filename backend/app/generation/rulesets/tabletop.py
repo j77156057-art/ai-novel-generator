@@ -265,22 +265,26 @@ def load_actor_state(
     )
 
 
-def resolve_check(
-    *,
-    roll: int,
-    actor: str | None = None,
-    actor_state: ActorState | None = None,
-    rules: Rules | None = None,
-    attribute: str | None = None,
-    skill: str | None = None,
-    declared_dc: int | None = None,
-) -> CheckResult:
-    """按 `roll + 属性修正 + 技能修正 >= 难度` 裁决。
+@dataclass(frozen=True)
+class _DcParts:
+    """难度与修正的**唯一**计算结果（`resolve_check` 与 `preview_check` 共用）。"""
 
-    `roll` 由调用方（`theatre.advance()`）掷出并传入——本函数**不掷骰**。
-    """
-    if not isinstance(roll, int) or not 1 <= roll <= 20:
-        raise ValueError(f"roll 必须在 1..20（收到 {roll!r}）")
+    difficulty: int
+    modifier: int
+    attribute: str | None
+    skill: str | None
+    dc_source: str
+    attr_mod: int
+    skill_mod: int
+
+
+def _dc_and_modifier(*, actor: str | None = None,
+                     actor_state: ActorState | None = None,
+                     rules: Rules | None = None,
+                     attribute: str | None = None,
+                     skill: str | None = None,
+                     declared_dc: int | None = None) -> _DcParts:
+    """难度与修正的推导（**唯一一份**）。`resolve_check` / `preview_check` 都调它。"""
     table = rules if isinstance(rules, Rules) else Rules()
     state = actor_state if isinstance(actor_state, ActorState) else ActorState(
         name=str(actor or ""), attributes={}, skills={}, attributes_missing=True)
@@ -306,22 +310,115 @@ def resolve_check(
         difficulty, dc_source = int(table.default_dc), "default"
     difficulty = _clamp(difficulty, DC_FLOOR, DC_CEIL)
 
-    total = roll + attr_mod + skill_mod
+    return _DcParts(
+        difficulty=difficulty,
+        modifier=attr_mod + skill_mod,
+        attribute=attr_name,
+        skill=skill_name,
+        dc_source=dc_source,
+        attr_mod=attr_mod,
+        skill_mod=skill_mod,
+    )
+
+
+def resolve_check(
+    *,
+    roll: int,
+    actor: str | None = None,
+    actor_state: ActorState | None = None,
+    rules: Rules | None = None,
+    attribute: str | None = None,
+    skill: str | None = None,
+    declared_dc: int | None = None,
+    dc_offset: int | None = None,
+) -> CheckResult:
+    """按 `roll + 属性修正 + 技能修正 >= 难度` 裁决。
+
+    `roll` 由调用方（`theatre.advance()`）掷出并传入——本函数**不掷骰**。
+    `dc_offset`（upgrade2 / U-C / UC8）：会话级难度档的 DC 偏移；
+    `None` / `0` → 与改造前**逐字节相同**（Z12）。
+    """
+    if not isinstance(roll, int) or not 1 <= roll <= 20:
+        raise ValueError(f"roll 必须在 1..20（收到 {roll!r}）")
+    table = rules if isinstance(rules, Rules) else Rules()
+    parts = _dc_and_modifier(
+        actor=actor, actor_state=actor_state, rules=rules,
+        attribute=attribute, skill=skill, declared_dc=declared_dc,
+    )
+    difficulty = _clamp(parts.difficulty + int(dc_offset or 0), DC_FLOOR, DC_CEIL)
+
+    total = roll + parts.modifier
     return CheckResult(
         roll=roll,
         difficulty=difficulty,
         success=total >= difficulty,
-        modifier=attr_mod + skill_mod,
-        attribute=attr_name,
-        skill=skill_name,
+        modifier=parts.modifier,
+        attribute=parts.attribute,
+        skill=parts.skill,
         breakdown={
-            "attr_mod": attr_mod,
-            "skill_mod": skill_mod,
+            "attr_mod": parts.attr_mod,
+            "skill_mod": parts.skill_mod,
             "total": total,
-            "dc_source": dc_source,
+            "dc_source": parts.dc_source,
             "rules_source": table.source,
         },
     )
+
+
+def preview_check(
+    *,
+    actor: str | None = None,
+    actor_state: ActorState | None = None,
+    rules: Rules | None = None,
+    attribute: str | None = None,
+    skill: str | None = None,
+    declared_dc: int | None = None,
+    dc_offset: int | None = None,
+) -> dict:
+    """不掷骰的成功概率预告（风险标签；upgrade2 / U-C / UC7）。
+
+    复用 `_dc_and_modifier` 的**同一份数学**（不复制第二套）。
+
+    Returns:
+        `{"difficulty", "modifier", "need", "probability", "risk"}`；
+        `need = difficulty - modifier`（需要掷出 ≥ need），
+        `probability = clamp(21 - need, 0, 20) / 20`，
+        `>= 0.75 → low`，`>= 0.45 → mid`，否则 `high`。
+    """
+    parts = _dc_and_modifier(
+        actor=actor, actor_state=actor_state, rules=rules,
+        attribute=attribute, skill=skill, declared_dc=declared_dc,
+    )
+    difficulty = _clamp(parts.difficulty + int(dc_offset or 0), DC_FLOOR, DC_CEIL)
+    need = difficulty - parts.modifier
+    probability = max(0, min(20, 21 - need)) / 20.0
+    if probability >= 0.75:
+        risk = "low"
+    elif probability >= 0.45:
+        risk = "mid"
+    else:
+        risk = "high"
+    return {
+        "difficulty": difficulty,
+        "modifier": parts.modifier,
+        "need": need,
+        "probability": round(probability, 4),
+        "risk": risk,
+    }
+
+
+#: 会话级难度档 → DC 偏移（upgrade2 / U-C / UC8）。
+DIFFICULTY_OFFSETS: dict[str, int] = {
+    "default": 0,
+    "light": -2,
+    "hard": 3,
+    "brutal": 5,
+}
+
+
+def difficulty_offset(level: str | None) -> int:
+    """难度档 → DC 偏移；未知档按 `default`（0 偏移）处理。"""
+    return DIFFICULTY_OFFSETS.get(str(level or "default"), 0)
 
 
 def apply_growth(

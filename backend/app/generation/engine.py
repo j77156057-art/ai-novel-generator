@@ -2771,7 +2771,22 @@ def _deslop_guard(
         # A9 / A12：豁免与教训在函数头算一次，全轮次共用同一份（同口径）。
         exempt = _flavor_exemptions(project)
         lessons = _deslop_lessons(db, project)
-        report = deslop_guard.build_report(text, reference_texts, exempt=exempt)
+        # upgrade2（U-D / L1 + L3）：叙事层信号 → 候选标记句 + 教训提示。
+        # 没有主题明示时 `signals` 不改变任何既有行为（`theme_statement == 0`）。
+        try:
+            from app.generation import narrative_signals
+
+            signals = narrative_signals.analyze(text)
+        except Exception:  # noqa: BLE001 —— 信号失败不能拖垮去 AI 味
+            signals = None
+        theme_count = int((signals or {}).get("theme_statement") or 0)
+        if theme_count > 0:
+            prefix = (lessons or "").strip()
+            lessons = (prefix + "\n" if prefix else "") + (
+                f"- 主题明示（{theme_count} 处）：删掉「这说明/他终于明白/原来…才是」"
+                "这类句子，让主题从事件里自己长出来。")
+        report = deslop_guard.build_report(text, reference_texts, exempt=exempt,
+                                           signals=signals)
         force_gaze = int(report.get("gaze_count") or 0) > gaze_max
         first_score = int(report.get("score") or 0)
         info = {
@@ -9660,6 +9675,15 @@ def _attach_ai_flavor_report(
         )
         for r in mid_hits[:2]:
             warnings.append(f"文风提示：{r['label']}（{r['count']} 处）")
+
+    # upgrade2（U-D / UD3）：叙事层信号（只报告，不改判据、不触发重写）。
+    try:
+        from app.generation import narrative_signals
+
+        quality["narrative_signals"] = narrative_signals.analyze(text)
+    except Exception:  # noqa: BLE001 —— 信号失败不能拖垮生成
+        logging.getLogger(__name__).warning(
+            "叙事层信号生成失败", exc_info=True)
 
     # 隐性 AI 味引擎先以 shadow report 接入生成质量，不改变现有重写闸门。
     # 它观察节奏、抽象词、机械比喻、对白声纹和剧情停滞，和上面的字面规则

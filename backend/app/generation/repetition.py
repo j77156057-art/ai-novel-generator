@@ -1071,4 +1071,8 @@ def parse_quality(raw: str | None) -> dict:
            if isinstance(data.get("ai_flavor_catalog"), dict) else {}),
         **({"implicit_ai_detection": data["implicit_ai_detection"]}
            if isinstance(data.get("implicit_ai_detection"), dict) else {}),
+        # upgrade2（U-D / UD3）：叙事层信号（6 个数值键 + evidence）。
+        # 老行没有这个键 → **键整体缺席**（不是 None），同「没测过 ≠ 零问题」。
+        **({"narrative_signals": data["narrative_signals"]}
+           if isinstance(data.get("narrative_signals"), dict) else {}),
     }

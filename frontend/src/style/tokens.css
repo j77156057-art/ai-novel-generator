@@ -87,6 +87,16 @@
 
   --ease-out-quart: cubic-bezier(0.25, 1, 0.5, 1);
 
+  /* 动效语义分级（upgrade2 / U-B / VB4）。三套主题共用，不进主题块。
+     约定：新动效只允许 transform / opacity，且必须引用这里的 token。 */
+  --dur-1: 90ms;    /* 悬停 / 按下 */
+  --dur-2: 180ms;   /* 展开 / 折叠 */
+  --dur-3: 320ms;   /* 进入 / 过场 */
+  --dur-4: 700ms;   /* 强调 / 结果揭示 */
+  --ease-standard: cubic-bezier(0.2, 0.7, 0.2, 1);
+  --ease-out: cubic-bezier(0.25, 1, 0.5, 1);
+  --ease-in: cubic-bezier(0.5, 0, 0.75, 0);
+
   /* 节奏（升序：xs 4 / sm 8 / md 12 / base 16 / lg 24） */
   --gap-xs: 4px;
   --gap-sm: 8px;

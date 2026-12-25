@@ -66,6 +66,7 @@ def evaluate_gate(
     max_repeat: int = 3,
     max_duplicate_types: int = 5,
     require_start_at_one: bool = True,
+    plan: dict | None = None,
 ) -> GateResult:
     """组合确定性检查并给出 pass / warn / block。
 
@@ -133,6 +134,21 @@ def evaluate_gate(
     if any(issue.severity in ("medium", "low") for issue in title_issues):
         warnings.append("重复标题种数超过上限")
 
+    # ── U-E：时间题材的 C1–C14（`plan=None` 走原路径，零回归）──
+    time_checks: dict | None = None
+    if plan is not None:
+        from app.outline_qa import time_consistency
+
+        result = time_consistency.time_gate(plan)
+        time_checks = {"status": result.status, "checks": result.checks or {}}
+        if result.status == "block":
+            for item in result.violations:
+                blocking.append(f"[{item.code}] {item.message}")
+            time_checks["violations"] = [item.code for item in result.violations]
+        elif result.status == "skipped":
+            # 老 Plan（无 time_model）→ 只记一条，不进 blocking / warnings。
+            time_checks = {"status": "skipped"}
+
     if blocking:
         status = STATUS_BLOCK
     elif warnings:
@@ -160,6 +176,8 @@ def evaluate_gate(
         "titles": title_stats(outline, max_repeat=max_repeat),
         "semantic": "not_run",
     }
+    if time_checks is not None:
+        checks["time"] = time_checks
     return GateResult(
         status=status,
         checks=checks,

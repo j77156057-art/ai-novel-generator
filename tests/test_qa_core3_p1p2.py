@@ -44,13 +44,15 @@ REF = "他盯着门口。她说：好。\n他非常生气地攥了攥手。"
 #: 改造前（09dc4b9）跑出来的基线（我用旧源码逐字节比对过：scan 两处调用 + locate_all 全等）
 GOLDEN_COUNTS = {"t_pupil": 1, "t_summary": 1, "p_dash": 1, "p_uplift": 1,
                  "p_punct": 1, "p_para_cv": 2, "p_gaze": 2,
-                 "p_opening_repeat": 1, "p_colon_reveal": 1, "p_emotion_gesture": 1}
+                 "p_opening_repeat": 1, "p_colon_reveal": 1, "p_emotion_gesture": 1,
+                 # upgrade2（T6.1）新增两条在 TEXT 上有命中的规则（实测写死）：
+                 "p_syllable_rhythm": 2, "p_low_freq": 30}
 GOLDEN_ENFORCED = ["t_pupil", "p_dash", "p_uplift"]
 
 
 def test_scan_default_is_the_pre_change_baseline():
     report = catalog.scan(TEXT)
-    assert len(report["rules"]) == 35                     # 35 条一条不少
+    assert len(report["rules"]) == 39                     # 39 条一条不少
     counts = {r["id"]: r["count"] for r in report["rules"] if r["count"]}
     assert counts == GOLDEN_COUNTS
     assert [r["id"] for r in report["enforced"]] == GOLDEN_ENFORCED
@@ -60,7 +62,7 @@ def test_scan_default_is_the_pre_change_baseline():
 
 def test_scan_with_reference_texts_also_unchanged():
     report = catalog.scan(TEXT, reference_texts=[REF])
-    assert len(report["rules"]) == 35
+    assert len(report["rules"]) == 39
     assert report["reference_chars"] == len(REF)
     # 参考语料裁决路径仍在（conflict 键存在，且不因 exempt 改动而消失）
     assert all("conflict" in r for r in report["rules"])
@@ -68,7 +70,7 @@ def test_scan_with_reference_texts_also_unchanged():
 
 def test_exempt_removes_the_rule_from_rules_and_enforced():
     report = catalog.scan(TEXT, exempt=("p_dash",))
-    assert len(report["rules"]) == 34
+    assert len(report["rules"]) == 38
     assert "p_dash" not in {r["id"] for r in report["rules"]}
     assert "p_dash" not in {r["id"] for r in report["enforced"]}
     # 其它规则一条不少
@@ -79,9 +81,9 @@ def test_exempt_removes_the_rule_from_rules_and_enforced():
 def test_exempt_ignores_unknown_ids_and_does_not_take_labels():
     """豁免是 rule_id 不是 label；写 label 等于没豁免（不能悄悄生效）。"""
     by_id = catalog.scan(TEXT, exempt=("不存在的规则",))
-    assert len(by_id["rules"]) == 35
+    assert len(by_id["rules"]) == 39
     by_label = catalog.scan(TEXT, exempt=("破折号过密",))
-    assert len(by_label["rules"]) == 35
+    assert len(by_label["rules"]) == 39
     assert "p_dash" in {r["id"] for r in by_label["rules"]}
 
 
@@ -487,7 +489,7 @@ def test_exemptions_endpoint_contract(env):
     assert got.status_code == 200
     body = got.json()
     assert body["exemptions"] == []
-    assert len(body["rules"]) == 35                       # 规则清单带 id + label
+    assert len(body["rules"]) == 39                       # 规则清单带 id + label
     assert {"id", "label", "category", "severity"} <= set(body["rules"][0])
     assert any(item["id"] == "p_dash" and item["label"] == "破折号过密"
                for item in body["rules"])

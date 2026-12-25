@@ -99,10 +99,10 @@ def _rule_priority(report: dict | None) -> dict[str, tuple[int, int, str]]:
 
 
 def flagged_sentences(text: str, limit: int = 12, *, report: dict | None = None,
-                      exempt=()) -> list[dict]:
+                      exempt=(), signals: dict | None = None) -> list[dict]:
     """抽出可指认的 AI 味句子；去重、保持原文顺序。
 
-    判定统一走 `catalog.locate_all()`（34 条可定位规则），**不看阈值**：
+    判定统一走 `catalog.locate_all()`（36 条可定位规则），**不看阈值**：
     `p_colon_reveal` 阈值 3，而真实文本里 1 处冒号就该被指认——按 exceeded
     过滤会让标记句整体消失。
 
@@ -111,6 +111,9 @@ def flagged_sentences(text: str, limit: int = 12, *, report: dict | None = None,
         limit: 最多取几条（默认 12）。
         report: 已算好的 `catalog.scan()` 结果，避免重复扫描；不传则内部自行 scan。
         exempt: 已豁免的 rule_id（A9）→ 透传 `locate_all()`。
+        signals: `narrative_signals.analyze()` 的结果（L1 联动链）。给了且
+            `theme_statement > 0` 时，把主题明示句作为 `severity="mid"` 的候选
+            补进来；`None` → 与改造前逐字节相同。
 
     Returns:
         `label` / `sentence` 是既有键（`_prompt()` 与 `engine.py` 读它们）；
@@ -142,15 +145,52 @@ def flagged_sentences(text: str, limit: int = 12, *, report: dict | None = None,
         if len(out) >= limit:
             break
     out.sort(key=lambda item: item["span"][0])
+    if signals and int(signals.get("theme_statement") or 0) > 0:
+        out.extend(_theme_candidates(source, out, signals, seen))
+        out.sort(key=lambda item: (item["span"][0], item["span"][1]))
+        out = out[:max(limit, 1)]
     return out
 
 
-def build_report(text: str, reference_texts=None, *, exempt=()) -> dict:
+def _theme_candidates(source: str, existing: list[dict], signals: dict,
+                      seen: set[tuple[str, str]]) -> list[dict]:
+    """`narrative_signals` 的主题明示证据 → flagged 候选（`severity="mid"`）。"""
+    out: list[dict] = []
+    for item in (signals.get("evidence") or []):
+        if not isinstance(item, dict) or item.get("signal") != "theme_statement":
+            continue
+        quote = str(item.get("quote") or "").strip()
+        if not quote or quote in {entry["sentence"] for entry in existing}:
+            continue
+        start = item.get("start")
+        end = item.get("end")
+        if not isinstance(start, int) or not isinstance(end, int):
+            start = source.find(quote)
+            if start < 0:
+                continue
+            end = start + len(quote)
+        if (quote, "n_theme_statement") in seen:
+            continue
+        seen.add((quote, "n_theme_statement"))
+        out.append({
+            "label": "主题明示",
+            "rule_id": "n_theme_statement",
+            "severity": "mid",
+            "sentence": quote,
+            "span": [start, end],
+            "paragraph": source.count("\n", 0, start),
+        })
+    return out
+
+
+def build_report(text: str, reference_texts=None, *, exempt=(),
+                 signals: dict | None = None) -> dict:
     """一次扫描 + 报告。
 
     `exempt`（A9）**必须同时传给 `scan` 与 `flagged_sentences`**——只传一处
     会让被豁免规则留在另一侧（例如 marked 句还在、但 rules 里没了），
     `deslop_rewrite_once` 的 before/after 就会按两套口径比分数。
+    `signals`（L1）透传给 `flagged_sentences`；`None` → 与改造前逐字节相同。
     """
     skip = tuple(str(item) for item in (exempt or ()) if str(item))
     report = catalog.scan(text, reference_texts=reference_texts, exempt=skip)
@@ -167,7 +207,8 @@ def build_report(text: str, reference_texts=None, *, exempt=()) -> dict:
              "severity": r["severity"], "hint": r["hint"]}
             for r in exceeded
         ],
-        "flagged": flagged_sentences(text, report=report, exempt=skip),
+        "flagged": flagged_sentences(text, report=report, exempt=skip,
+                                     signals=signals),
         # 只读回显：本次被豁免的 rule_id（不进 `scan()` 的 rules）。
         "exempted": sorted(set(skip)),
     }

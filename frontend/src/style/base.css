@@ -548,6 +548,13 @@ textarea.input {
 .modal-resize-handle { position: absolute; right: 0; bottom: 0; width: 20px; height: 20px; cursor: nwse-resize; touch-action: none; }
 .modal-resize-handle::before { content: ""; position: absolute; right: 4px; bottom: 4px; width: 10px; height: 10px; border-right: 2px solid currentColor; border-bottom: 2px solid currentColor; opacity: .42; }
 .modal-resizing, .modal-resizing * { user-select: none !important; }
+/* 全局兜底（upgrade2 / U-B / VB3）：1ms 而不是 animation:none ——
+   `none` 会让依赖 animation 结束事件的动效卡住。 */
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
+  *, *::before, *::after {
+    animation-duration: .01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: .01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

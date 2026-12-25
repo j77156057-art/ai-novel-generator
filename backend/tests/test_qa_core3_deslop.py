@@ -30,7 +30,7 @@ from app.generation.repetition import parse_quality
 from app.models import Generation, Project
 from app.routers import deslop as deslop_router
 
-# 一段刻意堆满 34 条可定位规则命中的正文（每条规则至少 1 处）。
+# 一段刻意堆满 36 条可定位规则命中的正文（每条规则至少 1 处）。
 # 注意：`p_opening_repeat` 要「前 4 字相同」的两个段首，`o_sequence` 要「首先，」
 # 这种带标点的形式，`t_yuqi` 的「与其说…不如说」不含逗号。
 MEGA = "\n".join([
@@ -70,13 +70,21 @@ PLAIN = (
 # ── A1：定位契约与不变量 ─────────────────────────────────────────────────
 
 
+#: upgrade2（T6.1）：**不可定位**的 metric（全局统计量，原理上没有「命中处」）。
+#: `p_syllable_rhythm`（最长等长连段）与 `p_low_freq`（单现 bigram 比例）与
+#: `p_para_cv` 同类 —— 用 metric 名代理可定位性，不再逐个枚举 rule id。
+NON_LOCATABLE_METRICS = frozenset({"paragraph_cv", "clause_length_run", "hapax_ratio"})
+
+
 def test_every_locatable_rule_can_be_located_on_a_saturated_text():
-    """V1：34 条可定位规则在样例文本上都要产出非空 `locate()`。"""
+    """V1：36 条可定位规则在样例文本上都要产出非空 `locate()`。"""
     missing = [rule.id for rule in catalog.RULES
-               if rule.metric != "paragraph_cv" and not catalog.locate(MEGA, rule.id)]
+               if rule.metric not in NON_LOCATABLE_METRICS
+               and not catalog.locate(MEGA, rule.id)]
     assert missing == []
-    assert len(catalog.RULES) == 35
-    assert len([r for r in catalog.RULES if r.metric != "paragraph_cv"]) == 34
+    assert len(catalog.RULES) == 39
+    assert len([r for r in catalog.RULES
+                if r.metric not in NON_LOCATABLE_METRICS]) == 36
 
 
 def test_paragraph_cv_is_never_locatable_and_says_why():
@@ -100,8 +108,11 @@ def test_locate_count_invariant(text):
     for rule in catalog.RULES:
         spans = catalog.locate(text, rule.id)
         count = by_id[rule.id]["count"]
-        if rule.metric == "paragraph_cv":
-            assert spans == []                      # 恒空，count 是参与统计的段数
+        if rule.metric in NON_LOCATABLE_METRICS:
+            assert spans == []                      # 恒空，count 是全局统计量
+        elif rule.metric == "simile_word_concentration":
+            # count 是「比喻词总数」，locate 只标出前 2 个词的命中处。
+            assert len(spans) <= count
         elif rule.metric == "sequence_markers":
             assert len(spans) >= count               # count 是「不同标记数」
         elif rule.metric == "opening_repeat":
@@ -142,7 +153,8 @@ def test_locate_spans_point_at_real_text_and_are_sorted():
 def test_locate_all_covers_every_locatable_rule_and_sorts_by_severity():
     spans = catalog.locate_all(MEGA)
     assert {span.rule_id for span in spans} == {
-        rule.id for rule in catalog.RULES if rule.metric != "paragraph_cv"}
+        rule.id for rule in catalog.RULES
+        if rule.metric not in NON_LOCATABLE_METRICS}
     ranks = [catalog._SEVERITY_RANK.get(span.severity, 9) for span in spans]
     assert ranks == sorted(ranks)
 

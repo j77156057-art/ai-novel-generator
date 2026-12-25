@@ -212,7 +212,10 @@ def test_guard_stops_triggering_on_an_exempted_rule(monkeypatch):
     text, info = engine._deslop_guard(
         None, project, _P(), DASH_TEXT, max_chars=3000, chapter=1)
     assert text == DASH_TEXT
-    assert info["stop_reason"] == "below_threshold"
+    # upgrade2（U-D / T6.1）：`p_low_freq`（词面重复，mid）在 `DASH_TEXT * 20`
+    # 这种 20 次重复的素材上会命中 → 不再是 below_threshold，而是「无标记句」。
+    # 关键契约没变：不调模型（_P.chat 会炸）、原样返回。
+    assert info["stop_reason"] == "no_flagged"
     assert all(item["rule_id"] != "p_dash" for item in info["flagged"])
 
 

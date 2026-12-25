@@ -189,6 +189,8 @@ def _new_payload(body: CreateBody, genre: str, mode: str) -> dict:
         "checkpoints": [],
         "status": "active",
         "sealed_at": None,
+        # upgrade2 / U-C / UC8：会话级难度档（`default` 下 DC 偏移 0，行为不变）。
+        "difficulty": "default",
     }
 
 

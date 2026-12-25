@@ -38,6 +38,14 @@ class Plans(stage.PlanRequest):
     source: int = Field(gt=0, strict=True)
 
 
+class CheckPreviewRequest(StrictRequest):
+    """只读的成功概率预告（upgrade2 / U-C / UC7）：不掷骰、不写库。"""
+
+    actor: str = Field(min_length=1, max_length=80)
+    attribute: str | None = None
+    skill: str | None = None
+
+
 def rows(pid):
     return select(Message).where(Message.project_id == pid, Message.kind == stage.KIND)
 
@@ -184,6 +192,27 @@ def detail(pid: int, tid: int, db: Session = Depends(get_db)):
     return branch(db, pid, db.scalar(rows(pid).where(Message.id == tid)))
 
 
+@router.post("/{tid}/preview-check")
+def preview_check(pid: int, tid: int, body: CheckPreviewRequest,
+                  db: Session = Depends(get_db)):
+    """只读：返回 `{difficulty, modifier, need, probability, risk}`（UC7）。"""
+    project(db, pid)
+    data = detail(pid, tid, db)
+    scene, rounds = data["scene"], data["rounds"]
+    from app.generation.rulesets import tabletop as rules
+
+    cards = scene.get("engine_cards") or []
+    ruleset = rules.load_rules(cards)
+    world = stage.world_of(scene, rounds)
+    seat = next((c for c in scene.get("cast") or [] if c.get("name") == body.actor), None)
+    state = rules.load_actor_state(seat, cards, prior=world)
+    return rules.preview_check(
+        actor=body.actor, actor_state=state, rules=ruleset,
+        attribute=body.attribute, skill=body.skill,
+        dc_offset=rules.difficulty_offset(scene.get("difficulty")),
+    )
+
+
 @router.post("")
 def play(pid: int, body: Turn, db: Session = Depends(get_db)):
     book = project(db, pid)
@@ -193,6 +222,9 @@ def play(pid: int, body: Turn, db: Session = Depends(get_db)):
         opening_exclude = {}
         if body.opening.mode == "scene":
             opening_exclude["mode"] = True
+        # Z11：`difficulty` 的默认值不进幂等签名 → 老客户端重放旧请求不会 409。
+        if body.opening.difficulty == "default":
+            opening_exclude["difficulty"] = True
         if not body.opening.continuity:
             opening_exclude["continuity"] = True
         elif not body.opening.continuity.plan_ids:

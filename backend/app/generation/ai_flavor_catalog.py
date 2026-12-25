@@ -52,6 +52,9 @@ CATEGORY_LABELS: dict[str, str] = {
 #: 严重度：high 才会进入强制重写；mid 只进报告。
 SEVERITY_HIGH = "high"
 SEVERITY_MID = "mid"
+#: 第三档（upgrade2 / U-D）：只计分的**正向**指标，**永不 enforced**
+#: （`scan()` 的 `enforced` 只认 `SEVERITY_HIGH` 且只遍历 `RULES`）。
+SEVERITY_INFO = "info"
 
 #: 冲突判定：参考侧密度达到生成侧的多少比例即视为「参考作者也这么写」。
 _CONFLICT_RATIO = 0.8
@@ -83,6 +86,34 @@ _RECALL_HEAD = re.compile(
 )
 #: 同段多说话人对白：同一段里出现「…」「…」/ “…”“…” 连排。
 _DIALOGUE_JAM = re.compile(r"[」”]\s*[「“]")
+
+# ── upgrade2（U-D / T6.1）：比喻细分、节奏、词面与抒情解耦 ────────────────
+#
+# 阈值全部标注「起点·需参考语料校准」：这些是**可算**的度量，不是价值判断；
+# 冲突裁决（`scan()` 的 reference 侧）才是最终裁判——参考作者也这么写就不判。
+
+#: 判断式/总结式模板（「意象式收束」的反面）。
+_JUDGE_MARKERS = re.compile(
+    r"这才是|这就是|这正是|意味着|说明|表明|他终于明白|她终于明白|原来|从此|"
+    r"正因如此|由此可见|说到底|归根结底"
+)
+#: 落在实体上的收束：视觉/听觉/触觉/动作类落点。
+_CONCRETE_TAIL = re.compile(
+    r"(水滴|雨|雪|风|光|影子|灯|烟|气味|味道|声|响|凉|热|烫|冷|酸|疼|"
+    r"手|指|掌|肩|背|脚|步|门|窗|桌|碗|杯|纸|铁皮|木|石|布|茶|酒|饭|"
+    r"走|停|坐|站|低|抬|握|按|摸|敲|推|拉|开|关|放下|收回|没说话|没说)[^\n]{0,6}$"
+)
+#: 6 个比喻词（最长优先：`宛如` 不会再被算成 `如`）。
+_SIMILE_WORDS = ("如", "像", "仿佛", "宛如", "好似", "如同")
+_SIMILE_WORD_RE = re.compile(r"仿佛|宛如|好似|如同|像|如")
+#: 隐喻：判断词 + 名词性喻体（「他是一堵墙」「雨成了帘子」）。
+_METAPHOR_RE = re.compile(r"(?:是|成了?|变成了?)[^，。！？\n]{1,8}")
+#: 借喻的喻体词（保守：只认这一小撮高频物象）。
+_BORROWED_HEADS = ("铁", "石头", "刀", "网", "墙", "井", "钟", "锁")
+#: 分句切分（与 `p_syllable_rhythm` 的度量口径配套）。
+_CLAUSE_SPLIT = re.compile(r"[，,、；;：。！？\n]")
+#: 词块切分（无分词器：按标点/空白切块后取 2 字滑窗 bigram）。
+_BIGRAM_SPLIT = re.compile(r"[，,、；;：。！？\n…\s「」“”\"]")
 
 
 def _sentences(text: str) -> list[str]:
@@ -275,6 +306,36 @@ RULES: tuple[Rule, ...] = (
     Rule("o_conclusion", "结论先行", "order", SEVERITY_MID, "regex",
          pattern=r"(?m)^(总之|总而言之|由此可见|综上)[，,]", threshold=2,
          hint="先给结论再举例是说明文结构；小说从场景切入。"),
+    # ── 2026-12 upgrade2：比喻细分 / 比喻词集中 / 节奏 / 词面 ──────────
+    # 阈值均为「起点·需参考语料校准」（与 `reference_texts` 冲突裁决配套）。
+    Rule("p_simile_type", "明喻依赖", "prose", SEVERITY_MID, "simile_type_ratio",
+         threshold=0.75,
+         hint="明喻（像/仿佛/宛如…）占全部比喻的比例过高；把一部分改成直陈或动作，"
+              "不用比喻解释心理。阈值起点，需参考语料校准。"),
+    Rule("p_simile_word", "比喻词集中", "prose", SEVERITY_MID,
+         "simile_word_concentration", threshold=0.6,
+         hint="比喻词只用一两个（如/像/仿佛）最像 AI；换词或直接写事实。"
+              "阈值起点，需参考语料校准。"),
+    Rule("p_syllable_rhythm", "分句等长连段", "prose", SEVERITY_MID,
+         "clause_length_run", threshold=5,
+         hint="连续多个 2–4 字分句等长叠排像节拍器；长短句交错，留口语毛边。"
+              "阈值起点，需参考语料校准。"),
+    Rule("p_low_freq", "词面过重复", "prose", SEVERITY_MID, "hapax_ratio",
+         threshold=0.03, lower_is_bad=True,
+         hint="词面反复出现（单现 bigram 比例过低）；用具体名词与动作替换重复词组。"
+              "阈值起点，需参考语料校准。"),
+)
+
+
+#: 正向指标（upgrade2 / UD1）：**不进 `RULES`**，**永不 enforced**，**不能被豁免**。
+#: 单独成元组 → ① 规则数恰好 39；② `scan()["enforced"]` 的构造只遍历 `RULES`，
+#: 「永不进 enforced」在构造上免费成立；③ `routers/deslop.py` 的豁免候选只读
+#: `RULES`，正向指标不会被当成可豁免项。
+POSITIVE_RULES: tuple[Rule, ...] = (
+    Rule("p_lyric_close", "意象式收束", "prose", SEVERITY_INFO, "lyric_close_ratio",
+         threshold=0.30,
+         hint="段落收在物件、动作或感官上，是正向的抒情承载；本项只计分，"
+              "不触发重写。"),
 )
 
 
@@ -313,6 +374,100 @@ def _uplift_stats(paras: list[str]) -> tuple[float, int]:
         if sentences and _UPLIFT_TAIL.search(sentences[-1]):
             hits += 1
     return hits / len(eligible), hits
+
+
+def _is_lyric_close(para: str) -> bool:
+    """段落是否为「意象式收束」：不判断、不总结，收在实体/留白上。
+
+    度量口径的**唯一**实现（`_lyric_close_ratio` 与 `_locate_paragraphs` 共用）。
+    """
+    sentences = _sentences(para)
+    if not sentences:
+        return False
+    last = sentences[-1]
+    if _UPLIFT_TAIL.search(last) or _JUDGE_MARKERS.search(last):
+        return False
+    if _CONCRETE_TAIL.search(last):
+        return True
+    return len(sentences) == 1 and len(para) <= 12
+
+
+def _lyric_close_ratio(paras: list[str]) -> tuple[float, int]:
+    """意象式收束占比（与 `_uplift_stats` 同门槛：段长 ≥4 才参与统计）。"""
+    eligible = [p for p in paras if len(p) >= 4]
+    if not eligible:
+        return 0.0, 0
+    hits = sum(1 for para in eligible if _is_lyric_close(para))
+    return hits / len(eligible), hits
+
+
+def _simile_type_stats(text: str) -> tuple[float, int]:
+    """明喻数 / 比喻总数（无比喻 → 0.0）；`count` = 明喻数。"""
+    source = text or ""
+    explicit = list(_SIMILE_MARKERS.finditer(source))
+    metaphors = [
+        match for match in _METAPHOR_RE.finditer(source)
+        if not _SIMILE_MARKERS.search(match.group(0))
+    ]
+    borrowed = 0
+    for sentence in _sentences(source):
+        if _SIMILE_MARKERS.search(sentence):
+            continue
+        if len({head for head in _BORROWED_HEADS if head in sentence}) >= 2:
+            borrowed += 1
+    total = len(explicit) + len(metaphors) + borrowed
+    if total == 0:
+        return 0.0, 0
+    return len(explicit) / total, len(explicit)
+
+
+def _simile_word_stats(text: str) -> tuple[float, int]:
+    """前 2 个比喻词频次之和 / 比喻词总数（无比喻词 → 0.0）。"""
+    counter: Counter = Counter(
+        match.group(0) for match in _SIMILE_WORD_RE.finditer(text or "")
+    )
+    total = sum(counter.values())
+    if total == 0:
+        return 0.0, 0
+    top2 = sum(count for _word, count in counter.most_common(2))
+    return top2 / total, total
+
+
+def _clause_length_run(text: str) -> tuple[float, int]:
+    """最长「2–4 字等长分句」连段长度（全局统计量，不可定位）。"""
+    best = 0
+    run = 0
+    prev = -1
+    for piece in _CLAUSE_SPLIT.split(text or ""):
+        length = len(piece.strip())
+        if 2 <= length <= 4:
+            if length == prev:
+                run += 1
+            else:
+                run = 1
+                prev = length
+            if run > best:
+                best = run
+        else:
+            run = 0
+            prev = -1
+    return float(best), best
+
+
+def _hapax_bigrams(text: str) -> tuple[float, int]:
+    """单现 bigram 数 / bigram 总数（`lower_is_bad`：越低越是重复）。
+
+    无中文分词器 → 与 `ai_detection/cross_chapter._bigrams` 同口径的 2 字滑窗。
+    """
+    counter: Counter = Counter()
+    for chunk in _BIGRAM_SPLIT.split(text or ""):
+        for index in range(len(chunk) - 1):
+            counter[chunk[index:index + 2]] += 1
+    total = sum(counter.values())
+    if total == 0:
+        return 1.0, 0
+    singles = sum(1 for count in counter.values() if count == 1)
+    return singles / total, singles
 
 
 def _measure(rule: Rule, text: str) -> tuple[float, int]:
@@ -390,6 +545,17 @@ def _measure(rule: Rule, text: str) -> tuple[float, int]:
     if rule.metric == "numbering":
         n = _regex_count(text, rule.pattern or _NUMBERING.pattern)
         return float(n), n
+    # ── upgrade2（U-D）新增分支 ─────────────────────────────────────────
+    if rule.metric == "lyric_close_ratio":
+        return _lyric_close_ratio(paras)
+    if rule.metric == "simile_type_ratio":
+        return _simile_type_stats(text)
+    if rule.metric == "simile_word_concentration":
+        return _simile_word_stats(text)
+    if rule.metric == "clause_length_run":
+        return _clause_length_run(text)
+    if rule.metric == "hapax_ratio":
+        return _hapax_bigrams(text)
     return 0.0, 0
 
 
@@ -420,7 +586,9 @@ FLAG_LABELS: dict[str, str] = {
     "p_dialogue_explain": "对白解释",
 }
 
-_RULE_BY_ID: dict[str, Rule] = {rule.id: rule for rule in RULES}
+#: `locate()` / `flag_label()` 认全部规则（含 `POSITIVE_RULES`）；`_RULE_ORDER`
+#: 只覆盖 `RULES` —— `locate_all()` 只遍历 `RULES`，正向指标不做标记句。
+_RULE_BY_ID: dict[str, Rule] = {rule.id: rule for rule in (*RULES, *POSITIVE_RULES)}
 _RULE_ORDER: dict[str, int] = {rule.id: index for index, rule in enumerate(RULES)}
 
 #: `p_gaze` / `p_emotion_gesture` / `p_dialogue_explain` / `p_colon_reveal` 的
@@ -617,6 +785,13 @@ def _locate_tokens(rule: Rule, text: str, sents, paras) -> list[Span]:
         hits = [m.span() for m in _DIALOGUE_EXPLAIN_RE.finditer(text)]
     elif metric == "sequence_markers":
         hits = [m.span() for m in _SEQUENCE_MARKERS.finditer(text)]
+    elif metric == "simile_type_ratio":
+        hits = [m.span() for m in _SIMILE_MARKERS.finditer(text)]
+    elif metric == "simile_word_concentration":
+        counter = Counter(m.group(0) for m in _SIMILE_WORD_RE.finditer(text))
+        top2 = {word for word, _count in counter.most_common(2)}
+        hits = [m.span() for m in _SIMILE_WORD_RE.finditer(text)
+                if m.group(0) in top2]
     elif metric == "numbering":
         hits = _finditer_spans(rule.pattern or _NUMBERING.pattern, text)
     else:
@@ -664,6 +839,16 @@ def _locate_paragraphs(rule: Rule, text: str, sents, paras) -> list[Span]:
             out.append(_make_span(rule, text, sents, paras,
                                   abs_span[0], abs_span[1], "paragraph"))
             continue
+        if metric == "lyric_close_ratio":
+            if len(body) < 4 or not _is_lyric_close(body):
+                continue
+            pieces = _delim_spans(body)
+            if not pieces:
+                continue
+            abs_span = (start + pieces[-1][0], start + pieces[-1][1])
+            out.append(_make_span(rule, text, sents, paras,
+                                  abs_span[0], abs_span[1], "paragraph"))
+            continue
         if metric == "inventory_count":
             measures = _ITEM_PATTERN.findall(body)
             if len(measures) < 3 or len(set(measures)) < 2:
@@ -695,6 +880,7 @@ def _locate_paragraphs(rule: Rule, text: str, sents, paras) -> list[Span]:
 _PARAGRAPH_METRICS = frozenset({
     "uplift_ratio", "inventory_count", "recall_count",
     "dialogue_jam_count", "clue_dump_count", "opening_repeat",
+    "lyric_close_ratio",
 })
 
 
@@ -726,7 +912,7 @@ def locate(text: str, rule_id: str) -> list[Span]:
 
 
 def locate_all(text: str, *, exempt: Iterable[str] = ()) -> list[Span]:
-    """全部 34 条可定位规则的命中，按 (规则优先级, span 起点) 排序。
+    """全部 36 条可定位规则的命中，按 (规则优先级, span 起点) 排序。
 
     `exempt` = 已豁免的 **rule_id** 集合（A9）：被豁免的规则不产生标记句。
     缺省 `()` → 与改造前逐字节相同。
@@ -751,7 +937,8 @@ def flag_label(rule_id: str) -> str:
 
 
 def scan(text: str, reference_texts: Iterable[str] | None = None,
-         *, exempt: Iterable[str] = ()) -> dict:
+         *, exempt: Iterable[str] = (),
+         include_positive: bool = True) -> dict:
     """扫描一段正文，返回逐规则命中、是否超标、是否与参考语料冲突。
 
     Args:
@@ -763,11 +950,14 @@ def scan(text: str, reference_texts: Iterable[str] | None = None,
             **不进 `rules`**（→ 不进 `enforced` / `rewrite_reasons`）。
             豁免先于冲突裁决（`if rule.id in skip: continue` 在最前），
             两者正交。缺省 `()` → 返回结果与改造前**逐字节相同**。
+        include_positive: 是否附带 `positive` 键（`POSITIVE_RULES` 的计分，
+            **只增不改**、**永不进 `enforced`**）。缺省 True。
 
     Returns:
         `{"chars", "reference_chars", "rules": [...], "enforced": [...],
-        "conflicts": [...]}`。每条规则带 `value/count/threshold/exceeded/
-        conflict/reference_value/reference_count/enforced/verdict`。
+        "conflicts": [...], "positive": [...]}`（`positive` 仅
+        `include_positive=True` 时出现）。每条规则带 `value/count/threshold/
+        exceeded/conflict/reference_value/reference_count/enforced/verdict`。
     """
     refs = [str(t or "") for t in (reference_texts or []) if str(t or "").strip()]
     ref_text = "\n".join(refs)
@@ -776,10 +966,7 @@ def scan(text: str, reference_texts: Iterable[str] | None = None,
     # = 5 处漂移，其中 after 那一路漏了会直接错判护栏。
     skip = {str(item) for item in (exempt or ()) if str(item)}
 
-    rules: list[dict] = []
-    for rule in RULES:
-        if rule.id in skip:
-            continue
+    def entry(rule: Rule) -> dict:
         value, count = _measure(rule, text)
         if has_ref:
             ref_value, ref_count = _measure(rule, ref_text)
@@ -809,7 +996,7 @@ def scan(text: str, reference_texts: Iterable[str] | None = None,
             verdict = "hit"
         else:
             verdict = "ok"
-        rules.append({
+        return {
             "id": rule.id,
             "label": rule.label,
             "category": rule.category,
@@ -827,15 +1014,21 @@ def scan(text: str, reference_texts: Iterable[str] | None = None,
             "enforced": enforced,
             "verdict": verdict,
             "hint": rule.hint,
-        })
+        }
 
-    return {
+    # `rules` **只**来自 `RULES` → `enforced` 只可能来自 `RULES`（VD6 的构造保证）。
+    rules: list[dict] = [entry(rule) for rule in RULES if rule.id not in skip]
+
+    out = {
         "chars": len(text or ""),
         "reference_chars": len(ref_text),
         "rules": rules,
         "enforced": [r for r in rules if r["enforced"]],
         "conflicts": [r for r in rules if r["conflict"]],
     }
+    if include_positive:
+        out["positive"] = [entry(rule) for rule in POSITIVE_RULES]
+    return out
 
 
 def rewrite_reasons(text: str, reference_texts: Iterable[str] | None = None,

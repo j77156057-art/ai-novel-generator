@@ -1008,8 +1008,25 @@ def test_e1_byte_identical_without_override_vs_pre_change(tmp_path):
         ),
         (
             "；每轮**不少于**本节要求的字数：未写够不要写【本节完】，"
-            "也不要用总结句、抒情句或「从此……」式收尾提前结束。",
+            "也不要用总结句、判断句或「从此……」式句子提前结束"
+            "（写意象、动作、物件收尾不受此限）。",
             "；每轮控制在指定字数内。",
+        ),
+    ]
+    #: upgrade2（U-D / T6.1）登记的**第六处**基线变更：抒情与升华解耦
+    #: （`prompts.py:955` 与 `:1635` 两处措辞）。扣除后仍与 `4227c73^` 逐字节
+    #: 相同——断言没有放宽，只是把基线变更显式记录在案。
+    v25_deltas = [
+        (
+            "- 结尾落在温度上：一个动作或一句家常话收住，不写**总结式/判断式**抒情"
+            "（「这才是…」「说到底…」），也不留悬念钩子；意象、物件、感官收束是鼓励的；\n",
+            "- 结尾落在温度上：一个动作或一句家常话收住，不写总结式抒情，也不留悬念钩子；\n",
+        ),
+        (
+            "- 禁止段尾升华：不要在段落结尾**下判断、做总结**（「这才是真正的代价」"
+            "「说到底」）。段落收在**具体的物件、动作或感官**上是可以的，"
+            "那是抒情，不是升华。\n",
+            "- 禁止段尾升华：不要在段落结尾习惯性地总结、拔高、抒情。\n",
         ),
     ]
     #: cf9574a（2026-11-29）登记的**第五处**基线变更：作者草稿模式同期把
@@ -1089,6 +1106,8 @@ def test_e1_byte_identical_without_override_vs_pre_change(tmp_path):
                 # 第四处登记变更先折回 v17 措辞，再由下面的 v17 ② 把整块扣掉。
                 normalized = normalized.replace(
                     c312c17_length_delta[0], c312c17_length_delta[1])
+                for new_frag, old_frag in v25_deltas:
+                    normalized = normalized.replace(new_frag, old_frag)
                 for new_frag, old_frag in v24_deltas:
                     normalized = normalized.replace(new_frag, old_frag)
                 for new_frag, old_frag in v17_deltas:

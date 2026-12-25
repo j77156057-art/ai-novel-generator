@@ -1731,6 +1731,7 @@ export const api = {
       steps: { name: string; meta?: string; detail?: string }[],
       append?: boolean,
     ) => void,
+    onExec?: (ev: import("./types").ExecEvent) => void,
   ): Promise<AssistantQaResponse> => {
     const state: { final: AssistantQaResponse | null } = { final: null };
     return streamSse(
@@ -1740,6 +1741,7 @@ export const api = {
         if (ev.type === "delta") onDelta(ev.text);
         else if (ev.type === "meta") onMeta?.(ev);
         else if (ev.type === "steps") onSteps?.(ev.steps, ev.append === true);
+        else if (ev.type === "exec_event") onExec?.(ev as import("./types").ExecEvent);
         else if (ev.type === "done") state.final = ev as AssistantQaResponse;
       },
       "对话失败",

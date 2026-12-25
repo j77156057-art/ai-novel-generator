@@ -11,6 +11,9 @@ import TheatreMemory from "@/components/TheatreMemory.vue";
 import ProjectNav from "@/components/ProjectNav.vue";
 import {matchingCard, memoryKinds} from "@/utils/theatreMemory";
 import {characterSheet, stateCount, stateGroups, stateText} from "@/utils/worldState";
+import StatPanel from "@/components/play/StatPanel.vue";
+import ItemGrid from "@/components/play/ItemGrid.vue";
+import PlaceMap from "@/components/play/PlaceMap.vue";
 import {branchTree, flattenTree, treeDepth} from "@/utils/playBranch";
 
 const route = useRoute();
@@ -122,6 +125,27 @@ const characterStates = computed(()=>members.value.map(member=>{
   };
 }));
 // —— B16：地图（无 `places` 时整段不渲染）——
+// —— upgrade2（UC5 / UA9）：回合进度来自后端 `round.progress`（老回合没有 → 不渲染）——
+const lastProgress = computed(()=>last.value?.progress || []);
+// —— upgrade2（UC2）：物品栏来自 `world_state.objects.item/.resource` ——
+const inventoryItems = computed(()=>{
+  const objects = (worldState.value?.objects || {}) as Record<string, Record<string, any>>;
+  const pick = (kind:string)=>{
+    return Object.values(objects[kind] || {}).map((entry:any)=>{
+      const after = entry?.after || {};
+      const qty = typeof after.qty === "number" ? after.qty : null;
+      return {
+        name: String(entry?.target || after.name || ""),
+        qty,
+        unit: String(after.unit || "件"),
+        owner: after.owner ? String(after.owner) : undefined,
+        depleted: after.depleted === true,
+        mixed: after.mixed === true || qty === null,
+      };
+    });
+  };
+  return [...pick("item"), ...pick("resource")];
+});
 const places = computed(()=>worldState.value?.places || null);
 const reachable = computed(()=>{
   const data = places.value;
@@ -464,6 +488,8 @@ const ideas=[
     <div class="dashboard-heading"><div><div class="section-kicker">运行快照 · 第 {{roundNumber}} 回</div><h2>当前世界状态</h2></div><small>{{worldCount}} 个状态对象已追踪</small></div>
     <div class="dashboard-grid">
       <article class="state-card characters-card"><div class="state-card-head"><span class="state-symbol">◉</span><b>角色</b><small>{{present.length}} 人在场</small></div><div class="character-state-list"><div v-for="item in characterStates" :key="item.name" class="character-state-row"><span class="mini-seal">{{item.name[0]}}</span><div><b>{{item.name}}</b><small>{{item.status}}{{item.text ? ' · '+item.text : ''}}</small></div></div></div></article>
+      <article class="state-card numbers-card"><div class="state-card-head"><span class="state-symbol">◎</span><b>数值</b><small>{{characterStates.length}} 名角色</small></div><StatPanel v-for="item in characterStates" :key="'stat-'+item.name" :character="item.name" :attributes="item.sheet.attributes" :skills="item.sheet.skills" :unlocked="!absent.has(item.name)" /></article>
+      <article class="state-card items-card"><div class="state-card-head"><span class="state-symbol">▣</span><b>物品栏</b><small>{{inventoryItems.length}} 项</small></div><ItemGrid v-if="inventoryItems.length" :items="inventoryItems" /></article>
       <article class="state-card"><div class="state-card-head"><span class="state-symbol">↔</span><b>关系</b><small>{{worldGroups.relationship.length}} 项</small></div><div v-if="worldGroups.relationship.length" class="state-change-list"><div v-for="item in worldGroups.relationship" :key="item.target" class="state-change-item"><b>{{item.target}}</b><span>{{stateText(item)}}</span></div></div><p v-else class="state-empty">关系会在可观察的行动后更新。</p></article>
       <article class="state-card"><div class="state-card-head"><span class="state-symbol">◇</span><b>资源与道具</b><small>{{worldGroups.resource.length+worldGroups.item.length}} 项</small></div><div v-if="worldGroups.resource.length || worldGroups.item.length" class="state-change-list"><div v-for="item in [...worldGroups.resource,...worldGroups.item]" :key="item.kind+item.target" class="state-change-item"><b>{{item.target}}</b><span>{{stateText(item)}}</span></div></div><p v-else class="state-empty">还没有公开资源变化。</p></article>
       <article class="state-card"><div class="state-card-head"><span class="state-symbol">⌁</span><b>规则与场景</b><small>{{worldGroups.rule.length+worldGroups.scene.length}} 项</small></div><div v-if="worldGroups.rule.length || worldGroups.scene.length" class="state-change-list"><div v-for="item in [...worldGroups.rule,...worldGroups.scene]" :key="item.kind+item.target" class="state-change-item"><b>{{item.target}}</b><span>{{stateText(item)}}</span></div></div><p v-else class="state-empty">规则卡会在满足条件时留下记录。</p></article>
@@ -471,7 +497,12 @@ const ideas=[
   </section>
   <section class="engine-protocol" aria-label="引擎运行协议">
     <div class="protocol-lead"><span class="protocol-mark">✦</span><div><b>幕后运行协议</b><small>你看到的是结果，复杂工作由引擎自动完成</small></div></div>
-    <div class="protocol-track"><span><i>01</i>读取卡片</span><em>→</em><span><i>02</i>推理行动</span><em>→</em><span><i>03</i>裁决后果</span><em>→</em><span><i>04</i>记账与续接</span></div>
+    <div v-if="lastProgress.length" class="protocol-track" data-testid="round-progress">
+      <template v-for="(step, index) in lastProgress" :key="step.key">
+        <em v-if="index">→</em>
+        <span><i>{{ String(step.step).padStart(2, '0') }}</i>{{ step.label }}<small> {{ step.ms }}ms</small></span>
+      </template>
+    </div>
     <div v-if="inventory.length" class="inventory"><span v-for="item in inventory" :key="item.kind" class="inventory-chip"><b>{{item.enabled}}</b> {{item.label}}</span></div>
   </section>
   <div v-if="!room">
@@ -635,7 +666,8 @@ const ideas=[
               <section class="outcome">
                 <small>局势变化</small><p>{{last.consequence}}</p>
                 <h3>{{last.hook}}</h3>
-                <div v-if="last.check" class="check-result" :class="{success:last.check.success}">
+                <div v-if="last.check" class="check-result" data-testid="check-result"
+                     :class="{success:last.check.success, reveal:true}">
                   检定 {{last.check.roll}} / {{last.check.difficulty}} · {{last.check.success?'通过':'未通过'}}
                 </div>
                 <div class="sim-state"><small>世界引擎状态</small>{{last.state || stateHint}}</div>
@@ -695,6 +727,7 @@ const ideas=[
               <small>地点 · 当前在「{{places.current || "未知"}}」</small>
               <small v-if="places.adjacency === 'fallback_fully_connected'">未声明相邻关系（全联通）</small>
             </div>
+            <PlaceMap :places="places" :reachable="reachable" :busy="!!busy" @go="goTo" />
             <div v-if="reachable.length" class="places-chips">
               <button v-for="name in reachable" :key="name" type="button" class="link-btn"
                       data-testid="place-chip" :disabled="!!busy" @click="goTo(name)">去{{name}}</button>
@@ -947,6 +980,9 @@ blockquote{margin:6px 0 0;font-size:19px;line-height:1.9;white-space:pre-line}
 .outcome h3{margin-top:10px;line-height:1.8;color:var(--accent-ink)}
 .check-result{margin-top:12px;color:var(--warn)}
 .check-result.success{color:var(--ok,var(--accent-ink))}
+/* 检定结算揭示（upgrade2 / U-C / UC4）：只动 transform/opacity，数字始终在 DOM 里 */
+.check-result.reveal{animation:check-reveal var(--dur-4) var(--ease-out) 1}
+@keyframes check-reveal{0%{opacity:0;transform:scale(.96)}60%{opacity:1;transform:scale(1.02)}100%{opacity:1;transform:scale(1)}}
 .sim-state{margin-top:12px;padding-top:10px;border-top:1px dashed var(--border);font-size:14px}
 .sim-state small{display:block}
 .change-ledger{margin-top:13px;padding-top:11px;border-top:1px dashed var(--border)}.change-ledger>small{display:block;margin-bottom:7px}.change-row{display:flex;align-items:center;gap:7px;flex-wrap:wrap;padding:5px 0;font-size:12px;color:var(--fg)}.change-kind{padding:2px 6px;border-radius:4px;background:var(--bg-elev);color:var(--accent-ink);font-size:10px}.change-before{color:var(--fg-muted);text-decoration:line-through}.change-arrow{color:var(--accent-ink);font-weight:700}

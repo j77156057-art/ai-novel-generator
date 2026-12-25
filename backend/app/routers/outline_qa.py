@@ -204,6 +204,11 @@ def run_qa_gate(
     bible = copy.deepcopy(_bible(project))
     characters = _characters(bible)
     outline = [str(item) for item in (project.outline or [])]
+    # U-E：把启用的总纲传给门禁，跑时间题材的 C1–C14（无 time_model → skipped）。
+    from app.generation import story_plan as _story_plan
+
+    active = _story_plan.active_row(db, project_id)
+    plan = (active.payload or {}).get("plan") if active is not None else None
     result = evaluate_gate(
         outline,
         _timeline(bible),
@@ -214,6 +219,7 @@ def run_qa_gate(
         scan_names=body.scan_names,
         max_repeat=body.max_repeat,
         max_duplicate_types=body.max_duplicate_types,
+        plan=plan if isinstance(plan, dict) else None,
     )
     payload = result.to_dict()
     payload["generated_at"] = datetime.now(timezone.utc).isoformat()
