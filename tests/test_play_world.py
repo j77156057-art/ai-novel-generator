@@ -718,3 +718,45 @@ def test_project_public_filters_secrets_out_of_places():
     projected = pw.project_public(state, ["秋的私密"])
     assert "秋的私密" not in json.dumps(projected, ensure_ascii=False)
     assert "北港码头" in projected["places"]["nodes"]
+
+
+# ── B5-O1：move_contains_secret 被拒时留痕也要脱敏 ────────────────────────
+
+
+def test_move_secret_in_reason_is_redacted_from_the_log():
+    secret = "秋的女儿在城南"
+    state = pw.aggregate([moved(1, "旧仓库", reason=f"因为{secret}")],
+                         scene=MAP_SCENE, secrets=[secret])
+    log = state.places.moves[-1]
+    assert log.accepted is False
+    assert log.reject_reason.startswith("move_contains_secret")
+    # `to` / `reason` 都抹掉；`origin_from` / `cost` 留着可审计
+    assert log.reason == ""
+    assert log.to == "" or secret not in log.to
+    assert log.origin_from == "北港码头"
+    assert log.cost == 1
+    assert secret not in json.dumps(pw.to_payload(state), ensure_ascii=False)
+
+
+def test_move_secret_in_target_is_redacted_from_the_log():
+    secret = "秋的女儿在城南"
+    state = pw.aggregate([moved(1, secret, reason="跟过去")],
+                         scene=MAP_SCENE, secrets=[secret])
+    log = state.places.moves[-1]
+    assert log.reject_reason.startswith("move_contains_secret")
+    assert log.to == "" and log.reason == ""
+    assert secret not in json.dumps(pw.to_payload(state), ensure_ascii=False)
+    # 也不能从 reject_reason 里漏出来
+    assert secret not in log.reject_reason
+
+
+def test_other_move_rejections_keep_their_audit_fields():
+    """非 `move_contains_secret` 的拒绝，留痕字段照旧（别被脱敏顺手抹掉）。"""
+    state = pw.aggregate([moved(1, "不存在地点", cost=2, reason="走错了")],
+                         scene=MAP_SCENE)
+    log = state.places.moves[-1]
+    assert log.reject_reason.startswith("unknown_place")
+    assert log.to == "不存在地点"
+    assert log.reason == "走错了"
+    assert log.origin_from == "北港码头"
+    assert log.cost == 2

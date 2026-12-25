@@ -179,3 +179,27 @@ s=r if r.tag=='testsuite' else r.find('testsuite'); print(s.get('tests'),s.get('
 | 4 | **tests=6331 failures=0 errors=0 skipped=2** | — | ✅ 采用这一份 |
 
 > 建议后续把第 2/3 类也收掉：`test_materials` 那条要对 `job_id` / `seen` 做隔离，`test_legacy_script_suite` 的 `subprocess.run` 可以加一次重试或改用 `Popen.communicate` 捕获 `PermissionError`。
+
+---
+
+## 13. B5-O1 修复：`move_contains_secret` 被拒时留痕也要脱敏
+
+**问题**（QA P1/P2 的 P3）：`_apply_move` 的 `rejected()` 把 `to` / `reason` 原样写进
+`MoveLog`，而 `move_contains_secret` 命中时那两串里就含着角色秘密 → 虽然不进提示词
+（`render_for_prompt` 搜不到），但会随 `world_state.places.moves` 回给前端。
+与同文件 `_rejected()`（R7 的「被拒条目逐字段脱敏」）**两套口径**。
+
+**修法**（`backend/app/generation/play_world.py::_apply_move.rejected`）：
+`code.startswith("move_contains_secret")` 时把 `to` 与 `reason` 置空；
+`origin_from`（当前所在地）与 `cost` 保留可审计；`accepted=False` + `reject_reason` 照旧。
+
+**测试**：
+- 删掉 `tests/test_qa_core3_p1p2.py::test_rejected_move_does_not_keep_the_secret_in_the_move_log`
+  的 `@pytest.mark.xfail(...)`（过期标记，**断言体一字未改**），该用例现在真绿。
+- `tests/test_play_world.py` 追加 3 条：秘密在 `reason` → 留痕 `reason==""`、`origin_from`/`cost`
+  仍在、`to_payload` 搜不到秘密；秘密在 `to` → `to==""` 且 `reject_reason` 也不含秘密；
+  对照组 `unknown_place` 的留痕字段照旧（没被顺手抹掉）。
+
+**定向**：`tests/test_qa_core3_p1p2.py tests/test_play_world.py tests/test_theatre.py
+tests/test_theatre_writer_snapshot.py` → **tests=163 failures=0 errors=0 skipped=0**（XML 读数）。
+零 DDL：`git diff --stat backend/app/models.py backend/app/db.py` 为空。

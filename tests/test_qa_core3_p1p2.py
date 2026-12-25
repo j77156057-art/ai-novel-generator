@@ -329,12 +329,6 @@ def test_move_budget_and_secret_rejections():
     assert secret not in json.dumps(pw.render_for_prompt(leaky), ensure_ascii=False)
 
 
-@pytest.mark.xfail(
-    reason="KNOWN-DEFECT(P3)：`move_contains_secret` 命中时 `MoveLog.reason`（与 `to`）"
-           "仍原样落库，随 `world_state.places.moves` 回给前端——与 R7 的「被拒条目"
-           "逐字段脱敏」口径不一致（不进提示词，故 P3）。",
-    strict=False,
-)
 def test_rejected_move_does_not_keep_the_secret_in_the_move_log():
     secret = "秋的女儿在城南"
     leaky = pw.aggregate([_move_turn(1, "码头", 1, f"因为{secret}")],

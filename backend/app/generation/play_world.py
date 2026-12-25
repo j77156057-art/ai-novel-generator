@@ -649,8 +649,15 @@ def _apply_move(
     current = places.current or ""
 
     def rejected(code: str) -> Places:
-        log = MoveLog(turn_id=turn_id, seq=seq, to=to, origin_from=current,
-                      cost=cost if isinstance(cost, int) else 0, reason=reason,
+        # B5-O1：`move_contains_secret` 命中时**必须**把 `to` / `reason` 一起抹掉
+        # ——留痕会随 `world_state.places.moves` 回给前端，秘密留在审计记录里
+        # 等于换个地方泄漏（与 `_rejected()` 的 R7 逐字段脱敏同一口径）。
+        secret_hit = code.startswith("move_contains_secret")
+        log = MoveLog(turn_id=turn_id, seq=seq,
+                      to="" if secret_hit else to,
+                      origin_from=current,
+                      cost=cost if isinstance(cost, int) else 0,
+                      reason="" if secret_hit else reason,
                       accepted=False, reject_reason=code)
         return replace(places, moves=(*places.moves, log)[-PLACES_MOVES_LIMIT:])
 
