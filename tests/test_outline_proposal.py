@@ -552,3 +552,102 @@ def test_propose_outline_tool_is_visible_to_the_model():
     assert "propose_outline" in spec["properties"]["kind"]["enum"]
     for key in ("answer", "overview", "volumes"):
         assert key in spec["properties"]
+
+
+# ── B4-O1：在飞时重复 accept 不再排第二个 job ───────────────────────────
+
+
+def _in_flight_runs(factory, status=None):
+    with factory() as db:
+        rows = db.scalars(select(OutlineRun)).all()
+        if status is not None:
+            for row in rows:
+                row.status = status
+            db.commit()
+        return list(rows)
+
+
+def test_second_accept_while_in_flight_is_409_and_keeps_one_run(env):
+    """B4-O1：深构造在飞时连点 accept → 409，库里仍只有 1 个 OutlineRun。"""
+    http, factory, _, jobs = env
+    created = _create(http).json()["proposal"]
+    body = {"base_fingerprint": created["base_fingerprint"], "deep": True}
+    assert http.post(f"{URL}/{created['id']}/accept", json=body).status_code == 200
+    second = http.post(f"{URL}/{created['id']}/accept", json=body)
+    assert second.status_code == 409
+    assert "正在进行中" in second.json()["detail"]
+    assert len(_in_flight_runs(factory)) == 1
+    assert len(jobs) == 1
+    # 提案仍是 pending（成功后才会置 accepted），作者没有失去重试能力
+    assert http.get(URL).json()["proposals"][0]["status"] == "pending"
+
+
+def test_accept_is_also_blocked_while_the_run_is_running(env):
+    http, factory, _, _ = env
+    created = _create(http).json()["proposal"]
+    body = {"base_fingerprint": created["base_fingerprint"], "deep": True}
+    assert http.post(f"{URL}/{created['id']}/accept", json=body).status_code == 200
+    _in_flight_runs(factory, status="running")
+    assert http.post(f"{URL}/{created['id']}/accept", json=body).status_code == 409
+
+
+def test_failed_run_does_not_block_a_retry(env):
+    """双向：失败的 run 不在飞 → 允许再排一个（否则失败一次就永久卡死）。"""
+    http, factory, _, jobs = env
+    created = _create(http).json()["proposal"]
+    body = {"base_fingerprint": created["base_fingerprint"], "deep": True}
+    assert http.post(f"{URL}/{created['id']}/accept", json=body).status_code == 200
+    _in_flight_runs(factory, status="failed")
+    retry = http.post(f"{URL}/{created['id']}/accept", json=body)
+    assert retry.status_code == 200, retry.text
+    assert len(_in_flight_runs(factory)) == 2
+    assert len(jobs) == 2
+
+
+def test_success_run_does_not_block_another_accept_either(env):
+    """`success` 也不在飞（正常流程里提案此时已是 accepted）。"""
+    http, factory, _, _ = env
+    created = _create(http).json()["proposal"]
+    body = {"base_fingerprint": created["base_fingerprint"], "deep": True}
+    http.post(f"{URL}/{created['id']}/accept", json=body)
+    _in_flight_runs(factory, status="success")
+    assert http.post(f"{URL}/{created['id']}/accept", json=body).status_code == 200
+
+
+def test_another_proposals_in_flight_run_does_not_block_this_one(env):
+    http, factory, _, _ = env
+    first = _create(http).json()["proposal"]
+    second = _create(http).json()["proposal"]
+    assert http.post(f"{URL}/{first['id']}/accept", json={
+        "base_fingerprint": first["base_fingerprint"], "deep": True}).status_code == 200
+    response = http.post(f"{URL}/{second['id']}/accept", json={
+        "base_fingerprint": second["base_fingerprint"], "deep": True})
+    assert response.status_code == 200, response.text
+    assert len(_in_flight_runs(factory)) == 2
+
+
+def test_quick_path_is_unaffected_by_an_in_flight_deep_run(env):
+    """`deep=false` 当次就置 accepted，**不受**在飞 run 闸影响（它不排 run）。"""
+    http, factory, _, _ = env
+    created = _create(http).json()["proposal"]
+    http.post(f"{URL}/{created['id']}/accept", json={
+        "base_fingerprint": created["base_fingerprint"], "deep": True})
+    quick = http.post(f"{URL}/{created['id']}/accept", json={
+        "base_fingerprint": created["base_fingerprint"], "deep": False})
+    assert quick.status_code == 200, quick.text
+    assert quick.json()["job"] is None
+    assert quick.json()["proposal"]["status"] == "accepted"
+    # 没有因为快速路径多排第二个 run
+    assert len(_in_flight_runs(factory)) == 1
+    with factory() as db:
+        assert len(db.get(Project, 1).outline) == 2
+
+
+def test_quick_accept_still_works_on_a_fresh_proposal(env):
+    http, factory, _, jobs = env
+    created = _create(http).json()["proposal"]
+    response = http.post(f"{URL}/{created['id']}/accept", json={
+        "base_fingerprint": created["base_fingerprint"], "deep": False})
+    assert response.status_code == 200
+    assert len(_in_flight_runs(factory)) == 0
+    assert jobs == []

@@ -132,3 +132,64 @@ s=r if r.tag=='testsuite' else r.find('testsuite'); print(s.get('tests'),s.get('
 - [x] 护栏类双向测试：偷跑被拒（422）/ 被截断（truncated）；干净重试被采纳；V5 预置 vs 不预置
 - [x] 未 `git push`、未 `commit --amend`、未 `reset --hard`、未 `checkout --`
 - [x] 前端 `vue-tsc --noEmit` 0 错、`vitest` 全绿、`vite build` 成功（`dist` 已删）
+
+---
+
+## 8. B4-O1 修复：在飞时重复 `accept` 不再排第二个 job
+
+### 8.1 问题
+
+- `accept_proposal` 只判 `data.get("status") != "pending"`；而提案的 `status`
+  要等深入构造**成功之后**才置 `accepted`（本批 §6 #2 的有意修正：job 失败时提案
+  仍是 `pending`，作者可重试）。
+- 代价：在飞窗口内连点两次 `accept` → 两次都 200、库里 **2 个 `OutlineRun`**。
+
+### 8.2 修法（**只加一层闸，不动「成功后置 accepted」的语义**）
+
+`backend/app/routers/outline_proposal.py`：
+
+```python
+IN_FLIGHT_STATUSES = ("pending", "running")
+
+def _in_flight_run(db, pid, oid) -> bool:
+    # 本项目里 status in (pending, running) 的 OutlineRun，json.loads 后比 proposal_id
+```
+
+- 在 `accept_proposal` 的 **`deep` 分支创建 `OutlineRun` 之前**查一次，命中 →
+  `409 "这份提案的深入构造正在进行中，请等待它完成。"`。
+- **只查在飞状态**：`failed` / `success` 不在飞 → 重试正常新建 run
+  （否则失败一次就永久卡死）。
+- **不用 `LIKE` 匹配 `result_json`**：`json.dumps` 默认带空格（`"proposal_id": 12`），
+  硬匹配易碎；在飞 run 数量很少，取出来 `json.loads` 比 `proposal_id` 更稳。
+- **不改 `story_plan.py` 的「成功后置 accepted」**；`deep=false`（快速粗纲）不排 run，
+  不受这道闸影响（当次就置 `accepted`）。
+
+### 8.3 测试
+
+- **删掉 QA 的过期 xfail 标记**：`tests/test_qa_core3_batch4.py::test_repeat_accept_while_the_deep_job_is_in_flight`
+  的 `@pytest.mark.xfail(...)` 已删（该用例现在真绿；**断言体一字未改**）。
+- `tests/test_outline_proposal.py` 追加 7 条：
+  1. 在飞时第二次 `accept` → 409「正在进行中」+ 仍只有 1 个 run + 提案仍 `pending`；
+  2. `status="running"` 同样被拦；
+  3. `failed` 的 run 不挡重试（新建第 2 个 run，双向）；
+  4. `success` 的 run 也不挡；
+  5. 别的提案的在飞 run 不挡本提案；
+  6. `deep=false` 快速路径不受在飞闸影响（当次 accepted、不多排 run、写出 2 条大纲）；
+  7. 新建提案上快速路径照常工作（无 run 生成）。
+
+### 8.4 门禁（B4-O1 后重跑）
+
+见文末「B4-O1 门禁结果」段。
+
+**报数（只从 XML 读）**：`5766 口径 · HEAD 184e572 + B4-O1 修复 · tests=6255 failures=0 errors=0 skipped=2`
+
+```
+python -c "import xml.etree.ElementTree as ET; r=ET.parse('D:/Temp/gate-20261225-b4o1.xml').getroot(); \
+s=r if r.tag=='testsuite' else r.find('testsuite'); print(s.get('tests'),s.get('failures'),s.get('errors'),s.get('skipped'))"
+# → 6255 0 0 2
+```
+
+- 基线 6248（QA 批次 4，含 xfail 用例）→ **6255**（+7：本批 `test_outline_proposal.py` 追加）。
+- 2 条 skipped 与基线一致（`test_beat` / `test_era_dimension` 缺语料），非缺陷。
+- 零 DDL：`git diff --stat backend/app/models.py backend/app/db.py` **输出为空**。
+- 未 `git push`。

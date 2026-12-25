@@ -544,11 +544,6 @@ def test_write_endpoints_refuse_cross_site_requests(env):
         headers=bad).status_code == 403
 
 
-@pytest.mark.xfail(
-    reason="KNOWN-DEFECT(P4)：深入构造完成前 `status` 仍是 pending（偏离 2 的代价），"
-           "重复 accept 会再排一个 OutlineRun。期望：复用已有 pending run 或 409。",
-    strict=False,
-)
 def test_repeat_accept_while_the_deep_job_is_in_flight(env):
     http, factory, _, _ = env
     proposal = _create(http).json()["proposal"]

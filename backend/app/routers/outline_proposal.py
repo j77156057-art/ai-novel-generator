@@ -100,6 +100,37 @@ def _out(row: AssistantMessage) -> dict:
     }
 
 
+#: 「在飞」的深入构造状态（`OutlineRun` 状态机 pending → running → success | failed）。
+IN_FLIGHT_STATUSES = ("pending", "running")
+
+
+def _in_flight_run(db: Session, pid: int, oid: int) -> bool:
+    """本提案是否已有在飞的深入构造 job（B4-O1）。
+
+    `status` 要等深入构造**成功之后**才置 `accepted`（这样 job 失败时提案仍是
+    `pending`，作者可重试）。代价是窗口内提案还是 `pending` —— 连点两次 accept
+    会排第二个 `OutlineRun`。所以这里按「本项目的在飞 run 里有没有指向本提案的」
+    兜一层。
+
+    只查 `pending` / `running`：`failed` 的 run 不在飞，重试会正常新建
+    （不然失败一次就永久卡死）。
+    `result_json` 是 Text 列的 JSON 字符串，`json.dumps` 默认带空格 —— 不用 LIKE
+    硬匹配，取出来 `json.loads` 比 `proposal_id`（在飞 run 数量很少）。
+    """
+    runs = db.scalars(select(OutlineRun).where(
+        OutlineRun.project_id == pid,
+        OutlineRun.status.in_(IN_FLIGHT_STATUSES),
+    )).all()
+    for run in runs:
+        try:
+            data = json.loads(run.result_json or "{}")
+        except (TypeError, ValueError):
+            continue
+        if isinstance(data, dict) and data.get("proposal_id") == oid:
+            return True
+    return False
+
+
 def _fingerprint(db: Session, project: Project) -> str:
     return story.fingerprint(project, story.active_row(db, project.id))
 
@@ -283,6 +314,9 @@ def accept_proposal(pid: int, oid: int, body: AcceptBody,
         db.commit()
         db.refresh(row)
         return {"proposal": _out(row), "job": None}
+
+    if _in_flight_run(db, pid, oid):
+        raise HTTPException(409, "这份提案的深入构造正在进行中，请等待它完成。")
 
     request_id = uuid4().hex
     request_data = {
