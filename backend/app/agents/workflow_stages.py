@@ -100,7 +100,7 @@ def _concept_stage(project: Any) -> dict[str, Any]:
             "我们继续深化故事构思：主角的处境、核心冲突和世界观还有哪里需要补？"
         ),
         "requires": [],
-        "actions": ["plan_outline"],
+        "actions": ["propose_outline", "plan_outline"],
     }
 
 
@@ -150,7 +150,7 @@ def _outline_stage(project: Any, short: bool) -> dict[str, Any]:
             "我们继续深化大纲：这一章的节奏、转折和伏笔该怎么安排？"
         ),
         "requires": ["concept"],
-        "actions": ["plan_outline", "extend_plan", "replan_timeline"],
+        "actions": ["propose_outline", "plan_outline", "extend_plan", "replan_timeline"],
     }
 
 

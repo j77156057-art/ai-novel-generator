@@ -353,8 +353,13 @@ def growth_change(
 ) -> dict | None:
     """把成长包成一条 **engine origin** 的世界状态变更（R9：模型不能改余额）。
 
-    没有成长返回 `None`。`after` 是结构化 dict（`attributes` / `skills`），
-    `play_world` 只对 `origin="engine"` 放行 dict 形态的 `after`。
+    `after` 是结构化 dict（`attributes` / `skills`），`play_world` 只对
+    `origin="engine"` 放行 dict 形态的 `after`。
+
+    返回 `None` 的条件是「**这一轮没有成长**」：检定失败、或没有技能。
+    技能已封顶（`MAX_SKILL_RANK`）时本函数仍会返回补丁（`skills` 与入参相同）——
+    是否真的写回由调用方比对 `grown.skills != state.skills` 决定
+    （`theatre._tabletop_check` 就是这么守的）。
     """
     if not isinstance(actor_state, ActorState) or not isinstance(result, CheckResult):
         return None

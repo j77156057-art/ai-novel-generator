@@ -14,6 +14,7 @@ import ChapterBlueprint from "@/components/ChapterBlueprint.vue";
 import StoryPlanningDetails from "@/components/StoryPlanningDetails.vue";
 import {api} from "@/api/client";
 import {sections,type StoryRoom,type StoryTurn,type StoryPlan,type DeepStoryJob,type Section,type ChapterConsistencyFinding} from "@/api/storyPlan";
+import type {OutlineProposal} from "@/api/types";
 import {errorText} from "@/utils/errors";
 
 const route=useRoute();
@@ -309,6 +310,47 @@ const timer=window.setInterval(async()=>{
   finally{polling=false}
 },8000);
 onUnmounted(()=>clearInterval(timer));
+// —— 大纲两段式提案（C8）：先定方向，确认后才展开细节 ——
+const proposals=ref<OutlineProposal[]>([]);
+const proposalBusy=ref(false);
+const proposalNote=ref("");
+const proposalMessage=ref("再收一点，方向不变");
+const proposalStatusLabels:Record<string,string>={pending:"待确认",accepted:"已确认",rejected:"先不要",superseded:"已被新版取代"};
+function proposalRequestId(){return "proposal-"+Date.now().toString(36)+"-"+Math.random().toString(36).slice(2,10);}
+async function loadProposals(){
+  try{ proposals.value=(await api.outlineProposals(pid)).proposals; }
+  catch{ /* 读不到提案不阻塞总纲页 */ }
+}
+async function acceptProposal(item:OutlineProposal,deep:boolean){
+  if(proposalBusy.value) return;
+  proposalBusy.value=true; proposalNote.value="";
+  try{
+    const result=await api.acceptOutlineProposal(pid,item.id,item.base_fingerprint,deep);
+    proposals.value=proposals.value.map(p=>p.id===result.proposal.id?result.proposal:p);
+    proposalNote.value=deep?"已开始深入构造：时间线骨架由分卷走向自动生成，深入构造时会被细化。":"已按分卷走向写出粗纲。";
+    if(!deep) await load();
+  }catch(err){ proposalNote.value="确认失败："+errorText(err); await loadProposals(); }
+  finally{ proposalBusy.value=false; }
+}
+async function reviseProposal(item:OutlineProposal){
+  if(proposalBusy.value) return;
+  proposalBusy.value=true; proposalNote.value="";
+  try{
+    const result=await api.reviseOutlineProposal(pid,item.id,proposalRequestId(),proposalMessage.value.trim()||"再收一点，方向不变");
+    proposals.value=[result.proposal,...proposals.value.map(p=>p.id===result.previous.id?result.previous:p)];
+  }catch(err){ proposalNote.value="改一改失败："+errorText(err); }
+  finally{ proposalBusy.value=false; }
+}
+async function rejectProposal(item:OutlineProposal){
+  if(proposalBusy.value) return;
+  proposalBusy.value=true; proposalNote.value="";
+  try{
+    const result=await api.rejectOutlineProposal(pid,item.id);
+    proposals.value=proposals.value.map(p=>p.id===result.proposal.id?result.proposal:p);
+  }catch(err){ proposalNote.value="操作失败："+errorText(err); }
+  finally{ proposalBusy.value=false; }
+}
+
 onMounted(async()=>{
   const state=window.history.state;
   if(typeof state?.storyIdea==="string"){
@@ -318,6 +360,7 @@ onMounted(async()=>{
     pane.value="chat";
   }
   await load();
+  await loadProposals();
   if(route.query?.view==="editor"&&turn.value?.audit){
     if(route.query?.active==="1"&&room.value?.active&&!active.value)await load(room.value.active);
     openEditor();
@@ -397,6 +440,33 @@ function askThread(i:number){
     <button v-if="latestDeepJob.can_resume" class="btn sm" :disabled="!!busy" @click="resumeDeep(latestDeepJob.job_id)">从已保存阶段继续</button>
   </div>
   <nav class="switch"><button :aria-pressed="pane==='book'" @click="pane='book'">总纲</button><button :aria-pressed="pane==='chat'" @click="pane='chat'">共创讨论</button></nav>
+  <section v-if="proposals.length" class="proposal-panel" data-testid="outline-proposals" aria-label="大纲提案">
+    <div class="proposal-head">
+      <b>提案 · 先定方向，再展开细节</b>
+      <small>时间线骨架由分卷走向自动生成，深入构造时会被细化</small>
+    </div>
+    <div v-if="proposalNote" class="notice">{{proposalNote}}</div>
+    <article v-for="item in proposals" :key="item.id" class="proposal" :class="item.status">
+      <header>
+        <span class="tag">{{proposalStatusLabels[item.status]||item.status}}</span>
+        <b>{{item.overview.premise}}</b>
+        <small>{{item.volumes.length}} 卷 · {{item.chars}} 字</small>
+        <small v-if="item.truncated" class="warn">模型越界，已截断</small>
+      </header>
+      <p>{{item.answer}}</p>
+      <p class="synopsis">{{item.overview.synopsis}}</p>
+      <ul>
+        <li v-for="v in item.volumes" :key="v.start">第{{v.start}}-{{v.end}}章《{{v.title}}》：{{v.goal}} → {{v.turn}}</li>
+      </ul>
+      <div v-if="item.status==='pending'" class="proposal-actions">
+        <button class="btn" :disabled="proposalBusy" @click="acceptProposal(item,true)">同意并深入</button>
+        <button class="btn ghost" :disabled="proposalBusy" @click="acceptProposal(item,false)">快速出粗纲</button>
+        <input v-model="proposalMessage" class="input" maxlength="300" placeholder="改一改：想怎么调" />
+        <button class="btn ghost" :disabled="proposalBusy" @click="reviseProposal(item)">改一改</button>
+        <button class="btn ghost" :disabled="proposalBusy" @click="rejectProposal(item)">先不要</button>
+      </div>
+    </article>
+  </section>
   <div class="spread" v-if="room">
     <section class="book" :class="{hide:pane!=='book'}">
       <nav v-if="plan" class="tabs">

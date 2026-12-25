@@ -653,6 +653,25 @@ export type ChapterState = {
   previous_event?: string;
   reason?: string;
 };
+/** 大纲两段式提案（C1–C6）：先定方向，确认后才展开细节。 */
+export interface OutlineProposal {
+  id: number;
+  status: "pending" | "accepted" | "rejected" | "superseded" | string;
+  answer: string;
+  overview: { premise: string; synopsis: string; ending: string };
+  volumes: Array<{ title: string; start: number; end: number; goal: string; turn: string }>;
+  violations: string[];
+  attempts: number;
+  truncated: boolean;
+  chars: number;
+  /** U3：时间线骨架由分卷走向合成（不是模型产出），深入构造时会被细化。 */
+  synthesized_timeline: boolean;
+  parent_proposal_id: number | null;
+  source: "agent" | "http" | string;
+  base_fingerprint: string;
+  created_at: string | null;
+}
+
 /** 文风引擎三态开关：关 / 只报告 / 自动改写。 */
 export type DeslopMode = "off" | "report" | "rewrite";
 

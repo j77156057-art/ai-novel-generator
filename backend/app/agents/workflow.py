@@ -139,7 +139,8 @@ STEP_BY_ID: dict[str, Step] = {s.id: s for s in STEPS}
 STEP_WRITE_KINDS: dict[str, tuple[str, ...]] = {
     'distill': ('start_distill',),
     'review_narrative': ('start_distill',),
-    'write_body': ('plan_outline', 'extend_plan', 'replan_timeline', 'invoke_generation'),
+    'write_body': ('plan_outline', 'propose_outline', 'extend_plan',
+                   'replan_timeline', 'invoke_generation'),
     # —— 闭环四类：验收 / 修复 / 重建 / 解锁 ——
     #
     # 「正文审查」这一步能提**两个**动作：跑整段验收、提一个定点修复。

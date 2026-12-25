@@ -50,6 +50,8 @@ class Turn(StrictRequest):
 
 class DeepTurn(Turn):
     confirm_deep_planning: Literal[True]
+    #: C5：从一份已确认的提案展开（`to_architecture()` 预置 → 不重复调 architecture）。
+    proposal_id: int | None = Field(default=None, gt=0)
 
 
 class Confirm(StrictRequest):
@@ -760,6 +762,31 @@ def run_deep_story_plan_job(job_id: int, pid: int) -> None:
         payload["signature"] = signature
         payload["artifacts"] = artifacts
 
+        # C5：从已确认的提案展开。**必须放在算完 context_key 之后**——否则
+        # `if artifacts and payload.get("context_key") != context_key` 会误判。
+        # 预置 `artifacts["architecture"]` 后，pipeline 的
+        # `if "architecture" not in artifacts` 分支天然跳过模型调用（V5）。
+        proposal_id = payload.get("proposal_id")
+        proposal_row = None
+        if proposal_id:
+            from app.generation import outline_proposal as proposal_lib
+
+            proposal_row = db.scalar(select(AssistantMessage).where(
+                AssistantMessage.project_id == pid,
+                AssistantMessage.kind == proposal_lib.KIND,
+                AssistantMessage.id == int(proposal_id)))
+            if proposal_row is None or (proposal_row.payload or {}).get("status") != "pending":
+                raise RuntimeError("提案不存在或已处理，请重新发起规划")
+            if (proposal_row.payload or {}).get("base_fingerprint") != story.fingerprint(project, active):
+                raise RuntimeError("提案已过期（作品资料已变化），请重新出提案")
+            artifacts["architecture"] = proposal_lib.to_architecture(
+                proposal_lib.Proposal.model_validate({
+                    "answer": proposal_row.payload["answer"],
+                    "overview": proposal_row.payload["overview"],
+                    "volumes": proposal_row.payload["volumes"],
+                }))
+            payload["artifacts"] = artifacts
+
         from app.routers.settings import load_persisted_llm_config
         load_persisted_llm_config(db)
         from app.llm.registry import get_provider_registry
@@ -783,6 +810,14 @@ def run_deep_story_plan_job(job_id: int, pid: int) -> None:
             db.commit()
 
         integrated, artifacts = run_pipeline(provider, context, artifacts, checkpoint)
+        if proposal_row is not None:
+            # 深入构造成功后才把提案置 accepted：失败时它仍是 pending，作者可重试。
+            accepted = dict(proposal_row.payload) if isinstance(proposal_row.payload, dict) else {}
+            accepted["status"] = "accepted"
+            accepted["accepted_at"] = _now_utc().isoformat()
+            accepted["accepted_mode"] = "deep"
+            proposal_row.payload = accepted
+            db.commit()
         new = story.Plan.model_validate(integrated["plan"]).model_dump()
         if preserve:
             indexed = editor.index(new)
@@ -889,8 +924,11 @@ def start_deep_story_plan(pid: int, body: DeepTurn, background: BackgroundTasks,
         raise HTTPException(422, "多 Agent 整理只接受全书总纲草案")
     if discussion_only(body.message):
         raise HTTPException(422, "你要求先讨论，请选择「只讨论」")
-    request_data = body.model_dump(exclude={"confirm_deep_planning"})
-    signature = text_hash("deep:" + body.model_dump_json(exclude={"confirm_deep_planning"}))
+    # `proposal_id` 不进 `request_data`：`Turn` 是 `extra="forbid"`，多一个键
+    # 会让 job 里的 `Turn.model_validate(payload["request"])` 直接炸。
+    request_data = body.model_dump(exclude={"confirm_deep_planning", "proposal_id"})
+    signature = text_hash("deep:" + body.model_dump_json(
+        exclude={"confirm_deep_planning", "proposal_id"}))
     jobs = db.scalars(select(OutlineRun).where(
         OutlineRun.project_id == pid, OutlineRun.stage.like("story_plan:%")
     ).order_by(OutlineRun.id.desc()))
@@ -911,7 +949,8 @@ def start_deep_story_plan(pid: int, body: DeepTurn, background: BackgroundTasks,
         project_id=pid, chapters=None, force=True, status="pending",
         stage="story_plan:queued",
         result_json=json.dumps({"kind": "story_plan", "request": request_data,
-                                "signature": signature, "artifacts": {}}, ensure_ascii=False),
+                                "signature": signature, "artifacts": {},
+                                "proposal_id": body.proposal_id}, ensure_ascii=False),
     )
     db.add(run)
     db.commit()

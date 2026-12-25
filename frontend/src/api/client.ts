@@ -59,6 +59,7 @@ import type {
   BookDigestReviewResponse,
   BookDigestVerify,
   DeslopMode,
+  OutlineProposal,
   ChapterOutlineApplyRequest,
   ChapterOutlineDraftRequest,
   ChapterOutlineDraftResponse,
@@ -1336,6 +1337,34 @@ export const api = {
       `/generations/${projectId}/${generationId}/continuity-decision`,
       jsonInit("POST", { key, decision, note, expected_text_version: expectedTextVersion }),
     ),
+
+  // ── 大纲两段式提案（C3/C4/C8）────────────────────────────────────────
+  outlineProposals: (pid: number) =>
+    request<{ proposals: OutlineProposal[] }>(`/projects/${pid}/outline-proposals`),
+  createOutlineProposal: (
+    pid: number,
+    body: { request_id: string; message?: string; parent_id?: number },
+  ) =>
+    request<{ proposal: OutlineProposal }>(
+      `/projects/${pid}/outline-proposals`, jsonInit("POST", body)),
+  acceptOutlineProposal: (pid: number, id: number, baseFingerprint: string, deep: boolean) =>
+    request<{ proposal: OutlineProposal; job: unknown }>(
+      `/projects/${pid}/outline-proposals/${id}/accept`,
+      jsonInit("POST", { base_fingerprint: baseFingerprint, deep })),
+  reviseOutlineProposal: (pid: number, id: number, requestId: string, message: string) =>
+    request<{ proposal: OutlineProposal; previous: OutlineProposal }>(
+      `/projects/${pid}/outline-proposals/${id}/revise`,
+      jsonInit("POST", { request_id: requestId, message })),
+  rejectOutlineProposal: (pid: number, id: number) =>
+    request<{ proposal: OutlineProposal }>(
+      `/projects/${pid}/outline-proposals/${id}/reject`, jsonInit("POST")),
+  editOutlineProposal: (
+    pid: number,
+    id: number,
+    body: { overview: OutlineProposal["overview"]; volumes: OutlineProposal["volumes"] },
+  ) =>
+    request<{ proposal: OutlineProposal }>(
+      `/projects/${pid}/outline-proposals/${id}`, jsonInit("PUT", body)),
 
   /** 文风引擎三态开关（关 / 只报告 / 自动改写）。 */
   deslopMode: (projectId: number) =>

@@ -39,6 +39,8 @@ ACTION_KINDS: tuple[str, ...] = (
     "derived_rebuild",
     "unlock_generation",
     "choose_chapter_replan",
+    # —— 大纲两段式（C2）：先出提案，确认后才深入构造 ——
+    "propose_outline",
 )
 
 #: 提案状态机。
@@ -118,6 +120,38 @@ def _precondition_plan_outline(db: Any, project: Any,
         'bible': project.plot_bible or {},
     }
     return _digest(payload), '项目还没有剧情大纲，且设定与人物没变'
+
+
+def _pending_proposal_ids(db: Any, project: Any) -> set[int]:
+    """本项目里还挂着（`status == "pending"`）的大纲提案 id。"""
+    from sqlalchemy import select
+
+    from app.generation import outline_proposal as proposal_lib
+    from app.models import AssistantMessage
+
+    found = db.scalars(select(AssistantMessage).where(
+        AssistantMessage.project_id == project.id,
+        AssistantMessage.kind == proposal_lib.KIND)).all()
+    return {
+        int(row.id) for row in found
+        if (row.payload or {}).get("status") == "pending"
+    }
+
+
+def _precondition_propose_outline(db: Any, project: Any,
+                                   params: Mapping[str, Any]) -> tuple[str, str]:
+    """出大纲提案的前提：与 `plan_outline` 同源 + 追加「没有待确认的提案」。
+
+    挂着两份待确认提案时，作者不知道该批哪一份——所以「没有 pending 提案」
+    本身就是前提。
+    """
+    payload = {
+        'has_outline': bool(_outline_text(project)),
+        'premise': (project.premise or '').strip(),
+        'bible': project.plot_bible or {},
+        'pending_proposals': sorted(_pending_proposal_ids(db, project)),
+    }
+    return _digest(payload), '项目还没有剧情大纲、设定未变，且没有待确认的提案'
 
 
 def _precondition_extend_plan(db: Any, project: Any,
@@ -313,6 +347,7 @@ PRECONDITIONS: dict[str, Callable[[Any, Any, Mapping[str, Any]], tuple[str, str]
     'derived_rebuild': _precondition_derived_rebuild,
     'unlock_generation': _precondition_unlock_generation,
     'choose_chapter_replan': _precondition_choose_chapter_replan,
+    'propose_outline': _precondition_propose_outline,
 }
 
 
@@ -664,6 +699,65 @@ def _exec_unlock_generation(db: Any, project: Any, proposal: Any, *,
     }
 
 
+def _exec_propose_outline(db: Any, project: Any, proposal: Any, *,
+                          actor: str | None = None,
+                          background_tasks: Any = None) -> dict[str, Any]:
+    """只落 `outline_proposal` 行（`status=pending`）。
+
+    **不写** `project.outline`、**不写** `story_active`（V3）——确认前大纲不变。
+    闸 4 降级：`parse_proposal` + `scan_detail_leak`，违规则拒绝建卡。
+    """
+    from datetime import datetime, timezone
+
+    from app.generation import outline_proposal as proposal_lib
+    from app.models import AssistantMessage
+
+    body = proposal.body_json if isinstance(proposal.body_json, dict) else {}
+    try:
+        parsed = proposal_lib.parse_proposal(json.dumps({
+            'answer': body.get('answer'),
+            'overview': body.get('overview'),
+            'volumes': body.get('volumes'),
+        }, ensure_ascii=False))
+    except ValueError as exc:
+        raise ActionProposalError('invalid_proposal', str(exc))
+    violations = proposal_lib.scan_detail_leak(parsed)
+    if violations:
+        raise ActionProposalError('proposal_leaks_detail',
+                                  '提案越界写了章级细节：' + '、'.join(violations[:3]))
+    from app.generation import story_plan as story
+
+    row = AssistantMessage(
+        project_id=project.id, kind=proposal_lib.KIND, role='assistant',
+        text=parsed.answer[:4000],
+        dedupe_key='outline-proposal:' + str(body.get('request_id') or proposal.id),
+        payload={
+            'signature': _digest(body),
+            'status': 'pending',
+            'base_fingerprint': story.fingerprint(project, story.active_row(db, project.id)),
+            'answer': parsed.answer,
+            'overview': parsed.overview.model_dump(),
+            'volumes': [volume.model_dump() for volume in parsed.volumes],
+            'violations': [],
+            'attempts': 1,
+            'truncated': False,
+            'chars': proposal_lib.proposal_chars(parsed),
+            'synthesized_timeline': True,
+            'parent_proposal_id': None,
+            'source': 'agent',
+            'created_at': datetime.now(timezone.utc).isoformat(),
+        },
+    )
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    return {
+        'proposal_id': row.id,
+        'violations': [],
+        'note': '提案已保存，等待作者确认；确认前不会写入大纲。',
+    }
+
+
 def _exec_choose_chapter_replan(db: Any, project: Any, proposal: Any, *,
                                 actor: str | None = None,
                                 background_tasks: Any = None) -> dict[str, Any]:
@@ -823,6 +917,7 @@ EXECUTORS: dict[str, Callable[..., dict[str, Any]]] = {
     'derived_rebuild': _exec_derived_rebuild,
     'unlock_generation': _exec_unlock_generation,
     'choose_chapter_replan': _exec_choose_chapter_replan,
+    'propose_outline': _exec_propose_outline,
 }
 
 
@@ -876,6 +971,7 @@ ACTION_ENDPOINTS: dict[str, str] = {
     'derived_rebuild': '/api/assistant/derived-rebuilds',
     'unlock_generation': '/api/assistant/derived-rebuilds',
     'choose_chapter_replan': '/api/generations/{project_id}/{generation_id}/chapter-replan-choice',
+    'propose_outline': '/api/projects/{project_id}/outline-proposals',
 }
 
 
@@ -890,7 +986,11 @@ def build_action_body(kind: str, project_id: int, *,
                       revision: str | None = None,
                       db: Any = None,
                       project: Any = None,
-                      repair: Mapping[str, Any] | None = None) -> dict[str, Any]:
+                      repair: Mapping[str, Any] | None = None,
+                      answer: str | None = None,
+                      overview: Mapping[str, Any] | None = None,
+                      volumes: list | None = None,
+                      request_id: str | None = None) -> dict[str, Any]:
     """按动作类别拼出「动作自己的请求体」。
 
     每一类动作要的参数不同，**由服务端按 kind 决定**：
@@ -969,6 +1069,18 @@ def build_action_body(kind: str, project_id: int, *,
         _precondition_choose_chapter_replan(db, project, params)
         return {'project_id': int(project_id), 'generation_id': int(generation_id),
                 'target_id': 1, 'choice': choice, 'revision': str(revision)}
+    if kind == 'propose_outline':
+        # 大纲两段式（C2）：agent 已经产出提案内容，服务端只做校验与落库。
+        # 闸 4 降级：工具路径拿不到 provider，无法在工具内再调模型重试。
+        if not (answer or '').strip() or not overview or not volumes:
+            raise ActionProposalError('empty_proposal',
+                                      '提案要给出 answer、overview 与 volumes。')
+        return {
+            'request_id': str(request_id or ''),
+            'answer': str(answer),
+            'overview': dict(overview),
+            'volumes': list(volumes),
+        }
     raise ActionProposalError('unknown_action_kind',
                               f'未知的动作类型 {kind!r}；合法取值 {list(ACTION_KINDS)}')
 

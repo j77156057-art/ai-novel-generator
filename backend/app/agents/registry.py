@@ -40,6 +40,8 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Mapping
 
+from uuid import uuid4
+
 from app.materials import tool as _material_tool
 
 logger = logging.getLogger("agent.registry")
@@ -2020,7 +2022,10 @@ def _impl_propose_action(*, db: Any, project_id: int, kind: str, title: str,
                          start: int | None = None, end: int | None = None,
                          objective: str | None = None,
                          preserve_source_ids: list | None = None,
-                         conflict_source_id: str | None = None) -> dict:
+                         conflict_source_id: str | None = None,
+                         answer: str | None = None,
+                         overview: dict | None = None,
+                         volumes: list | None = None) -> dict:
     """构造一张「动作提案」待确认卡（**只构造，不落库**）。
 
     两条纪律：
@@ -2061,7 +2066,9 @@ def _impl_propose_action(*, db: Any, project_id: int, kind: str, title: str,
         body = build_action_body(kind, project_id, tier=tier, outline=outline,
                                  count=count, instruction=instruction,
                                  generation_id=generation_id, revision=revision,
-                                 choice=choice, db=db, project=project, repair=repair)
+                                 choice=choice, db=db, project=project, repair=repair,
+                                 answer=answer, overview=overview, volumes=volumes,
+                                 request_id=uuid4().hex)
     except Exception as exc:  # noqa: BLE001 —— 提卡失败要说清原因，不抛给整次问答
         return {"ok": False, "note": str(exc)}
     endpoint = ACTION_ENDPOINTS[kind].format(
@@ -4045,7 +4052,8 @@ _MODEL_TOOL_PARAMETERS: dict[str, dict] = {
                          "replan_timeline",
                          "invoke_generation", "close_acceptance",
                          "apply_body_repair", "derived_rebuild",
-                         "unlock_generation", "choose_chapter_replan"],
+                         "unlock_generation", "choose_chapter_replan",
+                         "propose_outline"],
                 "description": "要做的动作。只能提当前这一步允许的那几种；"
                                "时间线半填/占位时用 replan_timeline 重规划。",
             },
@@ -4057,6 +4065,12 @@ _MODEL_TOOL_PARAMETERS: dict[str, dict] = {
                      "description": "start_distill 用：提炼档位"},
             "outline": {"type": "array", "items": {"type": "string"},
                         "description": "plan_outline 用：剧情大纲，每条一个剧情点"},
+            "answer": {"type": "string",
+                       "description": "propose_outline 用：给作者的中文说明（取舍、风险、下一步可讨论的问题）"},
+            "overview": {"type": "object",
+                         "description": "propose_outline 用：{premise, synopsis, ending}，只写全书简介，不写章级细节"},
+            "volumes": {"type": "array", "items": {"type": "object"},
+                        "description": "propose_outline 用：[{title, start, end, goal, turn}]，从第 1 章连续分卷"},
             "count": {"type": "integer", "minimum": 1,
                       "description": "extend_plan 用：追加几个剧情点"},
             "instruction": {"type": "string",
