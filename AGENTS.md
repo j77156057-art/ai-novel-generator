@@ -40,16 +40,17 @@ python -m pytest -p no:cacheprovider --junitxml="$env:TEMP\gate-<date>.xml"
 ```
 
 - **不要**用终端最后一行、`$LASTEXITCODE`、或管道（`Tee-Object`）后的返回码当证据——管道会让退出码变成管道末端命令的。
-- 结论必须带数字，例如「tests=5766 failures=0 errors=0 skipped=2」。没有 XML 数字就不许说「全过」。
-- **门禁口径是 5766**（2026-12-25 实测：437 文件 / 5766 用例，`testpaths = tests backend/tests`）。
-  - 旧口径 2658（2026-11-17 `c91b794`/`7de0c34`）**已过期 2.14 倍**，用它报数会得出错误结论——差的不是回归，是这些提交新增的用例。
+- 结论必须带数字，例如「tests=6376 failures=0 errors=0 skipped=2」。没有 XML 数字就不许说「全过」。
+- **门禁口径是 6376**（2026-12-26 实测：478 文件 / 6376 用例，`testpaths = tests backend/tests`）。
+  - 旧口径 2658（2026-11-17 `c91b794`/`7de0c34`）**已过期 2.4 倍**，用它报数会得出错误结论——差的不是回归，是这些提交新增的用例。
   - 5510 → 5615（+105）：阶段 A 私有化交付新增 `tests/test_auth_gate.py`(42) / `test_secret_box.py`(35) / `test_spa_and_backup_download.py`(28)。
   - 5615 → 5679（+64）：阶段 B 成本看板新增 `tests/test_llm_metering.py`(47) / `tests/test_usage_api.py`(17)。
   - 5679 → 5701（+22）：阶段 B 扩展（按项目维度预算护栏）在上述两文件追加 17 + 5 条。
   - 5701 → 5712（+11）：阶段 C 评测/回归看板新增 `tests/test_eval_board.py`(11)。
   - 5712 → 5766（+54）：阶段 D 成品导出/AI 标识/发布前检查新增 `tests/test_stage_d_export.py`(54)。
-  - 报数必须说「5766 口径」并注明覆盖到哪个 HEAD。
-  - **全绿记录**：阶段 D 提交（见 CHANGELOG 1.0.0「阶段 D」段）实测 **tests=5766 failures=0 errors=0 skipped=2**（2 条 skipped 是环境缺语料，非缺陷：`test_beat` / `test_era_dimension`）。上一份全绿是阶段 C 的 tests=5712（`e5c52a6`）。要声称「全过」必须自己跑一次 5766 口径全量门禁。
+  - 5766 → 6376（+610）：三项核心能力（去 AI 味引擎化 / 文游分区 + 世界状态引擎 + 地图 / 大纲两段式提案态）及 P1/P2 收尾，含 QA 独立用例 305 条。分步读数：5862 → 5984 → 6008 → 6045 → 6096 → 6166 → 6197 → 6248 → 6255 → 6256 → 6331 → 6373 → 6376。
+  - 报数必须说「6376 口径」并注明覆盖到哪个 HEAD。
+  - **全绿记录**：core3 收口 HEAD `201b325` 实测 **tests=6376 failures=0 errors=0 skipped=2**（2 条 skipped 是环境缺语料，非缺陷：`test_beat` / `test_era_dimension`；XML `D:/Temp/gate-20261226-core3-p1p2-final.xml`）。上一份全绿是 P1/P2 QA 的 6373（`624da0e`）。要声称「全过」必须自己跑一次 6376 口径全量门禁。
   - **本机环境噪声（不是代码缺陷）**：本机会话设了 `PYTEST_DEBUG_TEMPROOT=D://Temp//pytest-docmind`，旧临时目录累积后，子进程 pytest 的垃圾回收会被 safe-delete 钩子拦下（>50 文件）→ `test_legacy_script_passes[backend/tests/test_seed_dir_resolution.py]` 退出码 1。跑门禁前先 `export PYTEST_DEBUG_TEMPROOT=<全新空目录>`（并保留 `--basetemp`）。
 - 定向测试绿了不等于全量绿；批次收口必须跑一次完整门禁（教训见交接文档 §7.3 第 9 条）。
 

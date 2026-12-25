@@ -203,6 +203,33 @@ Every segment also receives the author-side layer: `plot_bible.background`（一
 
 ---
 
+## 🎭 三项核心能力（2026-12）
+
+**去 AI 味 · 引擎而非工作台。** 35 条 AI 腔规则（腔调 / 写法 / 排序；带参考语料冲突裁决）先被
+`catalog.locate()` 定位到句，再由 `deslop_guard` 定向重写：只改被标记的句子、删除优先，护栏
+（字数 92–108%、段数 ±10%、对白不整段删、strict 规则必须真降、总分必须降）不过就**保留原稿**。
+最多 3 轮收敛（边际收益 <10% 停手），落 `rounds` / `stop_reason` / `original_text`；「还原这一段」
+把正文与摘要一起退回。前端常驻只有**写作面板上的三态开关**（关 / 只报告 / 自动改写）与正文一行
+提示，逐轮分数 / 护栏原因 / diff / 豁免 / 再跑一次都在 L3 质量报告的折叠节里——不占界面。
+另有隐性文风检测（11 维，参考语料 MAD 基线）以只读行进 L3，不阻断生成。
+
+**文游 · 大分区 + 世界状态引擎。** 五款模式（角色剧场 / 酒馆 / 冒险 / 跑团 / 模拟）挂在
+`/projects/:id/play` 分区首页（`play_session` 存档：可继续 / 另开 / 封存）。统一世界状态引擎
+（`generation/play_world.py`，纯函数）把每轮 `changes` 聚合为 `objects`（scene / character /
+relationship / resource / rule / item），带 R1–R17 代码级校验（未知对象来源、透支拒绝、单位不符
+拒绝、`op=set` 只允许 engine、秘密逐字段脱敏…）。分支树 + 显式存档点（从存档点继续不继承之后的
+变更）；物品栏结构化（`op/qty/unit/owner`）+ 来源白名单；跑团数值检定（属性/技能修正、DC、
+成长写回）；地图与场景移动（`places` 节点 + 邻接表 + 移动代价）。`writer_snapshot()` 把选定分支
+投影成作者可用的公开状态（过滤秘密、校验分支路径），正文写作可直接引用某一场排演。
+
+**大纲 · 两段式提案态。** agent 聊天里先出**全书简介 + 分卷走向**（`answer` / `overview` / `volumes`
+三键，整份 ≤800 字），作者「同意并深入 / 改一改 / 先不要」之后才展开细节。四道防偷跑闸：schema
+`extra="forbid"`、字数上限、提示词禁令、`_DETAIL_MARKS` 正则（命中 → 带原因重试一次 → 仍违规截断并
+提示，不静默放行）。确认后 `to_architecture()` 确定性补出时间线（零模型调用），pipeline 跳过
+`architecture` 阶段；`proposal_gate()` 做分卷级确定性门禁，`block` → 409 且提案仍 `pending`。
+
+---
+
 ## 🛠 Tech stack
 
 | Layer | Choice |
@@ -367,7 +394,7 @@ README 行号；同时检查 `data/seed`、`requirements.txt`、`package-lock.js
 ### 发布门禁
 
 仓库自带 `.github/workflows/quality.yml`。每次 push 或 pull request 会分别执行前端
-类型检查、前端测试、生产构建，以及后端 5766 口径 pytest、Python 编译检查。
+类型检查、前端测试、生产构建，以及后端 6376 口径 pytest、Python 编译检查。
 后端门禁始终生成 `gate.xml` 并作为构建产物上传，发布说明只引用 XML 中的
 `tests`、`failures`、`errors` 和 `skipped` 数字，不使用终端最后一行代替证据。
 
@@ -416,6 +443,13 @@ distillation library and the dual-model agent workflow.
 
 **Agent 驱动向导：** 步骤登记表 + 模型规划路线 + 校验器兜底（见上文「按题材动态组装的向导」）。
 真实 LLM 端到端跑通悬疑 / 仙侠两条路线，均提交成功；仙侠路线含 `power_system` 一步。
+
+**可私有化交付（阶段 A–D）：** 登录门锁（设 `APP_PASSWORD` 才启用）、密钥静态加密（`APP_SECRET_KEY`）、
+Docker 镜像与同源托管；LLM 用量计量 + 成本看板 + 预算护栏（含按项目上限）；评测 / 回归看板
+（确定性指标 + 同范围基线对比）；成品导出（TXT / Markdown / EPUB 3）+ AI 内容标识 + 发布前检查。
+
+**三项核心能力（2026-12）：** 去 AI 味引擎化（35 条规则句级定位 + 多轮收敛 + 原稿还原 + 豁免）、
+文游（大分区 + 世界状态引擎 + 分支树 / 物品栏 / 数值检定 / 地图）、大纲两段式提案态（见上文）。
 
 > AI 腔检测已接入重写反馈链路（解决方案库、复发计数与复读闸门）。
 > 审批状态机仍是唯一事实来源（`ALLOWED_TRANSITIONS`），子图只负责编排。
