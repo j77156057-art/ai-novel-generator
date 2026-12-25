@@ -750,13 +750,15 @@ export interface ExecEvent {
 /** 叙事层信号（upgrade2 / U-D / UD3）：6 个可回归到文本证据的数值 + 证据。 */
 export interface NarrativeSignals {
   theme_statement: number;
-  subplot_count: number;
+  /** `null` = 没有总纲支线定义（没测 ≠ 0 条）——B6-F1 起不再伪造 0。 */
+  subplot_count: number | null;
   nonlinearity: number;
   body_emotion_ratio: number;
-  moral_ambiguity: number;
+  /** `null` = 没有弧光检查点定义。 */
+  moral_ambiguity: number | null;
   fourth_wall: number;
   evidence?: Array<{ signal: string; quote: string; start?: number; end?: number; chapter?: number }>;
-  unreached_checkpoints?: Array<{ chapter: number; checkpoint: string; reason: string }>;
+  unreached_checkpoints?: Array<{ chapter: number; checkpoint: string; reason: string }> | null;
 }
 
 /** GET /generations/{id} 的 quality 字段。 */

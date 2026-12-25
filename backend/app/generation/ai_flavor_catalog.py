@@ -951,12 +951,15 @@ def scan(text: str, reference_texts: Iterable[str] | None = None,
             豁免先于冲突裁决（`if rule.id in skip: continue` 在最前），
             两者正交。缺省 `()` → 返回结果与改造前**逐字节相同**。
         include_positive: 是否附带 `positive` 键（`POSITIVE_RULES` 的计分，
-            **只增不改**、**永不进 `enforced`**）。缺省 True。
+            **只增不改**、**永不进 `enforced`**）。
+            **默认 `True` → 缺省 `scan(text)` 的返回里就带 `"positive"` 键**
+            （`p_lyric_close` 的计分）；只有显式 `include_positive=False` 才没有该键，
+            且此时返回值与改造前逐字节相同。
 
     Returns:
         `{"chars", "reference_chars", "rules": [...], "enforced": [...],
-        "conflicts": [...], "positive": [...]}`（`positive` 仅
-        `include_positive=True` 时出现）。每条规则带 `value/count/threshold/
+        "conflicts": [...], "positive": [...]}` —— **`positive` 缺省就在**
+        （`include_positive=True` 是默认值，显式传 `False` 才不出现）。每条规则带 `value/count/threshold/
         exceeded/conflict/reference_value/reference_count/enforced/verdict`。
     """
     refs = [str(t or "") for t in (reference_texts or []) if str(t or "").strip()]

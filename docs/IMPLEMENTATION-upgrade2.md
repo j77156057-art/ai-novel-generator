@@ -137,3 +137,61 @@
 | D8 | 既有测试 `tests/test_deslop_exemptions.py` 1 处断言 | `below_threshold` → `no_flagged`（原因见上）；这是新规则在人工重复素材上命中的必然结果 |
 | D9 | `tests/test_regenerate_no_wasted_context.py` 的 `PROMPT_SHA256` | 全文 `prompts.py` 措辞变更导致；已在注释里写清差异来源（⑮） |
 | D10 | `provider.stream_chat_events` 回落 | 既有假 provider 只实现 `stream_chat`；真实 provider 有 `stream_chat_events`（能拿 reasoning 增量） |
+
+---
+
+## 7. QA B6 修复（B6-F1 / B6-F2 + 顺带 B6-O1 / B6-O2）
+
+QA 独立验证（commit `bc58cb0`）给出 2 项 P3；本节记录修复。
+
+### 7.1 B6-F1（P3）· `narrative_signals` 里 2 个指标在主链恒 0 → **按 ① 修**
+
+- **根因**：两处组装点（`engine._attach_ai_flavor_report`、`engine._deslop_guard`）都只调
+  `analyze(text)`，没喂 `threads` / `arc_checkpoints` → `subplot_count` / `moral_ambiguity`
+  结构性恒 0、`unreached_checkpoints` 恒 `[]`。
+- **修法（选 ①：喂真数据）**：
+  - 新增 `engine._narrative_outline(db, project)`：从 `story_plan.active_row(db, pid)`
+    的 `payload["plan"]` 取 `threads` 与所有 `characters[*].arc_checkpoints`；
+  - 新增 `engine._narrative_signals(db, project, text)`：调
+    `narrative_signals.analyze(text, threads=..., arc_checkpoints=...)`；
+  - 两处组装点都改调它（同一口径，不再两套）。
+- **拿不到时的口径（② 的部分）**：没有 active 总纲 / 无 db / 读取异常时，`subplot_count`、
+  `moral_ambiguity`、`unreached_checkpoints` 置 **`None`**（不是 0）——「没喂数据」不被
+  渲染成「0 条支线 / 0 代价」。`analyze()` 自己的签名语义**未改**（既有
+  `tests/test_narrative_signals.py` 全绿）。
+- `frontend/src/api/types.ts` 的 `NarrativeSignals` 相应改成 `number | null`。
+
+### 7.2 B6-F2（P3）· 联动链补齐 **L5**（GD4 达标，3 条）
+
+- **L5 `play_world → 抒情素材`**：
+  - `prompts.world_items_block(world_state, *, limit=5)`（新，`prompts.py`）：从
+    `writer_snapshot.world_state.objects` 的 `item` / `resource` 取**物件名**（≤5 个、
+    确定性排序、`depleted` 不列、不取数值/持有者，更不取秘密），渲染成
+    「【本场关键物件（来自作者选定的排演，可作抒情素材）】」块；空 → **`""`**。
+  - `prompts.build_system_prompt` 新增 kwarg `world_items_block: str = ""`，在
+    `tone_block` 之后以 `_inline_block(...)` 注入 —— **空串时逐字节不变**。
+  - `engine` 的两处 `build_system_prompt(...)`（初稿 `:8961` / 重生成 `:11558`）传
+    `world_items_block=world_items_block((theatre_context or {}).get("world_state"))`。
+- **Z4 黄金基线未动**：`tests/test_qa_attack_ai_flavor_loop.py::test_e1` 与
+  `tests/test_regenerate_no_wasted_context.py::PROMPT_SHA256` **均无需登记新 delta** ——
+  这两条路径没有 `theatre_context`（→ 块是空串 → 逐字节不变）。已用
+  `test_l5_block_is_byte_identical_when_empty_and_injected_when_present` 补了这个断言。
+- 现在联动链 = **L1 + L3 + L5**（3 条），GD4 达标；**未降 GK 口径**。
+
+### 7.3 顺带（QA 的可选项，已做）
+
+- **B6-O1**：`ai_flavor_catalog.scan()` 的 docstring 把「**默认 `True` → 缺省 `scan(text)`
+  的返回里就带 `"positive"` 键**」写到显眼处（两处措辞）。
+- **B6-O2**：`repetition.parse_quality()` 的「`repetition` 结论三键缺失」早返回分支不再
+  丢 `narrative_signals`（「结论缺失」与「信号缺失」是两件事）。
+- `tests/test_narrative_signals.py` 追加 9 条：B6-F1 两条（喂真数据 / 无总纲 → None）、
+  L5 四条（只列公开物件 / 空 → "" / ≤5 上限 / 空时逐字节不变·有则注入）、B6-O2 一条。
+
+### 7.4 定向回归（不跑全量，主理人合并前自跑）
+
+`tests/test_narrative_signals.py`、`tests/test_deslop_{exemptions,lessons,rerun}.py`、
+`tests/test_qa_upgrade2.py`、`tests/test_qa_attack_ai_flavor_loop.py`、
+`tests/test_regenerate_{no_wasted_context,style_narrative,auto_rewrite}.py`、
+`tests/test_theatre*.py`、`tests/test_qa_core3_theatre.py`、`tests/test_play_world.py`、
+`tests/test_story_plan*.py`、`backend/tests/test_{deslop_guard,deslop_restore,deslop_rounds,qa_core3_deslop,ai_flavor_catalog}.py`
+→ **全绿**（461 项）。`vue-tsc --noEmit` 0 错。

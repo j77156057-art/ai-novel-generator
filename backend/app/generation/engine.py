@@ -46,6 +46,7 @@ from app.generation.prompts import (
     merged_constraint_items,
     render_item_holding_section,
     tone_directive,
+    world_items_block,
 )
 from app.generation.paragraph_floor import ensure_min_paragraphs
 from app.generation.replay_guard import (
@@ -2774,9 +2775,8 @@ def _deslop_guard(
         # upgrade2（U-D / L1 + L3）：叙事层信号 → 候选标记句 + 教训提示。
         # 没有主题明示时 `signals` 不改变任何既有行为（`theme_statement == 0`）。
         try:
-            from app.generation import narrative_signals
-
-            signals = narrative_signals.analyze(text)
+            # B6-F1：同一条口径（有总纲就喂真数据；没有就置 None，不伪造 0）。
+            signals = _narrative_signals(db, project, text)
         except Exception:  # noqa: BLE001 —— 信号失败不能拖垮去 AI 味
             signals = None
         theme_count = int((signals or {}).get("theme_statement") or 0)
@@ -8966,6 +8966,10 @@ def _prepare_generation(
         era_constraint=era_block,
         power_constraint=power_block,
         tone_block=tone_directive(project.premise),
+        # L5（upgrade2 / U-D）：排演世界状态里的公开物件名 → 抒情素材；
+        # 无 theatre_context / 无物件 → 空串 → system prompt 逐字节不变。
+        world_items_block=world_items_block(
+            (theatre_context or {}).get("world_state")),
         style_source_ids=_style_source_ids(project),
         is_opening=is_opening,
         narrative_mode=narrative_mode,
@@ -9638,6 +9642,63 @@ def _recent_calibration_trend(db, project, *, before_segment: int | None = None)
         return {"status": "trend_unknown", "sample_count": len(reports), "metrics": {}, "suggestions": []}
 
 
+def _narrative_outline(db, project) -> tuple[list[dict] | None, list[dict] | None]:
+    """叙事信号需要的真数据：支线（总纲 `threads`）+ 弧光检查点（`arc_checkpoints`）。
+
+    B6-F1：`narrative_signals.analyze()` 本来支持 `threads` / `arc_checkpoints`，
+    但组装点只传了 `text` → `subplot_count` / `moral_ambiguity` **结构性恒 0**。
+    这里把当前生效总纲（`story_plan.active_row`）里的两份定义取出来喂进去。
+
+    拿不到（没有 active 总纲 / 无 db / 读取失败）→ 对应项返回 **`None`**（不是
+    `[]`）：「没喂数据」不能被渲染成 0 —— 本仓纪律「没测过 ≠ 零问题」。
+    """
+    if db is None or project is None:
+        return None, None
+    pid = getattr(project, "id", None)
+    if not isinstance(pid, int):
+        return None, None
+    try:
+        from app.generation import story_plan as story
+
+        row = story.active_row(db, pid)
+        payload = row.payload if isinstance(getattr(row, "payload", None), dict) else {}
+        plan = payload.get("plan")
+        if not isinstance(plan, dict):
+            return None, None
+        threads: list[dict] | None = None
+        raw_threads = plan.get("threads")
+        if isinstance(raw_threads, list) and raw_threads:
+            picked = [item for item in raw_threads if isinstance(item, dict)]
+            threads = picked or None
+        checkpoints: list[dict] = []
+        for character in plan.get("characters") or []:
+            if not isinstance(character, dict):
+                continue
+            for point in character.get("arc_checkpoints") or []:
+                if isinstance(point, dict):
+                    checkpoints.append(point)
+        return threads, (checkpoints or None)
+    except Exception:  # noqa: BLE001 —— 读大纲失败只影响两个信号，不拖垮生成
+        logging.getLogger(__name__).warning("叙事信号读总纲失败", exc_info=True)
+        return None, None
+
+
+def _narrative_signals(db, project, text: str) -> dict | None:
+    """`quality["narrative_signals"]`：真数据喂给 `analyze()`，拿不到就置 `None`。"""
+    from app.generation import narrative_signals
+
+    threads, checkpoints = _narrative_outline(db, project)
+    signals = narrative_signals.analyze(
+        text, threads=threads, arc_checkpoints=checkpoints)
+    if threads is None:
+        # 没有支线定义 → 不是「0 条支线」，是「没测」。
+        signals["subplot_count"] = None
+    if checkpoints is None:
+        signals["moral_ambiguity"] = None
+        signals["unreached_checkpoints"] = None
+    return signals
+
+
 def _attach_ai_flavor_report(
     db, project, text: str, quality: dict, warnings: list[str],
     *, before_segment: int | None = None, scene_hint: str | None = None,
@@ -9677,10 +9738,9 @@ def _attach_ai_flavor_report(
             warnings.append(f"文风提示：{r['label']}（{r['count']} 处）")
 
     # upgrade2（U-D / UD3）：叙事层信号（只报告，不改判据、不触发重写）。
+    # B6-F1：把总纲的 threads / arc_checkpoints 真喂进去（否则两项恒 0）。
     try:
-        from app.generation import narrative_signals
-
-        quality["narrative_signals"] = narrative_signals.analyze(text)
+        quality["narrative_signals"] = _narrative_signals(db, project, text)
     except Exception:  # noqa: BLE001 —— 信号失败不能拖垮生成
         logging.getLogger(__name__).warning(
             "叙事层信号生成失败", exc_info=True)
@@ -11564,6 +11624,10 @@ def _build_generation_prompts(
         era_constraint=era_block,
         power_constraint=power_block,
         tone_block=tone_directive(project.premise),
+        # L5（upgrade2 / U-D）：排演世界状态里的公开物件名 → 抒情素材；
+        # 无 theatre_context / 无物件 → 空串 → system prompt 逐字节不变。
+        world_items_block=world_items_block(
+            (theatre_context or {}).get("world_state")),
         style_source_ids=_style_source_ids(project),
         is_opening=is_opening,
         # 重写/重生成 = 续写：文风 + 人物 + 时间线并重；KG 时间线必填。

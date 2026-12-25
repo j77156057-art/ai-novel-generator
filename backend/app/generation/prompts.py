@@ -187,6 +187,53 @@ def _profile_block(style_profile: dict | None, *, compact: bool = False) -> str:
     )
 
 
+def world_items_block(world_state: dict | None, *, limit: int = 5) -> str:
+    """把 `writer_snapshot.world_state` 里的物件名渲染成「本场关键物件」块（L5）。
+
+    upgrade2 / U-D 的第五条联动链：`play_world`（排演世界状态）→ 正文的抒情素材。
+    「意象式收束」本来会被鼓励，但模型没有真实道具可用，只能凭空造 —— 这里把
+    作者排演里**已经公开过**的物件名交过去（≤5 个），让它有据可依。
+
+    纪律：
+    - 只取**物件名**（`item` / `resource` 两类，`depleted` 的不列）；不取数值、
+      持有者、原因 —— 更不取秘密（`world_state` 已是 `project_public` 的公开投影，
+      这里不做任何二次扩展）；
+    - 无 snapshot / 无物件 → 返回 **`""`** → 调用方 `_inline_block("")` 逐字节无变化。
+    """
+    if not isinstance(world_state, dict):
+        return ""
+    objects = world_state.get("objects")
+    if not isinstance(objects, dict):
+        return ""
+    names: list[str] = []
+    for kind in ("item", "resource"):
+        bucket = objects.get(kind)
+        if not isinstance(bucket, dict):
+            continue
+        for name in sorted(bucket):
+            entry = bucket.get(name)
+            if not isinstance(name, str) or not name.strip():
+                continue
+            if isinstance(entry, dict) and entry.get("depleted"):
+                continue
+            if name in names:
+                continue
+            names.append(name)
+            if len(names) >= limit:
+                break
+        if len(names) >= limit:
+            break
+    if not names:
+        return ""
+    lines = "\n".join(f"- {name}" for name in names)
+    return (
+        "【本场关键物件（来自作者选定的排演，可作抒情素材）】\n"
+        f"{lines}\n"
+        "这些物件是已发生的公开事实：写作时可用于意象收束、动作与触感，"
+        "不必每件都写进正文，也不要清点成清单或逐一交代来历。\n"
+    )
+
+
 def _merge_named(bible_items: list, kg_items: list) -> list:
     """按 name 合并角色：bible（用户构思）优先，KG 里 bible 没有的补在后面。"""
     merged: list = []
@@ -1360,6 +1407,7 @@ def build_system_prompt(
     era_constraint: str | None = None,
     power_constraint: str | None = None,
     tone_block: str | None = None,
+    world_items_block: str = "",
     style_source_ids: set[int] | list[int] | None = None,
     is_opening: bool = False,
     narrative_mode: str = "original",
@@ -1603,6 +1651,7 @@ def build_system_prompt(
         f"{_inline_block(era_constraint)}"
         f"{_inline_block(power_constraint)}"
         f"{_inline_block(tone_block)}"
+        f"{_inline_block(world_items_block)}"
         f"【风格】{_style_block(style_dims)}\n"
         "（以上维度是倾向参考，不要直接翻译成类型套路或标签化文风。）\n"
         f"{_profile_block(style_profile, compact=bool(prose_contract_block))}\n"

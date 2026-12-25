@@ -1029,7 +1029,12 @@ def parse_quality(raw: str | None) -> dict:
         return empty
     rep = data.get("repetition")
     if not isinstance(rep, dict) or not rep.get("verdict"):
-        return empty
+        # B6-O2：「结论三键缺失」与「信号缺失」是两件事 —— 早返回也要把
+        # narrative_signals 透传出去（否则一行有信号的老行会被读成没测过）。
+        base = dict(empty)
+        if isinstance(data.get("narrative_signals"), dict):
+            base["narrative_signals"] = data["narrative_signals"]
+        return base
     length = data.get("length")
     if not isinstance(length, dict) or not length.get("verdict"):
         length = _undetected_length()
