@@ -442,3 +442,30 @@ def test_apply_turn_matches_aggregate():
     folded = pw.aggregate(turns, scene=SCENE)
     assert pw.to_payload(stepped)["objects"] == pw.to_payload(folded)["objects"]
     assert stepped.turn_count == folded.turn_count
+
+
+def test_r7_also_covers_owner_unit_and_before():
+    """QA-F1：R7 与 `theatre._leaks_private` 同口径，扫 7 个字段。
+
+    `owner` / `unit` 会被引擎写进结构化 `after`，漏扫等于给秘密留一条进
+    `public["world_state"]`（全体座位共用的 HOST 提示词）的路。
+    """
+    secret = "秋的女儿在城南"
+    base = dict(op="gain", qty=1, unit="张")
+    for extra in ({"owner": secret}, {"unit": secret}, {"before": secret}):
+        state = pw.aggregate(
+            [turn(1, change("item", "旧船票", "一张", "捡到", **{**base, **extra}))],
+            scene=SCENE, secrets=[secret])
+        assert state.objects.get("item", {}) == {}, extra
+        assert state.dropped[0].reject_reason.startswith("contains_secret"), extra
+        assert secret not in json.dumps(pw.render_for_prompt(state), ensure_ascii=False)
+
+
+def test_r7_redacts_the_leaking_field_only():
+    secret = "秋的女儿在城南"
+    state = pw.aggregate(
+        [turn(1, change("character", "秋", secret, "正常原因"))],
+        scene=SCENE, secrets=[secret])
+    entry = state.dropped[0]
+    assert entry.after == ""
+    assert entry.target == "秋" and entry.reason == "正常原因"

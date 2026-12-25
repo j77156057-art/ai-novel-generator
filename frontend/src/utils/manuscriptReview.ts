@@ -160,15 +160,23 @@ export function deslopLine(q?: GenerationQuality | null): string {
   const d = q?.deslop;
   if (!d) return "文风引擎：未触发";
   if (d.restored) return "文风引擎：已还原为原稿";
+  // `rounds` 只在**真的采纳**后自增；`rewrite` 是**最后一轮**的结果
+  // （ARCH §2.4.3）。「正文有没有被改过」只能看 `rounds > 0`，不能看
+  // `rewrite.applied` —— 否则「前两轮改了、第三轮被护栏拒」会被显示成
+  // 「已保留原稿」（与事实相反）。
   const rounds = Number(d.rounds ?? 0);
-  if (!rounds) {
+  const lastRejected = d.rewrite?.applied === false;
+  if (rounds === 0) {
+    // N2：跑过但一轮都没采纳 ≠ 「未触发」，把护栏拒绝如实说出来。
+    if (lastRejected || (d.rounds_detail ?? []).some(item => item.applied === false)) {
+      return "文风引擎：未改写，已保留原稿";
+    }
     return d.mode === "report" ? "文风引擎：只报告，未改写" : "文风引擎：未触发";
   }
   const before = d.before_score ?? d.rounds_detail?.[0]?.before_score;
   const after = d.after_score ?? d.rounds_detail?.[d.rounds_detail.length - 1]?.after_score;
-  const applied = d.rewrite?.applied === true;
-  if (!applied) return `文风引擎：改写 ${rounds} 轮未收敛，已保留原稿`;
-  return `文风引擎：改写 ${rounds} 轮，AI 味 ${before ?? "?"} → ${after ?? "?"}`;
+  const tail = lastRejected ? "（末轮未采纳）" : "";
+  return `文风引擎：改写 ${rounds} 轮，AI 味 ${before ?? "?"} → ${after ?? "?"}${tail}`;
 }
 
 function deslopCheck(d: NonNullable<GenerationQuality["deslop"]>): Check {
@@ -185,7 +193,7 @@ function deslopCheck(d: NonNullable<GenerationQuality["deslop"]>): Check {
     d.stop_reason ? `停止原因：${d.stop_reason}` : "",
   ].filter(Boolean).join(" · ");
   if (d.restored) return { label, state: "unknown", detail };
-  if (rounds > 0 && d.rewrite?.applied !== true) return { label, state: "issue", detail };
+  // 采纳过轮次即正文已改；末轮被护栏拒只是「停手」，不是「原稿未动」。
   return { label, state: rounds > 0 ? "ok" : "unknown", detail };
 }
 

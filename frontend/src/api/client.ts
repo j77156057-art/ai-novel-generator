@@ -562,6 +562,30 @@ export const api = {
   theatrePlans: (pid:number, body:{source:number; horizon:number; focus:string; request_id:string}) =>
     request<{source:number;plans:import("./theatre").TheatrePlan[]}>(
       `/projects/${pid}/theatre/plans`, jsonInit("POST", body)),
+  // ── 文游分区（B5）：一局 = 一条排演分支 + 若干存档点 ──────────────────
+  playSessions: (pid: number) =>
+    request<import("./theatre").PlayPartition>(`/projects/${pid}/play/sessions`),
+  createPlaySession: (
+    pid: number,
+    body: { request_id: string; genre: string; mode?: string; title?: string },
+  ) =>
+    request<{ session: import("./theatre").PlaySession }>(
+      `/projects/${pid}/play/sessions`, jsonInit("POST", body)),
+  playSession: (pid: number, sid: number) =>
+    request<{
+      session: import("./theatre").PlaySession;
+      performance: import("./theatre").Performance | null;
+    }>(`/projects/${pid}/play/sessions/${sid}`),
+  bindPlaySession: (pid: number, sid: number, rootId: number) =>
+    request<{ session: import("./theatre").PlaySession }>(
+      `/projects/${pid}/play/sessions/${sid}/bind`, jsonInit("POST", { root_id: rootId })),
+  addPlayCheckpoint: (pid: number, sid: number, turnId: number, label: string) =>
+    request<{ session: import("./theatre").PlaySession }>(
+      `/projects/${pid}/play/sessions/${sid}/checkpoints`,
+      jsonInit("POST", { turn_id: turnId, label })),
+  sealPlaySession: (pid: number, sid: number) =>
+    request<{ session: import("./theatre").PlaySession }>(
+      `/projects/${pid}/play/sessions/${sid}/seal`, jsonInit("POST")),
   storyRoom: (pid:number, before?:number) =>
     request<import("./storyPlan").StoryRoom>(`/projects/${pid}/story-room${before ? "?before="+before : ""}`),
   storyRound: (pid:number, id:number) =>

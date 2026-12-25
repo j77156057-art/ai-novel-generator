@@ -402,15 +402,23 @@ describe("文风引擎", () => {
     expect(deslopLine({ deslop: {
       rounds: 2, rewrite: { applied: true }, before_score: 7, after_score: 2,
     } })).toBe("文风引擎：改写 2 轮，AI 味 7 → 2");
+    // QA-F2：`rewrite` 只是「最后一轮」，不能用来判断正文有没有被改过。
     expect(deslopLine({ deslop: {
-      rounds: 3, rewrite: { applied: false }, stop_reason: "guard_rejected:字数越界",
-    } })).toBe("文风引擎：改写 3 轮未收敛，已保留原稿");
+      rounds: 3, before_score: 9, after_score: 4,
+      rewrite: { applied: false }, stop_reason: "guard_rejected:字数越界",
+    } })).toBe("文风引擎：改写 3 轮，AI 味 9 → 4（末轮未采纳）");
+    // 一轮都没采纳 → 原稿确实没动。
+    expect(deslopLine({ deslop: {
+      rounds: 0, rewrite: { applied: false },
+      rounds_detail: [{ round: 1, applied: false, reason: "字数越界" }],
+      stop_reason: "guard_rejected:字数越界",
+    } })).toBe("文风引擎：未改写，已保留原稿");
     expect(deslopLine({ deslop: { rounds: 2, restored: true } })).toBe("文风引擎：已还原为原稿");
   });
 
   it("L3 细节只在质量报告里，护栏拒绝原因可读", () => {
     const review = report({ deslop: {
-      mode: "rewrite", rounds: 2, rewrite: { applied: false },
+      mode: "rewrite", rounds: 1, rewrite: { applied: false },
       rules: [{ id: "p_gaze", label: "凝视动作密集", count: 5, severity: "mid", hint: "" }],
       rounds_detail: [
         { round: 1, before_score: 7, after_score: 5, applied: true, reason: "", attempt: 1 },
@@ -419,7 +427,10 @@ describe("文风引擎", () => {
       stop_reason: "guard_rejected:字数越界",
     } });
     const check = review.results.find(item => item.label === "文风引擎")!;
-    expect(check.state).toBe("issue");
+    // QA-F2：前 1 轮确实采纳过 → 正文已改，不能判成「已保留原稿」。
+    expect(check.state).toBe("ok");
+    expect(check.detail).toContain("改写 1 轮");
+    expect(check.detail).toContain("末轮未采纳");
     expect(check.detail).toContain("凝视动作密集");
     expect(check.detail).toContain("第 2 轮字数越界");
     expect(check.detail).toContain("guard_rejected:字数越界");

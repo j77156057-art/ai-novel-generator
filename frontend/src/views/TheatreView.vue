@@ -13,6 +13,10 @@ import {matchingCard, memoryKinds} from "@/utils/theatreMemory";
 
 const route = useRoute();
 const pid = Number(route.params.id);
+// 从分区首页（`/play/:sid`）进来时，把开演拿到的根回合回填给这一局。
+// 没有 sid（旧的 `/play` 直链）时行为与改造前完全一致。
+const sessionId = Number(route.params.sid);
+const hasSession = Number.isFinite(sessionId) && sessionId > 0;
 const room = ref<Lobby>();
 const current = ref<Performance>();
 const cast = ref<CastMember[]>([]);
@@ -353,6 +357,10 @@ async function play(count=1) {
       if (disposed) break;
       const role=player.value;
       current.value=result;
+      if (hasSession) {
+        // 绑定失败（例如这一局已绑到别处）不打断排演：作者仍在演这一场。
+        void api.bindPlaySession(pid,sessionId,result.summary.root).catch(()=>undefined);
+      }
       memorySource.value=undefined;
       keep.value=[];
       planKeep.value=[];

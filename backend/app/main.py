@@ -26,6 +26,7 @@ from app.routers import outline_room
 from app.routers import story_plan
 from app.routers import theatre
 from app.routers import deslop as deslop_router
+from app.routers import play as play_router
 from app.routers import assistant_proposals as assistant_proposals_router
 from app.routers import assistant_audit as assistant_audit_router
 from app.routers import assistant_generation as assistant_generation_router
@@ -243,6 +244,7 @@ app.include_router(outline_room.router)
 app.include_router(story_plan.router)
 app.include_router(theatre.router)
 app.include_router(deslop_router.router)
+app.include_router(play_router.router)
 # 第4 步：提案审批 / 应用 / 回滚。与 assistant_router 共用 /api/assistant 前缀，
 # 两者路径无重叠（qa|diagnose vs proposals|versions|prompts）。
 app.include_router(assistant_proposals_router.router)

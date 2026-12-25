@@ -49,8 +49,16 @@ const routes = [
     meta: { title: "知识图谱", idx: "02" },
   },
   {
+    // 分区首页（B6）：四款游戏 + 已开的局。
     path: "/projects/:id/play",
     name: "play",
+    component: () => import("@/views/PlayHub.vue"),
+    meta: { title: "文游", idx: "02" },
+  },
+  {
+    // 一局的排演：既有 TheatreView 原样承载（路由与 5 模式下拉一行未改）。
+    path: "/projects/:id/play/:sid",
+    name: "play-session",
     component: () => import("@/views/TheatreView.vue"),
     meta: { title: "文游", idx: "02" },
   },

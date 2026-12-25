@@ -249,7 +249,10 @@ def _validate_one(
         return "malformed：reason 必须是文本"
 
     if secrets:
-        for value in (target, after, reason or ""):
+        # 与 `theatre._leaks_private` 的 7 个字段同口径：`owner` / `unit` 也会被
+        # 引擎写进结构化 `after`，漏扫等于给秘密留了一条进提示词的路。
+        for value in (kind, target, after, reason or "", change.get("before"),
+                      change.get("unit"), change.get("owner")):
             if _contains_secret(value, secrets):
                 # 原因里**不能**带 target：target 本身可能就是秘密。
                 return "contains_secret：状态变化里出现了角色私密串"

@@ -665,6 +665,9 @@ class Settings(BaseSettings):
     #: 护栏与规则冲突（字数下限 92% / 段数 ±10%），继续重试只是重复烧钱。
     deslop_max_rounds: int = Field(default=3, ge=1, le=5)
     #: 单段重写的 token 上限（Q2）。按 max_chars 折算：约 2.2 token/字 + 标记句开销。
+    #: ⚠️ 它只是「超限即停手」的闸，**不**决定 provider 的 `max_tokens`（那是
+    #: `deslop_guard.deslop_rewrite_once` 里的 131072 硬编码，改造前既有）。
+    #: 所以把这个值调小，表现是**整段不重写**，不是「按上限重写」。
     deslop_max_tokens_per_segment: int = Field(default=131072, ge=4096, le=262144)
     #: 单轮 AI 味总分下降不足此比例即停手（边际收益衰减）。
     deslop_min_gain_ratio: float = Field(default=0.10, ge=0.0, le=1.0)

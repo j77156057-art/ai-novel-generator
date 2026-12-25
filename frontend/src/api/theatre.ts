@@ -101,6 +101,80 @@ export interface StateChange {
   before?: string;
   after: string;
   reason?: string;
+  // B11：结构化数量声明（全部可选；不填即自由文本，老数据零影响）。
+  op?: "gain"|"lose"|"set"|null;
+  qty?: number|null;
+  unit?: string;
+  owner?: string|null;
+}
+
+/** 世界状态聚合后的一个对象（后端 `play_world` 的唯一真相，前端不重算）。 */
+export interface ObjectEntry {
+  after: string | Record<string, unknown>;
+  reason: string;
+  turn_id: number;
+  seq: number;
+  origin?: string;
+  origin_ref?: string;
+  mixed?: boolean;
+  depleted?: boolean;
+}
+
+export interface LedgerEntry {
+  turn_id: number;
+  seq: number;
+  kind: string;
+  target: string;
+  before: string | Record<string, unknown> | null;
+  after: string | Record<string, unknown>;
+  reason: string;
+  accepted: boolean;
+  reject_reason: string;
+}
+
+/** `theatre_turn.payload["world_state"]`：一条分支上折叠出的当前状态。 */
+export interface WorldState {
+  version: string;
+  objects: Partial<Record<StateChange["kind"], Record<string, ObjectEntry>>>;
+  ledger?: LedgerEntry[];
+  checkpoint?: number | null;
+  turn_count?: number;
+  dropped?: LedgerEntry[];
+}
+
+export type PlayGenre = "adventure"|"tabletop"|"simulation"|"theatre";
+
+export interface PlayGenreSpec {
+  genre: PlayGenre;
+  label: string;
+  description: string;
+  modes: string[];
+}
+
+export interface PlayCheckpoint {
+  turn_id: number;
+  label: string;
+  created_at: string;
+}
+
+/** 一局（`AssistantMessage(kind="play_session")`）。 */
+export interface PlaySession {
+  id: number;
+  genre: PlayGenre | string;
+  mode: string;
+  title: string;
+  root_id: number | null;
+  status: "active"|"sealed";
+  turn_count: number;
+  last_turn_id: number | null;
+  checkpoints: PlayCheckpoint[];
+  created_at: string | null;
+  sealed_at: string | null;
+}
+
+export interface PlayPartition {
+  sessions: PlaySession[];
+  genres: PlayGenreSpec[];
 }
 interface Setting {
   chapter: number;
@@ -121,6 +195,8 @@ export interface Performance {
   recollections?: Recollection[];
   plans?: TheatrePlan[];
   rounds: Round[];
+  /** B8：状态面板读引擎投影（后端唯一口径）；老行可能缺席。 */
+  world_state?: WorldState;
 }
 export interface TheatreInput {
   request_id: string;

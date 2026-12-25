@@ -94,7 +94,8 @@ def list_messages(
             .where(AssistantMessage.project_id == project_id,
                    AssistantMessage.kind.notin_(("creative_feedback", "agent_feedback", "revision_candidate", "revision_metadata",
                                                   "edit_review", "outline_turn", "story_turn", "story_active", "story_review",
-                                                  "story_reader", "theatre_turn", "theatre_plan")))
+                                                  "story_reader", "theatre_turn", "theatre_plan",
+                                                  "play_session")))
             .order_by(AssistantMessage.id.desc())
             .limit(max(1, min(int(limit), 500)))
         )

@@ -184,12 +184,6 @@ def test_r7_secret_is_not_passed_by_via_writer_projection():
     assert secret not in json.dumps(projected, ensure_ascii=False)
 
 
-@pytest.mark.xfail(
-    reason="KNOWN-DEFECT(P3)：R7 只扫 target/after/reason，不扫 owner/unit；"
-           "而 theatre._leaks_private 扫 7 个字段——同一判据两套口径。"
-           "秘密落在 owner 时会进 public['world_state'] 注入提示词。",
-    strict=False,
-)
 def test_r7_should_also_cover_owner_and_unit():
     secret = "秋的女儿在城南"
     state = pw.aggregate([
