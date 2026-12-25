@@ -155,14 +155,17 @@ def _in_flight_run(db, pid, oid) -> bool:
     # 本项目里 status in (pending, running) 的 OutlineRun，json.loads 后比 proposal_id
 ```
 
-- 在 `accept_proposal` 的 **`deep` 分支创建 `OutlineRun` 之前**查一次，命中 →
-  `409 "这份提案的深入构造正在进行中，请等待它完成。"`。
+- 在 `accept_proposal` 的 **`if not body.deep:` 之前**查一次（`deep=true` 与
+  `deep=false` **都挡**），命中 → `409 "这份提案的深入构造正在进行中，请等待它完成。"`。
+  - 口径统一（2026-12-25 复核）：有在飞深入构造时，**这份提案暂时不可再操作**。
+    `deep=false` 若插队成功，同一份提案会被「接受」两次（`project.outline` 与
+    `story_turn` + `story_active` 两种模式并存），作者看到两份不一致的大纲来源。
 - **只查在飞状态**：`failed` / `success` 不在飞 → 重试正常新建 run
   （否则失败一次就永久卡死）。
 - **不用 `LIKE` 匹配 `result_json`**：`json.dumps` 默认带空格（`"proposal_id": 12`），
   硬匹配易碎；在飞 run 数量很少，取出来 `json.loads` 比 `proposal_id` 更稳。
-- **不改 `story_plan.py` 的「成功后置 accepted」**；`deep=false`（快速粗纲）不排 run，
-  不受这道闸影响（当次就置 `accepted`）。
+- **不改 `story_plan.py` 的「成功后置 accepted」**。没有在飞 run 时，`deep=false`
+  照常 200（当次就置 `accepted`、写 `project.outline`）。
 
 ### 8.3 测试
 
@@ -174,8 +177,8 @@ def _in_flight_run(db, pid, oid) -> bool:
   3. `failed` 的 run 不挡重试（新建第 2 个 run，双向）；
   4. `success` 的 run 也不挡；
   5. 别的提案的在飞 run 不挡本提案；
-  6. `deep=false` 快速路径不受在飞闸影响（当次 accepted、不多排 run、写出 2 条大纲）；
-  7. 新建提案上快速路径照常工作（无 run 生成）。
+  6. **在飞时 `deep=false` 也 409**（提案仍 `pending`、大纲未写、仍只有 1 个 run）；
+  7. **没有在飞 run 时 `deep=false` 照常 200**（当次 accepted、写出 2 条大纲、无 run 生成）。
 
 ### 8.4 门禁（B4-O1 后重跑）
 

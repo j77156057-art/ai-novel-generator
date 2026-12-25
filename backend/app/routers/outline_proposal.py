@@ -105,7 +105,7 @@ IN_FLIGHT_STATUSES = ("pending", "running")
 
 
 def _in_flight_run(db: Session, pid: int, oid: int) -> bool:
-    """本提案是否已有在飞的深入构造 job（B4-O1）。
+    """本提案是否已有在飞的深入构造 job（B4-O1；`deep=true` 与 `deep=false` 都挡）。
 
     `status` 要等深入构造**成功之后**才置 `accepted`（这样 job 失败时提案仍是
     `pending`，作者可重试）。代价是窗口内提案还是 `pending` —— 连点两次 accept
@@ -301,6 +301,12 @@ def accept_proposal(pid: int, oid: int, body: AcceptBody,
     if body.base_fingerprint != fingerprint:
         raise HTTPException(409, "提案已过期（作品资料已变化），请重新出提案。")
 
+    # B4-O1：有在飞的深入构造时，**这份提案暂时不可再操作**——`deep=true` 不能
+    # 再排第二个 job，`deep=false` 也不能插队（否则同一份提案会被「接受」两次、
+    # 两种模式并存，作者看到两份不一致的大纲来源）。
+    if _in_flight_run(db, pid, oid):
+        raise HTTPException(409, "这份提案的深入构造正在进行中，请等待它完成。")
+
     if not body.deep:
         # 快速粗纲：把分卷走向写成大纲条目（不跑多 Agent 深入构造）。
         project.outline = [
@@ -314,9 +320,6 @@ def accept_proposal(pid: int, oid: int, body: AcceptBody,
         db.commit()
         db.refresh(row)
         return {"proposal": _out(row), "job": None}
-
-    if _in_flight_run(db, pid, oid):
-        raise HTTPException(409, "这份提案的深入构造正在进行中，请等待它完成。")
 
     request_id = uuid4().hex
     request_data = {

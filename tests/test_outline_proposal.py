@@ -626,19 +626,37 @@ def test_another_proposals_in_flight_run_does_not_block_this_one(env):
     assert len(_in_flight_runs(factory)) == 2
 
 
-def test_quick_path_is_unaffected_by_an_in_flight_deep_run(env):
-    """`deep=false` 当次就置 accepted，**不受**在飞 run 闸影响（它不排 run）。"""
+def test_quick_path_is_also_blocked_while_a_deep_run_is_in_flight(env):
+    """口径统一：有在飞深入构造时，这份提案暂时不可再操作——快速路径也挡。
+
+    否则同一份提案被「接受」两次、两种模式并存（`project.outline` 与
+    `story_turn` + `story_active`），作者看到两份不一致的大纲来源。
+    """
     http, factory, _, _ = env
     created = _create(http).json()["proposal"]
     http.post(f"{URL}/{created['id']}/accept", json={
         "base_fingerprint": created["base_fingerprint"], "deep": True})
     quick = http.post(f"{URL}/{created['id']}/accept", json={
         "base_fingerprint": created["base_fingerprint"], "deep": False})
+    assert quick.status_code == 409
+    assert "正在进行中" in quick.json()["detail"]
+    # 提案仍是 pending、大纲仍未写、没有多排第二个 run
+    assert len(_in_flight_runs(factory)) == 1
+    assert http.get(URL).json()["proposals"][0]["status"] == "pending"
+    with factory() as db:
+        assert db.get(Project, 1).outline == []
+
+
+def test_quick_path_with_no_in_flight_run_still_goes_through(env):
+    """双向：没有在飞 run 时 `deep=false` 照常 200（这道闸只挡在飞期间）。"""
+    http, factory, _, _ = env
+    created = _create(http).json()["proposal"]
+    quick = http.post(f"{URL}/{created['id']}/accept", json={
+        "base_fingerprint": created["base_fingerprint"], "deep": False})
     assert quick.status_code == 200, quick.text
     assert quick.json()["job"] is None
     assert quick.json()["proposal"]["status"] == "accepted"
-    # 没有因为快速路径多排第二个 run
-    assert len(_in_flight_runs(factory)) == 1
+    assert len(_in_flight_runs(factory)) == 0
     with factory() as db:
         assert len(db.get(Project, 1).outline) == 2
 
