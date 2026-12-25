@@ -210,6 +210,18 @@ def _old_prompts_module(tmp_path):
     for key in tuple(git_env):
         if key.startswith("GIT_CONFIG_"):
             git_env.pop(key, None)
+    # 先探测这个提交在不在当前仓库里。`4227c73` 不在分支历史、也不在远端
+    # （只有作者本地留着这个悬垂对象）—— CI 里 `fetch-depth: 0` 也拿不到它，
+    # 直接 `git show` 会 exit 128。不可用就 skip（**skip 不是 pass**，不造假通过）。
+    probe = subprocess.run(
+        ["git", "cat-file", "-e", "4227c73^{commit}"],
+        cwd=_REPO_ROOT, capture_output=True, env=git_env,
+    )
+    if probe.returncode != 0:
+        pytest.skip(
+            "需要历史提交 4227c73 做「改动前」逐字节比对；它不在分支历史上、"
+            "也不在远端（仅本地悬垂对象），当前仓库取不到 → 跳过这条"
+        )
     out = subprocess.run(
         ["git", "show", "4227c73^:backend/app/generation/prompts.py"],
         cwd=_REPO_ROOT, capture_output=True, text=True, encoding="utf-8",
