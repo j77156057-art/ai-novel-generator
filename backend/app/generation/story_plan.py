@@ -1,4 +1,16 @@
-"""全书总纲只供作者审阅。写作时按章投影，计划和正文证据分开保存。"""
+"""全书总纲只供作者审阅。写作时按章投影，计划和正文证据分开保存。
+
+## 语义约定（upgrade2b，`docs/ARCH-upgrade2b.md` §7.3）
+
+- **`Plan.time_events` = 叙事因果事件节点（通用）**：`id` / `chapter` / `kind` /
+  `cause` / `effect` 是**任何题材**的复杂叙事都要写的通用字段（因果网 / 多线交织 /
+  首尾呼应 / 收束节点）。它不是「时间题材专用」。
+- `layer` / `pass_no` / `time_label` / `anchored` / `failed_attempt` 是**时间题材
+  专用语义**：非时间题材不写（靠默认值 0 / 1 / "" 退化为占位节点）；
+  见 `TimeEvent` 的三个默认值。
+- 这与 `trick_points` / `threads` / `timeline` 一样是通用结构：引擎的通用层
+  （`outline_qa/structure_consistency.py`）在没有 `time_model` 时也会判它们。
+"""
 from __future__ import annotations
 
 import json
@@ -137,6 +149,7 @@ TIME_LAYER_MAX = 3                  # depth 0..3
 LOOP_LAYERS_MAX = 4                 # loop_layers 列表 max_length
 LOOP_ROUNDS_MAX = 12
 LOOP_EXCLUSIVE_MAX = 6
+#: 通用因果网的上限（非时间题材的节点也数在这里 —— `time_events` 是通用因果图）。
 TIME_EVENTS_MAX = 120
 TIME_EVENT_EDGES_MAX = 4            # cause / effect 各自
 TRICK_POINTS_MAX = 5
@@ -189,18 +202,28 @@ class LoopLayer(StrictRequest):
 
 
 class TimeEvent(StrictRequest):
+    """**通用语义 = 叙事因果事件节点**（`time_events` 不是时间题材专属，见模块 docstring）。
+
+    三个时间专属字段带**默认值**（upgrade2b / T7.1）：非时间题材的节点只写
+    `{"id", "chapter", "kind", "cause", "effect", "time_label"}`（或连 `time_label`
+    也省）即可，`layer=0` / `pass_no=1` / `time_label=""` 退化为占位。
+    既有时间题材 JSON 都显式写了这三个字段 → 反序列化结果逐字节不变。
+    """
+
     id: str = Field(pattern=r"^t\d{1,3}$")
     chapter: Chapter
-    layer: int = Field(strict=True, ge=0, le=TIME_LAYER_MAX)
-    pass_no: int = Field(strict=True, ge=1, le=LOOP_ROUNDS_MAX)
-    time_label: Line
+    # ── 通用字段（任何题材必填）：kind / cause / effect ──
     kind: Literal["plant", "echo", "resolve", "loop_enter", "loop_exit",
                   "anchor", "reveal"]
+    cause: list[str] = Field(default_factory=list, max_length=TIME_EVENT_EDGES_MAX)
+    effect: list[str] = Field(default_factory=list, max_length=TIME_EVENT_EDGES_MAX)
+    # ── 时间题材专用：非时间题材可不写（默认占位，不是必填）──
+    layer: int = Field(default=0, strict=True, ge=0, le=TIME_LAYER_MAX)
+    pass_no: int = Field(default=1, strict=True, ge=1, le=LOOP_ROUNDS_MAX)
+    time_label: str = Field(default="", max_length=600)
     anchored: bool = False
     #: C4 的判定式需要（PRD §6.3 已补 / §8-U1 已批准）。
     failed_attempt: bool = False
-    cause: list[str] = Field(default_factory=list, max_length=TIME_EVENT_EDGES_MAX)
-    effect: list[str] = Field(default_factory=list, max_length=TIME_EVENT_EDGES_MAX)
 
 
 class TrickPoint(StrictRequest):

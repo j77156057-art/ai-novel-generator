@@ -75,8 +75,10 @@ _TIME_KEYS = ("time_model", "loop_layers", "time_events", "trick_points")
 
 class Finding(StrictRequest):
     severity: Literal["high", "medium", "low"]
-    #: `"time"` 是 upgrade2（T6.8）为 `time_review` 新增的取值（只增不改）。
-    area: Literal["causality", "character", "callback", "pacing", "knowledge", "time"]
+    #: `"time"`（upgrade2 T6.8）与 `"structure"`（upgrade2b T7.4）是后加的取值（只增不改）：
+    #: 通用结构项（S1–S9）用 `"structure"`，时间专属项（C1–C14）用 `"time"`。
+    area: Literal["causality", "character", "callback", "pacing", "knowledge",
+                  "time", "structure"]
     reference: str = Field(min_length=1, max_length=120)
     issue: str = Field(min_length=1, max_length=600)
     consequence: str = Field(min_length=1, max_length=400)
@@ -147,18 +149,38 @@ interpretation_shift、reader_knows、character_knows、cost。不得把只靠�
 确认所有回响的章号都严格位于埋设章和回收章之间，且不能重章。回收章不能晚于全书末章。
 如果区间放不下多次回响，减少回响次数或拉开埋设和回收的间隔。"""
 
-_TIME = """你是时间结构 Agent。只产出时间理论、循环层、时间节点与诡计揭示点，
-不重写人物、关系、伏笔与分卷。输出 JSON：{\"time_model\": {...}, \"loop_layers\": [...],
-\"time_events\": [...], \"trick_points\": [...]}。
+_STRUCTURE = """你是叙事结构 Agent。产出**因果事件网**与**诡计揭示点**——这两件是任何
+复杂叙事（多线、烧脑、反转、科幻）都需要的，不只是时间题材。
+输出 JSON：{"time_model": ..., "loop_layers": [...], "time_events": [...], "trick_points": [...]}。
+
+【什么时候写时间结构】只有本作确实是时间题材（循环 / 回溯 / 多重时间线）时才填
+time_model 与 loop_layers；否则把 time_model 写 null、loop_layers 写 []，
+trick_points 照样要填（不是时间题材也能有叙述者身份、双视角、不可靠叙述这些诡计）。
+
+【通用因果网 time_events（任何题材都填）】每个节点 {"id":"t1","chapter":N,
+"kind":"plant|echo|resolve|reveal|anchor|loop_enter|loop_exit","cause":[前驱 id],
+"effect":[后继 id],"time_label":"一句摘要"}。cause 只能引用本列表里的 id；
+effect 指向的节点章号不得早于自己（时间题材的回溯由 time_model 表达，不靠因果边倒流）。
+非时间题材不写 layer / pass_no（默认 0 / 1）。
+末章至少有一个 kind=resolve 或 reveal 的因果节点，把开篇 / 中段埋的东西收掉。
+
+【诡计揭示点 trick_points（任何题材都填）】kind 取 narrator_identity / dual_pov /
+time_displacement / unreliable / double_loop。plant<reveal；fair_clues 2–6 条，
+且每条线索的文本必须出现在 [plant, reveal] 章区间的 timeline 条目里；
+reader_believed 与 truth 都非空且必须不同（读者被骗了什么 vs 真相是什么）。
+
 上限表（硬约束，超限会整阶段失败重来，绝不自动截断）：
 - loop_layers 最多 4 层，depth 从 0 连续到 len-1 且 ≤ 3；每层 rounds 1..12，exclusive 最多 6 条，span_start ≤ span_end；
 - time_events 最多 120 个，pass_no 1..12；每个事件的 cause 最多 4 条、effect 最多 4 条；
 - trick_points 最多 5 个，每个 fair_clues 2..6 条；
 - time_model.rules 最多 8 条、rewinds 最多 4 条；各集合内 id 唯一（事件 t1..、规则 r1..、回溯 w1..、诡计 k1..）。
-硬约束：所有 cause/effect 只能引用 time_events 里已有的 id；layer 从 0 连续；
+硬约束（时间题材沿用）：所有 cause/effect 只能引用已有 id；layer 从 0 连续；
 kind=fixed_loop 时至少要有一个「注定失败的企图」（把它标 failed_attempt=true，并让它 effect 里写入末章那个 anchored 的 anchor 事件 id）；
 每个诡计点 plant<reveal 且 fair_clues 至少 2 条、其文本落在 [plant, reveal] 区间的 timeline 条目里；
 末章必须有 anchored 的 anchor 事件，以及至少一个 reveal 或 loop_exit 事件。"""
+
+#: 旧名保留：`tests/test_story_plan_pipeline.py:672` 用 `pipeline._TIME` 断言。**不要删**。
+_TIME = _STRUCTURE
 
 _RELATIONSHIPS = """你是人物关系与互动轨迹 Agent。只产出关系边，不更改人物卡。
 输出 JSON：{\"relationships\": [...]}。只连接人物清单里的名字，不建立自我关系或重复关系。
@@ -184,7 +206,21 @@ _REVIEWERS = {
 配角是否有自主行动，人物变化是否有压力、选择和代价支撑。只返回 findings 数组并引用具体路径。""",
     "callback_review": """你是长线伏笔与节奏审查 Agent。检查线索是否有足够的回响、回收是否改变事件或人物，
 长线是否久无推进、多个问题是否挤在同一阶段、结局是否回应开篇和主题。只返回 findings 数组并引用具体路径。""",
-    "time_review": """你是时间结构与闭环审查 Agent。只核对时间题材大纲的十四类逻辑洞，不重写内容。
+    "time_review": """你是叙事结构与闭环审查 Agent。审查通用结构 S1–S9；
+**仅当 plan 有 time_model 时**再核对时间专属 C1–C14。不重写内容。
+
+【通用结构：任何题材都查（area 用 "structure"）】
+S1 因果引用完整性：cause/effect 只能引用 time_events 里已存在的 id。
+S2 因果不倒流：effect 指向的节点章号不得早于自己（时间题材由 time_model 表达，不靠因果边倒流）。
+S3 环必须被认领：time_events 里若出现因果环，每个环要么含 kind=reveal 的节点，要么被某个 TrickPoint（plant ≤ 环上最大章 ≤ reveal）认领；没有环不报。
+S4 诡计公平线索：每个 TrickPoint 满足 plant<reveal，fair_clues 至少 2 条，且线索文本能在 timeline 的 [plant,reveal] 章区间里找到。
+S5 信息差真实存在：reader_believed 与 truth 都非空且不相等。
+S6 伏笔与诡计不矛盾：thread.answer 不得与 trick.truth 相反而否定它。
+S7 伏笔全回收：所有 thread.resolve 不晚于末章，且至少一条落在末卷。
+S8 末章有收束节点：末章存在 kind 为 reveal / resolve / loop_exit 的因果节点（无 time_events 时不报）。
+S9 首尾呼应 + 多线交织：至少一条伏笔「埋在首卷且收在末卷」；两条以上伏笔不得共用同一埋设章或同一线索。
+
+【时间专属：仅当 plan 有 time_model 时查（area 用 "time"）】
 C1 引用完整性：cause/effect 只能引用 time_events 里已存在的 id。
 C2 层连通：layer 从 0 连续到 len(loop_layers)-1，且不出现缺层。
 C3 环的存在与归属：必须存在环，且每个环要么包含 kind=reveal 的节点，要么被同层的 TrickPoint（plant ≤ 环上最大章 ≤ reveal）认领。
@@ -199,7 +235,8 @@ C11 伏笔可回收：thread.answer 不得与 trick.truth 相反而否定它。
 C12 伏笔全回收：所有 thread.resolve 不晚于末章，且至少一条落在末卷。
 C13 收束事件在末章：末章存在 anchored 的 anchor 事件。
 C14 闭环在末章闭合：末章存在 reveal 或 loop_exit 事件，且至少一个环的最大章号节点在末章。
-只返回 findings 数组。每条的 area 用 "time"，reference 写具体计划路径（如 time_events[3].cause），
+
+只返回 findings 数组。每条的 area 按上表用 "structure" 或 "time"，reference 写具体计划路径（如 time_events[3].cause），
 issue 指明违反了哪一条，consequence 与 suggestion 给出后果与最小修补。""",
 }
 
@@ -356,7 +393,7 @@ def _phase(provider, context, role):
         "characters": (_CHARACTER, Characters),
         "relationships": (_RELATIONSHIPS, Relationships),
         "threads": (_THREADS, DraftThreads),
-        "time": (_TIME, TimeStructure),
+        "time": (_STRUCTURE, TimeStructure),
     }
     prompt, schema = specs[role] if role in specs else (_REVIEWERS[role], Review)
 
@@ -1086,7 +1123,7 @@ def run(provider, context: dict, artifacts: dict, checkpoint):
         checkpoint("伏笔网络已保存", dict(artifacts))
 
     if "time" not in artifacts:
-        checkpoint("时间结构 Agent 正在设计时间理论、循环层与诡计揭示点", dict(artifacts))
+        checkpoint("叙事结构 Agent 正在设计因果网、诡计揭示点与时间结构", dict(artifacts))
         artifacts["time"] = _phase(provider, {
             **base, "全书骨架": artifacts["architecture"],
             "人物卡": artifacts["characters"], "人物关系": artifacts["relationships"],
@@ -1116,7 +1153,7 @@ def run(provider, context: dict, artifacts: dict, checkpoint):
             "causal_review": "因果与知识边界 Agent 正在审查",
             "character_review": "人物动机 Agent 正在独立审查",
             "callback_review": "伏笔回响与节奏 Agent 正在独立审查",
-            "time_review": "时间结构与闭环 Agent 正在独立审查",
+            "time_review": "叙事结构与闭环 Agent 正在独立审查",
         }[role], dict(artifacts))
         artifacts[role] = _phase(provider, {
             **base, "已装配候选": plan,

@@ -134,9 +134,24 @@ def evaluate_gate(
     if any(issue.severity in ("medium", "low") for issue in title_issues):
         warnings.append("重复标题种数超过上限")
 
-    # ── U-E：时间题材的 C1–C14（`plan=None` 走原路径，零回归）──
+    # ── 结构两层（`plan=None` 走原路径，**一个键都不多**；upgrade2b T7.3）──
+    # 通用结构层（S1–S9，任何 plan 都跑）与时间特化层（C1–C14，只认 time_model）
+    # 是**同一个前提**：`plan is not None`。两者的「同源判定」由
+    # `structure_consistency` 在有 time_model 时让位来保证 → `blocking` 不出现同 code 两条。
+    structure_checks: dict | None = None
     time_checks: dict | None = None
     if plan is not None:
+        from app.outline_qa import structure_consistency
+
+        sres = structure_consistency.structure_gate(plan)
+        structure_checks = {"status": sres.status, "checks": sres.checks or {}}
+        if sres.status == "block":
+            for item in sres.violations:
+                blocking.append(f"[{item.code}] {item.message}")
+            structure_checks["violations"] = [item.code for item in sres.violations]
+        elif sres.status == "skipped":
+            structure_checks = {"status": "skipped"}
+
         from app.outline_qa import time_consistency
 
         result = time_consistency.time_gate(plan)
@@ -176,6 +191,8 @@ def evaluate_gate(
         "titles": title_stats(outline, max_repeat=max_repeat),
         "semantic": "not_run",
     }
+    if structure_checks is not None:
+        checks["structure"] = structure_checks
     if time_checks is not None:
         checks["time"] = time_checks
     return GateResult(
