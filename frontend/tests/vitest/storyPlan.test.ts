@@ -418,3 +418,82 @@ it("保留作者决定后不显示该处试改，深读失败时不丢保留标�
   expect(page.get("[role=alert]").text()).toContain("模型暂不可用");
   expect(page.get(".editor").text()).toContain("解除保留");
 });
+
+// ── Upgrade4：复杂叙事织网（v3）真正从页面可启用、可见、可验证 ─────────────
+const deepComplete={job_id:9,status:"success" as const,stage:"completed",error:null,can_resume:false,turn_id:2,request_id:"req-0009"};
+function mockDeepSuccess(){
+  vi.mocked(api.startDeepStoryPlan).mockResolvedValue(deepComplete);
+  vi.mocked(api.deepStoryPlanJob).mockResolvedValue(deepComplete);
+  vi.mocked(api.storyRound).mockImplementation(async(_pid,id)=>({...draft,id}));
+}
+it("深度规划默认勾选后发送通用复杂叙事织网 v3 与所选复杂度，不混入 closure v2 协议",async()=>{
+  mockDeepSuccess();
+  const page=await open();
+  await page.get(".modes button:nth-child(2)").trigger("click");
+  await page.get(".compose textarea").setValue("写一个时间循环里的恋爱悬疑：开头一张旧船票，中段每次循环都改变两人对彼此的理解，结局回收开篇的画面。");
+  expect(page.find("[data-testid=planning-profile]").exists()).toBe(true);
+  expect(page.find("[data-testid=planning-complexity]").exists()).toBe(true);
+  await page.get(".compose input[type=checkbox]").setValue(true);
+  await page.get("[data-testid=planning-complexity]").setValue("maximal");
+  await page.get(".compose").trigger("submit");
+  await flushPromises();
+  expect(api.startDeepStoryPlan).toHaveBeenCalledOnce();
+  const body=vi.mocked(api.startDeepStoryPlan).mock.calls[0][1];
+  expect(body.planning_profile).toBe("universal");
+  expect(body.planning_complexity).toBe("maximal");
+  expect(body.protocol_version).toBeUndefined();
+  expect((body as unknown as Record<string, unknown>).confirm_deep_planning).toBeUndefined(); // 客户端封装才补，页面不越权
+  expect(api.startDeepStoryPlan).toHaveBeenCalledWith(1,expect.objectContaining({request_id:expect.any(String)}));
+});
+it("切到严格闭合协议 v2 发送 protocol_version=2；经典引擎不发送任何新协议字段",async()=>{
+  mockDeepSuccess();
+  const page=await open();
+  await page.get(".modes button:nth-child(2)").trigger("click");
+  await page.get(".compose textarea").setValue("时间循环大纲，走严格闭合");
+  await page.get("[data-testid=planning-profile]").setValue("closure_v2");
+  expect(page.find("[data-testid=planning-complexity]").exists()).toBe(false);
+  await page.get(".compose input[type=checkbox]").setValue(true);
+  await page.get(".compose").trigger("submit");
+  await flushPromises();
+  let body=vi.mocked(api.startDeepStoryPlan).mock.calls[0][1];
+  expect(body.protocol_version).toBe(2);
+  expect(body.planning_profile).toBeUndefined();
+  expect(body.planning_complexity).toBeUndefined();
+
+  vi.resetAllMocks();
+  vi.mocked(api.storyRoom).mockResolvedValue(book);
+  vi.mocked(api.storyRound).mockResolvedValue(draft);
+  mockDeepSuccess();
+  const page2=await open();
+  await page2.get(".modes button:nth-child(2)").trigger("click");
+  await page2.get(".compose textarea").setValue("经典深度规划");
+  await page2.get("[data-testid=planning-profile]").setValue("classic");
+  await page2.get(".compose input[type=checkbox]").setValue(true);
+  await page2.get(".compose").trigger("submit");
+  await flushPromises();
+  body=vi.mocked(api.startDeepStoryPlan).mock.calls[0][1];
+  expect(body.protocol_version).toBeUndefined();
+  expect(body.planning_profile).toBeUndefined();
+  expect(body.planning_complexity).toBeUndefined();
+});
+it("结果页显示织网结构门禁摘要，同时明说语义质量未被结构通过替代",async()=>{
+  const webTurn:StoryTurn={...draft,planning_pipeline:{
+    version:"outline-agents.v3",roles:["story_web","time_review"],findings:[],
+    chapter_outline:[],chapter_outline_count:0,planning_profile:"universal",
+    story_web:{version:3,profile:"universal",complexity:"intricate",
+      devices:["time_loop","romance_debt","fair_play_mystery"],layers:3,nested_layers:2,
+      nodes:9,secrets:2,clues:5,promises:4,bonds:2,motifs:2,temporal_loop_required:true,
+      web_hash:"a".repeat(64)},
+  }};
+  vi.mocked(api.storyRoom).mockResolvedValue({...book,history:[{...webTurn,created_at:"2026-12-26"}]});
+  vi.mocked(api.storyRound).mockResolvedValue(webTurn);
+  const page=await open();
+  const summary=page.get("[data-testid=story-web-summary]");
+  expect(summary.text()).toContain("结构门禁已通过");
+  expect(summary.text()).toContain("3 层叙事（嵌套 2）");
+  expect(summary.text()).toContain("5 条公平线索");
+  expect(summary.text()).toContain("2 条关系弧");
+  expect(summary.text()).toContain("时间循环同时通过 closure v2");
+  expect(summary.text()).toContain("结构通过不等于文学质量通过");
+  expect(page.text()).toContain("复杂叙事织网");
+});

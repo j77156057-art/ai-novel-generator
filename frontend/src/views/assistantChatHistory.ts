@@ -11,6 +11,8 @@ import type {
   AssistantThinking,
   AssistantWebSearchMeta,
   AssistantWebSource,
+  ExecPhase,
+  ExecStep,
 } from "@/api/types";
 
 /**
@@ -45,6 +47,8 @@ export interface StoredTurn {
   steps?: { name: string; meta?: string; detail?: string }[];
   /** 推理留痕（字数 / 耗时），刷新后保留「思考了 N 秒」。 */
   thinking?: AssistantThinking | null;
+  /** 本轮真实执行快照（阶段 / 投机步骤 / 服务端耗时）；旧存档可缺席。 */
+  exec?: StoredExecSnapshot;
   /** 联网检索元信息（含清洗掉的低质条数），刷新后仍能解释来源数量。 */
   webSearch?: AssistantWebSearchMeta | null;
   /** 联网来源：刷新后「联网来源」小窗口仍能看到，不再只剩一句带 [1] 的回答。 */
@@ -58,6 +62,18 @@ export interface StoredTurn {
    */
   cards?: StoredCard[];
   chapter?: { generationId: number; segmentNo: number; chapterRange: string | null; chars: number };
+}
+
+/** localStorage 里的执行快照：只放展示所需事实，不是可续跑的流。 */
+export interface StoredExecSnapshot {
+  phase: ExecPhase;
+  durationMs?: number | null;
+  thinking?: { chars: number; elapsed_ms: number } | null;
+  message?: string | null;
+  pendingCount?: number | null;
+  steps?: ExecStep[];
+  /** 保存时仍在流式：恢复后只读，不把旧阶段伪装成正在执行。 */
+  interrupted?: boolean;
 }
 
 /** 刷新后仍保留的写作卡片（无执行轨迹、无实时进度）。 */

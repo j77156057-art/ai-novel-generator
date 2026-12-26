@@ -13,7 +13,7 @@ import StoryEditor from "@/components/StoryEditor.vue";
 import ChapterBlueprint from "@/components/ChapterBlueprint.vue";
 import StoryPlanningDetails from "@/components/StoryPlanningDetails.vue";
 import {api} from "@/api/client";
-import {sections,type StoryRoom,type StoryTurn,type StoryPlan,type DeepStoryJob,type Section,type ChapterConsistencyFinding} from "@/api/storyPlan";
+import {sections,type StoryRoom,type StoryTurn,type StoryPlan,type DeepStoryJob,type StoryRequest,type Section,type ChapterConsistencyFinding} from "@/api/storyPlan";
 import type {OutlineProposal} from "@/api/types";
 import {errorText} from "@/utils/errors";
 
@@ -85,6 +85,8 @@ const message=ref("");
 const error=ref("");
 const applyChapterOutline=ref(false);
 const deepConsent=ref(false);
+const planningProfile=ref<"universal"|"closure_v2"|"classic">("universal");
+const planningComplexity=ref<"standard"|"intricate"|"maximal">("intricate");
 const deepMode=computed(()=>mode.value==="draft"&&!scope.value);
 const pane=ref<"book"|"chat">("book");
 const modal=ref<HTMLDialogElement>();
@@ -117,7 +119,9 @@ const tasks={pending:"已排队",running:"正在复核",waiting:"等待重试",f
 const verdicts={resolved:"已兑现",partial:"部分兑现",unresolved:"未见兑现"};
 const planningRoles:Record<string,string>={
   architecture:"全书架构",characters:"人物弧光",relationships:"人物关系",threads:"伏笔回响",
+  story_web:"复杂叙事织网",time:"时间/因果结构",
   causal_review:"因果审查",character_review:"人物审查",callback_review:"长线审查",integrator:"整合",
+  time_review:"叙事结构审阅",
   chapter_expansion:"分章规划",blueprint_review:"章纲伏笔复核",
   fact_registry:"跨伏笔核对",blueprint_repair:"章纲定向返修",
 };
@@ -394,7 +398,13 @@ function send(manual?:StoryPlan){
   return run(manual?"保存手改":deepDraft?"启动多 Agent 总纲规划":mode.value==="draft"?"整理总纲":"思考中",async()=>{
     let result:StoryTurn;
     if(deepDraft){
-      const job=await api.startDeepStoryPlan(pid,{...body,request_id});
+      const deepBody:StoryRequest={...body,request_id};
+      if(planningProfile.value==="closure_v2")deepBody.protocol_version=2;
+      else if(planningProfile.value==="universal"){
+        deepBody.planning_profile="universal";
+        deepBody.planning_complexity=planningComplexity.value;
+      }
+      const job=await api.startDeepStoryPlan(pid,deepBody);
       updateDeepJob(job);
       result=await waitDeepJob(job.job_id);
     }else result=await api.discussStory(pid,{...body,request_id});
@@ -517,6 +527,23 @@ function askThread(i:number){
               <small>分工规划</small>
               <h3>架构、人物、伏笔与审读分阶段协作</h3>
               <p>{{planningRoleNames}}</p>
+              <section v-if="turn.planning_pipeline.story_web" class="story-web-summary" data-testid="story-web-summary">
+                <b>题材无关叙事织网 v3 · 结构门禁已通过</b>
+                <p>
+                  {{turn.planning_pipeline.story_web.layers}} 层叙事（嵌套 {{turn.planning_pipeline.story_web.nested_layers}}）·
+                  {{turn.planning_pipeline.story_web.nodes}} 个承重节点 ·
+                  {{turn.planning_pipeline.story_web.secrets}} 个秘密 /
+                  {{turn.planning_pipeline.story_web.clues}} 条公平线索 ·
+                  {{turn.planning_pipeline.story_web.promises}} 条承诺 ·
+                  {{turn.planning_pipeline.story_web.bonds}} 条关系弧 ·
+                  {{turn.planning_pipeline.story_web.motifs}} 个母题
+                </p>
+                <small>
+                  装置：{{turn.planning_pipeline.story_web.devices.join("、")}}
+                  <template v-if="turn.planning_pipeline.story_web.temporal_loop_required">（时间循环同时通过 closure v2）</template>。
+                  结构通过不等于文学质量通过；语义层仍由独立审阅与作者判断。
+                </small>
+              </section>
               <details v-if="turn.planning_pipeline.findings.length">
                 <summary>审查发现 {{turn.planning_pipeline.findings.length}} 项</summary>
                 <article v-for="(finding,i) in turn.planning_pipeline.findings" :key="i">
@@ -789,9 +816,33 @@ function askThread(i:number){
         <label v-if="deepMode" class="deep-consent">
           <input v-model="deepConsent" type="checkbox" :disabled="!!busy"/>
           <span>同意启用多 Agent 深度规划
-            <small>架构、人物、关系、伏笔、独立审查和整合 Agent 会分别调用模型，并按每 10 章一段扩写全书章纲。实际调用次数随篇幅增加。</small>
+            <small>架构、人物、关系、伏笔、叙事织网/结构、独立审查和整合 Agent 会分别调用模型，并按每 10 章一段扩写全书章纲。实际调用次数随篇幅增加；织网未通过确定性门禁时会自动有界重试，不会把坏大纲交给你。</small>
           </span>
         </label>
+        <div v-if="deepMode" class="deep-engine" role="group" aria-label="深度规划引擎">
+          <label>叙事引擎
+            <select v-model="planningProfile" data-testid="planning-profile" :disabled="!!busy">
+              <option value="universal">复杂叙事织网 v3 · 题材无关（推荐）</option>
+              <option value="closure_v2">严格闭合协议 v2 · 时间/因果</option>
+              <option value="classic">经典多 Agent 规划</option>
+            </select>
+          </label>
+          <label v-if="planningProfile==='universal'">织网复杂度
+            <select v-model="planningComplexity" data-testid="planning-complexity" :disabled="!!busy">
+              <option value="standard">标准 · 轻量多层</option>
+              <option value="intricate">复杂 · 默认</option>
+              <option value="maximal">极致 · 多层嵌套/多母题</option>
+            </select>
+          </label>
+          <small v-if="planningProfile==='universal'">
+            适用于时间循环 × 恋爱、双线悬疑、群像、都市奇幻等任意混合题材：开卷公平线索、读者/角色知情边界、
+            关系债与母题变奏、终章收束均有确定性门禁；提到循环/轮回会自动叠加时间闭合校验，不强制时间题材。
+          </small>
+          <small v-else-if="planningProfile==='closure_v2'">
+            只对显式时间/因果闭合协议做严格校验；旧版非时间故事可改用 v3 或经典规划。
+          </small>
+          <small v-else>不额外启用闭合/织网门禁，保持既有六段大纲流程。</small>
+        </div>
         <div class="actions"><small>{{message.length>3000?"超出 "+(message.length-3000)+" 字，请精简":mode==="discuss"?"保留底稿，只聊想法":mode==="propose"?"只出全书简介与分卷走向":"另存草案，等你确认"}}</small>
           <button class="btn primary" :disabled="!!busy||!message.trim()||message.length>3000||deepMode&&!deepConsent" aria-label="发送"><ArrowUp :size="18"/></button></div>
       </form>
@@ -917,6 +968,14 @@ blockquote { border-left:2px solid var(--accent-line) }
 .deep-consent { display:flex; align-items:flex-start; gap:9px; margin:8px 0 2px; color:var(--accent-ink); font-size:13px; line-height:1.5 }
 .deep-consent input { margin-top:3px; accent-color:var(--accent) }
 .deep-consent small { display:block; margin-top:3px; line-height:1.5 }
+.deep-engine { display:flex; flex-direction:column; gap:8px; margin:8px 0 10px; padding:11px 12px; border:1px solid var(--border); border-radius:8px; background:var(--bg-sunken); font-size:12px; color:var(--fg-muted) }
+.deep-engine label { display:flex; flex-wrap:wrap; align-items:center; gap:8px; color:var(--fg); font-size:12px }
+.deep-engine select { flex:1 1 180px; min-height:36px; padding:5px 8px; border:1px solid var(--border); border-radius:6px; background:var(--bg-elev); color:var(--fg); font:inherit; font-size:12px }
+.deep-engine small { line-height:1.6 }
+.story-web-summary { margin:10px 0; padding:11px 13px; border:1px solid var(--accent-line,var(--border)); border-radius:9px; background:var(--accent-soft,var(--bg-sunken)); display:grid; gap:5px }
+.story-web-summary b { font-size:12px; color:var(--accent-ink,var(--fg)) }
+.story-web-summary p { margin:0; font-size:12px; line-height:1.65; color:var(--fg) }
+.story-web-summary small { font-size:11px; line-height:1.6; color:var(--fg-muted) }
 .paper>figure:first-child { margin-top:4px }
 footer { border:0; border-top:1px solid var(--border); padding:10px 24px; font-size:13px }
 .used,.chat-head,.exchange b { color:var(--accent-ink); font-weight:600 }

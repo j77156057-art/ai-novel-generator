@@ -140,6 +140,8 @@ def evaluate_gate(
     # `structure_consistency` 在有 time_model 时让位来保证 → `blocking` 不出现同 code 两条。
     structure_checks: dict | None = None
     time_checks: dict | None = None
+    closure_checks: dict | None = None
+    story_web_checks: dict | None = None
     if plan is not None:
         from app.outline_qa import structure_consistency
 
@@ -163,6 +165,44 @@ def evaluate_gate(
         elif result.status == "skipped":
             # 老 Plan（无 time_model）→ 只记一条，不进 blocking / warnings。
             time_checks = {"status": "skipped"}
+
+        # closure v2：只认 plan 里显式的 dict closure；没有 closure 的 legacy
+        # 计划不调用、不加键、不阻断。closure 不并入 structure/time 旧检查。
+        if isinstance(plan, dict) and isinstance(plan.get("closure"), dict):
+            from app.outline_qa import closure_consistency
+
+            cres = closure_consistency.closure_gate(plan)
+            closure_checks = {
+                "status": cres.status,
+                "checks": cres.checks or {},
+                "plan_hash": cres.plan_hash,
+                "semantic": cres.semantic,
+            }
+            if cres.status == "block":
+                for item in cres.violations:
+                    blocking.append(f"[{item.code}] {item.message}")
+                closure_checks["violations"] = [item.code for item in cres.violations]
+            elif cres.status == "skipped":
+                closure_checks = {"status": "skipped"}
+
+        # StoryWeb v3：只认 plan 里显式的 dict story_web；与 closure 分开记键，
+        # 时间循环 × 恋爱等混合题材可以同时有 closure 与 story_web 两层检查。
+        if isinstance(plan, dict) and isinstance(plan.get("story_web"), dict):
+            from app.outline_qa import story_web_consistency
+
+            wres = story_web_consistency.story_web_gate(plan)
+            story_web_checks = {
+                "status": wres.status,
+                "checks": wres.checks or {},
+                "plan_hash": wres.plan_hash,
+                "semantic": wres.semantic,
+            }
+            if wres.status == "block":
+                for item in wres.violations:
+                    blocking.append(f"[{item.code}] {item.message}")
+                story_web_checks["violations"] = [item.code for item in wres.violations]
+            elif wres.status == "skipped":
+                story_web_checks = {"status": "skipped"}
 
     if blocking:
         status = STATUS_BLOCK
@@ -195,6 +235,10 @@ def evaluate_gate(
         checks["structure"] = structure_checks
     if time_checks is not None:
         checks["time"] = time_checks
+    if closure_checks is not None:
+        checks["closure"] = closure_checks
+    if story_web_checks is not None:
+        checks["story_web"] = story_web_checks
     return GateResult(
         status=status,
         checks=checks,

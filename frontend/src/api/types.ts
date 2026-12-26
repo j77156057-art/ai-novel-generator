@@ -745,6 +745,8 @@ export interface ExecEvent {
   tool?: ExecStep;
   thinking?: { chars: number; elapsed_ms: number };
   message?: string;
+  /** 本轮结束时仍未处理的待确认卡片数（收束后的持久可读状态）。 */
+  pending_count?: number;
 }
 
 /** 叙事层信号（upgrade2 / U-D / UD3）：6 个可回归到文本证据的数值 + 证据。 */
@@ -947,14 +949,22 @@ export interface GenerationQuality {
     /** A9：本次被豁免的 rule_id（只读回显）。 */
     exempted?: string[];
   };
-  /** 35 条 AI 腔规则的命中情况。 */
+  /** AI 腔规则库的终稿命中情况（规则数以 catalog 为准）。 */
   ai_flavor_catalog?: {
     hits?: Array<{
       id: string; label: string; category: string;
       severity: string; count: number; verdict: string;
     }>;
     enforced?: string[];
+    /** 参考语料中本来如此写的规则：只留痕，不参与重写/反馈惩罚。 */
+    conflicts?: Array<Record<string, unknown>>;
+    /** 正向文风指标（含 `p_lyric_close` 意象收束），与 hits 分开读。 */
+    positive?: Record<string, unknown>;
   };
+  /** 意象收束/人味反馈的独立通过标记（不混入结构闸 `passed`）。 */
+  ai_flavor_passed?: boolean;
+  /** 本场质感卡来源与公开素材（只报告，不含秘密）。 */
+  narrative_texture?: Record<string, unknown>;
   truncated?: unknown;
   checked_at?: string | null;
   /** 一致性层；null = 未检测（老行 / 开关关闭）。 */
@@ -2688,7 +2698,8 @@ export interface AssistantSuggestionsResponse {
   model_participated: boolean;
 }
 
-/** POST /api/assistant/chat/stream 的 SSE 事件（meta / steps / delta / done / error）。 */export type AssistantChatStreamEvent =
+/** POST /api/assistant/chat/stream 的 SSE 事件（meta / steps / exec_event / delta / done / error）。 */
+export type AssistantChatStreamEvent =
   | {
       type: "meta";
       agent_run_id: number;
@@ -2703,6 +2714,7 @@ export interface AssistantSuggestionsResponse {
       /** true = 增量进度（追加到已有步骤）；缺省 = 整轮覆盖。 */
       append?: boolean;
     }
+  | ({ type: "exec_event" } & ExecEvent)
   | { type: "delta"; text: string }
   | ({ type: "done" } & AssistantQaResponse)
   | { type: "error"; message: string };

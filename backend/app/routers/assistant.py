@@ -1322,12 +1322,14 @@ def _qa_answer_with_tools_iter(
             from app.agents.creative_intent import discussion_only
             if name.startswith("propose_") and discussion_only(query):
                 entry["status"] = "denied"
+                entry["message"] = "本轮仅讨论，未执行写操作"
                 item["payload"] = {"error": "本轮仅讨论，不提出或执行写操作"}
                 prepared.append(item)
                 continue
             if name not in allowed:
                 # 未知 / 档 2 / 档 3 工具名：**不执行**，回一条工具错误让模型改道。
                 entry["status"] = "denied"
+                entry["message"] = "不在允许调用的只读工具范围内，未执行"
                 item["payload"] = {"error": f"「{name}」不在允许调用的范围内，没有执行"}
                 prepared.append(item)
                 continue
@@ -1340,12 +1342,14 @@ def _qa_answer_with_tools_iter(
             oversized = oversized_argument(kwargs) if not error else ""
             if error:
                 entry["status"] = "error"
+                entry["message"] = str(error)[:200]
                 item["payload"] = {"error": error}
                 prepared.append(item)
                 continue
             if oversized:
                 # 超限参数**不执行**：一个 200KB 的 query 会把整轮检索拖死。
                 entry["status"] = "error"
+                entry["message"] = str(oversized)[:200]
                 item["payload"] = {"error": oversized}
                 prepared.append(item)
                 continue
@@ -1359,6 +1363,7 @@ def _qa_answer_with_tools_iter(
             if sig in stuck_sigs:
                 # 已判定打转的位置：告警之后仍重复 → 硬拦截，不执行。
                 entry["status"] = "denied"
+                entry["message"] = "重复调用已被拦下，未执行"
                 entry["stagnation_blocked"] = True
                 item["payload"] = {
                     "error": "该调用已被判定为打转，未执行；请换工具或改参数"
@@ -1385,6 +1390,7 @@ def _qa_answer_with_tools_iter(
                     catalog_names=catalog_names,
                 )
                 entry["status"] = "denied"
+                entry["message"] = "重复调用已被拦下，未执行"
                 entry["stagnation_blocked"] = True
                 item["payload"] = {
                     "error": "该调用已被判定为打转，未执行；请换工具或改参数"
@@ -1399,6 +1405,10 @@ def _qa_answer_with_tools_iter(
             prepared.append(item)
 
         pending = [it for it in prepared if it["payload"] is None]
+        # 在真正执行之前先把每个待执行工具标成 running（只对 pending，不伪造
+        # 缓存命中 / 被拒绝 / 参数错误的执行）。终态随后仍由 `("exec", entry)` 给出。
+        for it in pending:
+            yield ("exec_start", dict(it["entry"]))
         if len(pending) > 1:
             # 多个互不依赖的只读工具并发跑：每个线程独立 session；
             # 主线程按原顺序收拢，trace / messages 顺序与串行执行一致。
@@ -1428,6 +1438,7 @@ def _qa_answer_with_tools_iter(
                         raise
                     except Exception as exc:  # noqa: BLE001 - 单工具失败不让整轮 500
                         it["entry"]["status"] = "error"
+                        it["entry"]["message"] = str(exc)[:200]
                         it["payload"] = {"error": str(exc)}
         else:
             for it in pending:
@@ -1441,6 +1452,7 @@ def _qa_answer_with_tools_iter(
                     raise
                 except Exception as exc:  # noqa: BLE001 - 单工具失败不让整轮 500
                     it["entry"]["status"] = "error"
+                    it["entry"]["message"] = str(exc)[:200]
                     it["payload"] = {"error": str(exc)}
                 it["entry"]["latency_ms"] = int((time.perf_counter() - started) * 1000)
 
@@ -2268,6 +2280,7 @@ class _ExecPhase:
         self.t0 = float(t0)
         self.seq = 0
         self.current = ""
+        self._phase_started_ms = 0
         self._beats = 0
         self._last_beat_ms = -10**9
 
@@ -2276,35 +2289,53 @@ class _ExecPhase:
         return max(0, int((time.monotonic() - self.t0) * 1000))
 
     def _emit(self, phase: str, *, status: str = "", tool: dict | None = None,
-              thinking: dict | None = None, message: str = "") -> str:
+              thinking: dict | None = None, message: str = "",
+              pending_count: int | None = None) -> str:
         self.seq += 1
+        now_ms = self._now_ms()
+        if phase != self.current:
+            self._phase_started_ms = now_ms
         self.current = phase
         payload: dict[str, Any] = {
             "type": "exec_event",
             "seq": self.seq,
             "phase": phase,
             "status": status,
-            "at_ms": self._now_ms(),
+            "at_ms": now_ms,
         }
         if tool is not None:
             payload["tool"] = tool
         if thinking is not None:
-            payload["thinking"] = thinking
+            # `elapsed_ms` 统一表示「进入当前阶段后经过多久」，不再把前一轮
+            # 工具检索的耗时混进「思考 N 秒」。来源始终是服务器 monotonic。
+            payload["thinking"] = {
+                **thinking,
+                "elapsed_ms": max(0, now_ms - self._phase_started_ms),
+            }
         if message:
             payload["message"] = message
+        if pending_count is not None:
+            payload["pending_count"] = max(0, int(pending_count))
         return _sse_event(payload)
 
     # ── 对外 ──────────────────────────────────────────────────────────
-    def phase(self, name: str, *, status: str = "", message: str = "") -> str | None:
+    def phase(self, name: str, *, status: str = "", message: str = "",
+              pending_count: int | None = None) -> str | None:
         """改阶段并发一条 `exec_event`（`phase` 变化**必发**，不节流）。"""
         if name not in _PHASE_ORDER:
             raise ValueError(f"未知的 exec phase：{name}")
-        return self._emit(name, status=status, message=message)
+        return self._emit(name, status=status, message=message,
+                          pending_count=pending_count)
 
     def tool(self, entry: dict) -> str | None:
         """一个工具完成：发一条 `phase="tool"`（同一 entry 不合并）。"""
         if self.seq >= _EXEC_TOOL_BUDGET:
             return None
+        payload = self._tool_payload(entry)
+        return self._emit("tool", status=payload["status"], tool=payload)
+
+    @staticmethod
+    def _tool_payload(entry: dict) -> dict:
         payload = {
             "step": int(entry.get("step") or 0),
             "seq": int(entry.get("seq") or 0),
@@ -2312,9 +2343,50 @@ class _ExecPhase:
             "status": str(entry.get("status") or ""),
             "latency_ms": int(entry.get("latency_ms") or 0),
             "cached": bool(entry.get("cached")),
-            "args_preview": str(entry.get("arguments") or ""),
+            "args_preview": str(entry.get("arguments") or entry.get("args_preview") or ""),
         }
-        return self._emit("tool", status=payload["status"], tool=payload)
+        if str(entry.get("message") or "").strip():
+            payload["message"] = str(entry.get("message")).strip()[:240]
+        return payload
+
+    def start_tool(self, entry: dict) -> str | None:
+        """一个工具**开始执行**：立刻发 `status="running"`，让前端显示正在做的事。
+
+        开始事件会预留同一工具完成事件的位置（预算到 `_EXEC_TOOL_BUDGET - 1`
+        即停止发开始帧），因此一次真实调用不会出现「只显示 running 却永远
+        等不到终态」的缺口。缓存命中 / 被规则拒绝的工具不会走到这里 ——
+        它们没有执行，直接由 `tool()` 发终态。
+        """
+        if self.seq >= _EXEC_TOOL_BUDGET - 1:
+            return None
+        payload = self._tool_payload(entry)
+        payload["status"] = "running"
+        payload["latency_ms"] = 0
+        payload["cached"] = False
+        return self._emit(
+            "tool", status="running", tool=payload,
+            message=f"正在执行 {payload['name'] or '工具'}",
+        )
+
+    def pulse(self, chars: int = 0) -> str | None:
+        """不改变当前阶段的等待心跳（等待模型或长工具期间显示真实已用时间）。
+
+        与 `thinking()` 不同：`pulse()` 不会把正在执行的 `tool` / `retrieving`
+        阶段改写成 `thinking`。它仍受同一间隔、条数与事件预算限制。
+        """
+        if self._beats >= _THINK_HEARTBEAT_LIMIT:
+            return None
+        if self.seq >= _EXEC_TOOL_BUDGET:
+            return None
+        now_ms = self._now_ms()
+        if now_ms - self._last_beat_ms < _THINK_INTERVAL_MS:
+            return None
+        self._last_beat_ms = now_ms
+        self._beats += 1
+        return self._emit(self.current or "thinking", thinking={
+            "chars": max(0, int(chars or 0)),
+            "elapsed_ms": max(0, now_ms - self._phase_started_ms),
+        })
 
     def thinking(self, chars: int) -> str | None:
         """`thinking` 心跳：到间隔才发，且条数 ≤ 上限。"""
@@ -2792,6 +2864,9 @@ def assistant_chat_stream(
             sdb.refresh(run)
             attach_task(run, task_type="assistant.chat_stream", payload=body.model_dump(mode="json"), idempotency_key=run.request_hash)
             sdb.commit()
+            # 建完审计行后立刻把「正在读项目资料」推给前端；附件解析与固定上下文
+            # 组装发生在首字之前，不报阶段时界面只能停在上一条 queued。
+            yield phase.phase("retrieving", message="读取项目资料与相关证据")
 
             attachment_plan: dict[str, Any] = {
                 "metadata": [],
@@ -2834,11 +2909,11 @@ def assistant_chat_stream(
                 not body.attachment_ids and _needs_tool_round(query)
             )
             if gather_attempted:
-                yield phase.phase("retrieving")
-                yield phase.phase("thinking")
+                yield phase.phase("retrieving", message="查找项目资料，准备只读工具")
+                yield phase.phase("thinking", message="判断需要调用的只读工具")
                 try:
                     gather = None
-                    for kind, payload in _qa_answer_with_tools_iter(
+                    tool_events = _qa_answer_with_tools_iter(
                         db=sdb,
                         project=project_row,
                         run_id=run.id,
@@ -2859,7 +2934,18 @@ def assistant_chat_stream(
                         gather_only=True,
                         mode=body.mode,
                         auto_pilot=body.auto_pilot,
+                    )
+                    # 取证轮里既有同步模型调用，也有真实工具执行；放进同一个
+                    # 心跳泵，等模型决定下一步时界面仍能收到「还在跑」的真实脉动。
+                    for beat_kind, beat_payload in _iter_with_heartbeat(
+                        tool_events, phase=phase,
                     ):
+                        if beat_kind == "heartbeat":
+                            frame = phase.pulse(0)
+                            if frame:
+                                yield frame
+                            continue
+                        kind, payload = beat_payload
                         if kind == "event":
                             # 增量进度：每完成一个工具就推一条，前端实时追加。
                             # 形状不变（3 字段）——老前端与既有 SSE 测试零影响。
@@ -2868,6 +2954,12 @@ def assistant_chat_stream(
                                 "steps": [payload],
                                 "append": True,
                             })
+                        elif kind == "exec_start":
+                            # 真实执行开始（不是完成后补写）：工具 entry 的 seq 与
+                            # 终态一致，前端据此把同一行从 running 更新为终态。
+                            frame = phase.start_tool(payload)
+                            if frame:
+                                yield frame
                         elif kind == "exec":
                             # 同一个 entry 的 `exec_event`（全字段，Q5 并存）。
                             frame = phase.tool(payload)
@@ -2912,6 +3004,12 @@ def assistant_chat_stream(
                     logger.warning(
                         "assistant/chat 工具轮不可用，降级为上下文直答：%s", exc
                     )
+                    # 工具轮失败不是「什么都没发生」：告诉前端这次已降级为
+                    # 基于固定上下文的直答，而不是静默停在旧的「调工具」阶段。
+                    yield phase.phase(
+                        "thinking",
+                        message="资料工具暂时不可用，已改为基于现有上下文回答",
+                    )
 
             # 联网检索：Phase 1 只取 Tavily 摘要，不抓网页正文。
             # 配置了才搜；结果作为只读块注入，失败只降级不阻断回答。
@@ -2920,7 +3018,7 @@ def assistant_chat_stream(
             if search_cfg.enabled:
                 if search_cfg.configured and web_search_service.should_search(query):
                     # 检索本身可能要几秒；先把「正在检索」发给前端，别让人干等。
-                    yield phase.phase("retrieving")
+                    yield phase.phase("retrieving", message="联网检索可核对的资料")
                     yield _sse_event({
                         "type": "steps",
                         "steps": [{
@@ -2965,6 +3063,9 @@ def assistant_chat_stream(
                         })
 
             provider = _ensure_assistant_provider()
+            # 到这一步才进入回答模型：把阶段从检索/工具明确切到思考，避免
+            # 最终回答已经写出时活动条还停在「读资料」。
+            yield phase.phase("thinking", message="组织回答")
             model_label = (
                 getattr(provider, "model", "")
                 or getattr(provider, "label", "")
@@ -3059,7 +3160,6 @@ def assistant_chat_stream(
             # upgrade2（U-A）：改走 `stream_chat_events`（拿得到 reasoning 增量），
             # 并用 `_iter_with_heartbeat` 在「等首帧」的空档里产 `thinking` 心跳。
             reasoning_chars = 0
-            thinking_started = False
             writing_started = False
             # 有 `stream_chat_events` 就用（能拿到 reasoning 增量）；老 provider
             # （以及测试里的假 provider）只实现 `stream_chat` → 回落到纯正文流。
@@ -3073,7 +3173,9 @@ def assistant_chat_stream(
                 )
             for kind, payload in _iter_with_heartbeat(stream_events, phase=phase):
                 if kind == "heartbeat":
-                    frame = phase.thinking(reasoning_chars)
+                    # 心跳只推进计时/字数，绝不覆盖当前语义阶段；否则正文流里
+                    # 一次 >250ms 的空档会把「写正文」打回「思考」且不再恢复。
+                    frame = phase.pulse(reasoning_chars)
                     if frame:
                         yield frame
                     continue
@@ -3082,16 +3184,20 @@ def assistant_chat_stream(
                 if item_kind == "reasoning":
                     # 只记字数，绝不落正文（VA 的「不读 provider 内部 stats」）。
                     reasoning_chars += _cjk_len(item_text)
-                    if not thinking_started:
-                        thinking_started = True
-                        yield phase.phase("thinking")
+                    # 推理出现在正文之后时，如实切回思考；下一次正文再切回写作。
+                    if phase.current != "thinking":
+                        writing_started = False
+                        yield phase.phase("thinking", message="模型正在推演回答")
+                    frame = phase.pulse(reasoning_chars)
+                    if frame:
+                        yield frame
                     continue
                 text = item_text if isinstance(item_text, str) else str(item_text or "")
                 if not text:
                     continue
                 if not writing_started:
                     writing_started = True
-                    yield phase.phase("writing")
+                    yield phase.phase("writing", message="正在生成回答正文")
                 parts.append(text)
                 # 【写设定】标记及之后的 JSON 先扣住，别让半截结构闪给用户。
                 safe = marker_filter.feed(text)
@@ -3234,8 +3340,17 @@ def assistant_chat_stream(
             # upgrade2（U-A）：有待确认卡 / 追问 → 停止「正在工作」动效（needs_human），
             # 再以 done 收尾（VA3 要求最后一个 phase 仍是 done/error）。
             if pending_actions:
-                yield phase.phase("needs_human")
-            yield phase.phase("done")
+                # 保留 needs_human 的语义；但紧跟的 done 会立刻覆盖视觉状态，
+                # 所以把「待确认数量」一并挂到最终 done 上，让界面在收束后仍可读。
+                yield phase.phase("needs_human", message=f"有 {len(pending_actions)} 项等你确认")
+            yield phase.phase(
+                "done",
+                message=(
+                    f"回答已整理 · {len(pending_actions)} 项待确认"
+                    if pending_actions else "回答已整理"
+                ),
+                pending_count=len(pending_actions),
+            )
             yield _sse_event(
                 {
                     "type": "done",
@@ -3298,6 +3413,20 @@ def assistant_chat_stream(
                 logger.warning("assistant/chat 发 error exec_event 失败", exc_info=True)
             yield _sse_event({"type": "error", "message": str(exc)})
         finally:
+            # 客户端断开 / ASGI 取消生成器时不会进入上面的 except Exception
+            # （GeneratorExit 不是 Exception）。把仍标记为 running 的审计行收尾，
+            # 否则同一问题下次会被 `_reject_duplicate_running_request` 永久挡回 409。
+            if run is not None and getattr(run, "status", None) == "running":
+                try:
+                    run.status = "cancelled"
+                    run.finished_at = _now_utc()
+                    run.note = "剧情讨论流被客户端中止或连接断开"
+                    sdb.commit()
+                except Exception:  # noqa: BLE001 —— 收尾失败不能盖住原始断连
+                    try:
+                        sdb.rollback()
+                    except Exception:  # noqa: BLE001
+                        pass
             sdb.close()
 
     return StreamingResponse(

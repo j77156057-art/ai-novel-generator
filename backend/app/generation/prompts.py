@@ -1764,6 +1764,7 @@ def build_user_prompt(
     chapter_outline: str | None = None,
     min_chars: int | None = None,
     advance_block: str | None = None,
+    texture_block: str = "",
     story_cards_block: str | None = None,
     author_preferences: str = "",
     chapter_plan: str = "",
@@ -1812,6 +1813,10 @@ def build_user_prompt(
     `_archive_rhythm()["completion_min_ratio"]`（与补完触发线同源）算出后传入。
     不传（None）时退回旧的 `max_chars × 0.8`。只用于初稿/开篇的续写指令；
     传了 `rewrite_before_chars` 的重写路径不使用它。
+
+    `texture_block`（upgrade3）：本场质感卡（来自总纲到期弧光/伏笔与公开世界
+    物件，由 engine `_texture_block` 渲染）。放在【推进要求】之后、【写作/续写
+    指令】之前；空串时输出与旧版**逐字节相同**。
     """
     if prior_blocks:
         prior = "\n".join(prior_blocks)
@@ -2225,6 +2230,10 @@ def build_user_prompt(
     # 之前：先约束「这一章要推进什么」，再给字数与停笔位置。空串时逐字节不变。
     if advance_block:
         blocks += ["", advance_block]
+    if texture_block and str(texture_block).strip():
+        # 本场质感卡：只约束写法（可停留的实物/潜台词方向/允许一处不解释的
+        # 意象收束），不增删事件、不越过知情边界；空块时提示词逐字节不变。
+        blocks += ["", str(texture_block).strip()]
     blocks += ["", "【写作指令】" if is_short else "【续写指令】", directive]
     # 可执行配额：目标字数 / 极短纯对白段上限 / 消息段中位 / 句子分布。
     # 放在 user 尾部（模型最后读到的位置），数字全部从档案分位与闸门阈值取，

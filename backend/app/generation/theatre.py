@@ -21,6 +21,7 @@ from app.schemas import StrictRequest
 
 KIND = "theatre_turn"
 LIMIT = 20
+SIMULATION_PERIODS = 6
 CARD_KIND_LABELS = {
     "character": "角色",
     "faction": "势力",
@@ -57,6 +58,19 @@ class Opening(StrictRequest):
     mode: Literal["scene", "adventure", "tavern", "tabletop", "simulation"] = "scene"
     #: upgrade2 / U-C / UC8：会话级难度档（只做 DC 偏移；`default` 下行为不变）。
     difficulty: Literal["default", "light", "hard", "brutal"] = "default"
+
+
+class TabletopDeclaration(StrictRequest):
+    """本轮跑团检定的显式属性/技能选择；缺省表示沿用规则默认。"""
+
+    attribute: Name | None = None
+    skill: Name | None = None
+
+
+class ModeDeclaration(StrictRequest):
+    """模式专属的回合意图；当前只有跑团会读取它。"""
+
+    tabletop: TabletopDeclaration | None = None
 
 
 class Action(StrictRequest):
@@ -114,8 +128,22 @@ class Result(StrictRequest):
     move: PlaceMove | None = None
 
 
+class TavernResult(Result):
+    """酒馆的公开话题与氛围；两个字段都可选，旧 host 夹具不带时按空处理。"""
+
+    topic: OptionalText = ""
+    atmosphere: OptionalText = ""
+
+
+class ChoiceDetail(StrictRequest):
+    approach: Literal["direct", "probe", "detour"]
+    risk: Literal["low", "mid", "high"]
+    stakes: OptionalText = ""
+
+
 class AdventureResult(Result):
     choices: list[Text] = Field(min_length=3, max_length=3)
+    choice_details: list[ChoiceDetail] = Field(default_factory=list, max_length=3)
 
     @model_validator(mode="after")
     def distinct(self):
@@ -131,10 +159,15 @@ class SimulationResult(Result):
 MODE_RULES = {
     "scene": ("", "记录所有人能观察到的状态变化。", Result),
     "tavern": ("专注眼前对话，用自己的口吻回应对方说的具体细节，动作简短。不要替对方接话。",
-               "只点出交谈中可观察的细微变化，不追加突发事件。给下一句留空间。记录关系或场景变化。", Result),
+               "只点出交谈中可观察的细微变化，不追加突发事件。给下一句留空间。记录关系或场景变化。"
+               "可选：若本轮有明确话题或公开可感的氛围，另加 topic（不超过40字）与 atmosphere（不超过60字）；"
+               "没有就留空；不得写秘密或心理猜测。", TavernResult),
     "adventure": ("给玩家留下行动空间，不替玩家选择。",
                   "在上述 JSON 另加 choices，恰好三个不同的短字符串，都是 player 下一步可尝试的具体动作。"
-                  "一种直接争取，一种试探，一种另辟蹊径。不要预告结果或编造线索。", AdventureResult),
+                  "一种直接争取，一种试探，一种另辟蹊径。不要预告结果或编造线索。"
+                  "可选：另加 choice_details，与 choices 同序且恰好 3 项；每项 "
+                  "{\"approach\":\"direct|probe|detour\",\"risk\":\"low|mid|high\",\"stakes\":\"可选代价\"}；"
+                  "没有就留空数组。", AdventureResult),
     "tabletop": ("check 是玩家这次尝试的公开检定，只按成败回应，不擅改结果。",
                  "按 check.success 裁决玩家声明的尝试。成功给直接进展，失败给阻碍或代价，不抹消选择。"
                  "不要在叙事里写骰子、数值或游戏术语。记录检定造成的公开状态变化。", Result),
@@ -200,11 +233,112 @@ def _place_rule(places) -> str:
             "当前地点不许直接跳到不相邻处，也不要自行发明地点名。不要在没有移动时写 move。")
 
 
-def _tabletop_check(scene, present, player, roll, world, turn_no):
+def _declaration_choice(declare) -> tuple[str | None, str | None]:
+    """从 `ModeDeclaration` / 字典 / `TabletopDeclaration` 取 (attribute, skill)。"""
+    if declare is None:
+        return None, None
+    if isinstance(declare, dict):
+        choice = declare.get("tabletop") if "tabletop" in declare else declare
+    elif hasattr(declare, "tabletop"):
+        choice = getattr(declare, "tabletop", None)
+    else:
+        choice = declare
+    if choice is None:
+        return None, None
+    if isinstance(choice, dict):
+        attribute, skill = choice.get("attribute"), choice.get("skill")
+    else:
+        attribute, skill = getattr(choice, "attribute", None), getattr(choice, "skill", None)
+    attribute = attribute.strip() if isinstance(attribute, str) else attribute
+    skill = skill.strip() if isinstance(skill, str) else skill
+    return attribute, skill
+
+
+def validate_declaration(scene, rounds, player, declare) -> None:
+    """路由侧预校验：非跑团带 declare → 422；非法显式属性/技能 → 422。"""
+    if declare is None:
+        return
+    mode = scene.get("mode", "scene") if isinstance(scene, dict) else "scene"
+    if mode != "tabletop":
+        raise HTTPException(422, "只有跑团模式可以声明检定属性或技能。")
+    attribute, skill = _declaration_choice(declare)
+    if attribute is None and skill is None:
+        return
+    world = world_of(scene, rounds)
+    try:
+        _validate_tabletop_choice(scene, player, attribute, skill, world)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+def _validate_tabletop_choice(scene, player, attribute, skill, world) -> None:
+    """不掷骰、不调模型，仅按当前 world 校验显式选择（非法抛 ValueError）。"""
+    from app.generation.rulesets import tabletop as rules
+
+    cards = scene.get("engine_cards") or []
+    ruleset = rules.load_rules(cards)
+    seat = next((c for c in scene.get("cast") or [] if c.get("name") == player), None)
+    state = rules.load_actor_state(seat, cards, prior=world)
+    rules.validate_check_choice(
+        rules=ruleset, actor_state=state, attribute=attribute, skill=skill)
+
+
+def _safe_tavern_block(result, secrets) -> dict:
+    """只保留非空、不含任何私密串的公开话题/氛围字段。"""
+    block: dict[str, str] = {}
+    for key in ("topic", "atmosphere"):
+        value = str(getattr(result, key, "") or "").strip()
+        if not value or any(secret and secret in value for secret in secrets):
+            continue
+        block[key] = value
+    return block
+
+
+def _int_value(value, default: int = 0) -> int:
+    if isinstance(value, bool):
+        return default
+    if isinstance(value, int):
+        return value
+    try:
+        return int(str(value).strip())
+    except (TypeError, ValueError):
+        return default
+
+
+def _check_detail(result, *, state, grown, growth) -> dict:
+    """把 `CheckResult` 的真实字段整理成 round 同级 `check_detail`。"""
+    breakdown = result.breakdown if isinstance(result.breakdown, dict) else {}
+    total = _int_value(breakdown.get("total"), result.roll + result.modifier)
+    detail = {
+        "modifier": int(result.modifier),
+        "attribute": result.attribute or "",
+        "skill": result.skill or "",
+        "total": total,
+        "dc_source": str(breakdown.get("dc_source") or ""),
+        "rules_source": str(breakdown.get("rules_source") or ""),
+        "breakdown": {
+            "attr_mod": _int_value(breakdown.get("attr_mod"), 0),
+            "skill_mod": _int_value(breakdown.get("skill_mod"), 0),
+            "total": total,
+            "dc_source": str(breakdown.get("dc_source") or ""),
+            "rules_source": str(breakdown.get("rules_source") or ""),
+        },
+    }
+    if growth and result.skill:
+        from_rank = _int_value(state.skills.get(result.skill), 0)
+        to_rank = _int_value(grown.skills.get(result.skill), from_rank)
+        detail["growth"] = {"skill": result.skill, "from": from_rank, "to": to_rank}
+    return detail
+
+
+def _tabletop_check(scene, present, player, roll, world, turn_no,
+                    attribute=None, skill=None):
     """跑团检定（B13–B15）：属性/技能修正 + 规则卡难度 + 成长写回。
 
     骰子由调用方掷好传入——ruleset 不掷骰（ARCH §3.8.1 硬约束）。
     无规则配置时 `difficulty == 12`、修正 0 → `roll=12` 时 `success=True`。
+    显式属性/技能先经 `validate_check_choice` 校验（非法抛 `ValueError`，
+    路由转 422）；缺省走规则默认。
     """
     from app.generation.rulesets import tabletop as rules
 
@@ -212,14 +346,20 @@ def _tabletop_check(scene, present, player, roll, world, turn_no):
     ruleset = rules.load_rules(cards)
     seat = next((c for c in present if c.get("name") == player), None)
     state = rules.load_actor_state(seat, cards, prior=world)
+    attribute = attribute.strip() if isinstance(attribute, str) else attribute
+    skill = skill.strip() if isinstance(skill, str) else skill
+    rules.validate_check_choice(
+        rules=ruleset, actor_state=state, attribute=attribute, skill=skill)
     result = rules.resolve_check(
         roll=roll, actor=player, actor_state=state, rules=ruleset,
+        attribute=attribute, skill=skill,
         dc_offset=rules.difficulty_offset(scene.get("difficulty")))
     grown = rules.apply_growth(state, result, ruleset)
     growth = None
     if grown.skills != state.skills:
         growth = rules.growth_change(grown, result, turn_id=turn_no)
-    return result, growth
+    detail = _check_detail(result, state=state, grown=grown, growth=growth)
+    return result, growth, detail
 
 
 def world_state_warning(rounds) -> str:
@@ -301,6 +441,44 @@ def writer_snapshot(db, project_id: int, round_id: int) -> dict:
         if isinstance(seat, dict) and len(str(seat.get("secret") or "").strip()) >= 3
     ]
 
+    def public_check_detail(raw):
+        """只拷贝已落库明细的白名单字段；旧行没有该键时绝不从 `check` 反推。"""
+        if not isinstance(raw, dict):
+            return None
+        out: dict = {}
+        for key in ("modifier", "total"):
+            if type(raw.get(key)) is int:
+                out[key] = raw[key]
+        for key in ("attribute", "skill", "dc_source", "rules_source"):
+            raw_value = raw.get(key)
+            value = public_text(raw_value, 80)
+            if value or (isinstance(raw_value, str) and raw_value == ""):
+                out[key] = value
+        breakdown = raw.get("breakdown")
+        if isinstance(breakdown, dict):
+            clean: dict = {}
+            for key in ("attr_mod", "skill_mod", "total"):
+                if type(breakdown.get(key)) is int:
+                    clean[key] = breakdown[key]
+            for key in ("dc_source", "rules_source"):
+                raw_value = breakdown.get(key)
+                value = public_text(raw_value, 80)
+                if value or (isinstance(raw_value, str) and raw_value == ""):
+                    clean[key] = value
+            if clean:
+                out["breakdown"] = clean
+        growth = raw.get("growth")
+        if isinstance(growth, dict):
+            clean_growth: dict = {}
+            skill = public_text(growth.get("skill"), 80)
+            if skill:
+                clean_growth["skill"] = skill
+                for key in ("from", "to"):
+                    if type(growth.get(key)) is int:
+                        clean_growth[key] = growth[key]
+                out["growth"] = clean_growth
+        return out or None
+
     cast = []
     for seat in scene.get("cast") or []:
         if not isinstance(seat, dict) or not public_text(seat.get("name"), 80):
@@ -370,6 +548,10 @@ def writer_snapshot(db, project_id: int, round_id: int) -> dict:
             "check": public_check,
             "changes": changes,
         }
+        if turn.get("check_detail") is not None:
+            detail = public_check_detail(turn.get("check_detail"))
+            if detail:
+                turn_out["check_detail"] = detail
         public_rounds.append(turn_out)
 
     path_ids = [item.id for item in chain]
@@ -793,7 +975,7 @@ def ask(provider, system, context, schema, secret=""):
     return result
 
 
-def advance(provider, scene, rounds, event, player, move):
+def advance(provider, scene, rounds, event, player, move, *, declare=None):
     """依次行动。只投影公开字段，主持人的悬念也不作为人物知识。"""
     started = time.perf_counter()
     exited = {m["name"] for r in rounds for m in r["moves"] if m["leave"]}
@@ -804,6 +986,8 @@ def advance(provider, scene, rounds, event, player, move):
         raise HTTPException(422, "请扮演仍在场的角色。")
     mode = scene.get("mode", "scene")
     actor_rule, host_rule, schema = MODE_RULES[mode]
+    if declare is not None and mode != "tabletop":
+        raise HTTPException(422, "只有跑团模式可以声明检定属性或技能。")
     if mode in PLAYER_MODES and (not player or (rounds and rounds[0]["player"] != player)):
         raise HTTPException(422, "本模式需由你持续扮演同一人，请选择开场时的角色。")
     if mode == "simulation" and player:
@@ -828,14 +1012,26 @@ def advance(provider, scene, rounds, event, player, move):
     if mode == "tabletop":
         # 骰子仍在这里掷，**恰好一次**（tests/test_theatre.py:421 断言
         # `roll.assert_called_once_with(20)`）；ruleset 只接收 roll，不自己掷。
+        attribute, skill = _declaration_choice(declare)
+        if attribute is not None or skill is not None:
+            # 非法显式选择在掷骰/调模型前就拒绝（直接调用走 ValueError，路由转 422）。
+            _validate_tabletop_choice(scene, player, attribute, skill, world)
         roll = secrets.randbelow(20) + 1
-        check, growth = _tabletop_check(scene, present, player, roll, world, len(rounds) + 1)
+        check, growth, detail = _tabletop_check(
+            scene, present, player, roll, world, len(rounds) + 1,
+            attribute=attribute, skill=skill)
         public["check"] = extra["check"] = dict(
             roll=check.roll, difficulty=check.difficulty, success=check.success)
+        extra["check_detail"] = detail
         if growth:
             extra["_growth"] = growth
+    simulation_period: int | None = None
+    simulation_previous = ""
     if mode == "simulation":
-        public.update(period=len(rounds)+1, previous_state=rounds[-1]["state"] if rounds else "")
+        simulation_period = len(rounds) + 1
+        last = rounds[-1] if rounds and isinstance(rounds[-1], dict) else {}
+        simulation_previous = str(last.get("state") or "")
+        public.update(period=simulation_period, previous_state=simulation_previous)
     public["world_state"] = play_world.render_for_prompt(world)
     # QA-F3（ARCH §3.5.3）：上一轮丢弃率 > 50% 且 changes ≥ 4 条 → 提示词层收敛。
     # 不阻断、不报错，只把「哪些变化没通过校验」告诉模型。
@@ -880,10 +1076,12 @@ def advance(provider, scene, rounds, event, player, move):
     remaining = len(present) - sum(m["leave"] for m in moves)
     reason = ("在场不足两人" if remaining < 2 else "已达回合上限" if len(rounds)+1 >= LIMIT
               else "玩家离场" if mode in PLAYER_MODES and move.leave
-              else "六个时段已结束" if mode == "simulation" and len(rounds) >= 5
+              else "六个时段已结束" if mode == "simulation" and len(rounds) + 1 >= SIMULATION_PERIODS
               else "主持人收场" if result.end else "")
     if isinstance(result, AdventureResult) and not reason:
         extra["choices"] = result.choices
+        if len(result.choices) == 3 and len(result.choice_details) == 3:
+            extra["choice_details"] = [item.model_dump() for item in result.choice_details]
     extra["changes"] = [change.model_dump() for change in result.changes]
     if result.move is not None:
         # 无移动时**不出 `move` 键**（老形状不变）。
@@ -896,6 +1094,15 @@ def advance(provider, scene, rounds, event, player, move):
         extra["changes"] = [growth, *extra["changes"]]
     if isinstance(result, SimulationResult):
         extra["state"] = result.state
+        extra["simulation"] = {
+            "period": simulation_period if simulation_period is not None else len(rounds) + 1,
+            "total_periods": SIMULATION_PERIODS,
+            "previous_state": simulation_previous,
+        }
+    if isinstance(result, TavernResult):
+        tavern = _safe_tavern_block(result, seat_secrets(scene))
+        if tavern:
+            extra["tavern"] = tavern
     progress.append({
         "step": 4, "key": "apply_state", "label": "记账与续接", "ok": True,
         "ms": max(0, int((time.perf_counter() - settle_started) * 1000)),

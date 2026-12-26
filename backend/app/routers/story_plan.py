@@ -52,6 +52,11 @@ class DeepTurn(Turn):
     confirm_deep_planning: Literal[True]
     #: C5：从一份已确认的提案展开（`to_architecture()` 预置 → 不重复调 architecture）。
     proposal_id: int | None = Field(default=None, gt=0)
+    #: Upgrade4：让严格协议真正从用户入口可达。默认 classic + None = legacy，
+    #: 不改变既有调用者/测试。2 = closure v2 严格；3 / universal = 题材无关 StoryWeb v3。
+    planning_profile: Literal["classic", "universal"] = "classic"
+    planning_complexity: Literal["standard", "intricate", "maximal"] = "intricate"
+    protocol_version: Literal[2, 3] | None = None
 
 
 class Confirm(StrictRequest):
@@ -809,6 +814,15 @@ def run_deep_story_plan_job(job_id: int, pid: int) -> None:
             "作者锁定项": preserve, "本轮要求": body.message.strip(),
             "project": project,
         }
+        protocol = payload.get("protocol_version")
+        profile = payload.get("planning_profile")
+        if protocol == 3 or profile == "universal":
+            context["protocol_version"] = 3
+            context["planning_profile"] = "universal"
+            context["planning_complexity"] = payload.get("planning_complexity") or "intricate"
+        elif protocol == 2:
+            context["protocol_version"] = 2
+            context["closure_v2"] = True
         from app.agents.author import _default_chapter_count
 
         context["existing_outline"] = normalize_outline(project.outline)
@@ -894,10 +908,29 @@ def run_deep_story_plan_job(job_id: int, pid: int) -> None:
             raise RuntimeError("作者锁定项已变化，候选未启用，请刷新后重试")
 
         changed = [key for key in story.Plan.model_fields if new[key] != (draft or {}).get(key)]
-        findings = [finding for key in ("causal_review", "character_review", "callback_review")
+        findings = [finding for key in ("causal_review", "character_review", "callback_review",
+                                        "time_review") if key in artifacts
                     for finding in (artifacts.get(key) or {}).get("findings", [])]
         answer = integrated["answer"]
-        answer += f"\n\n架构、人物、关系、伏笔和分章规划已完成。整合前记录了 {len(findings)} 项审查发现，可在本轮查看。"
+        v3_done = isinstance(new.get("story_web"), dict)
+        answer += "\n\n架构、人物、关系、伏笔和分章规划已完成。"
+        if v3_done:
+            answer += "题材无关叙事织网（线索公平性、关系债、母题变奏与结局收束）已通过确定性门禁。"
+        answer += f"整合前记录了 {len(findings)} 项审查发现，可在本轮查看。"
+        from app.generation.story_web import story_web_summary
+
+        web_summary = story_web_summary(new)
+        pipeline_roles = ["architecture", "characters", "relationships", "threads"]
+        if v3_done:
+            pipeline_roles.append("story_web")
+        if isinstance(new.get("time_model"), dict) or isinstance(new.get("closure"), dict):
+            pipeline_roles.append("time")
+        pipeline_roles += ["causal_review", "character_review", "callback_review", "time_review",
+                           "integrator"]
+        pipeline_roles += ["fact_registry"] if len(new["threads"]) > 1 else []
+        pipeline_roles += ["chapter_expansion", "blueprint_review"]
+        if integrated.get("blueprint_repairs"):
+            pipeline_roles.append("blueprint_repair")
         data = dict(
             base=body.base, signature=signature, parent_id=parent_id, mode="draft",
             draft_id=current if body.restart else parent_id, message=body.message.strip(),
@@ -905,12 +938,10 @@ def run_deep_story_plan_job(job_id: int, pid: int) -> None:
             applied_at=None, plan=new, restart=body.restart,
             preserve=editor.inherit(basis, new),
             planning_pipeline={
-                "version": "outline-agents.v2",
-                "roles": ["architecture", "characters", "relationships", "threads", "causal_review",
-                          "character_review", "callback_review", "integrator",
-                          *(["fact_registry"] if len(new["threads"]) > 1 else []),
-                          "chapter_expansion", "blueprint_review",
-                          *(["blueprint_repair"] if integrated.get("blueprint_repairs") else [])],
+                "version": "outline-agents.v3" if v3_done else "outline-agents.v2",
+                "roles": pipeline_roles,
+                **({"planning_profile": "universal"} if v3_done else {}),
+                **({"story_web": web_summary} if v3_done else {}),
                 "findings": findings,
                 "chapter_outline": integrated.get("chapter_outline", []),
                 "chapter_outline_count": len(integrated.get("chapter_outline", [])),
@@ -986,11 +1017,23 @@ def start_deep_story_plan(pid: int, body: DeepTurn, background: BackgroundTasks,
         raise HTTPException(422, "多 Agent 整理只接受全书总纲草案")
     if discussion_only(body.message):
         raise HTTPException(422, "你要求先讨论，请选择「只讨论」")
+    if body.planning_profile == "universal" and body.protocol_version == 2:
+        raise HTTPException(422, "题材无关叙事织网（v3）不能与 closure v2 协议同时指定")
+    protocol = (
+        3 if (body.planning_profile == "universal" or body.protocol_version == 3)
+        else body.protocol_version
+    )
+    profile = "universal" if protocol == 3 else "classic"
     # `proposal_id` 不进 `request_data`：`Turn` 是 `extra="forbid"`，多一个键
     # 会让 job 里的 `Turn.model_validate(payload["request"])` 直接炸。
-    request_data = body.model_dump(exclude={"confirm_deep_planning", "proposal_id"})
+    protocol_fields = {"planning_profile", "planning_complexity", "protocol_version"}
+    request_data = body.model_dump(exclude={"confirm_deep_planning", "proposal_id"} | protocol_fields)
+    sig_exclude = {"confirm_deep_planning", "proposal_id"}
+    if body.planning_profile == "classic" and body.protocol_version is None:
+        # 默认 legacy 请求保持升级前签名口径：旧客户端幂等重放不会被误判 409。
+        sig_exclude |= protocol_fields
     signature = text_hash("deep:" + body.model_dump_json(
-        exclude={"confirm_deep_planning", "proposal_id"}))
+        exclude=sig_exclude))
     jobs = db.scalars(select(OutlineRun).where(
         OutlineRun.project_id == pid, OutlineRun.stage.like("story_plan:%")
     ).order_by(OutlineRun.id.desc()))
@@ -1012,6 +1055,9 @@ def start_deep_story_plan(pid: int, body: DeepTurn, background: BackgroundTasks,
         stage="story_plan:queued",
         result_json=json.dumps({"kind": "story_plan", "request": request_data,
                                 "signature": signature, "artifacts": {},
+                                "planning_profile": profile,
+                                "planning_complexity": body.planning_complexity,
+                                "protocol_version": protocol,
                                 "proposal_id": body.proposal_id}, ensure_ascii=False),
     )
     db.add(run)

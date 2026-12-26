@@ -1,6 +1,6 @@
 """角色剧场。一次成功的回合只新增一条记录，前序与其他分支不可变。"""
 import json
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import Field, model_validator
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -15,6 +15,8 @@ from app.models import AssistantMessage as Message, Project
 from app.schemas import StrictRequest
 
 router = APIRouter(prefix="/api/projects/{pid}/theatre", tags=["theatre"])
+ModeDeclaration = stage.ModeDeclaration
+TabletopDeclaration = stage.TabletopDeclaration
 
 
 class Turn(StrictRequest):
@@ -24,6 +26,7 @@ class Turn(StrictRequest):
     event: stage.OptionalText = ""
     player: stage.Name | None = None
     move: stage.Action | None = None
+    declare: stage.ModeDeclaration | None = None
 
     @model_validator(mode="after")
     def valid(self):
@@ -213,11 +216,45 @@ def preview_check(pid: int, tid: int, body: CheckPreviewRequest,
     )
 
 
+@router.get("/{tid}/check-options")
+def check_options(pid: int, tid: int, actor: str = Query(min_length=1, max_length=80),
+                  db: Session = Depends(get_db)):
+    """只读：跑团检定可选属性/技能与当前有效值；不掷骰、不写库。"""
+    project(db, pid)
+    data = detail(pid, tid, db)
+    scene, rounds = data["scene"], data["rounds"]
+    from app.generation.rulesets import tabletop as rules
+
+    cards = scene.get("engine_cards") or []
+    ruleset = rules.load_rules(cards)
+    world = stage.world_of(scene, rounds)
+    seat = next((c for c in scene.get("cast") or [] if c.get("name") == actor), None)
+    state = rules.load_actor_state(seat, cards, prior=world)
+    raw_tier = scene.get("difficulty") or "default"
+    tier = raw_tier if raw_tier in rules.DIFFICULTY_OFFSETS else "default"
+    offset = rules.difficulty_offset(tier)
+    options = rules.check_options(
+        actor=actor, actor_state=state, rules=ruleset, dc_offset=offset)
+    return {
+        "actor": actor,
+        "known_actor": seat is not None,
+        "rules_source": options["rules_source"],
+        "default_attribute": options["default_attribute"],
+        "default_skill": options["default_skill"],
+        "difficulty_tier": tier,
+        "difficulty_offset": offset,
+        "attributes": options["attributes"],
+        "skills": options["skills"],
+    }
+
+
 @router.post("")
 def play(pid: int, body: Turn, db: Session = Depends(get_db)):
     book = project(db, pid)
     # 旧版请求的哈希不含 continuity，升级后仍能幂等重放。
     exclude = {}
+    if body.declare is None:
+        exclude["declare"] = True
     if body.opening:
         opening_exclude = {}
         if body.opening.mode == "scene":
@@ -260,12 +297,18 @@ def play(pid: int, body: Turn, db: Session = Depends(get_db)):
     else:
         parent = detail(pid, body.parent_id, db)
         scene, rounds = parent["scene"], parent["rounds"]
+    stage.validate_declaration(scene, rounds, body.player, body.declare)
     # 不在多次模型调用期间占用数据库连接。
     db.rollback()
     provider = get_assistant_provider()
     if not provider or isinstance(provider, LocalFallbackLLMProvider):
         raise HTTPException(503, "请在模型设置里配置助手模型后再开演。")
-    result = stage.advance(provider, scene, rounds, body.event, body.player, body.move)
+    try:
+        result = stage.advance(
+            provider, scene, rounds, body.event, body.player, body.move,
+            declare=body.declare)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
     project(db, pid)
     data = dict(signature=signature, path=[r["id"] for r in rounds], round=result,
                 chapter=scene.get("chapter"), mode=scene.get("mode","scene"))

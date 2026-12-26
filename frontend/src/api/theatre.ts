@@ -93,9 +93,89 @@ export interface Round {
   choices?: string[];
   state?: string;
   check?: {roll:number; difficulty:number; success:boolean};
+  /** upgrade3 模式体验：酒馆本回合的话题与桌边氛围（新回合才有；缺失不显示、不编造）。 */
+  tavern?: TavernRound;
+  /** upgrade3 模式体验：模拟的时段记录（旧回合没有 → 前端按 rounds 索引推导并标注旧数据）。 */
+  simulation?: SimulationRound;
+  /** upgrade3 模式体验：冒险三条路的走法/风险/赌注；仅当与 choices 恰好同长 3 时消费。 */
+  choice_details?: ChoiceDetail[];
+  /**
+   * 可选的检定明细（例如 modifier / attribute / skill / dc_source）。
+   * 后端新回合会落真实明细；旧回合缺席时不渲染、不由前端补算或编造修正值。
+   */
+  check_detail?: CheckDetail;
   changes?: StateChange[];
   /** upgrade2（U-C / UC5 + U-A / UA9）：回合里四段真实进度（老回合没有 → 不渲染）。 */
   progress?: RoundProgressStep[];
+}
+
+/** 检定明细：所有字段可选，只显示后端真的给了的。 */
+export interface CheckDetail {
+  modifier?: number;
+  attribute?: string;
+  skill?: string;
+  total?: number;
+  dc_source?: string;
+  rules_source?: string;
+  /** 规则引擎 `CheckResult.breakdown` 的落库形状（可选）。 */
+  breakdown?: {
+    attr_mod?: number;
+    skill_mod?: number;
+    total?: number;
+    dc_source?: string;
+    rules_source?: string;
+    [key: string]: unknown;
+  };
+  /** 成功带来的技能成长（仅后端真的写回时才给）。 */
+  growth?: {skill: string; from: number; to: number};
+  [key: string]: unknown;
+}
+
+/** 酒馆回合的公开桌风信息（`round.tavern`）。 */
+export interface TavernRound {
+  topic?: string;
+  atmosphere?: string;
+}
+
+/** 模拟回合的时段信息（`round.simulation`）。 */
+export interface SimulationRound {
+  period: number;
+  total_periods: number;
+  previous_state: string;
+}
+
+/** 冒险一条路的走法/风险/赌注（`round.choice_details[]`）。 */
+export interface ChoiceDetail {
+  approach: "direct"|"probe"|"detour";
+  risk: "low"|"mid"|"high";
+  stakes?: string;
+}
+
+/** `GET /theatre/{tid}/check-options?actor=...`：跑团可选属性/技能与本场规则。 */
+export interface CheckOptionAttribute {
+  name: string;
+  value?: number;
+  modifier?: number;
+  missing?: boolean;
+}
+
+export interface CheckOptionSkill {
+  name: string;
+  rank?: number;
+  modifier?: number;
+  difficulty?: number;
+}
+
+export interface CheckOptions {
+  actor: string;
+  known_actor: boolean;
+  rules_source: string;
+  default_attribute?: string;
+  default_skill?: string;
+  difficulty_tier?: string;
+  difficulty_offset?: number;
+  attributes: CheckOptionAttribute[];
+  skills: CheckOptionSkill[];
 }
 
 /** 回合里的一个进度段（`ms` 由后端 `perf_counter` 实测）。 */
@@ -118,6 +198,12 @@ export interface CheckPreview {
   need: number;
   probability: number;
   risk: "low" | "mid" | "high";
+}
+/** `POST /theatre/{tid}/preview-check` 的只读请求体（actor 必填，attribute/skill 可选）。 */
+export interface CheckPreviewRequest {
+  actor: string;
+  attribute?: string;
+  skill?: string;
 }
 export interface StateChange {
   kind: "scene"|"character"|"relationship"|"resource"|"rule"|"item";
@@ -219,6 +305,8 @@ export interface PlaySession {
   checkpoints: PlayCheckpoint[];
   created_at: string | null;
   sealed_at: string | null;
+  /** upgrade2 / U-C / UC8：会话级难度档（老响应可能省略，按 default）。 */
+  difficulty?: PlayDifficulty;
 }
 
 export interface PlayPartition {
@@ -230,6 +318,8 @@ interface Setting {
   place: string;
   conflict: string;
   mode?: "scene"|"adventure"|"tavern"|"tabletop"|"simulation";
+  /** upgrade2 / U-C / UC8：四档难度（`default` 时不改变既有签名与 DC）。 */
+  difficulty?: PlayDifficulty;
   engine_cards?: EngineCard[];
 }
 export interface EngineCard {
@@ -254,4 +344,9 @@ export interface TheatreInput {
   event: string;
   player?: string;
   move?: Move;
+  /**
+   * 跑团：只有作者**显式选择**了属性或技能才带这个键；默认「按规则默认」时不发送。
+   * 后端也只认显式声明，不会把空串当成选择。
+   */
+  declare?: {tabletop: {attribute?: string; skill?: string}};
 }

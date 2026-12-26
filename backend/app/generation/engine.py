@@ -2724,6 +2724,7 @@ def _deslop_guard(
     chapter: int | None,
     summary: str | None = None,
     force_mode: str | None = None,
+    reference_texts: list[str] | None = None,
 ) -> tuple[str, dict | None]:
     """去 AI 味：report 只记录标记句；rewrite 检出即重写、最多 N 轮收敛。
 
@@ -2738,6 +2739,16 @@ def _deslop_guard(
     （否则 `report` / 全局 `report` 会把手工请求挡掉）。
     ⚠️ 项目级开关为 `"off"` 时 **`force_mode` 不覆盖**（关 = 明确不想跑），
     端点据此返回 409。缺省 `None` → 行为与改造前完全一致。
+
+    upgrade3（护栏补齐）：
+    - 每轮都按**当前正文**重算 `narrative_signals` 并喂给 `build_report` /
+      `deslop_rewrite_once`（主题明示候选 + 改写接受都看同一份 signals）；
+    - 改写轮 `flagged` 用 `respect_thresholds=True`（只改超阈值规则 + 主题明示
+      + force_gaze 场景），低阈值单句不再进删除候选；只命中主题明示也能开跑；
+    - 原文长度/段数留底：多轮累计不得跌破原文 92% / 段数 ±10%；
+    - 冲突（conflict）不进 hits/score/rules/flagged；`force_gaze` 对 p_gaze
+      冲突不生效；info 增加 original_to_final_ratio / lyric_close_before/after /
+      new_high_rules 等累计留痕。
     """
     if not bool(getattr(settings, "deslop_enabled", True)):
         return text, None
@@ -2761,7 +2772,10 @@ def _deslop_guard(
     try:
         from app.generation import deslop_guard
 
-        reference_texts = _catalog_reference_texts(db, project)
+        if reference_texts is None:
+            # 参考语料基线（冲突裁决用）；重生成路径可传入已读好的同一份，
+            # 避免为去 AI 味再多读一遍 novel_chunks。
+            reference_texts = _catalog_reference_texts(db, project)
         gaze_max = int(getattr(settings, "deslop_gaze_max", 6) or 6)
         min_hits = int(getattr(settings, "deslop_min_hits", 3) or 3)
         max_rounds = max(1, min(5, int(getattr(settings, "deslop_max_rounds", 3) or 3)))
@@ -2772,34 +2786,63 @@ def _deslop_guard(
         # A9 / A12：豁免与教训在函数头算一次，全轮次共用同一份（同口径）。
         exempt = _flavor_exemptions(project)
         lessons = _deslop_lessons(db, project)
+
+        def _signals_for(t: str) -> dict | None:
+            """当前正文的叙事层信号；失败返回 None（不能拖垮去 AI 味）。"""
+            try:
+                # B6-F1：同一条口径（有总纲就喂真数据；没有就置 None，不伪造 0）。
+                return _narrative_signals(db, project, t)
+            except Exception:  # noqa: BLE001 —— 信号失败不能拖垮去 AI 味
+                logging.getLogger(__name__).warning("deslop 叙事信号失败", exc_info=True)
+                return None
+
         # upgrade2（U-D / L1 + L3）：叙事层信号 → 候选标记句 + 教训提示。
         # 没有主题明示时 `signals` 不改变任何既有行为（`theme_statement == 0`）。
-        try:
-            # B6-F1：同一条口径（有总纲就喂真数据；没有就置 None，不伪造 0）。
-            signals = _narrative_signals(db, project, text)
-        except Exception:  # noqa: BLE001 —— 信号失败不能拖垮去 AI 味
-            signals = None
+        signals = _signals_for(text)
         theme_count = int((signals or {}).get("theme_statement") or 0)
         if theme_count > 0:
             prefix = (lessons or "").strip()
             lessons = (prefix + "\n" if prefix else "") + (
                 f"- 主题明示（{theme_count} 处）：删掉「这说明/他终于明白/原来…才是」"
-                "这类句子，让主题从事件里自己长出来。")
-        report = deslop_guard.build_report(text, reference_texts, exempt=exempt,
-                                           signals=signals)
-        force_gaze = int(report.get("gaze_count") or 0) > gaze_max
+                "这类解释判断句，让主题从事件里自己长出来；"
+                "只删解释，不删承担情绪与意象的句子。")
+        # 改写轮的候选只看「超阈值 + 主题明示 + force_gaze 场景」；report 模式
+        # 保留全量定位（只读报告，不改行为）。
+        report = deslop_guard.build_report(
+            text, reference_texts, exempt=exempt, signals=signals,
+            respect_thresholds=(mode == "rewrite"), gaze_max=gaze_max)
+        force_gaze = deslop_guard.gaze_forced(report, gaze_max)
         first_score = int(report.get("score") or 0)
+        first_theme = int(report.get("theme_count") or 0)
+        original_text, original_summary = text, summary
+        original_len = len(original_text)
+        original_paras = len(
+            [p for p in original_text.split("\n") if p.strip()])
+        floor_chars = deslop_guard.length_floor(original_len)
+        floor_paras, ceil_paras = deslop_guard.paragraph_bounds(original_paras)
+        before_lyric = deslop_guard.lyric_close_metric(
+            original_text, reference_texts, exempt=exempt)
         info = {
             "mode": mode,
             "hits": report["hits"],
             "score": report["score"],
+            "theme_count": first_theme,
             "gaze_count": report.get("gaze_count"),
             "force_gaze": force_gaze,
             "rules": report["rules"][:8],
+            "conflicts": list(report.get("conflicts") or [])[:8],
             "flagged": report["flagged"][:8],
             "rewrite": None,
+            "lyric_close_before": before_lyric["value"],
+            "lyric_close_after": before_lyric["value"],
+            "lyric_close_before_count": before_lyric["count"],
+            "lyric_close_after_count": before_lyric["count"],
+            "new_high_rules": [],
+            "original_chars": original_len,
+            "original_paras": original_paras,
+            "floor_chars": floor_chars,
+            "floor_ratio": deslop_guard._MIN_RATIO,
         }
-        original_text, original_summary = text, summary
         rounds_detail: list[dict] = []
         rounds = 0
         stop_reason = ""
@@ -2810,17 +2853,24 @@ def _deslop_guard(
             stop_reason = "report_only"
         else:
             while rounds < max_rounds:
-                report = deslop_guard.build_report(text, reference_texts,
-                                                   exempt=exempt)
-                force_gaze = int(report.get("gaze_count") or 0) > gaze_max
+                signals = _signals_for(text)
+                report = deslop_guard.build_report(
+                    text, reference_texts, exempt=exempt, signals=signals,
+                    respect_thresholds=True, gaze_max=gaze_max)
+                force_gaze = deslop_guard.gaze_forced(report, gaze_max)
+                theme_count = int(report.get("theme_count") or 0)
                 info.update({
                     "hits": report["hits"], "score": report["score"],
+                    "theme_count": theme_count,
                     "gaze_count": report.get("gaze_count"),
                     "force_gaze": force_gaze,
                     "rules": report["rules"][:8],
+                    "conflicts": list(report.get("conflicts") or [])[:8],
                     "flagged": report["flagged"][:8],
                 })
-                if not force_gaze and report["hits"] < min_hits:
+                # 只命中主题明示（hits 可能低于 min_hits）也必须能进改写轮；
+                # 其余场景仍按 min_hits 阈值；force_gaze 场景照旧放行。
+                if not force_gaze and report["hits"] < min_hits and theme_count <= 0:
                     stop_reason = "below_threshold"
                     info["skipped"] = f"hits {report['hits']} < {min_hits}"
                     break
@@ -2834,7 +2884,31 @@ def _deslop_guard(
                     provider, text, report["flagged"], max_chars,
                     reference_texts=reference_texts,
                     force_gaze=force_gaze, gaze_max=gaze_max,
-                    exempt=exempt, lessons=lessons)
+                    exempt=exempt, lessons=lessons, signals=signals,
+                    floor_chars=floor_chars,
+                    floor_paras=floor_paras, ceil_paras=ceil_paras)
+                # 累计护栏双保险：候选若低于原文地板（或段数跌出原文容忍带），
+                # 即使单轮护栏被绕过也不采纳。
+                if rewrite.get("applied"):
+                    candidate_paras = len(
+                        [p for p in candidate.split("\n") if p.strip()])
+                    if len(candidate) < floor_chars:
+                        rewrite = {
+                            **rewrite, "applied": False,
+                            "reason": (
+                                f"累计字数低于原文 92% 地板 "
+                                f"（{len(candidate)} < {floor_chars}）"),
+                        }
+                    elif original_paras and not (
+                        floor_paras <= candidate_paras <= ceil_paras
+                    ):
+                        rewrite = {
+                            **rewrite, "applied": False,
+                            "reason": (
+                                "累计段数超出原文容忍带 "
+                                f"（{candidate_paras} 不在 "
+                                f"{floor_paras:.1f}–{ceil_paras:.1f}）"),
+                        }
                 rounds_detail.append({
                     "round": rounds + 1,
                     "before_score": rewrite.get("before_score"),
@@ -2851,7 +2925,11 @@ def _deslop_guard(
                     break
                 before_score = int(rewrite.get("before_score") or 0)
                 after_score = int(rewrite.get("after_score") or 0)
-                gain = (before_score - after_score) / max(1, before_score)
+                before_theme = int(rewrite.get("before_theme") or 0)
+                after_theme = int(rewrite.get("after_theme") or 0)
+                # 主题明示的下降也是本轮收益（纯主题句场景 catalog 分不变）。
+                gain_base = before_score + before_theme
+                gain = (gain_base - (after_score + after_theme)) / max(1, gain_base)
                 text = candidate
                 rounds += 1
                 applied_any = True
@@ -2874,6 +2952,22 @@ def _deslop_guard(
             info["original_text"] = original_text
             info["original_summary"] = original_summary
         info["restored"] = False
+        # 累计口径在**原文 vs 最终正文**上重算（不依赖单轮 info；被拒轮不影响）。
+        final_lyric = deslop_guard.lyric_close_metric(
+            text, reference_texts, exempt=exempt)
+        final_len = len(text)
+        info["original_chars"] = original_len
+        info["final_chars"] = final_len
+        info["original_paras"] = original_paras
+        info["final_paras"] = len(
+            [p for p in text.split("\n") if p.strip()])
+        info["original_to_final_ratio"] = (
+            round(final_len / original_len, 4) if original_len else 1.0)
+        info["floor_chars"] = floor_chars
+        info["lyric_close_after"] = final_lyric["value"]
+        info["lyric_close_after_count"] = final_lyric["count"]
+        info["new_high_rules"] = list(
+            (last_rewrite or {}).get("new_high_rules") or [])
         return text, info
     except Exception:  # noqa: BLE001 —— 去 AI 味失败不阻断生成
         logging.getLogger(__name__).warning(
@@ -9080,6 +9174,12 @@ def _prepare_generation(
     )
     _, withheld = _chapter_cast(merged_constraint_items(ctx["reminders"], project.plot_bible)[0],
                                 chapter, ctx["constraints"].get("characters"))
+    # upgrade3：本场质感卡（active 总纲到期弧光/伏笔 + 公开世界物件 → 只约束写法）。
+    # 无总纲 / 无数据 / 读失败 → ""（prompt 逐字节不变）；不阻断生成。
+    texture_block = _texture_block(
+        db, project, chapter,
+        world_state=(theatre_context or {}).get("world_state"),
+    )
     user = build_user_prompt(
         ctx["prior_summaries"],
         ctx["rag_context"],
@@ -9100,6 +9200,7 @@ def _prepare_generation(
         chapter_outline=None if is_short else chapter_outline,
         min_chars=prompt_min_chars,
         advance_block=None if is_short else "\n".join(filter(None, advance)),
+        texture_block=texture_block,
         story_cards_block=_render_story_cards(db, project.id, withheld=withheld,
                                               characters=narrative_runtime.get("characters")),
         chapter_plan=plan,
@@ -9699,6 +9800,55 @@ def _narrative_signals(db, project, text: str) -> dict | None:
     return signals
 
 
+def _texture_block(
+    db,
+    project,
+    chapter: int | None,
+    *,
+    world_state: dict | None = None,
+    plan: dict | None = None,
+    character_names: list[str] | None = None,
+    prior_texts: list[str] | None = None,
+    max_chars: int = 900,
+) -> str:
+    """本场质感卡（upgrade3）：active 总纲 + 公开世界状态 → 只约束写法的短块。
+
+    - 总纲取 `story_plan.active_row(db, project.id).payload["plan"]`（与
+      `_narrative_outline` 同源；也可由调用方直接传 `plan` 免重复读）；
+    - `world_state` 由调用方从 `theatre_context["world_state"]` 取（公开投影）；
+    - 只在有 active 总纲时才可能非空；无总纲 / 无本章数据 / 读失败 / 任何异常
+      → `""`（user prompt 逐字节不变，绝不阻断生成）；
+    - 纯读：不写库、不调模型；未来答案/人物秘密/世界状态 character 不进块。
+    """
+    try:
+        if db is None or project is None:
+            return ""
+        pid = getattr(project, "id", None)
+        if not isinstance(pid, int):
+            return ""
+        if plan is None:
+            from app.generation import story_plan as story
+
+            row = story.active_row(db, pid)
+            payload = (
+                row.payload if isinstance(getattr(row, "payload", None), dict) else {}
+            )
+            raw_plan = payload.get("plan")
+            plan = raw_plan if isinstance(raw_plan, dict) else None
+        if not isinstance(plan, dict):
+            return ""
+        from app.generation import narrative_texture
+
+        brief = narrative_texture.build_texture_brief(
+            plan, chapter, world_state=world_state,
+            character_names=character_names, prior_texts=prior_texts,
+        )
+        return narrative_texture.render_texture_block(brief, max_chars=max_chars)
+    except Exception:  # noqa: BLE001 —— 质感卡是增强，读失败不阻断生成
+        logging.getLogger(__name__).warning("本场质感卡渲染失败", exc_info=True)
+        return ""
+
+
 def _attach_ai_flavor_report(
     db, project, text: str, quality: dict, warnings: list[str],
     *, before_segment: int | None = None, scene_hint: str | None = None,
@@ -9725,9 +9875,27 @@ def _attach_ai_flavor_report(
                 {k: r.get(k) for k in (
                     "id", "label", "category", "severity", "count", "verdict")}
                 for r in report["rules"]
-                if r["verdict"] in ("hit", "conflict")
+                if r["verdict"] == "hit"
             ],
             "enforced": [r["id"] for r in report["enforced"]],
+            # upgrade3：参考语料冲突（参考作者也这么写）不再混进 hits/追责；
+            # 单列 conflicts 供作者查看，`_narrative_blame_dims` /
+            # `_apply_lens_feedback` 只吃 hits（已只含 hit）。
+            "conflicts": [
+                {k: r.get(k) for k in (
+                    "id", "label", "category", "severity", "count", "verdict")}
+                for r in report["rules"]
+                if r["verdict"] == "conflict"
+            ],
+            # upgrade2/3 正向指标：p_lyric_close 的 value/count/threshold 等
+            # 来自 scan()["positive"]，只读留痕，永不进 enforced / 重写判据。
+            "positive": [
+                {k: r.get(k) for k in (
+                    "id", "label", "category", "severity", "value", "count",
+                    "threshold", "verdict")}
+                for r in (report.get("positive") or [])
+                if isinstance(r, dict)
+            ],
         }
         mid_hits = sorted(
             (r for r in report["rules"]
@@ -10337,7 +10505,7 @@ def _narrative_blame_dims(db, quality, used_rules) -> tuple[set[str], list[str]]
     hits = [
         hit for hit in (
             ((quality or {}).get("ai_flavor_catalog") or {}).get("hits") or []
-        ) if isinstance(hit, dict)
+        ) if isinstance(hit, dict) and hit.get("verdict") != "conflict"
     ]
     if hits:
         adopted = None
@@ -10537,7 +10705,7 @@ def _apply_lens_feedback(db, project, quality, lens_used) -> int:
         hits = [
             hit for hit in (
                 ((quality or {}).get("ai_flavor_catalog") or {}).get("hits") or []
-            ) if isinstance(hit, dict)
+            ) if isinstance(hit, dict) and hit.get("verdict") != "conflict"
         ]
         failed = bool(hits)
 
@@ -11615,6 +11783,11 @@ def _build_generation_prompts(
         last_no = _next_segment_no(db, project.id) - 1
         short_is_final = before_segment is None or before_segment >= last_no
     era_block, _, power_block, _ = _guard_blocks(project)
+    # upgrade3（E）：重生成与首稿同源——语感合同 / 镜头块 / 目录骨架 / 叙事规则
+    # 已用记录全部补齐（首稿 `_prepare_generation` 早已传；重生成此前漏传）。
+    # 全部是空安全增强：无对应档案 → 空串/空列表 → 提示词逐字节不变。
+    narrative_used_rules: list[dict] = []
+    lens_used: list[dict] = []
     system = build_system_prompt(
         project.title, reminders,
         _style_info(project), project.plot_bible, _style_profile(db, project),
@@ -11633,6 +11806,9 @@ def _build_generation_prompts(
         # 重写/重生成 = 续写：文风 + 人物 + 时间线并重；KG 时间线必填。
         narrative_mode="continuation",
         narrative_timeline=_narrative_timeline(db, project),
+        lens_block=_lens_prompt_block(project, lens_used),
+        prose_contract_block=_prose_contract_block(project),
+        catalog_skeleton=None if short else _catalog_skeleton(db, project),
         max_chars=max_chars,
         chapter=chapter,
         chapter_context=chapter_context,
@@ -11643,6 +11819,7 @@ def _build_generation_prompts(
         method_pack_block=_method_pack_block(db, project, "draft"),
         work_type=getattr(project, "work_type", "serial"),
         is_final=short_is_final,
+        narrative_used_rules=narrative_used_rules,
         has_chapter_plan=bool(plan),
     )
     continuity_block = "" if short else _continuity_prompt_block(
@@ -11675,6 +11852,8 @@ def _build_generation_prompts(
     if runtime_context_out is None:
         runtime_context_out = {}
     runtime_context_out["context"] = runtime_context
+    runtime_context_out["narrative_used_rules"] = narrative_used_rules
+    runtime_context_out["lens_used"] = lens_used
     for key in ("_chapter_hint", "_chapter_chain"):
         if key in runtime_input:
             runtime_context_out[key] = runtime_input[key]
@@ -11700,6 +11879,11 @@ def _build_generation_prompts(
                                                project.premise if world_chapter == 1 else None))),
                 cards="\n".join(filter(None, (runtime_block, holdings))),
                 memory=scene_memory))
+    # upgrade3：本场质感卡同样进入重生成（与首稿同源；无总纲/无数据 → ""）。
+    texture_block = _texture_block(
+        db, project, chapter,
+        world_state=(theatre_context or {}).get("world_state"),
+    )
     user = build_user_prompt(
         l1_chain(tree),
         [],  # 重生成不带 RAG 素材：避免把「参考语料」的语感混进重写，保持与原段同源
@@ -11715,6 +11899,7 @@ def _build_generation_prompts(
         book_digest_block=_book_digest_context_block(db, project),
         instruction_suffix=instruction,
         advance_block="\n".join(filter(None, advance)) or None,
+        texture_block=texture_block,
         # 重写：用原文长度替换续写预算（80%–120%），避免「续写 ≥max_chars*0.8」
         # 与「重写要贴近原文篇幅」两条预算互相打架。
         rewrite_before_chars=rewrite_before_chars,
@@ -12337,6 +12522,21 @@ def regenerate_segment_stream(
             "mode": _rewrite_mode,
         }
 
+    # 去 AI 味（upgrade3 / E）：重生成与首稿 `_refine_draft` 同源——放在复述/回忆
+    # 修订前，只改标记句；局部补丁（逐字保留未改正文）与快速模式跳过。失败不
+    # 阻断主链，info 写进 quality["deslop"]（与首稿同键）。
+    deslop_info = None
+    if not local_patch and not fast_mode:
+        deslop_text, deslop_info = _deslop_guard(
+            db, project, provider, text,
+            max_chars=max_chars,
+            chapter=chapter,
+            summary=summary,
+            reference_texts=_catalog_refs)
+        if deslop_text != text:
+            text = deslop_text
+            summary = provider.summarize(text)
+
     if not local_patch:
         revised = recall_revision.repair(db, project, provider, text, runtime_context_out,
                                          label, segment_no, fast_mode=fast_mode)
@@ -12457,6 +12657,9 @@ def regenerate_segment_stream(
     yield {"type": "stage", "stage": "post",
            "label": "计算质量与保存正文", "percent": 88}
     quality, repetition, warnings = _quality_check(text, is_rewrite=True)
+    # 去 AI 味留痕（重生成路径；局部补丁/快速模式为 None → 读取侧键缺席）。
+    if deslop_info is not None:
+        quality["deslop"] = deslop_info
     evidence_report = chapter_evidence.propose_replanning(
         provider, evidence_report, text,
         history=chapter_evidence.recent_replanning_history(

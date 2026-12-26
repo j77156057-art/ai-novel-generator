@@ -66,6 +66,8 @@ class Rules:
     source: str = "default"
     #: 没有显式指定技能时用哪个技能（规则卡 `技能` 字段）。
     default_skill: str = ""
+    #: 规则卡声明/`dc_table` 里出现的全部技能（保序去重；给选择面板与校验用）。
+    skills: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -178,6 +180,15 @@ def load_rules(engine_cards: list[dict] | None) -> Rules:
         default_dc = _as_int(_first_field(fields, _DEFAULT_DC_KEYS))
         if not dc_table and not attributes and not skill_names and default_dc is None:
             continue
+        # 收齐规则卡声明的技能：`技能`/`skill`/`skills` 字段与 dc_table 的键。
+        # 保持 `default_skill` 旧语义（只看第一处声明的技能字段的第一项）。
+        declared: list[str] = []
+        for key in _SKILL_KEYS:
+            if key in fields and str(fields[key]).strip():
+                for name in _parse_names(fields[key]):
+                    if name not in declared:
+                        declared.append(name)
+        skills = tuple(dict.fromkeys([*declared, *dc_table.keys()]))
         # 规则卡只写了「技能：潜行」时，难度取 default_dc（12）。
         return Rules(
             attributes=attributes or DEFAULT_ATTRIBUTES,
@@ -186,6 +197,7 @@ def load_rules(engine_cards: list[dict] | None) -> Rules:
                               DC_FLOOR, DC_CEIL),
             source="card",
             default_skill=skill_names[0] if skill_names else "",
+            skills=skills,
         )
     return Rules()
 
@@ -217,6 +229,10 @@ def load_actor_state(
       4. `cards`（`StoryCard(kind="character").fields`，`roster()` 已合并进 profile）；
       5. 缺失 → `DEFAULT_ATTRIBUTE_VALUE` + `attributes_missing=True`。
 
+    技能与属性同源：已落库成长优先；其次 `profile`/角色卡的 `技能`、`skills`
+    字段；都没有则该技能按 0 级起算。规则卡不是角色卡，不拿它的技能配置当
+    角色初始熟练（避免把 `dc_table` 的难度值误读成等级）。
+
     Args:
         seat: `scene["cast"]` 里的一项。
         cards: 角色卡字段（可选，profile 已含时是冗余兜底）。
@@ -235,6 +251,14 @@ def load_actor_state(
     if isinstance(persisted.get("skills"), dict):
         skills.update(_parse_pairs(persisted["skills"]))
 
+    def read_initial_skills(fields: dict) -> None:
+        for key in ("技能", "skills", "skill"):
+            for skill_name, rank in _parse_pairs(fields.get(key)).items():
+                # persisted 已经是权威成长；初始值只补缺，不覆盖。
+                skills.setdefault(skill_name, rank)
+
+    read_initial_skills(profile)
+
     # 2) profile 直读（键就是属性名）
     for key in DEFAULT_ATTRIBUTES:
         number = _as_int(profile.get(key))
@@ -247,9 +271,16 @@ def load_actor_state(
     })
     # 4) 角色卡字段兜底
     for card in cards or []:
+        if not isinstance(card, dict):
+            continue
+        # `_tabletop_check` 传进来的是 scene.engine_cards（规则/道具/势力卡），
+        # 其中规则卡的 `skills` 可能是 DC 表；只把角色卡/无 kind 的字段当初始值。
+        if str(card.get("kind") or "") not in ("", "character"):
+            continue
         fields = card.get("fields") if isinstance(card, dict) else None
         if not isinstance(fields, dict):
             continue
+        read_initial_skills(fields)
         for key in DEFAULT_ATTRIBUTES:
             number = _as_int(fields.get(key))
             if number is not None:
@@ -278,6 +309,110 @@ class _DcParts:
     skill_mod: int
 
 
+def _attribute_modifier(value: int) -> int:
+    """属性值 → 修正（唯一公式；`_dc_and_modifier` 与 `check_options` 共用）。"""
+    return _clamp((int(value) - DEFAULT_ATTRIBUTE_VALUE) // 2,
+                  MODIFIER_FLOOR, MODIFIER_CEIL)
+
+
+def _skill_modifier(rank) -> int:
+    """技能等级 → 修正（唯一公式；`_dc_and_modifier` 与 `check_options` 共用）。"""
+    parsed = _as_int(rank, 0)
+    return _clamp(parsed or 0, 0, MAX_SKILL_RANK)
+
+
+def _legal_skill_names(table: Rules, state: ActorState) -> tuple[str, ...]:
+    """合法技能集合：规则声明 ∪ 角色已学 ∪ 默认技能（保序去重）。"""
+    names: list[str] = []
+    candidates = [*table.skills, *state.skills.keys()]
+    if table.default_skill:
+        candidates.append(table.default_skill)
+    for name in candidates:
+        if isinstance(name, str) and name and name not in names:
+            names.append(name)
+    return tuple(names)
+
+
+def validate_check_choice(
+    *,
+    rules: Rules | None,
+    actor_state: ActorState | None,
+    attribute: str | None,
+    skill: str | None,
+) -> None:
+    """校验显式选择的属性/技能；非法就抛 `ValueError`（路由负责转 422）。
+
+    `None` 表示由 `_dc_and_modifier` 取默认；显式空串、未知名称都不合法。
+    绝不静默回落到默认属性/技能，否则未知技能会绕过规则卡的 `dc_table` 难度。
+    """
+    table = rules if isinstance(rules, Rules) else Rules()
+    state = actor_state if isinstance(actor_state, ActorState) else ActorState(
+        name="", attributes={}, skills={}, attributes_missing=True)
+    if attribute is not None:
+        chosen = attribute.strip() if isinstance(attribute, str) else str(attribute).strip()
+        if chosen not in table.attributes:
+            raise ValueError(f"属性「{attribute}」不在本场规则允许的属性中")
+    if skill is not None:
+        chosen = skill.strip() if isinstance(skill, str) else str(skill).strip()
+        if chosen not in _legal_skill_names(table, state):
+            raise ValueError(f"技能「{skill}」不在本场规则、角色技能或默认技能中")
+
+
+def check_options(
+    *,
+    actor: str | None = None,
+    actor_state: ActorState | None = None,
+    rules: Rules | None = None,
+    dc_offset: int = 0,
+) -> dict:
+    """只读的检定选择面板数据（不掷骰、不写库）。
+
+    与 `resolve_check` / `preview_check` 共用 `_dc_and_modifier` 的同一套
+    属性/技能公式；`difficulty` 已叠加会话难度档偏移，避免前端再算一遍。
+    """
+    table = rules if isinstance(rules, Rules) else Rules()
+    state = actor_state if isinstance(actor_state, ActorState) else ActorState(
+        name=str(actor or ""), attributes={}, skills={}, attributes_missing=True)
+    offset = int(dc_offset or 0)
+
+    attributes = []
+    for name in table.attributes:
+        parsed = _as_int(state.attributes.get(name))
+        missing = parsed is None
+        value = DEFAULT_ATTRIBUTE_VALUE if missing else parsed
+        attributes.append({
+            "name": name,
+            "value": value,
+            "modifier": _attribute_modifier(value),
+            "missing": missing,
+        })
+
+    skills = []
+    for name in _legal_skill_names(table, state):
+        raw_rank = _as_int(state.skills.get(name), 0) or 0
+        rank = int(raw_rank)
+        base_dc = _as_int(table.dc_table.get(name))
+        if base_dc is None:
+            base_dc = table.default_dc
+        difficulty = _clamp(int(base_dc) + offset, DC_FLOOR, DC_CEIL)
+        skills.append({
+            "name": name,
+            "rank": rank,
+            "modifier": _skill_modifier(rank),
+            "difficulty": difficulty,
+        })
+
+    return {
+        "actor": str(actor if actor is not None else state.name or ""),
+        "rules_source": table.source,
+        "default_attribute": table.attributes[0] if table.attributes else None,
+        "default_skill": table.default_skill or "",
+        "difficulty_offset": offset,
+        "attributes": attributes,
+        "skills": skills,
+    }
+
+
 def _dc_and_modifier(*, actor: str | None = None,
                      actor_state: ActorState | None = None,
                      rules: Rules | None = None,
@@ -295,12 +430,11 @@ def _dc_and_modifier(*, actor: str | None = None,
         parsed = _as_int(state.attributes.get(attr_name))
         # ⚠️ 不能用 `or` 兜底：属性值 0 是合法整数，`0 or 10` 会把它悄悄改成 10。
         value = DEFAULT_ATTRIBUTE_VALUE if parsed is None else parsed
-    attr_mod = _clamp((value - DEFAULT_ATTRIBUTE_VALUE) // 2,
-                      MODIFIER_FLOOR, MODIFIER_CEIL)
+    attr_mod = _attribute_modifier(value)
 
     skill_name = skill or (table.default_skill or None)
     rank = _as_int(state.skills.get(skill_name), 0) if skill_name else 0
-    skill_mod = _clamp(rank or 0, 0, MAX_SKILL_RANK)
+    skill_mod = _skill_modifier(rank)
 
     if declared_dc is not None:
         difficulty, dc_source = int(declared_dc), "declared"

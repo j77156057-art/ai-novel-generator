@@ -20,13 +20,28 @@ import unicodedata
 from dataclasses import dataclass
 from typing import Annotated, Literal
 
-from pydantic import Field, StringConstraints, model_validator
+from pydantic import ConfigDict, Field, StringConstraints, model_validator
 from sqlalchemy import select
 
 from app.agents.dialog.snapshot import text_hash
 from app.generation.chapter_labels import label_span
 from app.generation.planning import source_fingerprint
+from app.generation.story_web import StoryWeb
 from app.models import AssistantMessage, Generation, Project
+from app.outline_qa.closure_consistency import (
+    BUDGET_CODES,
+    CLOSURE_CLUES_MAX,
+    CLOSURE_FACTS_MAX,
+    CLOSURE_FRAMES_MAX,
+    CLOSURE_GRANTS_MAX,
+    CLOSURE_LAYERS_MAX,
+    CLOSURE_MOTIFS_MAX,
+    CLOSURE_PAYOFFS_MAX,
+    CLOSURE_ROUNDS_PER_LOOP_MAX,
+    CLOSURE_TOTAL_ROUNDS_MAX,
+    CLOSURE_TRICKS_MAX,
+    closure_budget_violations,
+)
 from app.schemas import StrictRequest
 
 Chapter = Annotated[int, Field(strict=True, ge=1, le=9999)]
@@ -163,6 +178,7 @@ LIMIT_CODES = (
     "too_many_trick_points", "fair_clues_out_of_range", "pass_no_over_limit",
     "duplicate_id", "bad_span", "plan_json_too_large",
     "threads_over_limit", "volumes_over_limit", "characters_over_limit",
+    *BUDGET_CODES,
 )
 
 
@@ -237,6 +253,145 @@ class TrickPoint(StrictRequest):
     reader_believed: Line
     truth: Line
     layer: int = Field(strict=True, ge=0, le=TIME_LAYER_MAX)
+
+
+# ── closure v2：引用式闭合契约（不复制正文/文本；全部引用 plan 既有 id）──────
+# 所有新模型都带默认值或只出现在可选 `closure` 内，旧 JSON 反序列化不受影响。
+# 上限不写进 pydantic max_length：超限统一由 `validate_limits` /
+# `closure_consistency.closure_budget_violations` 报出可读违规，绝不截断。
+CLOSURE_VERSION = 2
+
+
+class ClosureFact(StrictRequest):
+    """事实登记：premise / belief / truth / world。"""
+
+    id: str = Field(min_length=1, max_length=40)
+    kind: Literal["premise", "belief", "truth", "world"] = "premise"
+    initial: bool = False
+
+
+class KnowledgeGrant(StrictRequest):
+    """谁在哪一章哪个事件获得/确认了哪条事实（必须事件存在且章号一致）。"""
+
+    id: str = Field(min_length=1, max_length=40)
+    holder: str = Field(min_length=1, max_length=60)
+    fact: str = Field(min_length=1, max_length=40)
+    event: str = Field(pattern=r"^t\d{1,3}$")
+    chapter: Chapter
+
+
+class ClueUse(StrictRequest):
+    """一条线索的一次具体使用：绑定诡计、章节、原文 quote 与 premise fact。"""
+
+    id: str = Field(pattern=r"^c\d{1,3}$")
+    trick: str = Field(pattern=r"^k\d{1,2}$")
+    chapter: Chapter
+    quote: Line
+    fact: str = Field(min_length=1, max_length=40)
+
+
+class FrameSpec(StrictRequest):
+    """time_event 的 frame：事件属于哪个 loop 的哪个 RoundSpec。"""
+
+    event: str = Field(pattern=r"^t\d{1,3}$")
+    round: str = Field(default="", max_length=24)
+
+
+class RoundSpec(StrictRequest):
+    """一轮：id 形如 ``L0.R1``；child loop 的每轮用 parent_round 指回父轮。"""
+
+    id: str = Field(pattern=r"^L\d{1,2}\.R\d{1,2}$")
+    loop: str = Field(pattern=r"^L\d{1,2}$")
+    no: int = Field(strict=True, ge=1, le=LOOP_ROUNDS_MAX)
+    start_event: str = Field(pattern=r"^t\d{1,3}$")
+    end_event: str = Field(pattern=r"^t\d{1,3}$")
+    parent_round: str = Field(default="", max_length=24)
+
+
+class LoopTransition(StrictRequest):
+    """回边/闭合授权。rewind 必须给出存在于 time_model 与 theory 的 rewind_id；
+    close/exit 的 to_event 留空表示从 from_event 沿正向因果链收束到结局。"""
+
+    id: str = Field(min_length=1, max_length=40)
+    kind: Literal["rewind", "close", "exit"]
+    from_event: str = Field(pattern=r"^t\d{1,3}$")
+    to_event: str = Field(default="", max_length=16)
+    rewind_id: str = Field(default="", max_length=16)
+
+
+class LoopSpec(StrictRequest):
+    id: str = Field(pattern=r"^L\d{1,2}$")
+    depth: int = Field(strict=True, ge=0, le=TIME_LAYER_MAX)
+    rounds: int = Field(strict=True, ge=1, le=LOOP_ROUNDS_MAX)
+    parent_round: str = Field(default="", max_length=24)
+    #: 直接子 loop 的 id（父 loop 引用子 loop；纯引用，不复制文本）。
+    children: list[str] = Field(default_factory=list)
+    transitions: list[LoopTransition] = Field(default_factory=list)
+
+
+class TrickBinding(StrictRequest):
+    id: str = Field(pattern=r"^k\d{1,2}$")
+    truth_fact: str = Field(min_length=1, max_length=40)
+    belief_fact: str = Field(min_length=1, max_length=40)
+    premise_facts: list[str] = Field(default_factory=list)
+    reveal_event: str = Field(pattern=r"^t\d{1,3}$")
+
+
+class RewindRule(StrictRequest):
+    """回溯规则的前置事实/代价事实引用（不可为空）。"""
+
+    id: str = Field(pattern=r"^w\d{1,2}$")
+    precondition_facts: list[str] = Field(default_factory=list)
+    cost_facts: list[str] = Field(default_factory=list)
+
+
+class ClosureTheory(StrictRequest):
+    """闭合契约的时间理论引用层：只放 id，不复制 TimeModel/规则文本。"""
+
+    model_config = ConfigDict(extra="forbid", protected_namespaces=())
+
+    model_kind: Literal["fixed_loop", "branching", "overwrite", "plastic", "none"] = "none"
+    rules: list[str] = Field(default_factory=list)
+    rewinds: list[str] = Field(default_factory=list)
+    rewind_rules: list[RewindRule] = Field(default_factory=list)
+
+
+class MotifSpec(StrictRequest):
+    id: str = Field(min_length=1, max_length=40)
+    thread: int = Field(strict=True, ge=1)
+    plant_event: str = Field(default="", max_length=16)
+    payoff_event: str = Field(default="", max_length=16)
+
+
+class PayoffBinding(StrictRequest):
+    """thread 收束绑定：close_event 章号必须等于 thread.resolve 且可达 ending。"""
+
+    thread: int = Field(strict=True, ge=1)
+    close_event: str = Field(pattern=r"^t\d{1,3}$")
+    start_events: list[str] = Field(default_factory=list)
+
+
+class EndingSpec(StrictRequest):
+    final_event: str = Field(pattern=r"^t\d{1,3}$")
+    cutoff_chapter: Chapter
+
+
+class ClosureContract(StrictRequest):
+    """v2 闭合性协议。引用式语义层：所有事件/事实/线索/收束只引用已有 id。"""
+
+    version: Literal[2] = CLOSURE_VERSION
+    profile: Literal["time", "general"] = "time"
+    theory: ClosureTheory = Field(default_factory=ClosureTheory)
+    frames: list[FrameSpec] = Field(default_factory=list)
+    rounds: list[RoundSpec] = Field(default_factory=list)
+    loops: list[LoopSpec] = Field(default_factory=list)
+    facts: list[ClosureFact] = Field(default_factory=list)
+    grants: list[KnowledgeGrant] = Field(default_factory=list)
+    clues: list[ClueUse] = Field(default_factory=list)
+    tricks: list[TrickBinding] = Field(default_factory=list)
+    motifs: list[MotifSpec] = Field(default_factory=list)
+    payoffs: list[PayoffBinding] = Field(default_factory=list)
+    ending: EndingSpec
 
 
 @dataclass(frozen=True)
@@ -370,6 +525,13 @@ def validate_limits(plan: dict) -> list[LimitViolation]:
         if isinstance(value, list) and len(value) > limit:
             add(code, key, limit, len(value), f"{key} 最多 {limit} 条，当前 {len(value)} 条")
 
+    # closure v2 预算（总轮次/层数/frames/facts/grants/clues/payoffs/motifs/大小）。
+    # 没有 closure 的 legacy 计划完全不受影响；超限一律报出、不截断。
+    closure = data.get("closure")
+    if isinstance(closure, dict):
+        for code, path, limit, actual, message in closure_budget_violations(closure):
+            add(code, path, limit, actual, message)
+
     try:
         size = len(json.dumps(data, ensure_ascii=False))
     except (TypeError, ValueError):
@@ -396,6 +558,9 @@ class Plan(Architecture):
     loop_layers: list[LoopLayer] = Field(default_factory=list, max_length=LOOP_LAYERS_MAX)
     time_events: list[TimeEvent] = Field(default_factory=list, max_length=TIME_EVENTS_MAX)
     trick_points: list[TrickPoint] = Field(default_factory=list, max_length=TRICK_POINTS_MAX)
+    closure: ClosureContract | None = None
+    # ── StoryWeb v3：题材无关的复杂叙事织网（可选；legacy/v2 计划不填 → 行为不变）──
+    story_web: StoryWeb | None = None
 
     @model_validator(mode="after")
     def validate_story_threads(self):
@@ -487,6 +652,195 @@ def fingerprint(project, active):
 
 def outline_base(db, project):
     return fingerprint(project, active_row(db, project.id))
+
+
+# ── closure v2 投影（纯函数，供 pipeline._chapter_guidance / chapter_brief 复用）──
+def closure_chapter_guidance(
+    plan: dict, start: int, end: int, *, include_revealed_truth: bool = False,
+) -> list[str]:
+    """把 closure v2 投影成当前章范围可执行的纯文本卡（不读库、不调模型）。
+
+    - 只输出当前章涉及的时间层/轮次、只读线索、揭示边界、伏笔回收边界和结局收束；
+    - **揭示章之前绝不输出任何 trick.truth**；`include_revealed_truth=True`
+      （作者侧执行卡）也只允许在 ``reveal <= start``（即到达/越过揭示章）时出现；
+    - plan 没有 dict closure 时返回空列表（legacy 输出一个字符都不变）。
+    """
+    if not isinstance(plan, dict) or not isinstance(plan.get("closure"), dict):
+        return []
+    closure = plan["closure"]
+
+    def dicts(raw) -> list[dict]:
+        return [item for item in raw if isinstance(item, dict)] if isinstance(raw, list) else []
+
+    def as_int(value):
+        return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+    events = dicts(plan.get("time_events"))
+    by_id = {str(event.get("id")): event for event in events if event.get("id")}
+    index_by_id = {str(event.get("id")): i for i, event in enumerate(events)}
+    frames = dicts(closure.get("frames"))
+    frame_by_event = {str(frame.get("event")): frame for frame in frames
+                      if isinstance(frame.get("event"), str)}
+    rounds = dicts(closure.get("rounds"))
+    round_by_id = {str(item.get("id")): item for item in rounds if item.get("id")}
+    loops = dicts(closure.get("loops"))
+    loop_by_id = {str(item.get("id")): item for item in loops if item.get("id")}
+    layers = [item for item in dicts(plan.get("loop_layers")) if isinstance(item.get("depth"), int)]
+    layer_by_depth = {item["depth"]: item for item in layers}
+    trick_points = dicts(plan.get("trick_points"))
+    tricks_by_id = {str(item.get("id")): item for item in trick_points if item.get("id")}
+    clues = dicts(closure.get("clues"))
+    payoffs = dicts(closure.get("payoffs"))
+    threads = dicts(plan.get("threads"))
+    ending = closure.get("ending") if isinstance(closure.get("ending"), dict) else {}
+
+    lines: list[str] = [f"【闭合协议执行卡｜第{start}–{end}章】"]
+
+    # 1) 当前章涉及的时间层 / 轮次 / 事件
+    events_in_range = [event for event in events
+                       if as_int(event.get("chapter")) is not None
+                       and start <= event["chapter"] <= end]
+    if events_in_range:
+        parts = []
+        for event in events_in_range[:12]:
+            event_id = str(event.get("id"))
+            frame = frame_by_event.get(event_id, {})
+            round_id = str(frame.get("round") or "")
+            round_item = round_by_id.get(round_id, {})
+            loop_id = str(round_item.get("loop") or "")
+            loop_item = loop_by_id.get(loop_id, {})
+            depth = as_int(loop_item.get("depth"))
+            layer_text = "根层" if depth == 0 else (f"第{depth}层" if depth is not None else "未登记层")
+            label = event.get("time_label") or ""
+            kind = event.get("kind") or ""
+            parts.append(
+                f"第{event.get('chapter')}章 {event_id}（{round_id or '无轮次'}｜{layer_text}｜"
+                f"{kind}）{('：' + label) if label else ''}"
+            )
+        lines.append("本章时间层/轮次事件：" + "；".join(parts))
+
+    current_rounds: list[str] = []
+    for event in events_in_range:
+        round_id = str(frame_by_event.get(str(event.get("id")), {}).get("round") or "")
+        if round_id and round_id in round_by_id and round_id not in current_rounds:
+            current_rounds.append(round_id)
+    for round_id in current_rounds:
+        round_item = round_by_id[round_id]
+        loop_id = str(round_item.get("loop") or "")
+        loop_item = loop_by_id.get(loop_id, {})
+        parent = round_item.get("parent_round") or loop_item.get("parent_round") or "无"
+        lines.append(
+            f"轮次 {round_id}（loop {loop_id}，depth={loop_item.get('depth')}，"
+            f"start_event={round_item.get('start_event')}，end_event={round_item.get('end_event')}，"
+            f"parent_round={parent}）"
+        )
+    depths = []
+    for round_id in current_rounds:
+        loop_item = loop_by_id.get(str(round_by_id[round_id].get("loop") or ""), {})
+        depth = as_int(loop_item.get("depth"))
+        if depth is not None and depth not in depths:
+            depths.append(depth)
+    for depth in sorted(depths):
+        layer = layer_by_depth.get(depth)
+        if layer:
+            reset_text = "、".join(str(item) for item in (layer.get("reset") or [])) or "无"
+            lines.append(
+                f"第{depth}层时间规则边界：carry={layer.get('carry')}，reset={reset_text}，"
+                f"exit={layer.get('exit')}；内层不得重置外层 carry。"
+            )
+
+    # 2) 当前章可写的线索（只读可见线索；不输出 truth）
+    for clue in clues:
+        chapter = as_int(clue.get("chapter"))
+        if chapter is None or not start <= chapter <= end:
+            continue
+        trick = tricks_by_id.get(str(clue.get("trick")), {})
+        reveal = as_int(trick.get("reveal"))
+        lines.append(
+            f"线索 {clue.get('id')}（第{chapter}章，诡计 {clue.get('trick')}，"
+            f"事实 {clue.get('fact')}；第{reveal}章前只可写可见线索）：{clue.get('quote')}"
+        )
+
+    # 3) 揭示边界：揭示前只输出 reader_believed；任何情况下 chapter guidance 不输出 truth
+    for trick in trick_points:
+        tid = trick.get("id")
+        reveal = as_int(trick.get("reveal"))
+        if reveal is None:
+            continue
+        believed = str(trick.get("reader_believed") or "")
+        truth = str(trick.get("truth") or "")
+        if reveal <= start:
+            if include_revealed_truth and truth:
+                lines.append(f"作者侧真相卡：诡计 {tid} 已于第{reveal}章揭示，真相：{truth}")
+            else:
+                lines.append(f"揭示边界：诡计 {tid} 已于第{reveal}章揭示；本段只承接正文已写证据，不再提前复述。")
+        elif reveal > end:
+            lines.append(
+                f"揭示边界：诡计 {tid} 在第{reveal}章才揭示；本段（第{start}–{end}章）不得输出其真相，"
+                f"只可写可见线索或读者当前信念「{believed}」。"
+            )
+        else:
+            lines.append(
+                f"揭示边界：诡计 {tid} 于第{reveal}章到达揭示章；第{reveal}章之前的章不得输出其真相，"
+                f"揭示章须给出可验证证据与回收（本卡不提前给出真相文本）。"
+            )
+
+    # 4) 伏笔回收边界
+    for payoff in payoffs:
+        thread_no = payoff.get("thread")
+        close_id = str(payoff.get("close_event") or "")
+        close_event = by_id.get(close_id, {})
+        close_chapter = as_int(close_event.get("chapter"))
+        if not isinstance(thread_no, int) or not 1 <= thread_no <= len(threads):
+            continue
+        thread = threads[thread_no - 1]
+        if close_chapter is not None and start <= close_chapter <= end:
+            lines.append(
+                f"伏笔回收边界：thread {thread_no} 在第{close_chapter}章回收（close_event {close_id}）；"
+                f"不得早于该章完成回收，回收必须落到该因果事件。"
+            )
+        elif close_chapter is not None and close_chapter > end:
+            plant = as_int(thread.get("plant"))
+            if plant is not None and plant <= end:
+                lines.append(
+                    f"伏笔边界：thread {thread_no} 在第{thread.get('resolve')}章才回收；"
+                    f"本段（第{start}–{end}章）只铺垫/回响，不完成回收。"
+                )
+
+    # 5) 循环的 rewind / close / exit 授权边界（当前章触发时）
+    for loop in loops:
+        transitions = loop.get("transitions") if isinstance(loop.get("transitions"), list) else []
+        for transition in transitions:
+            if not isinstance(transition, dict):
+                continue
+            source = str(transition.get("from_event") or "")
+            source_event = by_id.get(source, {})
+            source_chapter = as_int(source_event.get("chapter"))
+            if source_chapter is None or not start <= source_chapter <= end:
+                continue
+            target = transition.get("to_event") or "沿正向因果链收束到结局"
+            rewind = transition.get("rewind_id") or ""
+            lines.append(
+                f"闭合授权：loop {loop.get('id')} 的 {transition.get('kind')} "
+                f"{source}→{target}" + (f"（rewind_id={rewind}）" if rewind else "")
+            )
+
+    # 6) 结局收束（只在涉及末章时投影；不包含任何 truth）
+    final_id = str(ending.get("final_event") or "")
+    final_event = by_id.get(final_id, {})
+    final_chapter = as_int(final_event.get("chapter"))
+    if final_chapter is not None and start <= final_chapter <= end:
+        lines.append(
+            f"结局收束：第{final_chapter}章由 final_event {final_id} 完成收束"
+            f"（cutoff_chapter={ending.get('cutoff_chapter')}）；"
+            f"所有 thread close / trick reveal / loop exit 必须能沿因果链到达该事件。"
+        )
+    return lines
+
+
+def closure_execution_card(plan: dict, start: int, end: int) -> list[str]:
+    """作者侧 temporal execution card：已揭示章（reveal ≤ start）才附真相文本。"""
+    return closure_chapter_guidance(plan, start, end, include_revealed_truth=True)
 
 
 def writer_brief(db, pid, chapter):
@@ -715,6 +1069,13 @@ def chapter_brief(db, pid, start, end=None, *, for_writer=False):
         logging.getLogger(__name__).warning("canonical plan projection unavailable project=%s", pid, exc_info=True)
     if not for_writer and start <= plan.volumes[-1].end <= end:
         lines.append("仅全书末章：" + plan.overview.ending)
+    if isinstance(row.payload.get("plan", {}).get("closure"), dict):
+        # closure v2 作者侧 temporal execution card（纯函数投影；揭示前不泄露 truth）。
+        lines.extend(closure_execution_card(plan.model_dump(), start, end))
+    if isinstance(row.payload.get("plan", {}).get("story_web"), dict):
+        from app.generation.story_web import story_web_execution_card
+
+        lines.extend(story_web_execution_card(plan.model_dump(), start, end))
     return "【作者已启用的全书总纲，按标注章号推进，计划不能充当前情】\n" + "\n".join(lines)
 
 

@@ -3,6 +3,46 @@
 格式：`## 版本（YYYY-MM-DD）` + 分组条目（新增 / 变更 / 修复 / 安全）。
 版本号与根目录 `VERSION` 一致，`/healthz` 的 `version` 字段就是它。
 
+## Upgrade 4（2026-12-26，未发版）
+
+### 新增
+
+- **五种文游模式专属体验**：跑团新增属性/技能声明→同源预告→一次骰子→`check_detail`（修正、总值、难度/规则来源、成长）→账本/writer snapshot 条件投影；酒馆新增对白优先舞台、话题/氛围、公开关系卡与仅作者可见的私下风向；模拟经营新增六时段权威轴、资源仪表、accepted-ledger-only 趋势与逐时段决策记录；冒险选项可带 approach/risk/stakes 元数据并严格 3 项对齐；共享舞台保留极限兼容，模式根 class/配色/组件独立。
+- **题材无关复杂叙事织网 v3**：`StoryWeb`（嵌套叙事层、承重因果节点、秘密/公平线索、读者/角色知情授予、承诺、关系弧与情感债、母题变奏、结局汇聚）；`outline_qa/story_web_consistency.story_web_gate` 12 组确定性判定与稳定违规码、预算不截断、`semantic="not_run"`。
+- **真正的生成与入口**：`story_architect.py` 装置配方/层方案/母题种子/最低复杂度；v3 pipeline 新增 `story_web` 阶段与 v3-only 审阅补充，整合器/复用产物前后强制拒坏；时间循环装置可选叠加 closure v2；`DeepTurn` 增 `planning_profile/planning_complexity/protocol_version`，`StoryPlanView` 可选 v3/v2/经典并显示织网门禁摘要；`story_web_chapter_guidance`/`story_web_execution_card` 接入分章与写作卡。
+
+### 修复
+
+- 跑团前端选项被原生 select 长选项撑破 390px（57px 溢出）→ `width/max-width 100% + min-width:0`；旧回合无 `check_detail` 不再空白猜测、不补算。
+- 酒馆不再让通用战斗式节拍抢主视觉；被拒关系变化不进公开关系/趋势；模拟资源趋势不再无账本可依却伪造曲线。
+- `_finish` 不再因 alignment 违规格把 checks 误重置为全绿；`story_web` 预算/对齐违规各组保留 `ok=False`。
+- 旧 v2 严格入口只存在测试的问题：HTTP deep 协议现在真正把 `protocol_version/closure_v2/planning_complexity` 注入 context，并兼容旧签名/恢复任务。
+- **织网生成健壮性**：`story_architect` 识别否定/排除时间装置（如「不可依赖时间循环」）与双时间线，避免误贴 loop 标签；StoryWeb 提供硬约束速查+正文原文库+按违规逐条的修复 hint（引文门禁不放松）；揭示/兑现节点须落在对应章承重节点（接受 reveal/finale/reversal/payoff/turn，拒 setup/echo）；模型调用对明确网络/限流瞬断做同尝试内短重试，不消耗 3 次纠错机会；整合器可安全 patch `story_web.*` 并由终态门禁复验，风险项写入 answer/memo；分章 guidance 提醒 summary 150–280 字上限。
+
+### 兼容 / 边界
+
+- legacy 与 closure v2 调用数、prompt、检查形状不改；非时间 v3 不要求 `time_model/time_events/trick_points/closure`；时间循环 v3 才叠加 closure v2。`models.py`/`db.py` 未改。
+- 织网阶段只做确定性结构闭合与有界重试，不冒充文学评审；不同模型/多题材的生成成功率与文学质量尚未统计或 A/B 盲评；未接入「先出提案→同意并深入」的协议透传；模拟初始资源/独立 KPI 与酒馆持久话题未扩后端模型。
+
+## Upgrade 3（2026-12-26，未发版）
+
+### 新增
+
+- **真实执行活动流**：`exec_event` 增加工具 `start_tool`（执行前 `running`）、不改语义阶段的 `pulse` 心跳、`tool.message` 错误/未执行原因、`done.pending_count` 与可读收尾；前端 `ExecActivity` 重做为当前动作控制台（实时计时、阶段轨、合并行、ARIA、移动端、错误可见），`applyExecEvent` 修乱序回退与终态残留，本机对话历史保存只读执行快照。
+- **闭合性大纲协议 v2**：可选 `Plan.closure: ClosureContract` + 纯函数 `outline_qa/closure_consistency.closure_gate`（互逆因果、授权回边、轮次完整、真嵌套、理论前置/代价、公平线索、知识见证、payoff/ending 因果收束、预算）；`evaluate_gate` 接入 `checks["closure"]`；pipeline 在 `protocol_version=2` 下严格生成/重试/拒绝并投影到章纲/写作执行卡。
+- **本场质感卡**：`generation/narrative_texture.py` 从真实总纲（当前章到期弧光、已到阶段伏笔、时间线）与公开世界物件生成 ≤900 字正向写法卡，接入首稿与重生成 user prompt；空数据保持提示词逐字节不变。
+- **文游舞台 v3**：`/play/:sid` 读取本局排演、local/difficulty/roles 真恢复与锁定、宣布式可达性同源、世界状态读引擎账本（接受/拒绝分列）、tabletop 只读检定预告/难度档/选择卡、沉浸阅读模式、真实场景底图与人物印章、原件重建的 PlaceMap 节点图、PlayHub 中文与移动端/错误反馈。
+
+### 修复
+
+- 正文流心跳把「写正文」打回「思考」且不恢复；`done` 覆盖瞬逝 `needs_human` 后不可读；SSE 失败回退 `/qa` 留下旧错误阶段与旧步骤；工具轮异常静默降级。
+- deslop 把参考语料 `conflict` 规则算进 hits/score/force_gaze/反馈；纯主题明示句无法进入改写候选、删除主题句因分数上升被拒；跨轮累计可删到原文约 78%；不拒绝新增 high；丢弃 `p_lyric_close` 正向指标；重生成丢失语感合同/镜头/目录与去 AI 腔。
+- `prose_contract` 的反抒情句与「允许意象收束」提示冲突；文游 declared 可达性回退全联通与后端矛盾、被拒变化当事实展示、角色/模式 422 从 UI 可达、存档点用 turn_id 当回数、多数步骤与焦点/aria 缺口。
+
+### 变更
+
+- `ExecState` / `AssistantChatStreamEvent` / `GenerationQuality` 类型补齐（`maxSeq/message/pendingCount`、`exec_event` 联合、`positive/conflicts`）。
+
 ## 1.0.0（2026-12-25）
 
 **阶段 A · 可私有化交付**：让这套东西能被「装到别人自己的机器上、数据不出门」地用起来。
@@ -204,7 +244,7 @@
 - **边界**：导出与检查都只读、不落库、不调模型（评的是已落库正文）；`dc:creator` 固定「未署名」；
   关闭 AI 标识不留审计记录；跨章连续性报告 `stale` 一律跳过。
 - **全量门禁（5766 口径，XML）**：`tests=5766 failures=0 errors=0 skipped=2`
-  （`D:/Temp/gate-20261225-stage_d4.xml`）。前两轮各 1 条红是**本机环境噪声**：
-  会话设了 `PYTEST_DEBUG_TEMPROOT=D:/Temp/pytest-docmind`，旧临时目录累积后子进程
+  （临时目录下 `gate-20261225-stage_d4.xml`）。前两轮各 1 条红是**本机环境噪声**：
+  会话设了指向固定临时目录的 `PYTEST_DEBUG_TEMPROOT`，旧临时目录累积后子进程
   pytest 垃圾回收被 safe-delete 钩子拦下（>50 文件）→ `test_seed_dir_resolution` 退出码 1；
   改用全新临时根后全绿（该脚本单独跑同样 exit 0，5 条断言全过）。

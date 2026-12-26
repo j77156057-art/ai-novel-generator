@@ -562,6 +562,13 @@ export const api = {
     request<import("./theatre").Performance>(`/projects/${pid}/theatre/${id}`),
   playRound: (pid: number, body: import("./theatre").TheatreInput) =>
     request<import("./theatre").Performance>(`/projects/${pid}/theatre`, jsonInit("POST", body)),
+  previewCheck: (pid: number, tid: number, body: import("./theatre").CheckPreviewRequest) =>
+    request<import("./theatre").CheckPreview>(
+      `/projects/${pid}/theatre/${tid}/preview-check`, jsonInit("POST", body)),
+  /** 跑团检定可选属性/技能（只读 GET；actor 作为 query 编码，旧后端无此端点时前端优雅降级）。 */
+  checkOptions: (pid: number, tid: number, actor: string) =>
+    request<import("./theatre").CheckOptions>(
+      `/projects/${pid}/theatre/${tid}/check-options?actor=${encodeURIComponent(actor)}`),
   theatrePlans: (pid:number, body:{source:number; horizon:number; focus:string; request_id:string}) =>
     request<{source:number;plans:import("./theatre").TheatrePlan[]}>(
       `/projects/${pid}/theatre/plans`, jsonInit("POST", body)),

@@ -9,6 +9,8 @@ import { itemGlyph } from "@/utils/proceduralArt";
 
 export interface InventoryItem {
   name: string;
+  /** world_state 的对象类（item / resource）；同名物品用 kind + owner 区分 key。 */
+  kind?: string;
   qty: number | null;
   unit: string;
   owner?: string;
@@ -24,8 +26,9 @@ const props = withDefaults(
   { highlightKey: null },
 );
 
-const rows = computed(() => (props.items ?? []).map((item) => ({
+const rows = computed(() => (props.items ?? []).map((item, index) => ({
   ...item,
+  rowKey: `${item.kind || "item"}:${item.owner || ""}:${item.name}:${index}`,
   glyph: itemGlyph(item.unit || "物品", item.name),
 })));
 </script>
@@ -36,11 +39,12 @@ const rows = computed(() => (props.items ?? []).map((item) => ({
     <ul v-if="rows.length" class="item-grid">
       <li
         v-for="item in rows"
-        :key="item.name"
+        :key="item.rowKey"
         class="item-card"
         :class="{ 'is-highlight': highlightKey === item.name,
                    'is-depleted': item.depleted }"
         :data-name="item.name"
+        :data-kind="item.kind || 'item'"
       >
         <span class="item-glyph" aria-hidden="true" v-html="item.glyph"></span>
         <span class="item-name">{{ item.name }}</span>

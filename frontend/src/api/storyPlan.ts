@@ -73,6 +73,8 @@ export interface StoryTurn extends Omit<StoryHistory,"created_at"> {
   conversation:{id:number; message:string; answer:string}[];
   planning_pipeline?:{
     version:string;roles:string[];
+    planning_profile?:string;
+    story_web?:StoryWebSummary;
     findings:{severity:"high"|"medium"|"low";area:string;reference:string;issue:string;consequence:string;suggestion:string}[];
     chapter_outline:string[];chapter_outline_count:number;
     blueprint_findings?:{
@@ -97,6 +99,16 @@ export interface StoryTurn extends Omit<StoryHistory,"created_at"> {
 }
 export interface StoryRequest {
   request_id:string; parent_id?:number; mode:Mode; section?:Section; plan?:StoryPlan; message:string; base:string; restart:boolean;
+  /** Upgrade4：仅深度规划（/story-room/deep）使用；普通讨论不发送。 */
+  planning_profile?:"classic"|"universal";
+  planning_complexity?:"standard"|"intricate"|"maximal";
+  protocol_version?:2|3;
+}
+export interface StoryWebSummary {
+  version:number; profile:string; complexity:"standard"|"intricate"|"maximal";
+  devices:string[]; layers:number; nested_layers:number; nodes:number;
+  secrets:number; clues:number; promises:number; bonds:number; motifs:number;
+  temporal_loop_required:boolean; web_hash:string;
 }
 export interface DeepStoryJob {
   job_id:number;status:"pending"|"running"|"success"|"failed";stage:string;error:string|null;

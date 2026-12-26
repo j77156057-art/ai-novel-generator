@@ -35,7 +35,7 @@ import { useRoute, useRouter } from "vue-router";
 import { ApiError, api, WritingCancelled } from "@/api/client";
 import { consentForCurrentPage } from "@/utils/ensembleConsent";
 import type { ExecEvent, ExecPhase, ExecStep } from "@/api/types";
-import { applyExecEvent, type ExecState } from "@/utils/execEvents";
+import { applyExecEvent, emptyExecState, settleExecState, type ExecState } from "@/utils/execEvents";
 import ExecActivity from "@/components/ExecActivity.vue";
 import AssistantActionCard from "@/components/AssistantActionCard.vue";
 import AssistantDataChips from "@/components/AssistantDataChips.vue";
@@ -95,6 +95,7 @@ import {
   sessionsKeyFor,
   trimEvidence,
   type ChatSession,
+  type StoredExecSnapshot,
   type StoredTurn,
 } from "./assistantChatHistory";
 import {
@@ -325,6 +326,10 @@ interface Turn {
   execThinking?: { chars: number; elapsed_ms: number } | null;
   /** 本轮耗时（ms）：取最后一次 `exec_event.at_ms`。 */
   durationMs?: number | null;
+  /** 最近一条 `exec_event.message`（真实阶段说明 / 降级原因）。 */
+  execMessage?: string | null;
+  /** 收尾事件携带的待确认数；done 后仍可读。 */
+  pendingCount?: number | null;
   /** 正文开始前拿到的证据条数：用于提前显示证据徽标。 */
   liveEvidenceCount?: number;
   /** 创作引导的一步（卡片）；与普通问答互斥。 */
@@ -596,7 +601,25 @@ function turnExecState(turn: Turn): ExecState {
     seen: turn.execSeen ?? {},
     thinking: turn.execThinking ?? null,
     durationMs: turn.durationMs ?? null,
+    maxSeq: Math.max(0, ...Object.keys(turn.execSeen ?? {}).map(Number)),
+    message: turn.execMessage ?? null,
+    pendingCount: turn.pendingCount ?? null,
   };
+}
+
+function writeExecState(turn: Turn, state: ExecState): void {
+  turn.phase = state.phase;
+  turn.execSteps = state.steps;
+  turn.execSeen = state.seen;
+  turn.execThinking = state.thinking;
+  turn.durationMs = state.durationMs;
+  turn.execMessage = state.message;
+  turn.pendingCount = state.pendingCount;
+}
+
+/** 真正产出过执行事件才需要收尾对账；没有 exec 帧的旧后端不凭空显示空面板。 */
+function hasExecFrames(turn: Turn): boolean {
+  return Object.keys(turn.execSeen ?? {}).length > 0;
 }
 
 function makeAssistantTurn(): Turn {
@@ -632,6 +655,8 @@ function makeAssistantTurn(): Turn {
     execSeen: {},
     execThinking: null,
     durationMs: null,
+    execMessage: null,
+    pendingCount: null,
   };
 }
 
@@ -787,6 +812,21 @@ function serializeTurn(turn: Turn, force = false): StoredTurn | null {
     item.thinking = {
       chars: turn.thinking.chars,
       duration_ms: turn.thinking.duration_ms ?? null,
+    };
+  }
+  if (!isUser && (Object.keys(turn.execSeen ?? {}).length > 0 || (turn.execSteps?.length ?? 0) > 0)) {
+    // 流式执行快照只保存在本机；恢复后不续跑，也不把旧阶段当作正在执行。
+    // 步骤上限与组件一致保留 60 条，超出时仍有总步数需另存，现阶段后端事件
+    // 本身上限 192 条，为 localStorage 体积在这里保留前 60 条并在阶段上可读。
+    const steps = (turn.execSteps ?? []).slice(0, 60).map((step) => ({ ...step }));
+    item.exec = {
+      phase: turn.phase ?? "queued",
+      durationMs: turn.durationMs ?? null,
+      thinking: turn.execThinking ? { ...turn.execThinking } : null,
+      message: turn.execMessage ?? null,
+      pendingCount: turn.pendingCount ?? null,
+      steps,
+      ...(interrupted ? { interrupted: true } : {}),
     };
   }
   if (!isUser && turn.webSearch) {
@@ -1000,6 +1040,33 @@ function restoreTurnsFromStored(parsed: StoredTurn[]): Turn[] {
                 typeof thinking.duration_ms === "number" ? thinking.duration_ms : null,
             }
           : null;
+      // 执行快照（可缺席）：旧存档不伪造，新存档只读回放。
+      const storedExec = raw.exec as StoredExecSnapshot | undefined;
+      if (storedExec && typeof storedExec === "object" && typeof storedExec.phase === "string") {
+        const phases: ExecPhase[] = [
+          "queued", "retrieving", "thinking", "tool", "writing",
+          "finalizing", "done", "error", "needs_human",
+        ];
+        const phase = phases.includes(storedExec.phase) ? storedExec.phase : "done";
+        const steps = Array.isArray(storedExec.steps)
+          ? storedExec.steps
+              .filter((step) => step && typeof step === "object" && typeof step.name === "string")
+              .map((step) => ({
+                ...step,
+                ...((step.status === "running") ? { status: "interrupted" } : {}),
+              }))
+          : [];
+        const seen: Record<number, boolean> = {};
+        for (let i = 1; i <= Math.max(1, steps.length * 2); i += 1) seen[i] = true;
+        turn.phase = phase;
+        turn.execSteps = steps;
+        turn.execSeen = seen;
+        turn.durationMs = typeof storedExec.durationMs === "number" ? storedExec.durationMs : null;
+        turn.execThinking = storedExec.thinking && typeof storedExec.thinking === "object"
+          ? { ...storedExec.thinking } : null;
+        turn.execMessage = typeof storedExec.message === "string" ? storedExec.message : null;
+        turn.pendingCount = typeof storedExec.pendingCount === "number" ? storedExec.pendingCount : null;
+      }
       turn.webSearch =
         raw.webSearch && typeof raw.webSearch === "object" ? raw.webSearch : null;
       turn.webSources = Array.isArray(raw.webSources)
@@ -2726,28 +2793,49 @@ async function send(): Promise<void> {
         (ev) => {
           // exec_event（upgrade2 / U-A）：同 seq 重复到达丢弃、steps 按 tool.seq 排序（VA5）。
           const next = applyExecEvent(turnExecState(turn), ev);
-          turn.phase = next.phase;
-          turn.execSteps = next.steps;
-          turn.execSeen = next.seen;
-          turn.execThinking = next.thinking;
-          turn.durationMs = next.durationMs;
+          writeExecState(turn, next);
+          void scrollToBottom();
         },
       );
     } catch (streamErr) {
       // 一个字都没收到时回落到一次性问答（旧能力不丢）；已出字则保留正文报错。
       if (!turn.answer) {
-        res = await api.assistantQa(request);
+        // 失败流的旧 phase / 步骤属于「失败的那次尝试」，不能与回退结果拼在
+        // 同一条气泡里（否则成功回答旁边挂着红色出错和旧工具计数）。
+        writeExecState(turn, emptyExecState());
+        try {
+          res = await api.assistantQa(request);
+        } catch (fallbackErr) {
+          writeExecState(turn, settleExecState(
+            emptyExecState(), "error", `执行失败：${textOf(fallbackErr)}`));
+          throw fallbackErr;
+        }
+        writeExecState(turn, settleExecState(
+          emptyExecState(), "done", "已切换为一次性回答并完成"));
       } else {
         throw streamErr;
       }
     }
     if (res) applyAssistantResult(turn, res, discussion);
+    // 老后端或丢帧：已有真实执行帧但一直没收到 done / error → 用实际成功响应
+    // 做一条本地收尾（seq 严格递增），不让状态永远停在「思考」。
+    if (hasExecFrames(turn) && turn.phase !== "done" && turn.phase !== "error") {
+      const settled = settleExecState(turnExecState(turn), "done", "回答已完成");
+      if (settled.pendingCount === null && turn.cards.length > 0) {
+        settled.pendingCount = turn.cards.length;
+      }
+      writeExecState(turn, settled);
+    }
     turn.loading = false;
     // 请求已把附件 id 交给后端（答疑/提卡都在服务端完成），草稿可以清空；
     // 真正的写库仍要用户在上方卡片上点确认。
     resetAttachments();
   } catch (err) {
     turn.error = `问答失败：${textOf(err)}`;
+    if (turn.phase !== "error") {
+      writeExecState(turn, settleExecState(
+        turnExecState(turn), "error", `问答失败：${textOf(err)}`));
+    }
     turn.loading = false;
   } finally {
     turn.streaming = false;
@@ -5018,12 +5106,14 @@ onMounted(async () => {
 
           <!-- 三层收敛的「真实执行」活动条（upgrade2 / U-A / UA4：L1 一行 → L2 步骤 → L3 单步） -->
           <ExecActivity
-            v-if="turn.streaming || (turn.execSteps?.length ?? 0) > 0"
+            v-if="turn.streaming || (turn.execSteps?.length ?? 0) > 0 || turn.phase === 'error' || (turn.pendingCount ?? 0) > 0"
             :phase="turn.phase ?? 'queued'"
             :steps="turn.execSteps ?? []"
             :thinking="turn.execThinking ?? null"
             :duration-ms="turn.durationMs ?? null"
             :streaming="!!turn.streaming"
+            :message="turn.execMessage ?? null"
+            :pending-count="turn.pendingCount ?? null"
           />
 
           <div
@@ -5031,7 +5121,7 @@ onMounted(async () => {
             class="loading-line"
           >助手正在读资料…</div>
 
-          <div v-if="turn.error" class="notice err">{{ turn.error }}</div>
+          <div v-if="turn.error" class="notice err" role="alert">{{ turn.error }}</div>
           <!-- 刷新时还在流式：明确标注不完整，并提供「重新填入上一条」 -->
           <div v-if="turn.interrupted && !turn.streaming" class="notice warn interrupted">
             <span>{{ turn.answer
