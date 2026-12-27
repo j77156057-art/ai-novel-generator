@@ -497,3 +497,26 @@ it("结果页显示织网结构门禁摘要，同时明说语义质量未被结�
   expect(summary.text()).toContain("结构通过不等于文学质量通过");
   expect(page.text()).toContain("复杂叙事织网");
 });
+it("深规划停在待处理审校时显示未完成窗口原因与续跑范围",async()=>{
+  const job={
+    job_id:9,status:"failed" as const,stage:"待处理审校",
+    error:"候选已生成，但仍有待处理审校：1 个逐线审校窗口未完成（逐线核查伏笔 5 的第 1–9 章）。点「从已保存阶段继续」只会重试未完成项；也可由作者审阅后直接应用候选。",
+    can_resume:true,turn_id:null,request_id:"req-deep-1",
+    pending_review:{
+      blueprint_findings:0,unchecked_count:1,fact_registry_issue:null,advisory_count:2,
+      unchecked_windows:[{key:"5/1",kind:"逐线核查",thread:5,window_start:1,
+        label:"逐线核查伏笔 5 的第 1–9 章",code:"invalid_model_structure",
+        error:"章纲引文与计划依据须分别逐字引用当前窗口的正文摘要和本线知识或到期节点",attempts:3}],
+    },
+  };
+  vi.mocked(api.storyRoom).mockResolvedValue({...book,deep_jobs:[job]});
+  const page=await open();
+  const box=page.get("[data-testid=deep-review-pending]");
+  expect(box.text()).toContain("逐线核查伏笔 5 的第 1–9 章");
+  expect(box.text()).toContain("章纲引文与计划依据须分别逐字引用");
+  expect(box.text()).toContain("已尝试 3 次");
+  expect(box.text()).toContain("续跑只会重试这些窗口");
+  expect(box.text()).toContain("2 条作者复核建议");
+  expect(page.get("[data-testid=deep-progress]").text()).toContain("从已保存阶段继续");
+  expect(api.resumeDeepStoryPlan).not.toHaveBeenCalled();
+});

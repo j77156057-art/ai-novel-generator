@@ -1283,7 +1283,7 @@ def _review_blueprint(provider, plan, outline, artifacts, checkpoint):
             for finding in review.findings:
                 text = chapters.get(finding.chapter, "")
                 thread = eligible.get(finding.thread)
-                if not thread or finding.quote.strip() not in text or len(finding.quote.strip()) < 6:
+                if not thread or not _evidence_quote_in_text(finding.quote, text):
                     raise PlanningError("每项发现必须对应本段已登记伏笔，且引用本章蓝图逐字短句")
                 due = thread["resolve"]
                 if (finding.issue == "early_reveal" and not thread["plant"] <= finding.chapter < due
@@ -1491,6 +1491,77 @@ def _valid_review_hits(plan: dict, outline: list[str], findings: Iterable[dict])
     return list(unique.values())
 
 
+_QUOTE_NORMALIZE_TRANS = str.maketrans({
+    "“": '"', "”": '"', "‘": "'", "’": "'", "「": '"', "」": '"',
+    "『": '"', "』": '"', "…": "...",
+    "：": ":", "，": ",", "；": ";", "！": "!", "？": "?", "（": "(", "）": ")",
+})
+
+
+def _evidence_quote_in_text(quote: str, text: str) -> bool:
+    """Whether a review quote is the source text verbatim up to whitespace/quotes.
+
+    Focused reviews kept failing when the model returned a valid excerpt but
+    changed curly quotes or inserted a newline. Normalize only whitespace,
+    quote style and trailing sentence punctuation; paraphrases still fail.
+    """
+    q = " ".join(str(quote or "").split()).strip()
+    t = " ".join(str(text or "").split()).strip()
+    if len(q) < 6 or not t:
+        return False
+    if q in t:
+        return True
+    norm = lambda value: re.sub(
+        r"\s+", "", value.translate(_QUOTE_NORMALIZE_TRANS)
+    ).strip("\"'。.!！?？…")
+    qn, tn = norm(q), norm(t)
+    return len(qn) >= 6 and qn in tn
+
+
+def _review_failure_record(failures: list[dict] | None, phase: str) -> dict:
+    """Safe, compact failure evidence for a resumable review window."""
+    last = (failures or [{}])[-1] if failures else {}
+    code = str(last.get("code") or "review_failed")
+    detail = str(last.get("detail") or last.get("type") or "审校模型未返回可用结果").strip()
+    if code == "model_request_failed":
+        detail = "模型请求失败：" + str(last.get("type") or "未知错误")
+    return {
+        "phase": phase,
+        "attempts": len(failures or []),
+        "code": code,
+        "error": detail[:240],
+    }
+
+
+def _unchecked_boundary_windows(artifacts: dict) -> list[dict]:
+    """Unfinished focused-review windows with persisted reasons, for UI/job prompts."""
+    saved = artifacts.get("blueprint_boundary_review")
+    if not isinstance(saved, dict):
+        return []
+    errors = saved.get("errors") if isinstance(saved.get("errors"), dict) else {}
+    found: list[dict] = []
+    for bucket, prefix in (("windows", "逐线核查"), ("routed_windows", "补充逐线核查")):
+        entries = saved.get(bucket)
+        if not isinstance(entries, dict):
+            continue
+        for key, value in entries.items():
+            if value is not None:
+                continue
+            thread_text, _, start_text = str(key).partition("/")
+            error = errors.get(key) if isinstance(errors.get(key), dict) else {}
+            found.append({
+                "key": str(key),
+                "kind": prefix,
+                "thread": int(thread_text) if thread_text.isdigit() else None,
+                "window_start": int(start_text) if start_text.isdigit() else None,
+                "label": str(error.get("phase") or f"伏笔 {thread_text} · 第 {start_text} 章起"),
+                "code": str(error.get("code") or "review_failed"),
+                "error": str(error.get("error") or "该窗口未返回合格的审校结果"),
+                "attempts": int(error.get("attempts") or 0),
+            })
+    return found
+
+
 def _routed_review_scope(
     thread: dict, bounds: dict[int, list[str]], chapter: int, end: int,
 ) -> tuple[int, set[int], set[int], set[int]]:
@@ -1520,9 +1591,15 @@ def _review_thread_boundaries(
     saved = artifacts.get("blueprint_boundary_review")
     if (not isinstance(saved, dict) or saved.get("revision") != revision
             or not isinstance(saved.get("windows"), dict)):
-        saved = {"revision": revision, "windows": {}}
+        saved = {"revision": revision, "windows": {}, "errors": {}}
         artifacts["blueprint_boundary_review"] = saved
     reviewed = saved["windows"]
+    # Persist why a window failed (validation vs provider error) so UI/job
+    # prompts can name the unfinished window and a resume carries the hint.
+    errors = saved.setdefault("errors", {})
+    if not isinstance(errors, dict):
+        errors = {}
+        saved["errors"] = errors
     active_results = []
     hits_by_thread = {}
     for item in hits:
@@ -1538,6 +1615,7 @@ def _review_thread_boundaries(
 
         def review_window(cache, key, chapters, planned, reportable, phase):
             if isinstance(cache.get(key), list):
+                errors.pop(key, None)
                 return cache[key]
             chapter_text = {chapter: outline[chapter - 1] for chapter in sorted(chapters)}
 
@@ -1545,10 +1623,11 @@ def _review_thread_boundaries(
                 result = _parse_model(FocusedReview)(raw)["findings"]
                 for item in result:
                     chapter, pivot = item["chapter"], item["basis_chapter"]
-                    quote, basis = item["quote"].strip(), item["basis_quote"].strip()
-                    if (item["thread"] != number or len(quote) < 6 or len(basis) < 6
-                            or quote not in chapter_text.get(chapter, "")
-                            or pivot not in planned or not any(basis in line for line in bounds[pivot])):
+                    if (item["thread"] != number
+                            or not _evidence_quote_in_text(item["quote"], chapter_text.get(chapter, ""))
+                            or pivot not in planned
+                            or not any(_evidence_quote_in_text(item["basis_quote"], line)
+                                       for line in bounds[pivot])):
                         raise PlanningError("章纲引文与计划依据须分别逐字引用当前窗口的正文摘要和本线知识或到期节点")
                     if (item["issue"] == "early_reveal" and not thread["plant"] <= chapter < pivot
                             or item["issue"] == "missing_payoff" and not chapter == pivot == thread["resolve"]):
@@ -1565,12 +1644,22 @@ def _review_thread_boundaries(
                 context["优先核查章"] = sorted(reportable)
                 prompt += ("\n逐章独立判断优先核查章是否存在泄底，可用其他章梳理上下文。"
                            "仅允许额外报告本线到期的行动或后果缺项。没有可核实的矛盾就返回空数组。")
+            prior = errors.get(key)
+            if isinstance(prior, dict) and prior.get("error") and prior.get("code") != "model_request_failed":
+                # Resume retries start from the same saved artifacts. Give the
+                # model the last structural failure instead of asking blind.
+                context["上次未通过原因（请修正；无充分逐字证据时返回 findings=[]）"] = str(prior["error"])[:240]
             checkpoint(f"正在{phase}", dict(artifacts))
-            result, _ = model_json(
-                provider, prompt + "\n输出结构：" + _json(FocusedReview.model_json_schema()),
+            result, failures = model_json(
+                _TransientRetryProvider(provider),
+                prompt + "\n输出结构：" + _json(FocusedReview.model_json_schema()),
                 _json(context), parse, attempts=3,
             )
             cache[key] = result
+            if isinstance(result, list):
+                errors.pop(key, None)
+            else:
+                errors[key] = _review_failure_record(failures, phase)
             checkpoint(f"{phase}已保存", dict(artifacts))
             return result
 
@@ -1964,6 +2053,7 @@ def run(provider, context: dict, artifacts: dict, checkpoint):
                       blueprint_repairs=repairs, fact_registry=registry["facts"],
                       fact_registry_issue=registry.get("issue"),
                       blueprint_review_unchecked=unchecked + broad_unchecked + state_unchecked + consistency_unchecked,
+                      blueprint_unchecked_windows=_unchecked_boundary_windows(artifacts),
                       chapter_consistency_findings=consistency_findings,
                       chapter_consistency_unchecked=consistency_unchecked)
     return integrated, artifacts

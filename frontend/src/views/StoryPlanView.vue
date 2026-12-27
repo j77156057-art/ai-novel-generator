@@ -446,9 +446,18 @@ function askThread(i:number){
     <button class="link-btn" @click="load()">重新加载</button>
     <router-link v-if="error.includes('模型')" to="/settings">模型设置</router-link>
   </div>
-  <div v-if="latestDeepJob&&(latestDeepJob.status==='pending'||latestDeepJob.status==='running'||latestDeepJob.status==='failed')" class="deep-progress" role="status" aria-live="polite">
+  <div v-if="latestDeepJob&&(latestDeepJob.status==='pending'||latestDeepJob.status==='running'||latestDeepJob.status==='failed')" class="deep-progress" role="status" aria-live="polite" data-testid="deep-progress">
     <span><b>{{latestDeepJob.can_resume||latestDeepJob.status==='failed'?"规划已暂停":"多 Agent 正在规划"}}</b>　{{latestDeepJob.stage||"准备阶段"}}</span>
     <small v-if="latestDeepJob.error">{{latestDeepJob.error}}</small>
+    <div v-if="latestDeepJob.status==='failed'&&latestDeepJob.pending_review?.unchecked_windows?.length" class="deep-review-list" data-testid="deep-review-pending">
+      <b>未完成的逐线审校窗口（续跑只会重试这些窗口，不会重跑已完成阶段）</b>
+      <ul>
+        <li v-for="win in latestDeepJob.pending_review.unchecked_windows" :key="win.key">
+          <span>{{win.label}}</span>：{{win.error}}<template v-if="win.attempts">（已尝试 {{win.attempts}} 次）</template>
+        </li>
+      </ul>
+      <small v-if="latestDeepJob.pending_review.advisory_count">另有 {{latestDeepJob.pending_review.advisory_count}} 条作者复核建议，不会阻塞续跑，可在候选审阅里查看。</small>
+    </div>
     <button v-if="latestDeepJob.can_resume" class="btn sm" :disabled="!!busy" @click="resumeDeep(latestDeepJob.job_id)">从已保存阶段继续</button>
   </div>
   <nav class="switch"><button :aria-pressed="pane==='book'" @click="pane='book'">总纲</button><button :aria-pressed="pane==='chat'" @click="pane='chat'">共创讨论</button></nav>
@@ -563,8 +572,13 @@ function askThread(i:number){
                   <template v-if="turn.planning_pipeline.blueprint_review_unchecked"> · {{turn.planning_pipeline.blueprint_review_unchecked}} 个窗口未核完</template>
                 </summary>
                 <p v-if="turn.planning_pipeline.blueprint_review_unchecked" class="review-warning" role="status">
-                  目前只有部分分段取得了合格复核结果。未核完的部分不代表通过，作者可以先看已返回的疑点。
+                  目前只有部分分段取得了合格复核结果。未核完的部分不代表通过；点上方「从已保存阶段继续」只会重试未完成窗口，不会重跑已完成阶段。作者也可以先看已返回的疑点。
                 </p>
+                <ul v-if="turn.planning_pipeline.blueprint_unchecked_windows?.length" class="unchecked-window-list" data-testid="unchecked-windows">
+                  <li v-for="win in turn.planning_pipeline.blueprint_unchecked_windows" :key="win.key">
+                    <b>{{win.label}}</b>：{{win.error}}<template v-if="win.attempts">（已尝试 {{win.attempts}} 次）</template>
+                  </li>
+                </ul>
                 <article v-for="(finding,i) in turn.planning_pipeline.blueprint_findings" :key="i">
                   <b>第 {{finding.chapter}} 章 · {{finding.issue==="early_reveal"?"可能提前揭晓":"可能缺少兑现"}}</b>
                   <p>{{finding.question}}（计划第 {{finding.due}} 章回收）</p>
@@ -947,6 +961,11 @@ small { font-size:12px; color:var(--fg-muted); font-weight:400 }
 .deep-progress { display:flex; align-items:center; gap:14px; flex-wrap:wrap; margin:8px 0 14px; padding:10px 14px; border:1px solid var(--border); border-radius:7px; background:var(--bg-sunken); color:var(--fg-muted); font-size:13px }
 .deep-progress b { color:var(--fg) }
 .deep-progress small { flex:1 1 100%; color:var(--fg-muted) }
+.deep-review-list { flex:1 1 100%; padding:8px 10px; border-left:2px solid var(--warning-ink,var(--accent-ink)); background:var(--bg-elev); border-radius:5px; line-height:1.6 }
+.deep-review-list b { color:var(--warning-ink,var(--accent-ink)); font-size:12px }
+.deep-review-list ul,.unchecked-window-list { margin:5px 0 0; padding-left:18px; line-height:1.65 }
+.unchecked-window-list { margin:7px 0 10px; color:var(--fg-muted); font-size:12px }
+.unchecked-window-list b { color:var(--warning-ink,var(--accent-ink)) }
 .arc-checkpoints { margin:16px 0 }
 .arc-checkpoints h4 { margin:0 0 8px; font-size:13px; color:var(--fg-muted) }
 .audit-line { display:flex; align-items:center; width:100%; gap:10px; margin-top:14px; padding:12px 15px; border:0; color:var(--accent-ink); background:var(--accent-soft); border-radius:6px; font:inherit; cursor:pointer; text-align:left }

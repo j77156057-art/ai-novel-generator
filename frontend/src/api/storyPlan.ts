@@ -48,6 +48,14 @@ export interface BlueprintRepair {
   status:"applied"|"kept"|"author_locked"|"false_positive";
   quote:string; updated_quote?:string; reason:string; retryable?:boolean;
 }
+export interface StoryUncheckedWindow {
+  key:string; kind?:string; thread?:number|null; window_start?:number|null;
+  label:string; code?:string; error:string; attempts?:number;
+}
+export interface StoryPendingReview {
+  blueprint_findings:number; unchecked_windows:StoryUncheckedWindow[];
+  unchecked_count:number; fact_registry_issue:string|null; advisory_count:number;
+}
 export interface ChapterConsistencyFinding {
   finding_id:string;
   chapter:number;related_chapter:number|null;
@@ -92,6 +100,7 @@ export interface StoryTurn extends Omit<StoryHistory,"created_at"> {
     consistency_decisions?:Record<string,ConsistencyDecision>;
     consistency_repair_candidates?:Record<string,ConsistencyRepairCandidate>;
     blueprint_review_unchecked?:number;
+    blueprint_unchecked_windows?:StoryUncheckedWindow[];
     fact_registry?:SharedStoryFact[];
     fact_registry_issue?:string;
     blueprint_repairs?:BlueprintRepair[];
@@ -113,6 +122,7 @@ export interface StoryWebSummary {
 export interface DeepStoryJob {
   job_id:number;status:"pending"|"running"|"success"|"failed";stage:string;error:string|null;
   can_resume:boolean;turn_id:number|null;request_id:string|null;
+  pending_review?:StoryPendingReview|null;
 }
 
 interface Original {label:string;text:string}

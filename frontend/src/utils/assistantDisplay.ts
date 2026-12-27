@@ -391,3 +391,16 @@ export function ingestAttachmentResultText(res: Record<string, unknown>): string
   if (!parts.length) return "";
   return `${parts.join("；")}。`;
 }
+
+/**
+ * 工具轮降级 / 本轮没有调用工具时的明示文案。
+ *
+ * 必须直说「本次未启用工具」，并把「不会生成待确认卡」讲清 —— 否则模型
+ * 一句「这就给你出确认卡」会被作者当成已经提卡，界面却一张卡也没有。
+ * 旧后端没有 tool_fallback_reason 时返回空串，调用方不渲染。
+ */
+export function toolFallbackNoticeText(reason: string | null | undefined): string {
+  const detail = String(reason || "").trim().replace(/[。；;\s]+$/u, "");
+  if (!detail) return "";
+  return `本次未启用工具：${detail}。涉及改设定、改章纲或写操作的请求本次不会生成待确认卡，请稍后重试。`;
+}

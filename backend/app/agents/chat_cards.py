@@ -227,6 +227,8 @@ def build_bible_edit_card(
     *, project: Any, payload: dict[str, Any] | None
 ) -> dict[str, Any] | None:
     """把【写设定】标记折成一张改 plot_bible 的提案卡；不可信就不提。"""
+    from app.agents import proposals as proposal_lib
+
     if not isinstance(payload, dict):
         return None
     name = str(payload.get("character") or "").strip()
@@ -236,12 +238,21 @@ def build_bible_edit_card(
         return None
     if len(value) > _MAX_VALUE_CHARS:
         return None
+    # 值里的编码损坏（U+FFFD 等）绝不能被折成「点确认就整份覆盖」的卡。
+    if proposal_lib.encoding_issues(value):
+        return None
 
     bible = project.plot_bible if isinstance(project.plot_bible, dict) else None
     if not bible:
         return None
     character = _resolve_character(bible, name)
     if character is None:
+        return None
+    index = next(
+        (i for i, item in enumerate(bible.get("characters") or []) if item is character),
+        -1,
+    )
+    if index < 0:
         return None
 
     new_bible = copy.deepcopy(bible)
@@ -255,6 +266,20 @@ def build_bible_edit_card(
     after_text = json.dumps(new_bible, ensure_ascii=False)
     if len(after_text) > _MAX_BIBLE_CHARS:
         return None
+    if proposal_lib.encoding_issues(after_text):
+        return None
+    # 整份文本重写必须证明「只改了声明的那一个字段」：其它路径多出任何
+    # 改动（包括乱码替换）就不出卡，避免确认后连带覆盖无关段落。
+    expected_path = f"characters[{index}]." + ".".join(
+        part for part in field.split(".") if part
+    )
+    changed_paths = proposal_lib.json_change_paths(bible, new_bible)
+    if changed_paths != [expected_path]:
+        return None
+    diff_summary = proposal_lib.describe_proposal_change(
+        json.dumps(bible, ensure_ascii=False), after_text,
+        proposal_type="fact_resolution", target_kind="project_plot_bible",
+    )["summary"]
 
     return build_pending_action(
         kind="proposal",
@@ -267,6 +292,7 @@ def build_bible_edit_card(
             "field": field,
             "old_value": old,
             "new_value": value,
+            "diff_summary": diff_summary,
             "requires_confirmation": True,
         },
         body={

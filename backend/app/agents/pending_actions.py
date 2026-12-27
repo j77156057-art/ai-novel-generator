@@ -542,6 +542,7 @@ def build_text_edit_proposal_action(
     from_issue: str | None = None,
     evidence: list[Mapping[str, Any]] | None = None,
     target_chars: int = 0,
+    before_text: str | None = None,
 ) -> dict[str, Any]:
     """组装一张「改写」待确认卡（**不落库**），带一份**可编辑的草稿**。
 
@@ -556,6 +557,27 @@ def build_text_edit_proposal_action(
     """
     if not (draft or "").strip():
         raise ValueError('草稿不能为空：改写提案要说明改成什么')
+    from app.agents import proposals as proposal_lib
+
+    # 编码校验必须早于卡片：乱码草稿不能出现在「点确认就写入」的卡上。
+    # 明确拒绝整份 JSON 目标里的非法 JSON / 非对象，别等确认时才 422。
+    draft_text = proposal_lib.ensure_encoding_clean(str(draft), field="草稿 after_text")
+    if proposal_type == "fact_resolution" or target_kind == "project_plot_bible":
+        import json
+
+        try:
+            parsed = json.loads(draft_text)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"整份剧情圣经草稿必须是合法 JSON 对象：{exc}") from exc
+        if not isinstance(parsed, dict):
+            raise ValueError("整份剧情圣经草稿必须是 JSON 对象（plot_bible 是 dict）")
+        # JSON 转义 \ufffd 解析后才是真正的替换字符；对规范文本再查一次。
+        proposal_lib.ensure_encoding_clean(
+            json.dumps(parsed, ensure_ascii=False), field="草稿 after_text",
+        )
+    change = proposal_lib.describe_proposal_change(
+        before_text, draft_text, proposal_type=str(proposal_type), target_kind=str(target_kind),
+    )
     body: dict[str, Any] = {
         "project_id": int(project_id),
         "type": str(proposal_type),
@@ -586,6 +608,10 @@ def build_text_edit_proposal_action(
             "from_issue": str(from_issue) if from_issue else "",
             # 原文多长：用户要能一眼看出「这一改是不是把大半段删了」。
             "target_chars": int(target_chars or 0),
+            # 整份文本改动面：编码已校验 + 告诉用户实际改了几处，避免盲确认。
+            "diff_summary": str(change["summary"]),
+            **({"changed_fields": int(change["changed_count"])}
+               if change.get("kind") == "json" else {}),
         },
         body=body,
     )

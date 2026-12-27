@@ -5,6 +5,7 @@ import {
   pendingActionKindLabel,
   pendingActionRiskMeta,
   rewriteFeedbackLines,
+  toolFallbackNoticeText,
 } from "@/utils/assistantDisplay";
 import type { AssistantPendingAction } from "@/api/types";
 
@@ -92,6 +93,18 @@ describe("附件投放卡片的展示", () => {
 
   it("没有可读字段时返回空串，交给调用方回退", () => {
     expect(ingestAttachmentResultText({})).toBe("");
+  });
+});
+
+describe("工具轮降级提示", () => {
+  it("明示本次未启用工具并保留原因，且说明不会生成待确认卡", () => {
+    const text = toolFallbackNoticeText("工具轮调用失败（连接重置）；无法生成或执行待确认卡。");
+    expect(text).toContain("本次未启用工具");
+    expect(text).toContain("工具轮调用失败（连接重置）");
+    expect(text).toContain("不会生成待确认卡");
+    // 不该把空原因/旧后端缺字段渲染成 scary 的「未启用」提示
+    expect(toolFallbackNoticeText("")).toBe("");
+    expect(toolFallbackNoticeText(undefined)).toBe("");
   });
 });
 

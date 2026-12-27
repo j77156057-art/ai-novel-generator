@@ -3470,6 +3470,12 @@ def _impl_propose_text_edit(*, db: Any, project_id: int, type: str,
             reason = issue_reason
         evidence = list(issue_evidence)
     target_chars = 0
+    from app.agents import proposals as proposal_lib
+
+    try:
+        target_before = proposal_lib.read_target(db, project_id, target_kind, target_id)
+    except Exception:  # noqa: BLE001 —— 目标暂时取不到仍可起草；确认时还有闸门
+        target_before = None
     if type == "text_edit" and target_kind == "generation_text":
         from app.models import Generation
 
@@ -3496,7 +3502,8 @@ def _impl_propose_text_edit(*, db: Any, project_id: int, type: str,
             project_id=project_id, proposal_type=type, target_kind=target_kind,
             target_id=target_id, draft=draft, reason=reason,
             risk_level=risk_level, from_issue=from_issue, evidence=evidence or None,
-            target_chars=target_chars)
+            target_chars=target_chars,
+            before_text=target_before.content if target_before is not None else None)
     except Exception as exc:  # noqa: BLE001 —— 提卡失败要说清原因
         return {"ok": False, "note": str(exc)}
     return {
@@ -3528,12 +3535,20 @@ def _impl_propose_text_fix(*, db: Any, project_id: int,
             "note": ("这一段没有可自动修正的标点问题"
                      "（外来英文词要人来判断，机器不替人改）"),
         }
+    from app.agents import proposals as proposal_lib
+
+    try:
+        before_text = proposal_lib.read_target(
+            db, project_id, "generation_text", str(generation_id)).content
+    except Exception:  # noqa: BLE001 - 原文取不到仍可起草，只是少一份差异摘要
+        before_text = None
     card = build_text_edit_proposal_action(
         project_id=project_id, proposal_type='text_edit',
         target_kind='generation_text', target_id=str(generation_id),
         draft=target['after'],
         reason=f"标点修正：第 {target['segment_no']} 段有 {target['changes']} 处标点事故"
                "（半角换全角 / 重复标点收成一个）",
+        before_text=before_text,
     )
     return {
         "ok": True,

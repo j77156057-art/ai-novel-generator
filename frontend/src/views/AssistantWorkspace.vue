@@ -70,6 +70,7 @@ import { createAttachmentDraft } from "@/utils/assistantAttachments";
 import {
   claimKindLabel,
   ingestAttachmentResultText,
+  toolFallbackNoticeText,
   wizardActionLabel,
   wizardTargetLabel,
 } from "@/utils/assistantDisplay";
@@ -3845,6 +3846,8 @@ const DETAIL_LABELS: Record<string, string> = {
   field: "字段",
   old_value: "原值",
   new_value: "新值",
+  diff_summary: "差异校验",
+  changed_fields: "改动字段数",
   requires_confirmation: "需要确认",
 };
 
@@ -5125,6 +5128,15 @@ onMounted(async () => {
           >助手正在读资料…</div>
 
           <div v-if="turn.error" class="notice err" role="alert">{{ turn.error }}</div>
+          <!-- 工具轮失败/未调用工具：明示本次未启用工具，避免把文字承诺当已提卡 -->
+          <div
+            v-if="!turn.loading && !turn.streaming && turn.toolFallbackReason"
+            class="notice warn tool-off-notice"
+            role="status"
+            data-testid="tool-off-notice"
+          >
+            {{ toolFallbackNoticeText(turn.toolFallbackReason) }}
+          </div>
           <!-- 刷新时还在流式：明确标注不完整，并提供「重新填入上一条」 -->
           <div v-if="turn.interrupted && !turn.streaming" class="notice warn interrupted">
             <span>{{ turn.answer
@@ -7528,6 +7540,20 @@ button.chat-more-item.on { color: var(--accent-ink); }
   flex: none;
   color: var(--warn);
   font-size: var(--fs-xs);
+}
+.tool-off-notice {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  align-items: baseline;
+  margin: 8px 0;
+  padding: 8px 11px;
+  font-size: var(--fs-xs);
+  line-height: 1.65;
+}
+.tool-off-notice strong {
+  color: var(--warn);
+  white-space: nowrap;
 }
 .feedback-history { font-size: var(--fs-sm); }
 .feedback-history p { color: var(--fg-muted); font-size: var(--fs-xs); line-height: 1.6; }

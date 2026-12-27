@@ -358,6 +358,71 @@ def test_author_only_blueprint_advice_does_not_create_infinite_resume_job(env, m
     assert candidate["planning_pipeline"]["blueprint_author_review"][0]["chapter"] == 3
 
 
+def test_unchecked_boundary_review_reports_window_detail_and_clears_after_resume(env, monkeypatch):
+    from types import SimpleNamespace
+
+    from app.agents import story_plan_pipeline
+    from app.llm import registry
+    from app.routers import settings as settings_router
+
+    http, factory, provider = env
+    monkeypatch.setattr(room, "SessionLocal", factory)
+    monkeypatch.setattr(settings_router, "load_persisted_llm_config", lambda db: None)
+    monkeypatch.setattr(registry, "get_provider_registry", lambda: SimpleNamespace(get=lambda _: provider))
+    windows = [{
+        "key": "5/1", "kind": "逐线核查", "thread": 5, "window_start": 1,
+        "label": "逐线核查伏笔 5 的第 1–9 章", "code": "invalid_model_structure",
+        "error": "章纲引文与计划依据须分别逐字引用当前窗口的正文摘要和本线知识或到期节点",
+        "attempts": 3,
+    }]
+    calls = []
+
+    def pipeline(_model, _context, artifacts, _checkpoint):
+        calls.append(deepcopy(artifacts))
+        pending = len(calls) == 1
+        return {
+            "plan": PLAN, "answer": "候选已整理", "memo": "审校有未完成窗口",
+            "chapter_outline": [f"第{chapter}章蓝图" for chapter in range(1, 7)],
+            "blueprint_findings": [],
+            "blueprint_author_review": [{
+                "chapter": 3, "thread": 1, "issue": "early_reveal", "question": "谁寄的信",
+                "due": 6, "quote": "角色猜到了身份", "reason": "可由作者判断", "suggestion": "保留",
+            }],
+            "blueprint_review_unchecked": 1 if pending else 0,
+            "blueprint_unchecked_windows": windows if pending else [],
+            "blueprint_repairs": [], "fact_registry": [], "fact_registry_issue": None,
+        }, artifacts
+
+    monkeypatch.setattr(story_plan_pipeline, "run", pipeline)
+    created = http.post(URL + "/deep", json=dict(body(http, "draft"), confirm_deep_planning=True))
+    assert created.is_success, created.text
+    job_url = f"{URL}/deep/{created.json()['job_id']}"
+    pending = http.get(job_url).json()
+    assert pending["status"] == "failed" and pending["can_resume"] is True
+    assert pending["stage"] == "待处理审校"
+    assert "伏笔 5 的第 1–9 章" in pending["error"]
+    assert "逐字引用" in pending["error"]
+    assert "只会重试未完成项" in pending["error"]
+    review = pending["pending_review"]
+    assert review["blueprint_findings"] == 0 and review["unchecked_count"] == 1
+    assert review["advisory_count"] == 1
+    assert review["unchecked_windows"] == windows
+    assert pending["can_resume"] is True
+    turn = http.get(f"{URL}/{pending['turn_id']}").json()
+    assert turn["planning_pipeline"]["blueprint_unchecked_windows"] == windows
+    assert turn["planning_pipeline"]["blueprint_review_unchecked"] == 1
+
+    resumed = http.post(job_url + "/resume")
+    assert resumed.is_success, resumed.text
+    done = http.get(job_url).json()
+    assert done["status"] == "success" and done["can_resume"] is False
+    assert done["pending_review"] is None
+    assert done["turn_id"] == pending["turn_id"]
+    turn = http.get(f"{URL}/{done['turn_id']}").json()
+    assert turn["planning_pipeline"]["blueprint_unchecked_windows"] == []
+    assert turn["planning_pipeline"]["blueprint_review_unchecked"] == 0
+
+
 def test_author_adoption_terminally_acknowledges_pending_deep_job(env, monkeypatch):
     from types import SimpleNamespace
 

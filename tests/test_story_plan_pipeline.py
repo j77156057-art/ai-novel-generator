@@ -561,6 +561,57 @@ def test_routed_review_resumes_failed_basis_then_keeps_rejected_hits_as_advice(m
     provider.chat.assert_not_called()
 
 
+def test_failed_boundary_window_persists_reason_and_resume_reports_and_clears_it(monkeypatch):
+    from unittest.mock import Mock
+
+    monkeypatch.setattr("time.sleep", lambda _seconds: None)
+    plan = _long_callback_plan()
+    plan["threads"] = plan["threads"][:1]
+    hits = [_broad_hit(9), _broad_hit(10)]
+    outline = ["阿澄看到姐姐把船票寄出"] * 27
+    invalid = dict(_broad_hit(10), basis_chapter=18, basis_quote="其他故事里的计划句子")
+    provider = Mock()
+    provider.chat.return_value = json.dumps({"findings": [invalid]}, ensure_ascii=False)
+    artifacts = {}
+    noop = lambda *_: None
+
+    findings, unchecked = pipeline._review_thread_boundaries(
+        provider, plan, outline, [], artifacts, noop, broad_findings=hits)
+
+    assert findings == [] and unchecked == 1
+    assert provider.chat.call_count == 3
+    saved = artifacts["blueprint_boundary_review"]
+    assert saved["routed_windows"] == {"1/6": None}
+    error = saved["errors"]["1/6"]
+    assert error["attempts"] == 3
+    assert "计划依据" in error["error"] or "逐字引用" in error["error"]
+    assert "补充逐线核查伏笔 1" in error["phase"]
+    pending = pipeline._unchecked_boundary_windows(artifacts)
+    assert [item["key"] for item in pending] == ["1/6"]
+    assert pending[0]["thread"] == 1 and pending[0]["window_start"] == 6
+    assert pending[0]["error"] == error["error"]
+    assert pending[0]["attempts"] == 3
+
+    # Resume with the saved artifact: only the failed window is retried, and
+    # a successful empty result clears the persisted error.
+    provider.reset_mock()
+    provider.chat.return_value = '{"findings":[]}'
+    findings, unchecked = pipeline._review_thread_boundaries(
+        provider, plan, outline, [], artifacts, noop, broad_findings=hits)
+    assert findings == [] and unchecked == 0
+    assert provider.chat.call_count == 1
+    assert artifacts["blueprint_boundary_review"]["errors"] == {}
+    assert pipeline._unchecked_boundary_windows(artifacts) == []
+
+
+def test_evidence_quote_normalizes_whitespace_and_quote_style_but_not_paraphrase():
+    text = "第2章《渡口》：阿澄说：“我昨晚看见姐姐把船票寄出。”"
+    assert pipeline._evidence_quote_in_text("阿澄说：“我昨晚看见姐姐把船票寄出。”", text)
+    assert pipeline._evidence_quote_in_text('阿澄说:"我昨晚看见姐姐把船票寄出"', text)
+    assert not pipeline._evidence_quote_in_text("姐姐昨夜把船票寄出", text)
+    assert not pipeline._evidence_quote_in_text("短句", text)
+
+
 @pytest.mark.parametrize("chapter", [17, 25])
 def test_routing_rechecks_unconfirmed_hit_even_when_a_primary_window_read_it(chapter):
     from unittest.mock import Mock

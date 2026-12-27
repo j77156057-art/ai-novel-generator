@@ -88,6 +88,7 @@ from __future__ import annotations
 import difflib
 import hashlib
 import json
+import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Callable, Iterable
@@ -728,6 +729,7 @@ def _coerce_after_content(proposal_type: str, after_text: str | None) -> str:
         raise PatchRejected(
             f"after_text 超长（{len(text)} > {MAX_TEXT_LEN}）"
         )
+    ensure_encoding_clean(text, field="after_text")
     if proposal_type == "fact_resolution":
         if not text.strip():
             return "{}"
@@ -741,7 +743,11 @@ def _coerce_after_content(proposal_type: str, after_text: str | None) -> str:
             raise PatchRejected(
                 "fact_resolution 的 after_text 必须是 JSON **对象**（plot_bible 是 dict）"
             )
-        return canonical_text(parsed)
+        # 也必须检查解析后的规范文本：`\ufffd` 作为 ASCII 转义写进 JSON
+        # 时原文扫描看不到 U+FFFD，解析后却会变成真正的损坏字符。
+        normalized = canonical_text(parsed)
+        ensure_encoding_clean(normalized, field="after_text")
+        return normalized
     if proposal_type == "prompt_edit" and not text.strip():
         raise PatchRejected("prompt_edit 的 after_text 不能为空（空串语义是「回到代码默认」，"
                             "那应该用删除覆写的独立流程，不在提案通道里表达）")
@@ -751,6 +757,123 @@ def _coerce_after_content(proposal_type: str, after_text: str | None) -> str:
             "如需移除整个分片，请在语料管理里删除（那是另一条独立流程）"
         )
     return text
+
+
+# ====================================================================
+# 编码损坏与整份文本改动差异校验（卡片 / 创建 / 批准共用）
+# ====================================================================
+
+_BAD_CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+_LONE_SURROGATE_RE = re.compile(r"[\ud800-\udfff]")
+
+
+def encoding_issues(text: str | None) -> list[str]:
+    """识别编码损坏与不可见控制字符（U+FFFD / NUL / 未配对代理项）。"""
+    value = str(text or "")
+    issues: list[str] = []
+    replacements = value.count("\ufffd")
+    if replacements:
+        issues.append(f"含 {replacements} 个 Unicode 替换字符 U+FFFD（典型为 UTF-8 编码损坏）")
+    controls = len(_BAD_CONTROL_RE.findall(value))
+    if controls:
+        issues.append(f"含 {controls} 个不可见控制字符")
+    surrogates = len(_LONE_SURROGATE_RE.findall(value))
+    if surrogates:
+        issues.append(f"含 {surrogates} 个未配对代理项字符")
+    return issues
+
+
+def ensure_encoding_clean(text: str | None, *, field: str = "after_text") -> str:
+    """含编码损坏的整份文本不得构造待确认卡、创建或批准提案。
+
+    整份剧情圣经/正文重写一旦夹带 U+FFFD，确认后会把无关段落写坏；在最早
+    的卡片构造点与最后的创建/批准/应用闸门都拒绝，避免只靠前端肉眼发现。
+    """
+    value = str(text or "")
+    issues = encoding_issues(value)
+    if issues:
+        raise PatchRejected(
+            f"{field} 未通过编码校验：{'；'.join(issues)}。"
+            "请重新读取原文后再生成，切勿确认这张卡。"
+        )
+    return value
+
+
+def _json_diff_paths(before: Any, after: Any, path: str = "") -> list[str]:
+    """递归列出 JSON 改动路径（叶子值变更 / 增删键 / 数组长度变化）。"""
+    if type(before) is not type(after):
+        return [path or "$"]
+    if isinstance(before, dict):
+        out: list[str] = []
+        for key in sorted(set(before) | set(after)):
+            child = f"{path}.{key}" if path else str(key)
+            if key not in before or key not in after:
+                out.append(child)
+            else:
+                out.extend(_json_diff_paths(before[key], after[key], child))
+        return out
+    if isinstance(before, list):
+        out = []
+        if len(before) != len(after):
+            out.append(f"{path}.length" if path else "length")
+        for index, (left, right) in enumerate(zip(before, after)):
+            out.extend(_json_diff_paths(left, right, f"{path}[{index}]"))
+        return out
+    return [] if before == after else [path or "$"]
+
+
+def json_change_paths(before: Any, after: Any) -> list[str]:
+    """公开给整份设定卡构造点复用的 JSON 差异路径列表。"""
+    return _json_diff_paths(before, after)
+
+
+def describe_proposal_change(
+    before_text: str | None,
+    after_text: str,
+    *,
+    proposal_type: str = "",
+    target_kind: str = "",
+) -> dict[str, Any]:
+    """给人看的差异摘要，用于卡片 detail 与失败提示。
+
+    整份 JSON（plot_bible）按字段列出改动；其余整段文本按字数增减描述。
+    这里只负责告诉作者「整份替换实际改了几处」，不替作者决定是否允许修改。
+    """
+    after_text = str(after_text or "")
+    before_text = str(before_text or "")
+    after_json = None
+    before_json = None
+    if proposal_type == "fact_resolution" or target_kind == "project_plot_bible":
+        try:
+            before_json = json.loads(before_text) if before_text.strip() else None
+            after_json = json.loads(after_text)
+        except (TypeError, ValueError):
+            before_json = after_json = None
+    if isinstance(before_json, (dict, list)) and isinstance(after_json, (dict, list)):
+        paths = _json_diff_paths(before_json, after_json)
+        shown = "、".join(paths[:4]) + (" 等" if len(paths) > 4 else "")
+        summary = (
+            f"改动 {len(paths)} 处字段：{shown}" if paths
+            else "未检测到字段变化"
+        )
+        return {"summary": summary, "changed_count": len(paths),
+                "changed_paths": paths[:30], "kind": "json"}
+    if not before_text:
+        return {"summary": f"整段写入：新 {len(after_text)} 字",
+                "changed_count": 0, "changed_paths": [], "kind": "text"}
+    matcher = difflib.SequenceMatcher(None, before_text, after_text)
+    added = removed = 0
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        if tag in ("replace", "delete"):
+            removed += i2 - i1
+        if tag in ("replace", "insert"):
+            added += j2 - j1
+    summary = (
+        f"整段改写：原 {len(before_text)} 字 → 新 {len(after_text)} 字"
+        f"（新增 {added} / 删除 {removed} 字）"
+    )
+    return {"summary": summary, "changed_count": 0, "changed_paths": [],
+            "kind": "text"}
 
 
 # ====================================================================
@@ -1140,6 +1263,9 @@ def approve_proposal(
     """
     try:
         validate_action(proposal.status, "approve")
+        # 历史 pending 行若夹带乱码，也不允许在批准阶段放行。
+        ensure_encoding_clean(proposal.after_text, field="after_text")
+        _coerce_after_content(str(proposal.type), proposal.after_text)
         proposal.status = "approved"
         proposal.approved_by = actor
         proposal.approved_at = _now_utc()

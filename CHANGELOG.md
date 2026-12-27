@@ -3,6 +3,36 @@
 格式：`## 版本（YYYY-MM-DD）` + 分组条目（新增 / 变更 / 修复 / 安全）。
 版本号与根目录 `VERSION` 一致，`/healthz` 的 `version` 字段就是它。
 
+## 深规划审校续跑提示 + 整份文本提案编码/差异校验 + 工具未启用明示（2026-12-27，未发版）
+
+### 修复
+
+- **深规划逐线审校失败窗口：原因可见、续跑有据**（`story_plan_pipeline.py` / `story_plan.py` / `StoryPlanView.vue`）：
+  - 逐线审校失败时不再只写 `None`，持久化 `{phase, attempts, code, error}`；成功清除旧错。续跑只重试未完成窗口（已完成跳过），重试会把上次结构失败原因注入上下文，并像 `_call` 一样对 provider 套 `_TransientRetryProvider` 处理连接瞬断。
+  - 引文证据匹配新增 `_evidence_quote_in_text`：忽略空白、中英文引号/冒号/逗号/分号/感叹问号等常见等价标点与末尾句号，仍要求 ≥6 字且为原文连续子串，不接受转述；用于逐线 `quote`/`basis_quote` 与广域分章审阅。
+  - 停在「待处理审校」时任务 error 改为具体窗口/最近失败原因，并说明续跑只重试未完成项；`GET /story-room/deep/{id}` 新增 `pending_review`（未完成窗口、计数、作者建议数等，仅 failed 返回）；候选 turn 的 `planning_pipeline` 新增 `blueprint_unchecked_windows`。前端进度区与分章复核区列出窗口标签、失败原因、尝试次数与续跑范围；resume 开始时清掉上一轮旧明细，成功后 `pending_review` 为 null。
+- **整份文本提案的编码与差异闸门**（`agents/proposals.py` / `pending_actions.py` / `chat_cards.py` / `registry.py`）：
+  - 新增 `encoding_issues` / `ensure_encoding_clean`：拒绝 U+FFFD、不可见控制字符、未配对代理项；`fact_resolution` 在创建/批准/应用时对原文与解析后的规范 JSON 双重检查，拦截 `\ufffd` ASCII 转义绕过（422，不落提案/不写业务表）。`approve_proposal` 对历史 pending 乱码行也拒绝。
+  - 新增 `describe_proposal_change` / `json_change_paths`：整份剧情圣经按 JSON 字段路径列出改动数（如「改动 1 处字段：characters[0].motivation」），整段正文按原/新字数与增删字数给摘要；卡片 detail 增加 `diff_summary`（JSON 修订另有 `changed_fields`），前端卡片展示「差异校验/改动字段数」。
+  - 新增 `build_text_edit_proposal_action` 编码/JSON 校验与 `before_text` 差异摘要；`propose_text_edit`/`propose_text_fix` 读取目标原文（取不到时仍可起草，不阻断旧行为）。
+  - `build_bible_edit_card`（【写设定】整份剧情圣经卡）：value 与 `after_text` 均须编码干净，deepcopy 后 JSON 差异必须**恰好只有** `characters[i].<field>` 一个路径，否则不出卡；合格卡带 `diff_summary`。
+- **工具轮降级 / 未调用工具时明示「本次未启用工具」**（`routers/assistant.py` / `AssistantWorkspace.vue` / `assistantDisplay.ts`）：
+  - `/assistant/chat/stream` 的 `done` 新增 `tool_fallback_reason`：工具轮普通异常时说明工具轮调用失败（安全截断原因）；需要工具但模型未调用（无 trace/results）时说明未调用；有工具结果/调用时不误报。`steps` 增加「工具状态 · 本次未启用工具」。
+  - 回答模型收到同一事实（user 上下文 + system prompt）：本轮未启用工具，禁止声称已提卡/已调用工具/已提交待确认卡/「这就给你出卡」，只能说明无法提卡并建议重试。
+  - 助手消息在 done 后显示 `.tool-off-notice`（`data-testid="tool-off-notice"`）：「本次未启用工具：<原因>。涉及改设定、改章纲或写操作的请求本次不会生成待确认卡，请稍后重试。」旧后端缺字段不渲染。
+
+### 测试与验证
+
+- 后端新增/补充 **+13 条**：`test_text_proposal_guard.py` 8 条（编码/转义绕过/卡片 diff/写设定卡防篡改/创建与批准 422 且零写入）；`test_story_plan_pipeline.py` +2（失败窗口原因持久化与续跑清除、引文归一化）；`test_story_plan.py` +1（路由 pending_review/error/续跑清空）；`test_assistant_chat_stream_cards.py` +2（工具轮失败明示与模型约束、无调用提示、不误报）。
+- 前端新增 **+2 条**：`assistantDisplay.test.ts`（`toolFallbackNoticeText`）与 `storyPlan.test.ts`（待处理审校窗口与续跑范围 UI）。
+- 全量门禁与构建（2026-12-27，隔离环境）：全量 pytest XML **tests=6861 failures=0 errors=0 skipped=0**、time=1046.384s（较上轮 6848 +13；XML SHA256 `381dedb2671efd502716efcd606dad332acd69a294f74414924bd1f896971bf6`，`D:/Temp/gate-20261227-fixes-r8b2.xml`）；`npx vue-tsc --noEmit` exit 0；`npx vitest run` **67 文件 / 588 passed**（+2，9.08s）；`npm run build` exit 0（`✓ built in 13.81s`，114 files / 2.89 MB，构建后清理 dist）。
+- 定向回归：`tests/test_story_plan*.py`、`tests/test_story_web_pipeline.py`、`tests/test_blueprint_repair.py`、`tests/test_outline_proposal*.py`、`tests/test_assistant*.py`、`tests/test_action_proposals.py`、`tests/test_pending_operations.py`、`tests/test_qa_core3*.py` 等 37 文件通过；前端全量 vitest 通过。
+
+### 更正与边界
+
+- **对 R7 报告的更正**：Round 7 里 plot_bible 提案 `after_text` 出现的 4 处 U+FFFD，经复盘更可能是验收脚本 `assistant_probe.py` 按 2048 字节分块后逐块 `utf-8/replace` 解码造成的客户端损坏；服务端 `build_bible_edit_card` 只做 deepcopy + 单字段替换 + `json.dumps`，不会随机改坏其它字段。本轮服务端校验是防御性加固，不应被当作已复现服务端乱码 bug 的证据。
+- 未在修后重新用真实 DeepSeek 跑完整深规划；真实窗口是否在 3 次内通过仍取决于模型输出，但现在失败原因可见、续跑带提示并更宽容。工具提示仅在流式 done 后展示；`/qa` 同步路径复用既有 `tool_fallback_reason`，未新增独立提示条。R7 发现的 OpenCode Go 工具轮连接重置/流式不稳定属上游问题，本轮未改。
+
 ## OpenCode Go 思考档位默认调整 + DeepSeek Flash 真实补测（2026-12-27，未发版）
 
 ### 变更

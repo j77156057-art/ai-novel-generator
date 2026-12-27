@@ -348,6 +348,11 @@ def deep_plan_job_to_dict(run: OutlineRun) -> dict:
         "job_id": run.id, "status": run.status,
         "stage": (run.stage or "").removeprefix("story_plan:"),
         "error": run.error,
+        "pending_review": (
+            payload.get("pending_review")
+            if run.status == "failed" and isinstance(payload.get("pending_review"), dict)
+            else None
+        ),
         "can_resume": not active and not payload.get("resume_blocked") and (
             run.status == "failed" or inactive and run.status in ("pending", "running")
         ),
@@ -362,6 +367,46 @@ def _review_pending(integrated: dict) -> bool:
         integrated.get("blueprint_findings")
         or integrated.get("blueprint_review_unchecked")
         or integrated.get("fact_registry_issue")
+    )
+
+
+def _pending_review_summary(integrated: dict) -> dict:
+    """Structured unfinished-review report exposed on failed deep jobs."""
+    windows = [
+        dict(item) for item in (integrated.get("blueprint_unchecked_windows") or [])
+        if isinstance(item, dict)
+    ]
+    unchecked = int(integrated.get("blueprint_review_unchecked") or 0)
+    issue = integrated.get("fact_registry_issue")
+    return {
+        "blueprint_findings": len(integrated.get("blueprint_findings") or []),
+        "unchecked_windows": windows,
+        "unchecked_count": max(unchecked, len(windows)),
+        "fact_registry_issue": str(issue)[:240] if issue else None,
+        "advisory_count": len(integrated.get("blueprint_author_review") or []),
+    }
+
+
+def _pending_review_error(summary: dict) -> str:
+    parts: list[str] = []
+    if summary.get("blueprint_findings"):
+        parts.append(f"{summary['blueprint_findings']} 项分章疑点待修复")
+    windows = summary.get("unchecked_windows") or []
+    if windows:
+        labels = [str(item.get("label") or item.get("key") or "审校窗口") for item in windows]
+        shown = "、".join(labels[:3]) + (" 等" if len(labels) > 3 else "")
+        parts.append(f"{len(windows)} 个逐线审校窗口未完成（{shown}）")
+        first_error = next((str(item.get("error")) for item in windows if item.get("error")), "")
+        if first_error:
+            parts.append(f"最近失败原因：{first_error[:140]}")
+    elif summary.get("unchecked_count"):
+        parts.append(f"{summary['unchecked_count']} 项审校未完成")
+    if summary.get("fact_registry_issue"):
+        parts.append("共享事实登记有冲突")
+    detail = "；".join(parts) or f"{summary.get('unchecked_count', 0)} 项审校未完成"
+    return (
+        f"候选已生成，但仍有待处理审校：{detail}。"
+        "点「从已保存阶段继续」只会重试未完成项；也可由作者审阅后直接应用候选。"
     )
 
 
@@ -948,12 +993,14 @@ def run_deep_story_plan_job(job_id: int, pid: int) -> None:
                 "blueprint_findings": integrated.get("blueprint_findings", []),
                 "blueprint_author_review": integrated.get("blueprint_author_review", []),
                 "blueprint_review_unchecked": integrated.get("blueprint_review_unchecked", 0),
+                "blueprint_unchecked_windows": integrated.get("blueprint_unchecked_windows", []),
                 "blueprint_repairs": integrated.get("blueprint_repairs", []),
                 "fact_registry": integrated.get("fact_registry", []),
                 "fact_registry_issue": integrated.get("fact_registry_issue"),
             },
         )
         pending_review = _review_pending(integrated)
+        review_summary = _pending_review_summary(integrated) if pending_review else None
         existing_turn = None
         if payload.get("turn_id"):
             existing_turn = db.get(AssistantMessage, payload["turn_id"])
@@ -975,12 +1022,13 @@ def run_deep_story_plan_job(job_id: int, pid: int) -> None:
         payload["artifacts"] = artifacts
         payload["turn_id"] = row.id
         payload["phase"] = "completed"
+        if review_summary is not None:
+            payload["pending_review"] = review_summary
+        else:
+            payload.pop("pending_review", None)
         final_status = "failed" if pending_review else "success"
         final_stage = "story_plan:待处理审校" if pending_review else "story_plan:completed"
-        final_error = (
-            "候选已生成，但仍有待处理的伏笔审校或共享事实问题，可从已保存阶段继续。"
-            if pending_review else None
-        )
+        final_error = _pending_review_error(review_summary) if review_summary else None
         result = db.execute(_owned_deep_job(job_id, pid, claim_id).values(
             result_json=json.dumps(payload, ensure_ascii=False), status=final_status,
             stage=final_stage, error=final_error, finished_at=_now_utc().replace(tzinfo=None),
@@ -1104,6 +1152,8 @@ def resume_deep_story_plan(pid: int, job_id: int, background: BackgroundTasks,
         OutlineRun.status == observed_status, OutlineRun.started_at == run.started_at,
     ).execution_options(synchronize_session=False)
     project, active = book(db, pid)
+    # 上一轮待处理审校的明细在续跑开始时即过期；运行/再次失败期间不再回放旧窗口。
+    payload.pop("pending_review", None)
     if story.fingerprint(project, active) != body.base:
         payload["resume_blocked"] = True
         db.execute(conditional.values(
@@ -1116,7 +1166,8 @@ def resume_deep_story_plan(pid: int, job_id: int, background: BackgroundTasks,
         return deep_plan_job_to_dict(run)
     claimed = db.execute(conditional.values(status="pending", error=None, finished_at=None,
              started_at=_now_utc().replace(tzinfo=None),
-             stage="story_plan:恢复已保存阶段"))
+             stage="story_plan:恢复已保存阶段",
+             result_json=json.dumps(payload, ensure_ascii=False)))
     db.commit()
     db.refresh(run)
     if claimed.rowcount == 1:
