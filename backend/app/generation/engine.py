@@ -10434,9 +10434,10 @@ def _assemble_quality(
             else ("终稿正文本身未收束" if not final_ends_complete else None)
         ),
     }
-    quality["passed"] = bool(
+    structure_passed = bool(
         gate_final.get("passed") and final_ends_complete and not truncated_source
     )
+    quality["passed"] = structure_passed
     if truncated_source:
         warnings.append("初稿被截断，终稿来自截断稿，本章按不合格章记录")
     # 提示版本留痕：这一章是在哪套提示下生成的（与闸门 v11 口径对齐）。
@@ -10540,7 +10541,125 @@ def _assemble_quality(
                            written + 1, fast_mode=fast_mode, trace=ctx)
         chapter_state.attach(db, project, provider, text, quality, chapter_label,
                              written + 1, fast_mode=fast_mode, trace=ctx)
+    # 章节合同写后验收（must_not / required_change / 不可逆状态 / 终章收束门）：
+    # 只在作者配置了可执行合同或已有验收历史时触发；无合同零调用、旧口径不变。
+    _attach_authorial_contract_acceptance(
+        db, project, provider, text, quality, warnings,
+        chapter=chapter,
+        chapter_label=chapter_label,
+        before_segment=written + 1,
+        authorial_trace=ctx.get("_authorial_context"),
+        structure_passed=structure_passed,
+        legacy_continuity_high=(quality.get("continuity_check") or {}).get("high"),
+    )
     return quality, warnings, repetition
+
+
+def _authorial_focus_from_trace(trace) -> list[dict] | None:
+    """从作者性 trace 取本章实际选入的焦点（供验收核对使用与冷却）。"""
+    if not isinstance(trace, dict):
+        return None
+    soft = trace.get("soft_layer")
+    if not isinstance(soft, list):
+        return None
+    out: list[dict] = []
+    for item in soft:
+        if not isinstance(item, dict):
+            continue
+        kind = str(item.get("kind") or "")
+        entry_id = str(item.get("id") or "")
+        if kind in ("scene_priority", "obsession") and entry_id:
+            out.append({
+                "entry_id": entry_id,
+                "kind": kind,
+                "text": str(item.get("text") or ""),
+            })
+    return out
+
+
+def _attach_authorial_contract_acceptance(
+    db,
+    project: Project,
+    provider,
+    text: str,
+    quality: dict,
+    warnings: list[str],
+    *,
+    chapter: int | None,
+    chapter_label: str | None = None,
+    before_segment: int | None = None,
+    authorial_trace: dict | None = None,
+    structure_passed: bool,
+    legacy_continuity_high: int | None = None,
+) -> dict | None:
+    """写后合同验收 + 分层交付。
+
+    触发条件：当前章策略含 required_change / must_not / ending_action / finale，或
+    已有先前的验收记录（用于继续追踪不可逆状态与焦点冷却）。没有作者策略时不加载
+    模型、不写键、不改 ``quality.passed``。失败按不可用关闭，绝不静默放行。
+    """
+    from app.authoriality import acceptance
+
+    resolved = chapter or (
+        plot_progress.single_chapter(chapter_label) if chapter_label else None
+    )
+    if not resolved:
+        return None
+    try:
+        policy = acceptance.chapter_policy(db, project.id, int(resolved))
+        history = acceptance.load_history(
+            db, project.id, int(resolved), before_segment=before_segment
+        )
+    except Exception:  # noqa: BLE001 —— 读不到策略/历史时保持旧口径，不阻断生成
+        logging.getLogger(__name__).warning(
+            "章节合同验收策略/历史读取失败 project=%s chapter=%s",
+            getattr(project, "id", None), resolved, exc_info=True,
+        )
+        return None
+    if not acceptance.audit_required(policy, history.get("audits")):
+        return None
+    focus_entries = _authorial_focus_from_trace(authorial_trace)
+    try:
+        report = acceptance.run_audit(
+            provider,
+            text=text,
+            chapter=int(resolved),
+            policy=policy,
+            history=history,
+            db=db,
+            project_id=project.id,
+            focus_entries=focus_entries,
+        )
+    except Exception as exc:  # noqa: BLE001
+        logging.getLogger(__name__).warning(
+            "章节合同验收执行异常 project=%s chapter=%s: %s",
+            project.id, resolved, exc, exc_info=True,
+        )
+        report = acceptance._unavailable_report(
+            chapter=int(resolved),
+            policy=policy or {},
+            prior_ledger=acceptance.build_ledger(history.get("audits")),
+            status="unavailable",
+            error=f"{type(exc).__name__}: {str(exc)[:240]}",
+            attempts=0,
+        )
+    quality["authorial_contract_audit"] = report
+    delivery = acceptance.build_delivery(
+        structure_passed,
+        report,
+        audit_required_flag=True,
+        legacy_continuity_high=legacy_continuity_high,
+    )
+    quality["delivery"] = delivery
+    quality["passed"] = bool(delivery["final_delivery_passed"])
+    for message in acceptance.audit_messages(report, delivery):
+        if message not in warnings:
+            warnings.append(message)
+    if not delivery["final_delivery_passed"] and not any(
+        "最终交付未通过" in message for message in warnings
+    ):
+        warnings.insert(0, "最终交付未通过：章节合同验收未通过（详见 quality.delivery）")
+    return report
 
 
 #: 闸门违规关键词 → 叙事规则维度。只用于「失败降权」，不做通过升权，
@@ -12856,6 +12975,19 @@ def regenerate_segment_stream(
             "applied": True,
             "scene_separators": separator_info,
         }
+    # 重生成同样经过章节合同写后验收与分层交付（无合同零调用、旧路径逐字节不变）。
+    _attach_authorial_contract_acceptance(
+        db, project, provider, text, quality, warnings,
+        chapter=chapter,
+        chapter_label=label,
+        before_segment=segment_no,
+        authorial_trace=authorial_context_out.get("authorial_context"),
+        structure_passed=bool(
+            (quality.get("style_gate") or {}).get("passed")
+            and quality.get("truncated") is not True
+        ),
+        legacy_continuity_high=(continuity_check or {}).get("high"),
+    )
 
     narrative_runtime = quality.get("narrative_runtime") or {}
     if narrative_runtime.get("blocked"):

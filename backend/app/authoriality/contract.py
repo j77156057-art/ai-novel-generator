@@ -31,7 +31,7 @@ import re
 from datetime import datetime, timezone
 from typing import Any, Literal
 
-from pydantic import ConfigDict, Field, model_validator
+from pydantic import ConfigDict, Field, field_validator, model_validator
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -51,6 +51,8 @@ MAX_TEXT_CHARS = 240
 MAX_REF_CHARS = 64
 MAX_NOTE_CHARS = 300
 MAX_CHAPTER = 9999
+#: 章节负向约束（must_not）容量上限；每条复用 MAX_TEXT_CHARS。
+MAX_MUST_NOT = 8
 
 EntryKind = Literal[
     "scene_priority",
@@ -411,8 +413,29 @@ class ChapterPolicyRequest(_AuthorialRequest):
     focus_count: int = Field(ge=1, le=3)
     #: 本章必须发生的变化 / 关系突破 / 兑现（可选；高收束章为空时仍自动要求一次不可逆选择）。
     required_change: str | None = Field(default=None, max_length=MAX_TEXT_CHARS)
+    #: 本章写后必须逐条验收的负向约束（例：“不得重新出现已烧毁的船票”）。
+    must_not: list[str] = Field(default_factory=list, max_length=MAX_MUST_NOT)
+    #: 终章/高收束章合同指定的最后动作：收束门据此检查正文是否停在该动作上。
+    ending_action: str | None = Field(default=None, max_length=MAX_TEXT_CHARS)
     expires_when: str | None = Field(default=None, max_length=MAX_REF_CHARS)
     expected_revision: int = Field(ge=0)
+
+    @field_validator("must_not")
+    @classmethod
+    def _clean_must_not(cls, values: list[str]) -> list[str]:
+        out: list[str] = []
+        seen: set[str] = set()
+        for raw in values:
+            text = re.sub(r"[\x00-\x1f\x7f]+", " ", str(raw or "")).strip()
+            if not text:
+                raise ValueError("must_not 每条约束不能为空")
+            if len(text) > MAX_TEXT_CHARS:
+                raise ValueError(f"must_not 每条约束不超过 {MAX_TEXT_CHARS} 字")
+            if text in seen:
+                continue
+            seen.add(text)
+            out.append(text)
+        return out
 
 
 # ---------------------------------------------------------------------------
@@ -494,6 +517,8 @@ def _default_policy(chapter: int) -> dict[str, Any]:
         "linger_budget": defaults["linger_budget"],
         "focus_count": defaults["focus_count"],
         "required_change": None,
+        "must_not": [],
+        "ending_action": None,
         "source": "default",
         "status": "default",
     }
@@ -522,7 +547,7 @@ def build_effective(entries: list[dict[str, Any]], policies: dict[str, Any], cha
         policy = _default_policy(chapter)
     role = str(policy.get("chapter_role") or "normal")
     defaults = ROLE_META.get(role, ROLE_META["normal"])["defaults"]
-    return {
+    effective = {
         "chapter": chapter,
         "source": "confirmed_only",
         "scene_priority": grouped["scene_priority"][0] if grouped["scene_priority"] else None,
@@ -541,6 +566,11 @@ def build_effective(entries: list[dict[str, Any]], policies: dict[str, Any], cha
         "required_change": policy.get("required_change") or None,
         "chapter_policy_source": source,
     }
+    if policy.get("must_not"):
+        effective["must_not"] = list(policy.get("must_not") or [])
+    if policy.get("ending_action"):
+        effective["ending_action"] = policy.get("ending_action")
+    return effective
 
 
 def meta_payload() -> dict[str, Any]:
@@ -570,6 +600,9 @@ def meta_payload() -> dict[str, Any]:
             "max_proposed": MAX_PROPOSED_ENTRIES,
             "max_evidence": MAX_EVIDENCE,
             "text_max_chars": MAX_TEXT_CHARS,
+            "max_must_not": MAX_MUST_NOT,
+            "must_not_max_chars": MAX_TEXT_CHARS,
+            "ending_action_max_chars": MAX_TEXT_CHARS,
         },
     }
 
@@ -891,6 +924,14 @@ def set_chapter_policy(
     required_change = _clean_optional(
         body.required_change, field="required_change", max_len=MAX_TEXT_CHARS
     )
+    ending_action = _clean_optional(
+        body.ending_action, field="ending_action", max_len=MAX_TEXT_CHARS
+    )
+    must_not: list[str] = []
+    for raw in body.must_not:
+        text = re.sub(r"[\x00-\x1f\x7f]+", " ", str(raw or "")).strip()
+        if text and text not in must_not:
+            must_not.append(text)
     now = _utcnow()
     now_iso = _iso(now)
     policy = {
@@ -900,6 +941,8 @@ def set_chapter_policy(
         "linger_budget": round(float(body.linger_budget), 3),
         "focus_count": int(body.focus_count),
         "required_change": required_change,
+        "must_not": must_not,
+        "ending_action": ending_action,
         "scope": "chapter",
         "source": "author",
         "status": "confirmed",

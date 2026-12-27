@@ -450,3 +450,330 @@ describe("文风引擎", () => {
     expect(head).not.toContain("restoreDeslop");
   });
 });
+
+// ── 分层交付与章节合同验收 ─────────────────────────────────────────────
+
+type Delivery = NonNullable<GenerationQuality["delivery"]>;
+type ContractAudit = NonNullable<GenerationQuality["authorial_contract_audit"]>;
+
+const passingDelivery: Delivery = {
+  version: "delivery-layers-v1",
+  audit_required: true,
+  audit_status: "reviewed",
+  structure_passed: true,
+  continuity_passed: true,
+  authorial_passed: true,
+  finale_required: false,
+  finale_passed: null,
+  literary_passed: null,
+  literary_status: "not_automated",
+  final_delivery_passed: true,
+  status: "passed",
+  blocking: [],
+};
+
+const passingAudit: ContractAudit = {
+  version: "authorial-contract-audit-v1",
+  schema: 1,
+  status: "reviewed",
+  chapter: 7,
+  chapter_role: "climax",
+  closing_chapter: false,
+  required_change: "老周拆开信并承认那晚没拦姐姐",
+  ending_action: null,
+  must_not: ["不得让老周说出“我原谅你”"],
+  must_not_results: [{
+    id: "must_not_001",
+    text: "不得让老周说出“我原谅你”",
+    status: "satisfied",
+    evidence: "老周把话咽了回去",
+    evidence_verified: true,
+  }],
+  must_not_passed: true,
+  required_change_check: {
+    status: "satisfied",
+    evidence: "老周拆开了那封信",
+    evidence_verified: true,
+  },
+  required_change_passed: true,
+  state_events: [{
+    id: "state_7_01",
+    subject: "船票",
+    category: "object",
+    action: "burned",
+    resulting_state: "已烧毁",
+    evidence: "船票卷成灰",
+    evidence_verified: true,
+    restriction_class: "unrecoverable",
+    irreversible: true,
+  }],
+  prior_state_checks: [],
+  ledger_after: [],
+  focus_usage: [],
+  finale_gate: null,
+  continuity_passed: true,
+  authorial_passed: true,
+  finale_passed: null,
+  blocking: [],
+  warnings: [],
+};
+
+const failedBlocking: Delivery["blocking"] = [
+  {
+    layer: "authorial", code: "must_not_violated", ref: "must_not_001",
+    message: "违反负向约束 must_not_001：不得让老周说出“我原谅你”",
+    evidence: "老周说：我原谅你", reason: "正文直接说破原谅",
+  },
+  {
+    layer: "continuity", code: "irreversible_state_violated", ref: "st_6_01",
+    message: "不可逆状态冲突：船票 在第 6 章为“已烧毁”，本章再次出现/被撤销",
+    evidence: "他从怀里摸出那张船票", reason: "已烧毁的船票再次出现",
+    prior_evidence: "船票卷成灰",
+  },
+  {
+    layer: "finale", code: "finale_ending_action_failed", ref: "ending_action",
+    message: "终章收束门未通过：停在合同指定的最后动作上",
+    evidence: "他转身走向渡口", reason: "最后动作之后又加了一段总结",
+  },
+];
+
+const failedAudit: ContractAudit = {
+  ...passingAudit,
+  chapter_role: "finale",
+  closing_chapter: true,
+  ending_action: "老周把船票压在碗底",
+  must_not_results: [{
+    id: "must_not_001",
+    text: "不得让老周说出“我原谅你”",
+    status: "violated",
+    evidence: "老周说：我原谅你",
+    evidence_verified: true,
+    reason: "正文直接说破原谅",
+  }],
+  must_not_passed: false,
+  prior_state_checks: [{
+    entry_id: "st_6_01",
+    subject: "船票",
+    prior_chapter: 6,
+    prior_action: "burned",
+    prior_state: "已烧毁",
+    prior_evidence: "船票卷成灰",
+    status: "violated",
+    evidence: "他从怀里摸出那张船票",
+    evidence_verified: true,
+    reason: "已烧毁的船票再次出现",
+    source: "llm+deterministic",
+  }],
+  continuity_passed: false,
+  authorial_passed: false,
+  finale_passed: false,
+  finale_gate: {
+    required: true,
+    status: "failed",
+    passed: false,
+    checks: [
+      {
+        key: "no_theme_summary", label: "未把具体动作说破成主题总结",
+        status: "failed", evidence: "原来原谅就是放下", evidence_verified: true,
+        reason: "直接说破主题",
+      },
+      {
+        key: "ending_action", label: "停在合同指定的最后动作上",
+        status: "failed", evidence: "他转身走向渡口", evidence_verified: true,
+        reason: "最后动作之后又加了一段总结",
+      },
+    ],
+    last_paragraph: "老周说：我原谅你。",
+    ending_action: "老周把船票压在碗底",
+    required_change: "老周拆开信并承认那晚没拦姐姐",
+  },
+  blocking: failedBlocking,
+  warnings: ["最终交付未通过"],
+};
+
+const failedDelivery: Delivery = {
+  ...passingDelivery,
+  continuity_passed: false,
+  authorial_passed: false,
+  finale_required: true,
+  finale_passed: false,
+  final_delivery_passed: false,
+  status: "blocked",
+  blocking: failedBlocking,
+};
+
+describe("分层交付与章节合同验收", () => {
+  it("连续性/终章/作者性失败时最终交付必须未通过，且不被已采纳覆盖", () => {
+    const review = manuscriptReview({
+      ...segment,
+      quality: { delivery: failedDelivery, authorial_contract_audit: failedAudit },
+    }, { [target]: decision });
+    expect(review.status).toBe("最终交付未通过");
+    expect(review.status).not.toBe("已采纳");
+    expect(review.finalDeliveryBlocked).toBe(true);
+    const delivery = review.results[0];
+    expect(delivery.label).toBe("最终交付");
+    expect(delivery.state).toBe("issue");
+    expect(delivery.detail).toContain("最终交付未通过");
+    expect(delivery.detail).toContain("连续性未通过");
+    expect(delivery.detail).toContain("作者性未通过");
+    expect(delivery.detail).toContain("终章收束门未通过");
+    expect(delivery.detail).toContain("文学表现未自动评估/需人工评审");
+    expect(delivery.detail).toContain("他从怀里摸出那张船票");
+    expect(delivery.detail).toContain("已烧毁的船票再次出现");
+    expect(delivery.detail).toContain("老周说：我原谅你");
+    expect(delivery.detail).toContain("船票卷成灰");
+
+    const audit = review.results.find(item => item.label === "章节合同验收");
+    expect(audit?.state).toBe("issue");
+    expect(audit?.detail).toContain("must_not must_not_001");
+    expect(audit?.detail).toContain("老周说：我原谅你");
+    expect(audit?.detail).toContain("连续性违反");
+    expect(audit?.detail).toContain("船票");
+    expect(audit?.detail).toContain("已烧毁的船票再次出现");
+    expect(audit?.detail).toContain("船票卷成灰");
+    expect(audit?.detail).toContain("终章门「停在合同指定的最后动作上」未通过");
+    expect(audit?.detail).toContain("他转身走向渡口");
+    expect(audit?.detail).toContain("最后动作之后又加了一段总结");
+
+    const hints = manuscriptDiscussionHints(review);
+    expect(hints).toContain("最终交付阻断");
+    expect(hints).toContain("他从怀里摸出那张船票");
+    expect(hints).toContain("船票卷成灰");
+    expect(hints).toContain("老周说：我原谅你");
+  });
+
+  it("即使 final_delivery_passed 被标成 true，连续性或终章失败也不能显示为通过", () => {
+    const inconsistent: Delivery = {
+      ...passingDelivery,
+      continuity_passed: false,
+      finale_required: true,
+      finale_passed: false,
+      blocking: [failedBlocking[1]],
+    };
+    const review = report({ delivery: inconsistent });
+    expect(review.results[0].state).toBe("issue");
+    expect(review.results[0].detail).toContain("最终交付未通过");
+    expect(review.finalDeliveryBlocked).toBe(true);
+    expect(review.status).toBe("最终交付未通过");
+  });
+
+  it("全部自动层通过时显示最终交付通过，并说明文学表现未自动评估", () => {
+    const passedAudit: ContractAudit = {
+      ...passingAudit,
+      chapter_role: "finale",
+      closing_chapter: true,
+      ending_action: "老周把信放回桌上",
+      finale_gate: {
+        required: true,
+        status: "passed",
+        passed: true,
+        checks: [{
+          key: "ending_action", label: "停在合同指定的最后动作上",
+          status: "passed", evidence: "老周把信放回桌上", evidence_verified: true,
+        }],
+        last_paragraph: "老周把信放回桌上。",
+        ending_action: "老周把信放回桌上",
+        required_change: "老周拆开信并承认那晚没拦姐姐",
+      },
+      finale_passed: true,
+    };
+    const passedDelivery: Delivery = {
+      ...passingDelivery,
+      finale_required: true,
+      finale_passed: true,
+    };
+    const review = manuscriptReview({
+      ...segment,
+      quality: { delivery: passedDelivery, authorial_contract_audit: passedAudit },
+    }, { [target]: decision });
+    expect(review.finalDeliveryBlocked).toBe(false);
+    expect(review.status).toBe("已采纳");
+    const delivery = review.results[0];
+    expect(delivery.state).toBe("ok");
+    expect(delivery.detail).toContain("最终交付通过");
+    expect(delivery.detail).toContain("结构通过");
+    expect(delivery.detail).toContain("连续性通过");
+    expect(delivery.detail).toContain("作者性通过");
+    expect(delivery.detail).toContain("终章收束门通过");
+    expect(delivery.detail).toContain("文学表现未自动评估/需人工评审");
+
+    const audit = review.results.find(item => item.label === "章节合同验收");
+    expect(audit?.state).toBe("ok");
+    expect(audit?.detail).toContain("must_not 1/1");
+    expect(audit?.detail).toContain("required_change 已核对");
+    expect(audit?.detail).toContain("不可逆状态无冲突");
+    expect(audit?.detail).toContain("终章门通过");
+  });
+
+  it("审计不可用时明确提示验收未完成、不能交付，且不伪造通过", () => {
+    const unavailableAudit: ContractAudit = {
+      ...passingAudit,
+      status: "unavailable",
+      required_change_check: {
+        status: "uncertain", evidence: "", evidence_verified: false, reason: "验收未完成",
+      },
+      required_change_passed: null,
+      must_not_results: [],
+      must_not_passed: null,
+      state_events: [],
+      prior_state_checks: [],
+      continuity_passed: null,
+      authorial_passed: null,
+      finale_passed: null,
+      blocking: [{
+        layer: "audit", code: "audit_unavailable",
+        message: "章节合同验收模型不可用；本章不能视为最终交付通过",
+        evidence: "provider timeout",
+      }],
+      warnings: [],
+      error: "provider timeout",
+    };
+    const unavailableDelivery: Delivery = {
+      ...passingDelivery,
+      audit_status: "unavailable",
+      continuity_passed: null,
+      authorial_passed: null,
+      final_delivery_passed: false,
+      status: "blocked",
+      blocking: [{
+        layer: "audit", code: "audit_unavailable",
+        message: "章节合同验收模型不可用；本章不能视为最终交付通过",
+        evidence: "provider timeout",
+      }],
+    };
+    const review = report({
+      delivery: unavailableDelivery,
+      authorial_contract_audit: unavailableAudit,
+    });
+    expect(review.finalDeliveryBlocked).toBe(true);
+    expect(review.status).toBe("最终交付未通过");
+    const delivery = review.results[0];
+    expect(delivery.state).toBe("issue");
+    expect(delivery.detail).toContain("连续性未评估");
+    expect(delivery.detail).toContain("作者性未评估");
+    expect(delivery.detail).not.toContain("连续性通过");
+    expect(delivery.detail).not.toContain("作者性通过");
+    const audit = review.results.find(item => item.label === "章节合同验收");
+    expect(audit?.state).toBe("issue");
+    expect(audit?.detail).toContain("验收未完成，不能交付");
+    expect(audit?.detail).toContain("provider timeout");
+    expect(manuscriptDiscussionHints(review)).toContain("provider timeout");
+  });
+
+  it("无 audit 不显示章节合同验收，无 delivery 不显示最终交付；审计单独失败也不被已采纳掩盖", () => {
+    const onlyDelivery = report({ delivery: passingDelivery });
+    expect(onlyDelivery.results.some(item => item.label === "最终交付")).toBe(true);
+    expect(onlyDelivery.results.some(item => item.label === "章节合同验收")).toBe(false);
+
+    const onlyAudit = manuscriptReview({
+      ...segment,
+      quality: { authorial_contract_audit: failedAudit },
+    }, { [target]: decision });
+    expect(onlyAudit.results.some(item => item.label === "最终交付")).toBe(false);
+    const audit = onlyAudit.results.find(item => item.label === "章节合同验收");
+    expect(audit?.state).toBe("issue");
+    expect(onlyAudit.status).toBe("有疑点");
+    expect(onlyAudit.status).not.toBe("已采纳");
+  });
+});

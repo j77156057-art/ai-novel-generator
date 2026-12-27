@@ -92,6 +92,8 @@ function policy(over: Partial<AuthorialChapterPolicy> = {}): AuthorialChapterPol
     linger_budget: 0.2,
     focus_count: 1,
     required_change: null,
+    must_not: [],
+    ending_action: null,
     scope: "chapter",
     source: "author",
     status: "confirmed",
@@ -298,7 +300,12 @@ describe("AuthorialContractPanel（项目设置 · 作者性合约）", () => {
   });
 
   it("章节策略按章载入/切换默认值，保存时按当前章与当前 revision 发送", async () => {
-    const saved = policy({ chapter: 2, required_change: "老周把信放到桌上" });
+    const saved = policy({
+      chapter: 2,
+      required_change: "老周把信放到桌上",
+      must_not: ["不得让老周说出“我原谅你”", "不得新增第二个知情者"],
+      ending_action: "老周把修好的收音机放在石阶上",
+    });
     apiMock.getAuthorialContract.mockResolvedValue(snapshot([entry()], { "2": saved }, 5));
     apiMock.saveAuthorialChapterPolicy.mockImplementation(
       async (_pid: number, chapter: number, body: AuthorialChapterPolicyRequest) =>
@@ -311,6 +318,8 @@ describe("AuthorialContractPanel（项目设置 · 作者性合约）", () => {
             linger_budget: body.linger_budget,
             focus_count: body.focus_count,
             required_change: body.required_change ?? null,
+            must_not: body.must_not ?? [],
+            ending_action: body.ending_action ?? null,
             expires_when: body.expires_when,
           }),
         }, 6),
@@ -322,6 +331,10 @@ describe("AuthorialContractPanel（项目设置 · 作者性合约）", () => {
     expect((wrapper.get('[data-testid="authorial-policy-linger"]').element as HTMLInputElement).value).toBe("0.2");
     expect((wrapper.get('[data-testid="authorial-policy-required-change"]').element as HTMLInputElement).value)
       .toBe("老周把信放到桌上");
+    expect((wrapper.get('[data-testid="authorial-policy-must-not"]').element as HTMLTextAreaElement).value)
+      .toBe("不得让老周说出“我原谅你”\n不得新增第二个知情者");
+    expect((wrapper.get('[data-testid="authorial-policy-ending-action"]').element as HTMLInputElement).value)
+      .toBe("老周把修好的收音机放在石阶上");
     expect(wrapper.get('[data-testid="authorial-policy"]').text()).toContain("已由作者设置");
 
     // 切到未设置的第 3 章 → 回到默认 normal/medium/0.3/1
@@ -333,6 +346,8 @@ describe("AuthorialContractPanel（项目设置 · 作者性合约）", () => {
     expect((wrapper.get('[data-testid="authorial-policy-linger"]').element as HTMLInputElement).value).toBe("0.3");
     expect((wrapper.get('[data-testid="authorial-policy-required-change"]').element as HTMLInputElement).value)
       .toBe("");
+    expect((wrapper.get('[data-testid="authorial-policy-must-not"]').element as HTMLTextAreaElement).value).toBe("");
+    expect((wrapper.get('[data-testid="authorial-policy-ending-action"]').element as HTMLInputElement).value).toBe("");
     expect(wrapper.get('[data-testid="authorial-policy"]').text()).toContain("尚未设置");
 
     // 选高潮 → 自动套用建议值（high / 0.7 / 2），但焦点数/收束仍可改
@@ -348,6 +363,12 @@ describe("AuthorialContractPanel（项目设置 · 作者性合约）", () => {
     await wrapper.get('[data-testid="authorial-policy-linger"]').setValue("0.45");
     await wrapper.get('[data-testid="authorial-policy-focus"]').setValue(1);
     await wrapper.get('[data-testid="authorial-policy-required-change"]').setValue("老周拆开信并承认那晚没拦姐姐");
+    // 空行剔除、重复行去重，仍按原顺序提交
+    await wrapper.get('[data-testid="authorial-policy-must-not"]').setValue(
+      "不得让老周说出“我原谅你”\n\n不得让阿宁替老周道歉\n不得让老周说出“我原谅你”\n",
+    );
+    await wrapper.get('[data-testid="authorial-policy-ending-action"]')
+      .setValue("老周把修好的收音机放在渡口石阶上，转身离开");
     await wrapper.get('[data-testid="authorial-policy-save"]').trigger("click");
     await flushPromises();
     expect(apiMock.saveAuthorialChapterPolicy).toHaveBeenCalledWith(7, 3, {
@@ -356,11 +377,76 @@ describe("AuthorialContractPanel（项目设置 · 作者性合约）", () => {
       linger_budget: 0.45,
       focus_count: 1,
       required_change: "老周拆开信并承认那晚没拦姐姐",
+      must_not: ["不得让老周说出“我原谅你”", "不得让阿宁替老周道歉"],
+      ending_action: "老周把修好的收音机放在渡口石阶上，转身离开",
       expires_when: null,
       expected_revision: 5,
     });
     expect(wrapper.get('[data-testid="authorial-notice"]').text()).toContain("第 3 章策略已保存");
     expect(wrapper.get('[data-testid="authorial-policy"]').text()).toContain("已由作者设置");
+    wrapper.unmount();
+  });
+
+  it("must_not 超过 8 条或单条超过 240 字时给出中文错误并阻止保存；ending_action 同样限长", async () => {
+    const wrapper = await mountPanel(2);
+    const mustNot = wrapper.get('[data-testid="authorial-policy-must-not"]');
+    const ending = wrapper.get('[data-testid="authorial-policy-ending-action"]');
+
+    await mustNot.setValue(Array.from({ length: 9 }, (_, index) => `负向约束 ${index + 1}`).join("\n"));
+    await wrapper.get('[data-testid="authorial-policy-save"]').trigger("click");
+    await flushPromises();
+    expect(apiMock.saveAuthorialChapterPolicy).not.toHaveBeenCalled();
+    expect(wrapper.get('[data-testid="authorial-error"]').text()).toContain("最多 8 条");
+
+    await mustNot.setValue("长".repeat(241));
+    await wrapper.get('[data-testid="authorial-policy-save"]').trigger("click");
+    await flushPromises();
+    expect(apiMock.saveAuthorialChapterPolicy).not.toHaveBeenCalled();
+    expect(wrapper.get('[data-testid="authorial-error"]').text()).toContain("超过 240 字");
+
+    await mustNot.setValue("不得让老周说出原谅");
+    await ending.setValue("动".repeat(241));
+    await wrapper.get('[data-testid="authorial-policy-save"]').trigger("click");
+    await flushPromises();
+    expect(apiMock.saveAuthorialChapterPolicy).not.toHaveBeenCalled();
+    expect(wrapper.get('[data-testid="authorial-error"]').text()).toContain("ending_action 不能超过 240 字");
+
+    // 合法输入（8 条边界 + 240 字边界）可以通过；ending_action 可选，留空传 null
+    await mustNot.setValue(Array.from({ length: 8 }, (_, index) => `第 ${index + 1} 条`).join("\n"));
+    await ending.setValue("");
+    apiMock.saveAuthorialChapterPolicy.mockResolvedValue(snapshot([entry()], {}, 4));
+    await wrapper.get('[data-testid="authorial-policy-save"]').trigger("click");
+    await flushPromises();
+    expect(apiMock.saveAuthorialChapterPolicy).toHaveBeenCalledTimes(1);
+    expect(apiMock.saveAuthorialChapterPolicy).toHaveBeenCalledWith(7, 2, expect.objectContaining({
+      must_not: Array.from({ length: 8 }, (_, index) => `第 ${index + 1} 条`),
+      ending_action: null,
+    }));
+    wrapper.unmount();
+  });
+
+  it("旧数据缺少 must_not / ending_action 时按空值载入", async () => {
+    const legacy = {
+      chapter: 2,
+      chapter_role: "quiet",
+      closure_level: "none",
+      linger_budget: 0.2,
+      focus_count: 1,
+      required_change: null,
+      scope: "chapter",
+      source: "author",
+      status: "confirmed",
+      confidence: 1,
+      expires_when: null,
+      evidence: [],
+      updated_at: "2026-12-27T12:00:00+00:00",
+      decided_at: "2026-12-27T12:00:00+00:00",
+      decided_by: "author",
+    } as unknown as AuthorialChapterPolicy;
+    apiMock.getAuthorialContract.mockResolvedValue(snapshot([entry()], { "2": legacy }, 5));
+    const wrapper = await mountPanel(2);
+    expect((wrapper.get('[data-testid="authorial-policy-must-not"]').element as HTMLTextAreaElement).value).toBe("");
+    expect((wrapper.get('[data-testid="authorial-policy-ending-action"]').element as HTMLInputElement).value).toBe("");
     wrapper.unmount();
   });
 

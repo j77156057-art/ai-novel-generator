@@ -996,8 +996,29 @@ def _quality_brief(quality: dict) -> dict:
     gate = quality.get("style_gate") or {}
     runtime = quality.get("narrative_runtime") or {}
     runtime_summary = runtime.get("summary") if isinstance(runtime, dict) else {}
+    delivery = quality.get("delivery") if isinstance(quality.get("delivery"), dict) else None
     return {
         "passed": bool(gate.get("passed")),
+        "final_delivery_passed": (
+            bool(delivery.get("final_delivery_passed"))
+            if delivery is not None else bool(quality.get("passed"))
+        ),
+        "delivery": (
+            {
+                key: delivery.get(key)
+                for key in (
+                    "structure_passed", "continuity_passed", "authorial_passed",
+                    "finale_required", "finale_passed", "literary_passed",
+                    "final_delivery_passed", "status",
+                )
+            }
+            if delivery is not None else None
+        ),
+        "contract_blocking": [
+            str(item.get("message") or "")
+            for item in (delivery.get("blocking") or [])[:6]
+            if isinstance(item, dict)
+        ] if delivery is not None else [],
         "continuity_high": int(continuity.get("high") or 0),
         "deslop_rewrite": ((deslop.get("rewrite") or {}).get("applied")),
         "narrative_runtime_status": runtime.get("status") if isinstance(runtime, dict) else None,
@@ -1281,6 +1302,13 @@ def run_assistant_agent(
     quality = writer.get("quality") or {}
     if quality and not quality.get("passed", True):
         _add("STYLE_GATE", "error", "body", "文风硬指标未达标")
+    if isinstance(quality, dict) and quality.get("final_delivery_passed") is False:
+        reasons = "；".join(quality.get("contract_blocking") or [])
+        _add(
+            "CONTRACT_ACCEPTANCE", "error", "body",
+            "章节合同验收未通过，最终交付不通过"
+            + (f"：{reasons}" if reasons else ""),
+        )
     if int(quality.get("continuity_high") or 0) > 0:
         _add("CONTINUITY", "error", "body", "连续性存在 high 冲突")
     runtime_status = str(quality.get("narrative_runtime_status") or "")

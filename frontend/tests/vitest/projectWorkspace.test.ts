@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { flushPromises, mount } from "@vue/test-utils";
 
 import ProjectWorkspace from "@/views/ProjectWorkspace.vue";
+import ContractAcceptanceReport from "@/components/ContractAcceptanceReport.vue";
 
 /**
  * 工作台关键交互的组件级测试（mock 掉 API 与路由，不连后端）。
@@ -242,6 +243,54 @@ describe("ProjectWorkspace", () => {
     expect(wrapper.find(".reader-body").text()).toContain("第一段正文");
 
     wrapper.unmount();
+  });
+
+  it("仅当正文带 delivery / authorial_contract_audit 时在审阅栏渲染交付验收，旧正文不受影响", async () => {
+    apiMock.listGenerations.mockResolvedValue([
+      {
+        id: 1,
+        project_id: 8,
+        segment_no: 1,
+        text: "第一段正文。",
+        chars: 6,
+        materials: [],
+        quality: {
+          delivery: {
+            version: "delivery-layers-v1",
+            audit_required: true,
+            audit_status: "reviewed",
+            structure_passed: true,
+            continuity_passed: false,
+            authorial_passed: false,
+            finale_required: true,
+            finale_passed: false,
+            literary_passed: null,
+            literary_status: "not_automated",
+            final_delivery_passed: false,
+            status: "blocked",
+            blocking: [{
+              layer: "finale", code: "finale_ending_action_failed",
+              message: "终章收束门未通过：停在合同指定的最后动作上",
+              evidence: "他转身走向渡口",
+            }],
+          },
+        },
+      },
+    ]);
+    const wrapper = await mountWorkspace();
+    expect(wrapper.findComponent(ContractAcceptanceReport).exists()).toBe(true);
+    expect(wrapper.find(".review-queue").text()).toContain("终章收束门未通过");
+    expect(wrapper.find(".finding").text()).toContain("最终交付未通过");
+    wrapper.unmount();
+
+    applyDefaults();
+    apiMock.listGenerations.mockResolvedValue([
+      { id: 1, project_id: 8, segment_no: 1, text: "旧正文。", chars: 4, materials: [] },
+    ]);
+    const legacy = await mountWorkspace();
+    expect(legacy.findComponent(ContractAcceptanceReport).exists()).toBe(false);
+    expect(legacy.find(".review-queue").text()).not.toContain("最终交付");
+    legacy.unmount();
   });
 
   it("重写快照行标出「局部改写被整段重写 / 篇幅跌幅偏大」", async () => {

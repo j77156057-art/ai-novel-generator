@@ -18,6 +18,9 @@
     高潮 / 终章或 `closure_level=high` 的收尾章自动要求一次不可逆选择，且书级
     `underwrite`（“只留悬念 / 不重新交代”）只服务前中场、在这些章会被省略并写入
     trace（`reason="book_underwrite_deferred_to_closing"`），避免压住兑付；
+  * 章节策略可带 `must_not`（写后逐条负向验收）与 `ending_action`（终章最后动作）；
+    书级焦点按历史验收 `focus_usage` 做衰减冷却：用过的锚点默认冷却 1 章，只是复读的
+    冷却 2 章（`reason="authorial_focus_cooldown"`），并明确要求再次出现必须带来变化；
   * 当前章选入作者确认/置顶的 `silence` 或 `pov_misread` 时，`极短纯对白段占比`
     单项硬闸降级为影子记录（度量/告警/trace 保留，其它硬指标不变）；
   * 未确认（`proposed`）、已停用（`retired`）、作用域不适用、或将来的 `volume`
@@ -151,6 +154,8 @@ def build_soft_selection(
     entries: list[dict[str, Any]],
     chapter_policies: dict[str, Any] | None,
     chapter: int,
+    *,
+    focus_history: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """纯函数：给定合约条目/策略，决定注入与省略（不碰 DB/模型/文件）。"""
     policies = chapter_policies if isinstance(chapter_policies, dict) else {}
@@ -173,7 +178,28 @@ def build_soft_selection(
         )
     )
     focus_limit = max(1, min(3, int(effective.get("focus_count") or 1)))
-    selected_focus = [item for _, item in focus_indexed[:focus_limit]]
+    # 焦点衰减 / 冷却：上一章用过的书级焦点默认冷却 1 章；只是复读的冷却 2 章。
+    # 章/场作用域的焦点是作者明确为本章触发，绕过冷却；历史为空时旧行为不变。
+    cooldown: dict[str, dict[str, Any]] = {}
+    if focus_history:
+        from app.authoriality.acceptance import focus_cooldown_state
+
+        cooldown = focus_cooldown_state(focus_history)
+    cooled_ids: dict[str, dict[str, Any]] = {}
+    eligible_focus: list[tuple[int, dict[str, Any]]] = []
+    for index, item in focus_indexed:
+        item_id = str(item.get("id") or "")
+        state = cooldown.get(item_id)
+        scope = str(item.get("scope") or "book")
+        if (
+            scope == "book"
+            and state
+            and int(state.get("cooldown_until_chapter") or 0) >= chapter
+        ):
+            cooled_ids[item_id] = state
+            continue
+        eligible_focus.append((index, item))
+    selected_focus = [item for _, item in eligible_focus[:focus_limit]]
     selected_focus_ids = {str(item.get("id") or "") for item in selected_focus}
     selected_other = [
         item
@@ -252,6 +278,14 @@ def build_soft_selection(
             record["reason"] = "book_underwrite_deferred_to_closing"
             record["deferred_for"] = "closing_chapter"
         elif kind in _FOCUS_KINDS:
+            if item_id in cooled_ids:
+                state = cooled_ids[item_id]
+                record["reason"] = "authorial_focus_cooldown"
+                record["last_used_chapter"] = state.get("last_used_chapter")
+                record["cooldown_until_chapter"] = state.get("cooldown_until_chapter")
+                record["repeat_only"] = bool(state.get("repeat_only"))
+                omitted_entries.append(record)
+                continue
             if item.get("status") == "pinned":
                 record["pinned_but_over_budget"] = True
             record["reason"] = "focus_budget_exceeded"
@@ -270,6 +304,10 @@ def build_soft_selection(
         "focus_count": focus_limit,
         "required_change": effective.get("required_change"),
     }
+    if effective.get("must_not"):
+        chapter_policy["must_not"] = list(effective.get("must_not") or [])
+    if effective.get("ending_action"):
+        chapter_policy["ending_action"] = effective.get("ending_action")
     waiver_kinds = sorted(
         {
             str(item.get("kind") or "")
@@ -300,6 +338,20 @@ def build_soft_selection(
         "has_author_policy": has_author_policy,
         "closing_chapter": closing_chapter,
         "book_underwrite_deferred_ids": book_underwrite_deferred_ids,
+        "focus_cooldown": [
+            {
+                "id": entry_id,
+                **state,
+            }
+            for entry_id, state in cooled_ids.items()
+        ],
+        "focus_history_chapters": sorted(
+            {
+                int(audit.get("chapter") or 0)
+                for audit in (focus_history or [])
+                if isinstance(audit, dict) and int(audit.get("chapter") or 0) > 0
+            }
+        ),
         "dialogue_gate_waiver": dialogue_gate_waiver,
     }
 
@@ -319,6 +371,8 @@ def render_authorial_block(
     linger = float(effective.get("linger_budget") or 0.0)
     focus_limit = int(selection.get("focus_limit") or 1)
     required_change = str(effective.get("required_change") or "").strip()
+    must_not = [str(item).strip() for item in (effective.get("must_not") or []) if str(item).strip()]
+    ending_action = str(effective.get("ending_action") or "").strip()
     closing_chapter = bool(selection.get("closing_chapter"))
 
     lines: list[str] = [
@@ -363,6 +417,17 @@ def render_authorial_block(
                 )
             ]
 
+    if must_not:
+        lines += ["", "【本章禁止（负向验收；违反任一条不能交付）】"]
+        lines += [f"- 不得：{item}" for item in must_not]
+
+    if ending_action:
+        lines += [
+            "",
+            "【合同指定的最后动作（终章收束门会核对最后一段是否停在这里）】",
+            f"- {ending_action}",
+        ]
+
     scene_items = [
         item for item in soft
         if item["kind"] == "scene_priority"
@@ -375,6 +440,13 @@ def render_authorial_block(
     if obsessions:
         lines += ["", "【值得停留的偏爱锚点（道具 / 动作 / 关系细节；可以多给一点笔墨）】"]
         lines += [f"- {item['text']}" for item in obsessions]
+        if selection.get("focus_history_chapters"):
+            lines += [
+                (
+                    "- 使用纪律：同一个道具 / 意象再次出现时，必须带来与上次不同的新信息、新状态"
+                    "或关系变化；不要原样复读或只贴标签。若本章没有新变化，宁可少写或不写。"
+                )
+            ]
 
     pov_lines = []
     for label, kind in (("会注意", "pov_notice"), ("会忽略", "pov_ignore")):
@@ -458,6 +530,17 @@ def prepare_authorial_context(
     selection = build_soft_selection(entries, policies, normalized)
     if not selection["active_count"] and not selection["has_author_policy"]:
         return None, None
+    # 只读历史验收：为焦点冷却提供上一章及更早的 focus_usage；无历史时零变化。
+    try:
+        from app.authoriality.acceptance import load_prior_audits
+
+        focus_history = load_prior_audits(db, project.id, normalized)
+    except Exception:  # noqa: BLE001 —— 历史不可用只影响冷却，不阻断作者性软层
+        focus_history = []
+    if focus_history:
+        selection = build_soft_selection(
+            entries, policies, normalized, focus_history=focus_history
+        )
 
     block = render_authorial_block(normalized, selection)
     trace: dict[str, Any] = {
@@ -490,6 +573,10 @@ def prepare_authorial_context(
         ),
         "generator": "authoriality.context.prepare_authorial_context",
     }
+    if selection.get("focus_cooldown"):
+        trace["focus_cooldown"] = list(selection.get("focus_cooldown") or [])
+    if selection.get("focus_history_chapters"):
+        trace["focus_history_chapters"] = list(selection.get("focus_history_chapters") or [])
     return block, trace
 
 

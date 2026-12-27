@@ -1074,6 +1074,165 @@ export interface GenerationQuality {
   } | null;
   /** 正文叙事运行时验收：角色行为、场景、对白、声纹、知识边界与剧情卡。 */
   narrative_runtime?: NarrativeRuntimeReport | null;
+  /**
+   * 分层交付结论（delivery-layers-v1）。老行没有这个键；
+   * 最终交付只覆盖自动结构 / 连续性 / 作者性 / 终章收束门，不代表文学表现已通过。
+   */
+  delivery?: GenerationDelivery | null;
+  /** 章节合同写后验收（authorial-contract-audit-v1）。老行没有这个键。 */
+  authorial_contract_audit?: AuthorialContractAudit | null;
+}
+
+export type DeliveryLayer = "structure" | "continuity" | "authorial" | "finale" | "audit";
+
+export interface DeliveryBlockingItem {
+  layer: DeliveryLayer;
+  code: string;
+  ref?: string;
+  message: string;
+  evidence?: string;
+  reason?: string;
+  prior_evidence?: string;
+}
+
+export interface GenerationDelivery {
+  version: "delivery-layers-v1";
+  audit_required: boolean;
+  audit_status: "reviewed" | "unavailable" | "invalid_evidence" | "not_applicable";
+  structure_passed: boolean;
+  continuity_passed: boolean | null;
+  authorial_passed: boolean | null;
+  finale_required: boolean;
+  finale_passed: boolean | null;
+  literary_passed: null;
+  literary_status: "not_automated";
+  final_delivery_passed: boolean;
+  status: "passed" | "blocked" | "structure_only";
+  blocking: DeliveryBlockingItem[];
+  note?: string;
+  legacy_continuity_high?: number;
+}
+
+export interface AuthorialAuditBlockingItem {
+  layer: string;
+  code: string;
+  ref?: string;
+  message: string;
+  evidence?: string;
+  reason?: string;
+  prior_evidence?: string;
+}
+
+export interface ContractMustNotResult {
+  id: string;
+  text: string;
+  status: "satisfied" | "violated" | "uncertain";
+  evidence: string;
+  evidence_verified: boolean;
+  reason?: string;
+}
+
+export interface ContractRequiredChangeCheck {
+  status: "satisfied" | "violated" | "uncertain" | "not_applicable";
+  evidence: string;
+  evidence_verified: boolean | null;
+  reason?: string;
+}
+
+export interface ContractStateEvent {
+  id: string;
+  subject: string;
+  category: string;
+  action: string;
+  resulting_state: string;
+  evidence: string;
+  evidence_verified: boolean;
+  restriction_class?: string | null;
+  irreversible: boolean;
+}
+
+export interface ContractPriorStateCheck {
+  entry_id: string;
+  subject: string;
+  prior_chapter: number | null;
+  prior_action: string | null;
+  prior_state: string | null;
+  prior_evidence: string | null;
+  status: "consistent" | "violated" | "reacquired" | "not_referenced" | "uncertain";
+  evidence: string;
+  evidence_verified: boolean;
+  reason?: string;
+  source?: string;
+}
+
+export interface ContractLedgerEntry {
+  entry_id: string;
+  subject: string;
+  category: string;
+  action: string;
+  state: string;
+  chapter: number;
+  evidence: string;
+  restriction_class: string;
+}
+
+export interface ContractFocusUsage {
+  entry_id: string;
+  kind?: string;
+  used: boolean;
+  changed_since_last: boolean | null;
+  evidence: string;
+  evidence_verified: boolean;
+  change_note?: string;
+  status?: string;
+  reason?: string;
+}
+
+export interface ContractFinaleCheck {
+  key: string;
+  label: string;
+  status: "passed" | "failed" | "uncertain";
+  evidence: string;
+  evidence_verified: boolean;
+  reason?: string;
+}
+
+export interface ContractFinaleGate {
+  required: true;
+  status: "passed" | "failed" | "unavailable";
+  passed: boolean;
+  checks: ContractFinaleCheck[];
+  last_paragraph: string;
+  ending_action: string | null;
+  required_change: string | null;
+}
+
+export interface AuthorialContractAudit {
+  version: "authorial-contract-audit-v1";
+  schema: number;
+  status: "reviewed" | "unavailable" | "invalid_evidence";
+  chapter: number;
+  chapter_role: string;
+  closing_chapter: boolean;
+  required_change: string | null;
+  ending_action: string | null;
+  must_not: string[];
+  must_not_results: ContractMustNotResult[];
+  must_not_passed: boolean | null;
+  required_change_check: ContractRequiredChangeCheck;
+  required_change_passed: boolean | null;
+  state_events: ContractStateEvent[];
+  prior_state_checks: ContractPriorStateCheck[];
+  ledger_after: ContractLedgerEntry[];
+  focus_usage: ContractFocusUsage[];
+  finale_gate: ContractFinaleGate | null;
+  continuity_passed: boolean | null;
+  authorial_passed: boolean | null;
+  finale_passed: boolean | null;
+  blocking: AuthorialAuditBlockingItem[];
+  warnings: string[];
+  attempts?: number;
+  error?: string;
 }
 
 export interface NarrativeRuntimeReport {
@@ -6099,6 +6258,10 @@ export interface AuthorialChapterPolicy {
   linger_budget: number;
   focus_count: number;
   required_change?: string | null;
+  /** 本章负向约束（0–8 条，每条 ≤240 字）；老数据缺失按空处理。 */
+  must_not?: string[];
+  /** 本章最后动作 / 收束落点（≤240 字）；老数据缺失按空处理。 */
+  ending_action?: string | null;
   scope: "chapter";
   source: "author";
   status: "confirmed";
@@ -6123,6 +6286,8 @@ export interface AuthorialEffective {
   linger_budget: number;
   focus_count: number;
   required_change?: string | null;
+  must_not?: string[];
+  ending_action?: string | null;
   chapter_policy_source: "author" | "default";
 }
 
@@ -6150,6 +6315,9 @@ export interface AuthorialContractMeta {
     max_proposed: number;
     max_evidence: number;
     text_max_chars: number;
+    max_must_not?: number;
+    must_not_max_chars?: number;
+    ending_action_max_chars?: number;
   };
 }
 
@@ -6212,6 +6380,8 @@ export interface AuthorialChapterPolicyRequest {
   linger_budget: number;
   focus_count: number;
   required_change?: string | null;
+  must_not?: string[];
+  ending_action?: string | null;
   expires_when: string | null;
   expected_revision: number;
 }

@@ -1,4 +1,12 @@
-import type { CreativeFeedbackOut, GenerationOut, GenerationQuality, PlanProgressItem, PlotEvidenceItem } from "@/api/types";
+import type {
+  AuthorialContractAudit,
+  CreativeFeedbackOut,
+  GenerationDelivery,
+  GenerationOut,
+  GenerationQuality,
+  PlanProgressItem,
+  PlotEvidenceItem,
+} from "@/api/types";
 import { generationTarget } from "@/composables/useCreativeFeedback";
 import { narrativeRuntimeReview } from "@/utils/narrativeRuntimeReview";
 import type { WorldReport } from "@/api/types";
@@ -10,7 +18,290 @@ export type Check = {
   targets?: PlanProgressItem[];
   world?: WorldReport;
   continuity?: NonNullable<GenerationQuality["chapter_evidence"]>["continuity_review"];
+  delivery?: GenerationDelivery | null;
+  contractAudit?: AuthorialContractAudit | null;
 };
+
+type Delivery = NonNullable<GenerationQuality["delivery"]>;
+type ContractAudit = NonNullable<GenerationQuality["authorial_contract_audit"]>;
+
+const DELIVERY_LAYER_LABELS: Record<string, string> = {
+  structure: "结构", continuity: "连续性", authorial: "作者性", finale: "终章", audit: "审计",
+};
+const MUST_NOT_STATUS_LABELS: Record<string, string> = {
+  satisfied: "满足", violated: "违反", uncertain: "无法确认",
+};
+const REQUIRED_STATUS_LABELS: Record<string, string> = {
+  satisfied: "已兑现", violated: "未兑现", uncertain: "无法确认", not_applicable: "不适用",
+};
+const PRIOR_STATUS_LABELS: Record<string, string> = {
+  consistent: "一致", violated: "违反", reacquired: "已重新获得",
+  not_referenced: "未提及", uncertain: "无法确认",
+};
+const FINALE_STATUS_LABELS: Record<string, string> = {
+  passed: "通过", failed: "未通过", uncertain: "无法确认",
+};
+
+function deliveryLayerLabel(layer: string): string {
+  return DELIVERY_LAYER_LABELS[layer] ?? layer ?? "其他";
+}
+function deliveryTriText(value: boolean | null | undefined, required: boolean): string {
+  if (value === true) return "通过";
+  if (value === false) return "未通过";
+  return required ? "未评估" : "未启用";
+}
+function blockingLine(item: {
+  layer: string; code?: string; message?: string; evidence?: string; reason?: string; prior_evidence?: string;
+}): string {
+  const head = `${deliveryLayerLabel(item.layer)}：${item.message || item.code || "验收阻断"}`;
+  const reason = item.reason ? `（${item.reason}）` : "";
+  const evidence = item.evidence ? `；原文证据「${item.evidence}」` : "";
+  const prior = item.prior_evidence ? `；前章证据「${item.prior_evidence}」` : "";
+  return `${head}${reason}${evidence}${prior}`;
+}
+
+/**
+ * 最终交付是否真正通过：以 final_delivery_passed 为准，同时拦住显式失败的层、
+ * 阻断项或未完成的审计（fail-closed，连续性/终章失败绝不放行）。
+ */
+function deliveryPassed(delivery: Delivery | null | undefined, audit?: ContractAudit | null): boolean {
+  if (!delivery || delivery.final_delivery_passed !== true) return false;
+  if (delivery.structure_passed === false) return false;
+  if (delivery.continuity_passed === false) return false;
+  if (delivery.authorial_passed === false) return false;
+  if (delivery.finale_passed === false) return false;
+  if (delivery.finale_required && delivery.finale_passed !== true) return false;
+  if (delivery.audit_required && delivery.audit_status !== "reviewed") return false;
+  if ((delivery.blocking?.length ?? 0) > 0) return false;
+  if (audit) {
+    if (delivery.audit_required && audit.status !== "reviewed") return false;
+    if ((audit.blocking?.length ?? 0) > 0) return false;
+    if (audit.continuity_passed === false || audit.authorial_passed === false || audit.finale_passed === false) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function contractAuditPassed(audit: ContractAudit): boolean {
+  if (audit.status !== "reviewed") return false;
+  const mustNotResults = Array.isArray(audit.must_not_results) ? audit.must_not_results : [];
+  const configuredMustNot = Array.isArray(audit.must_not) ? audit.must_not : [];
+  if (audit.must_not_passed === false) return false;
+  if (configuredMustNot.length > 0 && mustNotResults.length === 0) return false;
+  if (mustNotResults.some(row => row.status !== "satisfied" || row.evidence_verified === false)) return false;
+  if (audit.required_change_passed === false) return false;
+  const required = audit.required_change_check;
+  if (audit.required_change) {
+    if (!required || required.status !== "satisfied" || required.evidence_verified === false) return false;
+  } else if (required && required.status !== "not_applicable" && required.status !== "satisfied") {
+    return false;
+  }
+  if (audit.continuity_passed === false || audit.authorial_passed === false || audit.finale_passed === false) {
+    return false;
+  }
+  const prior = Array.isArray(audit.prior_state_checks) ? audit.prior_state_checks : [];
+  if (prior.some(row => !["consistent", "reacquired", "not_referenced"].includes(row.status))) return false;
+  const events = Array.isArray(audit.state_events) ? audit.state_events : [];
+  if (events.some(event => event.evidence_verified === false)) return false;
+  if (audit.finale_gate) {
+    if (audit.finale_gate.status !== "passed" || audit.finale_gate.passed !== true) return false;
+    if ((audit.finale_gate.checks ?? []).some(row => row.status !== "passed" || row.evidence_verified === false)) {
+      return false;
+    }
+  }
+  if ((audit.blocking?.length ?? 0) > 0) return false;
+  return true;
+}
+
+function deliveryCheck(delivery: Delivery, audit?: ContractAudit | null): Check {
+  const label = "最终交付";
+  const passed = deliveryPassed(delivery, audit);
+  const auditRequired = delivery.audit_required === true;
+  const structure = delivery.structure_passed === true ? "结构通过"
+    : delivery.structure_passed === false ? "结构未通过" : "结构未评估";
+  const continuity = `连续性${deliveryTriText(delivery.continuity_passed, auditRequired)}`;
+  const authorial = `作者性${deliveryTriText(delivery.authorial_passed, auditRequired)}`;
+  const finale = !delivery.finale_required
+    ? "终章收束门未启用"
+    : `终章收束门${deliveryTriText(delivery.finale_passed, true)}`;
+  const literary = "文学表现未自动评估/需人工评审";
+  const layers = [structure, continuity, authorial, finale, literary].join(" · ");
+  const blocking = delivery.blocking?.length
+    ? delivery.blocking
+    : (audit?.blocking ?? []);
+  if (passed) {
+    const caveat = delivery.status === "structure_only" || !auditRequired
+      ? "（仅结构闸门口径，未启用章节合同验收，不代表连续性或文学表现已验收）"
+      : "";
+    return {
+      label,
+      state: "ok",
+      detail: `最终交付通过${caveat}：${layers}。`,
+      delivery,
+      contractAudit: audit ?? undefined,
+    };
+  }
+  const summary = blocking.slice(0, 4).map(blockingLine);
+  const more = blocking.length > 4 ? `；另有 ${blocking.length - 4} 项阻断` : "";
+  const reasons = summary.length
+    ? `阻断（${blocking.length}）：${summary.join("；")}${more}`
+    : (audit || delivery.audit_status !== "reviewed" ? "详见章节合同验收" : "未提供阻断明细");
+  return {
+    label,
+    state: "issue",
+    detail: `最终交付未通过：${layers}。${reasons}。`,
+    delivery,
+    contractAudit: audit ?? undefined,
+  };
+}
+
+function contractAuditCheck(audit: ContractAudit): Check {
+  const label = "章节合同验收";
+  const passed = contractAuditPassed(audit);
+  const mustNotResults = Array.isArray(audit.must_not_results) ? audit.must_not_results : [];
+  const configuredMustNot = Array.isArray(audit.must_not) ? audit.must_not : [];
+  const violations = mustNotResults.filter(row => row.status !== "satisfied");
+  const satisfied = mustNotResults.length - violations.length;
+  const required = audit.required_change_check;
+  const prior = Array.isArray(audit.prior_state_checks) ? audit.prior_state_checks : [];
+  const events = Array.isArray(audit.state_events) ? audit.state_events : [];
+  const finale = audit.finale_gate;
+  if (passed) {
+    const requiredText = audit.required_change
+      ? "required_change 已核对"
+      : "required_change 已核对（本章未设置）";
+    return {
+      label,
+      state: "ok",
+      detail: [
+        `must_not ${satisfied}/${mustNotResults.length}`,
+        requiredText,
+        "不可逆状态无冲突",
+        finale ? "终章门通过" : "终章门未启用",
+      ].join("、"),
+      contractAudit: audit,
+    };
+  }
+  const reasons: string[] = [];
+  if (audit.status !== "reviewed") {
+    reasons.push(audit.status === "unavailable"
+      ? "验收未完成，不能交付：章节合同验收暂不可用（unavailable）"
+      : "验收未完成，不能交付：章节合同验收结果格式或证据无效（invalid_evidence）");
+    if (audit.error) reasons.push(`错误：${audit.error}`);
+  }
+  for (const row of violations) {
+    reasons.push(
+      `must_not ${row.id}「${row.text}」${MUST_NOT_STATUS_LABELS[row.status] ?? row.status}`
+      + (row.evidence ? `，证据「${row.evidence}」` : "，未提供原文证据")
+      + (row.evidence_verified === false ? "（未核验）" : "")
+      + (row.reason ? `；${row.reason}` : ""),
+    );
+  }
+  for (const row of mustNotResults) {
+    if (row.status === "satisfied" && row.evidence_verified === false) {
+      reasons.push(
+        `must_not ${row.id}「${row.text}」声称满足但原文证据未核验`
+        + (row.evidence ? `，证据「${row.evidence}」` : ""),
+      );
+    }
+  }
+  if (configuredMustNot.length > mustNotResults.length) {
+    reasons.push(`must_not 有 ${configuredMustNot.length - mustNotResults.length} 条未返回结果（按未通过处理）`);
+  }
+  if (audit.must_not_passed === false && violations.length === 0) {
+    reasons.push("must_not 未通过");
+  }
+  if (audit.required_change) {
+    if (!required || required.status !== "satisfied" || required.evidence_verified === false) {
+      const status = required?.status ?? "uncertain";
+      reasons.push(
+        `required_change「${audit.required_change}」${REQUIRED_STATUS_LABELS[status] ?? status}`
+        + (required?.evidence ? `，证据「${required.evidence}」` : "，未提供原文证据")
+        + (required?.evidence_verified === false ? "（未核验）" : "")
+        + (required?.reason ? `；${required.reason}` : ""),
+      );
+    }
+  } else if (required && required.status !== "not_applicable" && required.status !== "satisfied") {
+    reasons.push(`required_change 核对${REQUIRED_STATUS_LABELS[required.status] ?? required.status}${required.reason ? `：${required.reason}` : ""}`);
+  }
+  for (const row of prior) {
+    if (row.status !== "violated" && row.status !== "uncertain") continue;
+    const statusText = PRIOR_STATUS_LABELS[row.status] ?? row.status;
+    reasons.push(
+      `连续性${statusText}：${row.subject}（第 ${row.prior_chapter ?? "?"} 章「${row.prior_state || "?"}」）`
+      + `本章${statusText}`
+      + (row.evidence ? `，证据「${row.evidence}」` : "，未提供原文证据")
+      + (row.evidence_verified === false ? "（未核验）" : "")
+      + (row.prior_evidence ? `；前章证据「${row.prior_evidence}」` : "")
+      + (row.reason ? `；${row.reason}` : ""),
+    );
+  }
+  for (const event of events) {
+    if (event.evidence_verified !== false) continue;
+    reasons.push(
+      `连续性：状态事件「${event.subject} / ${event.resulting_state || event.action}」证据未核验`
+      + (event.evidence ? `「${event.evidence}」` : "（无原文证据）"),
+    );
+  }
+  if (audit.continuity_passed === false
+    && !prior.some(row => row.status === "violated" || row.status === "uncertain")
+    && !events.some(event => event.evidence_verified === false)) {
+    reasons.push("连续性未通过（不可逆状态或证据核验存在冲突）");
+  }
+  if (finale) {
+    const badChecks = Array.isArray(finale.checks)
+      ? finale.checks.filter(row => row.status !== "passed" || row.evidence_verified === false)
+      : [];
+    if (finale.status !== "passed" || finale.passed !== true || badChecks.length) {
+      if (badChecks.length) {
+        for (const row of badChecks) {
+          reasons.push(
+            `终章门「${row.label}」${FINALE_STATUS_LABELS[row.status] ?? row.status}`
+            + (row.evidence ? `，证据「${row.evidence}」` : "，未提供原文证据")
+            + (row.evidence_verified === false ? "（未核验）" : "")
+            + (row.reason ? `；${row.reason}` : ""),
+          );
+        }
+      } else {
+        reasons.push(`终章门${finale.status === "unavailable" ? "未完成" : "未通过"}（${finale.status}）`);
+      }
+    }
+  } else if (audit.finale_passed === false) {
+    reasons.push("终章门未通过");
+  }
+  // 汇总标志与明细不一致时（例如只有总结布尔值失败），仍把失败层说清楚。
+  if (audit.must_not_passed === false && !reasons.some(reason => reason.includes("must_not"))) {
+    reasons.push("must_not 未通过");
+  }
+  if (audit.required_change_passed === false && audit.required_change
+    && !reasons.some(reason => reason.includes("required_change"))) {
+    reasons.push("required_change 未通过");
+  }
+  if (audit.continuity_passed === false && !reasons.some(reason => reason.includes("连续性"))) {
+    reasons.push("连续性未通过（不可逆状态或证据核验存在冲突）");
+  }
+  if (audit.authorial_passed === false && !reasons.some(reason => reason.includes("作者性"))) {
+    reasons.push("作者性未通过");
+  }
+  if (audit.finale_passed === false && !reasons.some(reason => reason.includes("终章"))) {
+    reasons.push("终章门未通过");
+  }
+  for (const item of audit.blocking ?? []) {
+    if (!reasons.some(reason => item.message && reason.includes(item.message))) {
+      reasons.push(blockingLine(item));
+    }
+  }
+  if (audit.status === "reviewed" && reasons.length === 0) {
+    reasons.push("验收未通过（原因未明）");
+  }
+  return {
+    label,
+    state: "issue",
+    detail: reasons.join("；"),
+    contractAudit: audit,
+  };
+}
 
 function worldCheck(world: WorldReport): Check {
   const label = "场记";
@@ -199,6 +490,9 @@ function deslopCheck(d: NonNullable<GenerationQuality["deslop"]>): Check {
 
 function checks(q?: GenerationQuality | null): Check[] {
   const results: Check[] = [];
+  // 新字段优先：最终交付 / 章节合同验收排在最前，阻断时先于旧检查被看到。
+  if (q?.delivery) results.push(deliveryCheck(q.delivery, q.authorial_contract_audit));
+  if (q?.authorial_contract_audit) results.push(contractAuditCheck(q.authorial_contract_audit));
   function verdict(label: string, report: Record<string, unknown> | undefined, issues: Record<string, string>) {
     const code = String(report?.verdict ?? "");
     const issue = Object.hasOwn(issues, code) ? issues[code] : undefined;
@@ -389,10 +683,20 @@ export function manuscriptReview(segment: Segment, history: Record<string, Creat
   const saved = target && history[target.target_key];
   const results = checks(segment.quality);
   const issues = results.filter(c => c.state === "issue");
-  const status = saved ? {accepted: "已采纳", revise: "待调整", rejected: "不采纳"}[saved.feedback]
+  const quality = segment.quality;
+  const finalDeliveryBlocked = Boolean(
+    quality?.delivery && !deliveryPassed(quality.delivery, quality.authorial_contract_audit),
+  );
+  const auditBlocked = Boolean(
+    quality?.authorial_contract_audit && !contractAuditPassed(quality.authorial_contract_audit),
+  );
+  // 最终交付未通过时，不能被「已采纳」或「待确认」盖过。
+  const status = finalDeliveryBlocked ? "最终交付未通过"
+    : auditBlocked ? "有疑点"
+    : saved ? {accepted: "已采纳", revise: "待调整", rejected: "不采纳"}[saved.feedback]
     : issues.length ? "有疑点" : results.every(c => c.state === "ok") ? "待确认"
     : results.every(c => c.state === "unknown") ? "未检测" : "部分未检测";
-  return { segment, target, saved, results, status, issues,
+  return { segment, target, saved, results, status, issues, finalDeliveryBlocked,
     deslopLine: deslopLine(segment.quality),
     pending: !!target && (!saved || saved.feedback === "revise") };
 }
@@ -403,17 +707,38 @@ export function manuscriptDiscussionHints(
 ): string {
   const runtime = review.issues.filter(item => item.label === "角色与场景");
   const remaining = review.issues.filter(item => item.label !== "角色与场景");
-  return [...runtime, ...remaining]
-    .map(item => [`${item.label}：${item.detail}`,
+  const lines = [...runtime, ...remaining]
+    .flatMap(item => [
+      `${item.label}：${item.detail}`,
       item.world?.rehearsal?.check === "issue" && item.world.rehearsal.source
         ? `请核对「${item.world.rehearsal.source.quote}」发生前人物是否到场、持有物件并已获知所需信息。` : null,
       ...(item.world?.conflicts ?? []).slice(0, 2).map(c =>
         `第${c.before.chapter}章「${c.before.quote}」与第${c.after.chapter}章「${c.after.quote}」。${c.reason}`),
       ...(item.continuity?.checks ?? []).slice(0, 3).map(c =>
         `第${item.continuity?.prior_chapter ?? "前"}章「${c.prior_sources[0]?.quote ?? ""}」与第${item.continuity?.chapter ?? "本"}章「${c.sources[0]?.quote ?? ""}」。${c.reason}`),
+      ...(item.delivery?.blocking ?? []).slice(0, 6).map(item =>
+        `最终交付阻断·${blockingLine(item)}`),
+      ...(item.contractAudit?.blocking ?? []).slice(0, 6).map(item =>
+        `章节合同验收阻断·${blockingLine(item)}`),
+      ...(!item.contractAudit?.blocking?.length
+        ? (item.contractAudit?.must_not_results ?? [])
+          .filter(row => row.status !== "satisfied")
+          .slice(0, 4)
+          .map(row => `must_not ${row.id}「${row.text}」${MUST_NOT_STATUS_LABELS[row.status] ?? row.status}${row.evidence ? `：原文证据「${row.evidence}」` : ""}`)
+        : []),
       ...(item.targets ?? []).filter(t => t.status === "blocked").slice(0, 3)
         .map(t => `原定第${t.due}章${t.kind}「${t.goal.slice(0, 120)}」，第${t.chapter}章仍有阻碍「${t.quote}」。`),
-      ...(item.evidence ?? []).map(e => `第${e.chapter}章「${e.quote}」`)].filter(Boolean).join("\n"))
+      ...(item.evidence ?? []).map(e => `第${e.chapter}章「${e.quote}」`),
+    ])
+    .filter((line): line is string => Boolean(line && line.trim()));
+  const seen = new Set<string>();
+  return lines
+    .filter(line => {
+      const key = line.trim();
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    })
     .join("\n")
     .slice(0, 1600);
 }

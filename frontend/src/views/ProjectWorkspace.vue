@@ -26,6 +26,7 @@ import LiteraryReading from "@/components/LiteraryReading.vue";
 import DeslopReport from "@/components/DeslopReport.vue";
 import AuthorialShadowReport from "@/components/AuthorialShadowReport.vue";
 import AuthorialContractPanel from "@/components/AuthorialContractPanel.vue";
+import ContractAcceptanceReport from "@/components/ContractAcceptanceReport.vue";
 import CandidateAdjudication from "@/components/CandidateAdjudication.vue";
 import WorldEvidence from "@/components/WorldEvidence.vue";
 import WorldMemory from "@/components/WorldMemory.vue";
@@ -5377,7 +5378,7 @@ onUnmounted(() => {
           :title="reviews[index].status" :aria-label="`第 ${g.segment_no} 段，${reviews[index].status}`" :ref="revealActive"
           :class="{ on: readingSegment?.id === g.id }" :aria-current="readingSegment?.id === g.id"
           @click="selectReadingSegment(g.segment_no)">第 {{ g.segment_no }} 段
-          <CircleCheck v-if="reviews[index].saved?.feedback === 'accepted'" class="approved" :size="14" />
+          <CircleCheck v-if="reviews[index].saved?.feedback === 'accepted' && !reviews[index].finalDeliveryBlocked" class="approved" :size="14" />
           <i v-else-if="reviews[index].issues.length || reviews[index].saved?.feedback === 'revise'" class="flag"></i>
         </button>
       </nav>
@@ -5451,6 +5452,10 @@ onUnmounted(() => {
               :generation-id="activeReview.segment.id" :latest="activeReview.segment.id === latestGeneration?.id"
               @refresh="loadGenerations" @discuss="reviewInAssistant" @revise="tryPlanRevision" />
           </div>
+          <ContractAcceptanceReport
+            v-if="readingSegment?.quality?.delivery || readingSegment?.quality?.authorial_contract_audit"
+            :key="'acceptance-' + readingSegment.id"
+            :quality="readingSegment.quality" />
           <ChapterLedger v-if="readingSegment" :key="'ledger-' + readingSegment.id" :project-id="projectId"
             :segment="readingSegment" :manuscript="readingList" @open="selectReadingSegment" @refresh="loadGenerations" />
           <LiteraryReading v-if="readingSegment?.quality?.literary_review" :key="'reading-' + readingSegment.id"

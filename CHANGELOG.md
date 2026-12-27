@@ -3,6 +3,34 @@
 格式：`## 版本（YYYY-MM-DD）` + 分组条目（新增 / 变更 / 修复 / 安全）。
 版本号与根目录 `VERSION` 一致，`/healthz` 的 `version` 字段就是它。
 
+## 章节合同写后验收：must_not / 不可逆状态账本 / 终章收束门 / 多层交付（2026-12-28，未发版）
+
+### 新增与变更
+
+- **章节策略新字段**（`authoriality/contract.py`）：`must_not: list[str]`（最多 8 条、每条 ≤240 字；清洗/去重/拒绝空串）与 `ending_action: str | None`（≤240 字，合同指定最后动作）；旧策略缺省为空/`None`，无 DDL；`build_effective`/`serialize_contract`/`meta_payload.limits` 暴露，HTTP 接口与前端策略面板同步（逐行输入、回显、超限中文报错）。
+- **写后验收模块**（新增 `authoriality/acceptance.py`）：仅在当前章策略含 `required_change`/`must_not`/`ending_action`/`finale` 或已有历史验收时触发（无策略零调用零变化）；一次审计模型调用（thinking off、temperature 0、解析失败重试 1 次）输出 `quality.authorial_contract_audit`：
+  - `must_not_results` 按 `must_not_001...` 逐条返回 `satisfied|violated|uncertain` + 原文证据；漏项/证据不实 → `uncertain`；`violated`/`uncertain` 均阻断最终交付；
+  - `required_change_check`；`state_events`（烧毁/销毁/用尽/交出/遗失/拆开/关闭/停电/伤口等；对普通电器/门/断线动作降噪）与 `ledger_after`；`prior_state_checks`；
+  - 不可逆账本：烧毁/销毁/用尽对象再现由确定性规则直接判 `violated`（覆盖 LLM 漏报）；交出/遗失仅在明确归还/找回可 `reacquired` 并解除；`not_referenced` 与正文出现主体矛盾降级 `uncertain`；
+  - 终章独立收束门（`chapter_role=finale`）：情绪承诺、无新人物、无新物件、无新谜团、不撤销已落地选择、不主题说破、停在 `ending_action`（证据必须来自最后一段）；
+  - 焦点 `focus_usage` 与 `changed_since_last`；证据校验 `evidence_in_text` 支持多段原文摘引（按省略号切分，每段必须逐字存在），拒绝改写/编造；
+  - 审计不可用/结果无效按 fail-closed 处理（写入 `blocking`，不静默放行）。
+- **作者性焦点冷却**（`authoriality/context.py`）：书级焦点使用后冷却 1 章；`changed_since_last=false`（复读）冷却 2 章；章/场作用域显式触发绕过冷却；`omitted_entries.reason="authorial_focus_cooldown"`，trace 记 `focus_cooldown`/`focus_history_chapters`；提示词新增 must_not/ending_action 块与“再次出现须带来变化”的使用纪律。卷权重因现有 volume 作用域不解析仍未实现。
+- **分层质量/交付**（`acceptance.build_delivery`）：`quality.delivery` 拆分 `structure_passed` / `continuity_passed` / `authorial_passed` / `finale_required|finale_passed` / `literary_passed=null (not_automated)` / `final_delivery_passed` / `blocking`；触发验收时 `quality.passed=final_delivery_passed`，连续性/终章失败必为最终交付未通过。文学表现不自动判通过。
+- **接入**：`_assemble_quality`（同步/流式终稿）与 `regenerate_segment_stream` 调用 `_attach_authorial_contract_acceptance`；fast mode 下合同验收仍运行；`/api/generate-plan` 预检同口径；`agents/author._quality_brief` 暴露最终交付与阻断；`run_assistant_agent` 新增 `CONTRACT_ACCEPTANCE` 错误码；warnings 带阻断摘要与原文证据。
+- **前端**：`api/types.ts` 增补新类型；`AuthorialContractPanel.vue` 增加 must_not/ending_action；`manuscriptReview.ts` 最优先输出“最终交付/章节合同验收”（失败状态固定“最终交付未通过”，不被“已采纳”覆盖）；新增 `ContractAcceptanceReport.vue` 展示五层、阻断、must_not、状态事件/前序核对、终章逐项与证据；审阅栏接入，目录图标在交付阻断时不显示已采纳。`literary_passed=null` 明确显示“未自动评估/需人工评审”。
+
+### 测试与验证
+
+- 后端新增 `tests/test_authorial_acceptance.py` 25 条；定向 13 文件 XML **tests=176 failures=0 errors=0 skipped=0**、time=11.538s；后端全量门禁（隔离 worktree + 只读 demo DB + 独立临时库）：XML **tests=6938 failures=0 errors=0 skipped=0**、time=1569.481s；XML SHA256 `3af10f2efc51288434e71253ba9bb5a469b0ea3213fba48556a40ce11b0157d6`；日志 20,340 bytes / SHA256 `d6370dce836ef44d2d31e23adadc8a6516f0e843c611dc86fb9476f29b7f7c7d`（归档 `docs/evidence/round12-contract-gates-20261228/gate/`）。
+- 前端：typecheck exit 0；**71 files / 618 passed**；build exit 0（15.84s，114 files / 3,108,980 bytes；构建后 `dist` 已删除）。
+- 真实模型实验（3 个故事 × 3 个种子 101/202/303 × A 无合约 / B 合约+新门禁 × 6 章 = 108 章；OpenCode Go `deepseek-v4.1-flash`、clean 隔离、seed 经网关透传）：18/18 链完成；A 结构 68.5%（仅旧口径）vs B 结构 100%；B 连续性 75.9%、作者性 61.1%、终章门 44.4%、最终交付 55.6%（30/54）。B 未通过 24 章中 9 章含已确认内容问题（12 条 must_not 违反、4 条 required_change 违反、1 条物件冲突、6 项终章 failed 等）、11 章仅因证据不实/账本噪声/无法确认、4 章审计不可用。3 位独立 AI 编辑盲评 9 对：B 被偏好 6/9、均分 18.56 vs A 17.89（感动/关系/误读/结尾更高，潜台词/细节/追读略低），但 B 硬矛盾 48 vs A 41、A/B 均 0 篇成熟短篇、各 2/9 有保留推荐；说明新门禁让“最终交付”不再伪装通过，但未自动修复正文事实漂移。自动指标、盲评全文、限制见 `docs/QA-contract-acceptance-2026-12-28.md` 与 `docs/evidence/round12-contract-gates-20261228/`。
+
+### 边界
+
+- 门禁只判不自动改写；`must_not violated`/状态冲突/终章失败会阻断最终交付并给证据，不自动重写原稿；自动返修留待下一阶段。
+- 卷权重未实现；状态账本与冷却依赖已验收章节历史；实验沿用 clean 隔离模式（关闭可选状态/连续性/自动重写层），产品默认链路与真人盲评仍待后续；不启用 Creative Spark/v4 校准块/候选池改动。
+
 ## 作者性合约：章节级变化/兑现与结构化误读（2026-12-28，未发版）
 
 ### 新增与变更

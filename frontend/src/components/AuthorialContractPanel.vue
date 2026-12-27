@@ -60,6 +60,8 @@ const FALLBACK_ROLE_DEFAULTS: Record<string, { closure_level: AuthorialClosureLe
   finale: { closure_level: "high", linger_budget: 0.8, focus_count: 2 },
 };
 const STATUS_RANK: Record<string, number> = { proposed: 0, pinned: 1, confirmed: 2, retired: 3 };
+const MAX_POLICY_TEXT = 240;
+const MAX_MUST_NOT = 8;
 
 const contract = ref<AuthorialContractResponse | null>(null);
 const loading = ref(true);
@@ -88,6 +90,8 @@ const policyClosure = ref<AuthorialClosureLevel>("medium");
 const policyLinger = ref(0.3);
 const policyFocus = ref<string>("1");
 const policyRequiredChange = ref("");
+const policyMustNot = ref("");
+const policyEndingAction = ref("");
 const policyExpires = ref("");
 
 const kinds = computed(() => contract.value?.meta?.kinds ?? Object.entries(FALLBACK_KINDS).map(([key, label]) => ({ key, label })));
@@ -155,6 +159,8 @@ function syncPolicyFromContract(): void {
     policyLinger.value = saved.linger_budget;
     policyFocus.value = String(saved.focus_count);
     policyRequiredChange.value = saved.required_change ?? "";
+    policyMustNot.value = (saved.must_not ?? []).join("\n");
+    policyEndingAction.value = saved.ending_action ?? "";
     policyExpires.value = saved.expires_when ?? "";
     return;
   }
@@ -163,7 +169,37 @@ function syncPolicyFromContract(): void {
   policyLinger.value = FALLBACK_ROLE_DEFAULTS.normal.linger_budget;
   policyFocus.value = String(FALLBACK_ROLE_DEFAULTS.normal.focus_count);
   policyRequiredChange.value = "";
+  policyMustNot.value = "";
+  policyEndingAction.value = "";
   policyExpires.value = "";
+}
+
+/**
+ * 负向约束按行拆分：去空、校验条数与单条字数后再去重。
+ * 与后端一致：原始非空行最多 8 条，每条不超过 240 字；重复行只在提交时合并。
+ */
+function parseMustNot(text: string): { items: string[]; error: string } {
+  const lines = text.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+  if (lines.length > MAX_MUST_NOT) {
+    return {
+      items: [],
+      error: `负向约束（must_not）最多 ${MAX_MUST_NOT} 条，当前有 ${lines.length} 条；请合并或删减后再保存。`,
+    };
+  }
+  for (let index = 0; index < lines.length; index += 1) {
+    const length = Array.from(lines[index]).length;
+    if (length > MAX_POLICY_TEXT) {
+      return {
+        items: [],
+        error: `负向约束第 ${index + 1} 条超过 ${MAX_POLICY_TEXT} 字（当前 ${length} 字），请精简后再保存。`,
+      };
+    }
+  }
+  const items: string[] = [];
+  for (const line of lines) {
+    if (!items.includes(line)) items.push(line);
+  }
+  return { items, error: "" };
 }
 
 function applyContract(snapshot: AuthorialContractResponse): void {
@@ -302,6 +338,17 @@ async function savePolicy(): Promise<void> {
     error.value = "停留预算 linger_budget 必须在 0 到 1 之间。";
     return;
   }
+  const mustNot = parseMustNot(policyMustNot.value);
+  if (mustNot.error) {
+    error.value = mustNot.error;
+    return;
+  }
+  const endingAction = policyEndingAction.value.trim();
+  const endingLength = Array.from(endingAction).length;
+  if (endingLength > MAX_POLICY_TEXT) {
+    error.value = `结尾最后动作 ending_action 不能超过 ${MAX_POLICY_TEXT} 字（当前 ${endingLength} 字），请精简后再保存。`;
+    return;
+  }
   busy.value = "policy";
   try {
     const body: AuthorialChapterPolicyRequest = {
@@ -310,6 +357,8 @@ async function savePolicy(): Promise<void> {
       linger_budget: linger,
       focus_count: Math.round(Number(policyFocus.value)) || 1,
       required_change: policyRequiredChange.value.trim() || null,
+      must_not: mustNot.items,
+      ending_action: endingAction || null,
       expires_when: policyExpires.value.trim() || null,
       expected_revision: contract.value.revision,
     };
@@ -548,6 +597,18 @@ onMounted(load);
               placeholder="例：老周拆开信并承认那晚没拦姐姐；阿宁承认信是她寄的"
               data-testid="authorial-policy-required-change" />
           </div>
+          <div class="field wide">
+            <label for="authorial-must-not">负向约束 must_not（每行一条；最多 8 条、每条 ≤240 字；写了就必须遵守）</label>
+            <textarea id="authorial-must-not" v-model="policyMustNot" class="input" rows="3"
+              placeholder="每行一条，例如：&#10;不得让老周说出“我原谅你”&#10;不得新增第二个知情者"
+              data-testid="authorial-policy-must-not"></textarea>
+          </div>
+          <div class="field grow">
+            <label for="authorial-ending-action">结尾最后动作 ending_action（≤240 字；可选，终章建议填写）</label>
+            <input id="authorial-ending-action" v-model="policyEndingAction" class="input" maxlength="240"
+              placeholder="例：老周把修好的收音机放在渡口石阶上，转身离开"
+              data-testid="authorial-policy-ending-action" />
+          </div>
           <div class="field">
             <label for="authorial-policy-expires">失效条件（可选）</label>
             <input id="authorial-policy-expires" v-model="policyExpires" class="input" maxlength="64"
@@ -563,6 +624,7 @@ onMounted(load);
           <span v-else class="tag ghost">尚未设置 · 当前按默认常规推进</span>
           <span class="faint">焦点数 1–3 是“允许重点展开的焦点上限”，不是每章必须凑满；安静章可选“不强行收束”。</span>
           <span class="faint">高收束 / 高潮 / 终章会自动要求一次不可逆的选择与兑现；书级“只留悬念”的省略项在这些章不再压制变化。</span>
+          <span class="faint">must_not 会逐条做写后负向验收；终章 / 收束章还会核对 ending_action 是否停在最后动作上。</span>
         </p>
       </div>
     </template>
@@ -604,8 +666,10 @@ onMounted(load);
 .contract-form { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-end; margin-top: 8px; }
 .contract-form .field { display: flex; flex-direction: column; gap: 3px; min-width: 130px; }
 .contract-form .field.grow { flex: 1; min-width: 200px; }
+.contract-form .field.wide { flex: 1 1 100%; }
 .contract-form .field.narrow { min-width: 78px; width: 86px; }
 .contract-form label { font-size: 12px; color: var(--fg-muted, #667); }
+.contract-form textarea.input { resize: vertical; min-height: 72px; line-height: 1.55; }
 .contract-policy { border-top: 1px dashed var(--line, #dde); margin-top: 10px; padding-top: 8px; }
 .policy-head { display: flex; gap: 8px; flex-wrap: wrap; align-items: baseline; font-size: var(--fs-sm); }
 .policy-facts { font-size: 12px; color: var(--fg-muted, #667); margin: 8px 0 0; display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
