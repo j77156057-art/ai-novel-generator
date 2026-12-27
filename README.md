@@ -468,6 +468,18 @@ preview-check 风险预告、沉浸阅读、真节点地图）、生成链路去
 
 ---
 
+## 许可证
+
+本项目以 [MIT License](./LICENSE) 开源，版权归 **AI Novel Generator authors** 所有。
+
+- 可以自由使用、复制、修改、合并、发布、分发、再许可和/或销售本软件，只需在副本或实质部分中保留版权声明与许可声明。
+- 第三方依赖各自适用其自身许可；本仓库不包含模型权重或 API Key，模型渠道的使用受其各自服务条款约束。
+- 软件按「现状」提供，不附带担保；生成内容的使用与发表请自行核对上游模型条款、版权与适用法规。
+
+更多数据与合规说明见 [`docs/LEGAL.md`](docs/LEGAL.md)；部署与安全清单见 [`docs/DEPLOY.md`](docs/DEPLOY.md)。
+
+---
+
 <sub>Scratch harnesses matching `_exp_*` / `_probe_*` / `_verify_*` and local dev databases are
 git-ignored and excluded from this repository; the tracked verification scripts cited above live in
 `backend/` and `tests/`.</sub>

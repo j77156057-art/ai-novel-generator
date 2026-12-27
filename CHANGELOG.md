@@ -3,6 +3,14 @@
 格式：`## 版本（YYYY-MM-DD）` + 分组条目（新增 / 变更 / 修复 / 安全）。
 版本号与根目录 `VERSION` 一致，`/healthz` 的 `version` 字段就是它。
 
+## 许可证切换为 MIT（2026-12-27，未发版）
+
+### 变更
+
+- 根 `LICENSE` 由专有许可（保留所有权利 + 单独授权）切换为标准 **MIT License**，版权行为 `Copyright (c) 2026 AI Novel Generator authors`：可自由使用、复制、修改、合并、发布、分发、再许可和/或销售，仅需保留版权声明与许可声明；软件仍按「现状」提供、无担保。
+- 同步更新 `docs/LEGAL.md`：许可范围改为 MIT（明确不授予商标/品牌权、第三方依赖与模型渠道条款独立、贡献按 MIT inbound=outbound 并建议 DCO）；保留数据落盘与出网清单、无遥测声明；把「为什么不做备案」改写为「开源不等于合规豁免」——自用/私有化与面向不特定公众的公开服务区分，后者仍需按适用规定履行生成式 AI 备案/安全评估、内容审核与标识等义务（非法律意见）。
+- `README.md` 末尾新增「许可证」章节；`frontend/package.json` 与 `frontend/package-lock.json` 根包元数据补充 `"license": "MIT"`。第三方依赖许可清单与 `NOTICE`/贡献指南/安全披露文件尚未单独补齐（后续开源发布清单）。
+
 ## 创作工坊 · WritingPack 接入写作台日常流程（章节视图页 / 设定面板页 / 写作面板清单，2026-12-27，未发版）
 
 ### 新增
@@ -173,7 +181,7 @@
   `BACKUP_DIR` 可配（容器里落 `/data/backups`）。
 - **前端登录**：`frontend/src/views/LoginView.vue` + `/login` 路由 + 全局前置守卫；
   三处 `fetch` 统一处理 401（含 SSE）避免「过期后一直转圈」。
-- **合规物**：根 `LICENSE`（专有许可，保留所有权利 + 单独授权）、`docs/LEGAL.md`
+- **合规物**：根 `LICENSE`（当时为专有许可，保留所有权利 + 单独授权；**2026-12-27 已切换为 MIT，见顶部条目**）、`docs/LEGAL.md`
   （许可范围 / 无担保 / 数据落盘清单 / 出网清单 / 不遥测声明 / 本阶段不做生成式 AI 备案的依据
   与阶段 C 必须补的项）、`docs/DEPLOY.md`（部署 · 备份 · 升级回滚 · 丢 key 处置）。
 - `backend/app/config.py` 新增 `app_password` / `app_secret_key` / `app_session_ttl_hours` /
