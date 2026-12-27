@@ -177,7 +177,7 @@ onMounted(syncStatuses);
     <div class="chat-cards-head">
       作者性提议
       <span class="tag" data-testid="authorial-chat-pending">{{ pendingCount }} 条待你确认</span>
-      <span class="faint">Agent 只能提议；你点确认后才生效（P0 尚未注入生成）</span>
+      <span class="faint">Agent 只能提议；你点确认后才生效（作为软焦点层进入 Writer 提示词，硬事实优先）</span>
     </div>
     <p v-if="error" class="chat-alert err" role="alert" data-testid="authorial-chat-error">{{ error }}</p>
     <p v-if="notice" class="chat-alert ok" role="status" data-testid="authorial-chat-notice">{{ notice }}</p>

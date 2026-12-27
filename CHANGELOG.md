@@ -3,6 +3,38 @@
 格式：`## 版本（YYYY-MM-DD）` + 分组条目（新增 / 变更 / 修复 / 安全）。
 版本号与根目录 `VERSION` 一致，`/healthz` 的 `version` 字段就是它。
 
+## 作者性 Phase B1：软焦点层接入 Writer 提示词 + prompt trace（2026-12-27，未发版）
+
+### 新增
+
+- **软焦点层选择/渲染与 prompt trace**（`backend/app/authoriality/context.py`）：
+  - 只读加载作者确认/置顶合约；无生效条目且本章无作者策略 → `(None, None)`，旧提示词/quality 零变化。
+  - 焦点候选 `scene_priority` + `obsession` 按 `(pinned 优先, scene_priority 优先, 原顺序)` 取前 `focus_count`（1–3）；被预算挤出者记 `omitted_entries.reason="focus_budget_exceeded"`（置顶被挤出另记 `pinned_but_over_budget`）。
+  - 非焦点约束 `pov_notice/pov_ignore/pov_misread/silence/underwrite` 按当前章作用域全选；`proposed/retired/scope 不适用/volume 未解析` 逐条记原因且不进提示词。
+  - 提示词块含**硬事实/安全优先声明**、章节角色/收束/停留预算/焦点上限（“上限，不要求凑满”，不制造每章配额）、非写不可瞬间、偏爱锚点、POV 注意/忽略/误读、不解释、允许省略与结束方式；不含内部 ID/阈值/理由码，不泄漏省略内容。
+  - trace：`mode/version/chapter/contract_revision/injected/chapter_policy/focus_limit/soft_layer/omitted_entries/hard_layer{policy,channels[]}/prompt_block{chars,sha256}/roles/generator`，确定性与只读；`hard:safety_permissions` 恒记录，硬层通道记录存在与字符数（通道级，不逐条枚举事实）。
+- **Writer 接线**：
+  - `prompts.build_user_prompt(..., authorial_contract_block="")`：块插在质感卡后、【写作/续写指令】前；空块逐字节不变。
+  - `_prepare_generation`（同步/流式初稿共用）：注入块，trace 存 `ctx["_authorial_context"]`；`_assemble_quality` 写 `quality["authorial_context"]`；`Generation.prompt_json` 含块。
+  - `_build_generation_prompts`（重生成初稿）新增可选 `authorial_context_out`；`regenerate_segment_stream` 把 trace 写 `quality["authorial_context"]`（重生成原不存 prompt_json 的行为未改）。
+  - `POST /api/generate-plan`（预检）：同一块进入 `user_prompt`，有生效合约时响应多 `authorial_context`，无生效时不出现该键。
+  - 既有硬事实/安全/连续性/伏笔/物品/设定卡/章纲/复述护栏块不裁剪不替换；候选池共用同一 Writer prompt，但候选与仲裁评分未改；自动重写/补全/去 AI 味独立 prompt 未带该块。
+- **文案同步**：`AuthorialContractPanel.vue` / `AuthorialProposalChatCards.vue` / `action_catalog.py` / `authoriality` docstring 更新为 Phase B1 语义（软焦点层注入 Writer 初稿/重生成/预检，硬事实优先，不自动改写已有正文，未确认前不生效）。
+
+### 测试与验证
+
+- 后端新增 12 条：`tests/test_authorial_context.py`（软层预算/置顶优先/省略原因/无配额、无合约与仅 proposed 零注入、trace/硬层通道/确定性/只读、`build_user_prompt` 空块逐字节与插入位置、同步/流式生成注入与 prompt/quality 持久化、重生成 prompt builder + `generate-plan` 预检、无合约零变化、硬层标签）。
+- 定向回归 110 条通过（`test_authorial_context.py` / `test_authoriality_contract.py` / `test_authorial_shadow.py` / `test_prompt_override_wiring.py` / `test_opening_prompt.py` / `test_prompt_snapshot.py` / `test_regenerate_no_wasted_context.py` / `test_regenerate_style_narrative.py` / `test_action_catalog.py` / `test_registry_whitelist.py` / `test_rag_query_targeted.py` / `test_usage_api.py`）。
+- 前端：更新 `authorialityContract.test.ts` 新文案断言；`vue-tsc --noEmit` exit 0；全量 `vitest run` **70 files / 601 passed**（10.46s）；`npm run build` exit 0（`✓ built in 10.90s`，114 files / 3,066,320 bytes，构建后已删除 `dist`）。
+- 后端全量门禁（隔离 worktree，带入只读 `backend/novel_demo.db` 本地语料 fixture）：XML **tests=6899 failures=0 errors=0 skipped=0**、time=1390.808s（较 Round 9 6887 +12；skipped 0）；XML SHA256 `1d38f287a68dadd5793288a517f60e305ed0a4c7dac7cd3c27b89d6664a5c220`；日志 20,242 bytes / SHA256 `bebb93401f13125d38b55ec5ddb1f2d8776b0729b807c0035266dcb95d971244`。
+- 本轮新增真实模型调用 **0 次**；未运行真实模型 A/B 或人工盲评；真实库 `backend/novel_dev.db` 未触碰。
+
+### 边界与未完成
+
+- **仅 Writer 软层**：规划 Agent（`plot_design`/`scene_rehearsal`/`literary_editor.prepare`）与候选/匿名选稿评分未注入或修改；`volume`/实际场景细分/`expires_when` 解析仍未做；硬层 trace 为通道级。
+- **改写保护未做**：触发自动重写/补全/压缩/去 AI 味后使用独立 prompt，不携带该块；偏爱段落保护与改写后退化恢复仍归 Phase D。
+- **未证明质量提升**：无真实模型 A/B、无人工盲评、无 shadow 阈值校准；下一步建议先做无预算的规划/改写链路核对，再按 2 臂 × ≥8 章 × 2 次初稿的样量报预算（约 0.2–0.4M tokens 级，运行前另报上限），再决定 Phase B2/C/D。
+
 ## 作者性合约（P0）+ 五项高精度 Shadow 指标（2026-12-27，未发版）
 
 ### 新增

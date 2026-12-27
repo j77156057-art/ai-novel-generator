@@ -34,7 +34,7 @@ from app.generation import (
     generate_loop,
     generate_next_segment,
 )
-from app.generation.engine import _apply_gate_limits, _catalog_skeleton, _character_template_block, _narrative_entity_names, _style_info, _style_narrative, _style_profile, _style_source_ids, _next_segment_no, current_node_prompt, is_short_project, short_part_sizes, preflight_timeline_gate, _timeline_progress, _chapter_ordinal
+from app.generation.engine import _apply_gate_limits, _catalog_skeleton, _character_template_block, _narrative_entity_names, _style_info, _style_narrative, _style_profile, _style_source_ids, _next_segment_no, current_node_prompt, is_short_project, short_part_sizes, preflight_timeline_gate, _timeline_progress, _chapter_ordinal, _authorial_prompt_block
 from app.generation.continuity_guard import ContinuityBlocked
 from app.generation.narrative_runtime import NarrativeRuntimeBlocked
 from app.generation.length_guard import LengthBlocked
@@ -995,6 +995,21 @@ def generate_plan(body: GeneratePlanBody, db: Session = Depends(get_db)) -> dict
         is_final=short_final,
         has_chapter_plan=bool(chapter_brief),
     )
+    preview_story_cards = _render_story_cards(db, proj.id)
+    preview_outline = None if short else chapter_outline_entry(proj.outline, chapter)
+    # Phase B：预检必须与真实 Writer 同口径展示作者确认的软焦点层；
+    # 无生效合约时不注入、响应不多键（旧行为不变）。
+    preview_authorial_block, preview_authorial_trace = _authorial_prompt_block(
+        db, proj, chapter,
+        {
+            "pending_foreshadowing": len(str(ctx.get("foreshadow_block") or "")),
+            "object_holding_state": len(str(ctx.get("item_holding_block") or "")),
+            "story_cards": len(str(preview_story_cards or "")),
+            "required_chapter_nodes": len(str(chapter_brief or "")) + len(str(preview_outline or "")),
+            "cast_and_knowledge_scope": len(str(ctx.get("constraints") or {})),
+            "canon_world_facts": len(str(ctx.get("kg_slice") or "")),
+        },
+    )
     user = build_user_prompt(
         ctx["prior_summaries"], ctx["rag_context"], None if short else proj.outline,
         short_max, proj.plot_bible, proj.premise,
@@ -1010,19 +1025,17 @@ def generate_plan(body: GeneratePlanBody, db: Session = Depends(get_db)) -> dict
         node_prompt=node_prompt,
         chapter_plan=chapter_brief,
         # 预检必须与真实生成同源：设定卡的增删改要能在这里直接看到效果。
-        story_cards_block=_render_story_cards(db, proj.id),
+        story_cards_block=preview_story_cards,
+        authorial_contract_block=preview_authorial_block,
         author_preferences=feedback_context(db, proj.id)[0],
         foreshadow_block=ctx.get("foreshadow_block"),
         # v21：本章大纲点名的角色约束也要出现在预检里。
-        chapter_outline=(
-            None if short
-            else chapter_outline_entry(proj.outline, chapter)
-        ),
+        chapter_outline=preview_outline,
         work_type=getattr(proj, "work_type", "serial"),
         short_part=(short_idx + 1, short_total) if short else None,
         is_final=short_final,
     )
-    return {
+    response = {
         "reminders": ctx["reminders"],
         "constraints": ctx["constraints"],
         "prior_summaries": ctx["prior_summaries"],
@@ -1055,6 +1068,9 @@ def generate_plan(body: GeneratePlanBody, db: Session = Depends(get_db)) -> dict
         "writing_gate": run_writing_gate(
             db, proj, stage="preview", persist=False),
     }
+    if preview_authorial_trace is not None:
+        response["authorial_context"] = preview_authorial_trace
+    return response
 
 
 def _sentinel_digest(project: Project) -> dict:

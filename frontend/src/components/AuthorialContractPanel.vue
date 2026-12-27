@@ -6,7 +6,8 @@
  * 1. **作者所有权**：Agent 只能提议（待确认）；「确认 / 置顶 / 停用 / 恢复」
  *    只有作者点按钮才发请求；来源徽标区分作者与 Agent 提议，确认后仍保留来源。
  * 2. **不是每章配额**：章节角色各有不同建议（安静章可不收束），作者逐章改。
- * 3. **P0 只保存/展示**：不注入生成提示词、不改正文；旧后端缺接口时退化提示。
+ * 3. **边界**：确认/置顶条目与逐章策略会作为软焦点层进入 Writer 初稿/重生成/预检
+ *    提示词（Phase B；硬事实与安全约束优先）；不会自动改写已有正文，旧后端缺接口时退化提示。
  */
 import { computed, onMounted, ref, watch } from "vue";
 import { api } from "@/api/client";
@@ -310,8 +311,9 @@ onMounted(load);
           作者性合约<span class="hint">作者确认的偏爱、留白与视角；Agent 只能提议</span>
         </div>
         <p class="muted contract-scope">
-          这里的「偏爱」与「哪些不解释」是作者判断，不是模型替你决定。P0 只负责保存与展示，
-          <strong>尚未注入生成提示词、也不会自动改写正文</strong>。
+          这里的「偏爱」与「哪些不解释」是作者判断，不是模型替你决定。已确认/置顶的条目与章节策略
+          会作为<strong>软焦点层</strong>注入 Writer 初稿/重生成/预检提示词；<strong>硬事实与安全约束优先</strong>，
+          且不会自动改写已有正文。
         </p>
       </div>
       <span v-if="contract" class="tag" data-testid="authorial-revision">revision {{ contract.revision }}</span>

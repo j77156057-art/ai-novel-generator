@@ -8915,6 +8915,29 @@ def _character_scope(
     return appeared_names, eligible_chars, chapter_outline, chapter_context
 
 
+def _authorial_prompt_block(
+    db, project: Project, chapter: int | None,
+    hard_channels: dict | None = None,
+) -> tuple[str, dict | None]:
+    """Phase B：读取作者确认合约 → Writer 软焦点块 + trace（失败只降级为空块）。
+
+    没有生效合约（无行 / 仅 proposed / 仅 retired / 无本章策略）时返回 ``("", None)``，
+    旧项目提示词逐字节不变。不调用模型、不写业务表；不替代硬事实块。
+    """
+    if not chapter:
+        return "", None
+    try:
+        from app.authoriality.context import prepare_authorial_context
+
+        block, trace = prepare_authorial_context(
+            db, project, chapter=chapter, hard_channels=hard_channels,
+        )
+        return block or "", trace
+    except Exception:  # noqa: BLE001 —— 合约块是增强项，失败不能阻断生成
+        logging.getLogger(__name__).warning("authorial context skipped", exc_info=True)
+        return "", None
+
+
 def _prepare_generation(
     db,
     project: Project,
@@ -9180,6 +9203,28 @@ def _prepare_generation(
         db, project, chapter,
         world_state=(theatre_context or {}).get("world_state"),
     )
+    story_cards_block = _render_story_cards(
+        db, project.id, withheld=withheld,
+        characters=narrative_runtime.get("characters"),
+    )
+    # Phase B（Round 9）：作者确认的作者性合约 → Writer 软焦点层 + prompt trace。
+    # 硬事实层仍由既有 continuity / foreshadow / item_holding / story_cards /
+    # chapter_outline / constraints 等块原样保留；无生效合约时为空串/None。
+    authorial_block, authorial_trace = _authorial_prompt_block(
+        db, project, chapter,
+        {
+            "continuity_facts": len(continuity_block or ""),
+            "pending_foreshadowing": len(str(ctx.get("foreshadow_block") or "")),
+            "object_holding_state": len(str(ctx.get("item_holding_block") or "")),
+            "story_cards": len(str(story_cards_block or "")),
+            "required_chapter_nodes": len(str(plan or "")) + len(str(chapter_outline or "")),
+            "cast_and_knowledge_scope": len(str(ctx.get("constraints") or {})),
+            "canon_world_facts": len(str(ctx.get("kg_slice") or "")),
+            "replay_guard": len(str(replay_block or "")),
+        },
+    )
+    if authorial_trace:
+        ctx["_authorial_context"] = authorial_trace
     user = build_user_prompt(
         ctx["prior_summaries"],
         ctx["rag_context"],
@@ -9201,8 +9246,8 @@ def _prepare_generation(
         min_chars=prompt_min_chars,
         advance_block=None if is_short else "\n".join(filter(None, advance)),
         texture_block=texture_block,
-        story_cards_block=_render_story_cards(db, project.id, withheld=withheld,
-                                              characters=narrative_runtime.get("characters")),
+        authorial_contract_block=authorial_block,
+        story_cards_block=story_cards_block,
         chapter_plan=plan,
         author_preferences=feedback_context(db, project.id)[0] + ("\n" + craft if craft else "") + (
             "\n\n" + style_calibration_block if style_calibration_block else ""
@@ -10180,6 +10225,10 @@ def _assemble_quality(
     length_budget = int(max_chars or project.generation_length or 0)
     quality, repetition, warnings = _quality_check(
         text, budget=length_budget)
+    # Phase B（Round 9）：作者性软焦点层注入留痕（无生效合约时不写这个键，
+    # 旧项目 quality_json 形状逐字节不变）。
+    if isinstance(ctx.get("_authorial_context"), dict):
+        quality["authorial_context"] = copy.deepcopy(ctx["_authorial_context"])
     # 落库前对**最终正文**再量一次闸门（重写后可能已修好，也可能仍不达标）。
     # 这是观测与告警口径，不改正文；是否重写在上面已经决定过了。
     gate_final = generation_gate(
@@ -11726,6 +11775,7 @@ def _build_generation_prompts(
     world_chapter: int | None = None,
     fast_mode: bool = False,
     chapter_plan: str | None = None,
+    authorial_context_out: dict | None = None,
 ):
     """组装提示词；`before_segment` 给定时的前情**只取该段之前**（重生成用）。
 
@@ -11884,6 +11934,37 @@ def _build_generation_prompts(
         db, project, chapter,
         world_state=(theatre_context or {}).get("world_state"),
     )
+    story_cards_block = _render_story_cards(
+        db, project.id, withheld=withheld,
+        characters=runtime_context.get("characters"),
+    )
+    replay_guard_block = (
+        build_replay_guard_block(_replay_prior_rows(
+            db, project, chapter, before_segment=before_segment))
+        if bool(getattr(settings, "replay_guard_enabled", True)) else ""
+    )
+    # Phase B（Round 9）：重生成初稿同样注入作者确认的软焦点层并留 trace；
+    # 无生效合约时块为空、trace 为 None，旧提示词逐字节不变。
+    authorial_block, authorial_trace = _authorial_prompt_block(
+        db, project, chapter,
+        {
+            "continuity_facts": len(continuity_block or ""),
+            "pending_foreshadowing": len(str(foreshadow_block or "")),
+            "object_holding_state": len(str(holdings or "")),
+            "story_cards": len(str(story_cards_block or "")),
+            "required_chapter_nodes": (
+                len(str(plan or "")) + len(str(chapter_outline or ""))
+                + len(str(chapter_context or ""))
+            ),
+            "cast_and_knowledge_scope": len(str(constraints or {})),
+            "canon_world_facts": (
+                len(str(runtime_block or "")) + len(str(memory_block or ""))
+            ),
+            "replay_guard": len(str(replay_guard_block or "")),
+        },
+    )
+    if authorial_trace is not None and authorial_context_out is not None:
+        authorial_context_out["authorial_context"] = authorial_trace
     user = build_user_prompt(
         l1_chain(tree),
         [],  # 重生成不带 RAG 素材：避免把「参考语料」的语感混进重写，保持与原段同源
@@ -11900,13 +11981,13 @@ def _build_generation_prompts(
         instruction_suffix=instruction,
         advance_block="\n".join(filter(None, advance)) or None,
         texture_block=texture_block,
+        authorial_contract_block=authorial_block,
         # 重写：用原文长度替换续写预算（80%–120%），避免「续写 ≥max_chars*0.8」
         # 与「重写要贴近原文篇幅」两条预算互相打架。
         rewrite_before_chars=rewrite_before_chars,
         chapter_outline=None if short else chapter_outline,
         min_chars=prompt_min_chars,
-        story_cards_block=_render_story_cards(db, project.id, withheld=withheld,
-                                              characters=runtime_context.get("characters")),
+        story_cards_block=story_cards_block,
         chapter_plan=plan,
         author_preferences=feedback_context(db, project.id)[0] + (
             "\n\n" + style_calibration_block
@@ -11917,11 +11998,7 @@ def _build_generation_prompts(
         is_final=short_is_final,
         # 重生成同样禁止复述更早章节；写后检测在 regenerate_segment_stream
         # 里另跑（局部补丁跳过）。
-        replay_guard_block=(
-            build_replay_guard_block(_replay_prior_rows(
-                db, project, chapter, before_segment=before_segment))
-            if bool(getattr(settings, "replay_guard_enabled", True)) else ""
-        ),
+        replay_guard_block=replay_guard_block,
     )
     return system, user, max_chars
 
@@ -12089,6 +12166,7 @@ def regenerate_segment_stream(
 
     # 前情 = 只取该段之前的树（截断时若 L3 混入了被替换内容，会自动丢弃并重建）
     runtime_context_out: dict = {}
+    authorial_context_out: dict = {}
     system, user, max_chars = _build_generation_prompts(
         db, project, before_segment=segment_no, novel_ids=novel_ids,
         max_chars=max_chars, provider=provider, reminders=reminders,
@@ -12106,6 +12184,7 @@ def regenerate_segment_stream(
         world_chapter=plot_progress.single_chapter(label),
         fast_mode=fast_mode,
         chapter_plan=plan,
+        authorial_context_out=authorial_context_out,
     )
     # 指令是否**真的**出现在发出的 user prompt 里（只看渲染后的文本，不看入参）。
     # 空/纯空白指令一律 False，与改动前「不注入」行为一致。
@@ -12657,6 +12736,11 @@ def regenerate_segment_stream(
     yield {"type": "stage", "stage": "post",
            "label": "计算质量与保存正文", "percent": 88}
     quality, repetition, warnings = _quality_check(text, is_rewrite=True)
+    # Phase B（Round 9）：重生成初稿的作者性软层注入留痕（无生效合约时不写键）。
+    if isinstance(authorial_context_out.get("authorial_context"), dict):
+        quality["authorial_context"] = copy.deepcopy(
+            authorial_context_out["authorial_context"]
+        )
     # 去 AI 味留痕（重生成路径；局部补丁/快速模式为 None → 读取侧键缺席）。
     if deslop_info is not None:
         quality["deslop"] = deslop_info

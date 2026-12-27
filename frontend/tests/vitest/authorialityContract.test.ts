@@ -165,7 +165,7 @@ describe("AuthorialContractPanel（项目设置 · 作者性合约）", () => {
     const text = root.text();
     expect(text).toContain("作者性合约");
     expect(text).toContain("Agent 只能提议");
-    expect(text).toContain("尚未注入生成提示词");
+    expect(text).toContain("硬事实与安全约束优先");
     const card = wrapper.get('[data-testid="authorial-entry-ae_agent1"]');
     expect(card.attributes("data-source")).toBe("agent");
     expect(card.attributes("data-status")).toBe("proposed");

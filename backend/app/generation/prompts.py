@@ -1765,6 +1765,7 @@ def build_user_prompt(
     min_chars: int | None = None,
     advance_block: str | None = None,
     texture_block: str = "",
+    authorial_contract_block: str = "",
     story_cards_block: str | None = None,
     author_preferences: str = "",
     chapter_plan: str = "",
@@ -1817,6 +1818,10 @@ def build_user_prompt(
     `texture_block`（upgrade3）：本场质感卡（来自总纲到期弧光/伏笔与公开世界
     物件，由 engine `_texture_block` 渲染）。放在【推进要求】之后、【写作/续写
     指令】之前；空串时输出与旧版**逐字节相同**。
+
+    `authorial_contract_block`（Round 9 Phase B）：经作者确认的作者性合约软焦点层
+    （由 `app.authoriality.context` 渲染）。放在质感卡之后、【写作/续写指令】之前；
+    空串时输出与旧版**逐字节相同**。
     """
     if prior_blocks:
         prior = "\n".join(prior_blocks)
@@ -2234,6 +2239,10 @@ def build_user_prompt(
         # 本场质感卡：只约束写法（可停留的实物/潜台词方向/允许一处不解释的
         # 意象收束），不增删事件、不越过知情边界；空块时提示词逐字节不变。
         blocks += ["", str(texture_block).strip()]
+    if authorial_contract_block and str(authorial_contract_block).strip():
+        # 作者确认的软焦点层（Phase B）：只约束本场取舍/注意力/留白，硬事实与
+        # 安全约束优先已在块内声明；空块时提示词逐字节不变。
+        blocks += ["", str(authorial_contract_block).strip()]
     blocks += ["", "【写作指令】" if is_short else "【续写指令】", directive]
     # 可执行配额：目标字数 / 极短纯对白段上限 / 消息段中位 / 句子分布。
     # 放在 user 尾部（模型最后读到的位置），数字全部从档案分位与闸门阈值取，

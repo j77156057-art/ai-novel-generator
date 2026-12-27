@@ -15,9 +15,10 @@
 
 ## 与生成的关系
 
-P0 **只保存、投影、展示**：不注入 Writer / 大纲 / 文学仲裁，也不改去 AI 味改写。
-Phase B 的硬/软分层与 prompt trace 见
-``docs/P0-authoriality-spec-2026-12-27.md``（格式已冻结，尚未接线）。
+本模块只负责合约读写/投影；P0 的影子报告在 ``shadow.py``。Phase B（Round 10）起，
+Writer 初稿/流式/重生成/预检通过 ``context.py`` 把作者确认/置顶条目作为**软焦点层**
+注入提示词并落 prompt trace（硬事实/安全约束优先；无生效合约时旧提示词零变化）。
+本模块仍不调用模型、不改正文、不改文学仲裁/去 AI 味改写默认逻辑，也不启用 Creative Spark。
 """
 from __future__ import annotations
 
@@ -418,7 +419,7 @@ def _chapter_policy_row(policies: dict[str, Any], chapter: int) -> dict[str, Any
 
 
 def build_effective(entries: list[dict[str, Any]], policies: dict[str, Any], chapter: int) -> dict[str, Any]:
-    """Writer-facing 最小合约投影（仅 confirmed/pinned；P0 不注入生成）。"""
+    """Writer-facing 最小合约投影（仅 confirmed/pinned；Phase B 的 context 基于它再按焦点预算裁剪）。"""
     active = resolve_chapter_entries(entries, chapter)
     grouped: dict[str, list[str]] = {kind: [] for kind in KIND_LABELS}
     for item in active:
