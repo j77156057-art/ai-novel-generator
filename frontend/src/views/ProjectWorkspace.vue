@@ -24,6 +24,8 @@ import PlotEvidence from "@/components/PlotEvidence.vue";
 import PlanEvidence from "@/components/PlanEvidence.vue";
 import LiteraryReading from "@/components/LiteraryReading.vue";
 import DeslopReport from "@/components/DeslopReport.vue";
+import AuthorialShadowReport from "@/components/AuthorialShadowReport.vue";
+import AuthorialContractPanel from "@/components/AuthorialContractPanel.vue";
 import CandidateAdjudication from "@/components/CandidateAdjudication.vue";
 import WorldEvidence from "@/components/WorldEvidence.vue";
 import WorldMemory from "@/components/WorldMemory.vue";
@@ -5461,6 +5463,10 @@ onUnmounted(() => {
             :text-version="readingSegment.text_version || ''" :text="readingSegment.text || ''"
             :deslop="readingSegment.quality?.deslop" :implicit="readingSegment.quality?.implicit_ai_detection"
             @restored="() => afterRevision([])" @rerun="() => afterRevision([])" />
+          <AuthorialShadowReport
+            v-if="readingSegment && !streaming"
+            :key="'authorial-shadow-' + readingSegment.id"
+            :project-id="projectId" :generation-id="readingSegment.id" />
           <CandidateAdjudication v-if="readingSegment?.quality?.candidate_selection?.literary_adjudication"
             :key="'candidate-literary-' + readingSegment.id"
             :selection="readingSegment.quality.candidate_selection"
@@ -5655,6 +5661,11 @@ onUnmounted(() => {
         先在上方选择参考语料，才可选书（服务端按参考语料校验可写范围）。
       </p>
     </div>
+
+    <!-- ============ 作者性合约（Round 9 P0）：作者确认的偏爱/留白/视角 + 逐章策略 ============ -->
+    <AuthorialContractPanel
+      :project-id="projectId"
+      :initial-chapter="readingSegment?.segment_no || 1" />
 
     <!-- ============ 蒸馏档位（与选语料同一步落库） ============ -->
     <div class="tier-block">

@@ -213,6 +213,11 @@ import type {
   EvalRunDetail,
   EvalRunIn,
   EvalRunListResponse,
+  AuthorialContractResponse,
+  AuthorialChapterPolicyRequest,
+  AuthorialDecisionRequest,
+  AuthorialEntryCreateRequest,
+  AuthorialShadowReport,
   ExportBookOpts,
   PreflightReport,
   VoiceCard,
@@ -1807,6 +1812,35 @@ export const api = {
   listEvalRuns: (limit = 20) =>
     request<EvalRunListResponse>(`/eval/runs?limit=${encodeURIComponent(String(limit))}`),
   getEvalRun: (runId: number) => request<EvalRunDetail>(`/eval/runs/${runId}`),
+
+  // ---------- Round 9 P0 · 作者性合约与 shadow 报告（只读/作者显式操作） ----------
+
+  getAuthorialContract: (projectId: number, chapter = 1) =>
+    request<AuthorialContractResponse>(
+      `/projects/${projectId}/authorial-contract?chapter=${encodeURIComponent(String(chapter))}`,
+    ),
+  createAuthorialEntry: (projectId: number, body: AuthorialEntryCreateRequest) =>
+    request<AuthorialContractResponse>(
+      `/projects/${projectId}/authorial-contract/entries`, jsonInit("POST", body),
+    ),
+  decideAuthorialEntry: (projectId: number, entryId: string, body: AuthorialDecisionRequest) =>
+    request<AuthorialContractResponse>(
+      `/projects/${projectId}/authorial-contract/entries/${encodeURIComponent(entryId)}/decision`,
+      jsonInit("POST", body),
+    ),
+  saveAuthorialChapterPolicy: (
+    projectId: number,
+    chapter: number,
+    body: AuthorialChapterPolicyRequest,
+  ) =>
+    request<AuthorialContractResponse>(
+      `/projects/${projectId}/authorial-contract/chapters/${encodeURIComponent(String(chapter))}`,
+      jsonInit("PUT", body),
+    ),
+  getAuthorialShadow: (projectId: number, generationId: number) =>
+    request<AuthorialShadowReport>(
+      `/projects/${projectId}/authorial-shadow?generation_id=${encodeURIComponent(String(generationId))}`,
+    ),
 
 
   /** role 可选：带 role 时只测该角色这一个配置（生成 / 助手分开测）。 */

@@ -199,6 +199,11 @@ ALLOWED_READ_ONLY_TOOLS: tuple[str, ...] = (
     "material_pack_search",
     "material_pack_get",
     "material_pack_by_use",
+    # 作者性合约（Round 9 P0）：读快照 + 只追加 proposed 候选条目。
+    # 与 record_workflow_step / dimension discovery 同一口径：只写自己的候选留痕，
+    # 不能确认/置顶/停用/改章节策略（作者动作只在 HTTP 写接口）。
+    "get_authorial_contract",
+    "propose_authorial_contract",
 )
 
 
@@ -3630,6 +3635,84 @@ def _impl_check_ingest_clean(*, db: Any, project_id: int, prepared: dict,
 
 
 # ====================================================================
+# 作者性合约（Round 9 P0）：读快照 / 只提议 proposed 条目
+# ====================================================================
+
+
+def _impl_get_authorial_contract(*, db: Any, project_id: int,
+                                  chapter: int = 1) -> dict:
+    """只读作者性合约快照；不写库。"""
+    from app.authoriality.contract import AuthorialContractError, get_contract_snapshot
+
+    try:
+        snapshot = get_contract_snapshot(db, project_id, chapter=chapter)
+    except AuthorialContractError as exc:
+        return {"ok": False, "error": exc.code, "note": exc.message}
+    return {"ok": True, **snapshot}
+
+
+def _impl_propose_authorial_contract(*, db: Any, project_id: int,
+                                      entries: list[dict] | None = None,
+                                      note: str | None = None) -> dict:
+    """只追加 Agent 提案（source=agent,status=proposed）；不能确认/置顶/停用/改策略。"""
+    from pydantic import ValidationError
+
+    from app.authoriality.contract import (
+        AuthorialContractError,
+        AuthorialProposalRequest,
+        propose_entries,
+    )
+
+    payload: dict[str, Any] = {"entries": entries if entries is not None else []}
+    if note is not None:
+        payload["note"] = note
+    try:
+        body = AuthorialProposalRequest.model_validate(payload)
+    except ValidationError as exc:
+        issues = [
+            f"{'.'.join(str(part) for part in err.get('loc', ()))}: {err.get('msg', 'invalid')}"
+            for err in exc.errors()[:6]
+        ]
+        return {
+            "ok": False,
+            "error": "invalid_proposal",
+            "note": "提议未写入：参数不合格（" + "；".join(issues) + "）",
+        }
+    try:
+        result = propose_entries(db, project_id, body)
+    except AuthorialContractError as exc:
+        db.rollback()
+        return {"ok": False, "error": exc.code, "note": exc.message}
+    added = result.get("added") or []
+    skipped = result.get("skipped") or []
+    return {
+        "ok": bool(added),
+        "revision": result.get("revision", 0),
+        "added": [
+            {
+                "id": item.get("id"),
+                "kind": item.get("kind"),
+                "text": item.get("text"),
+                "source": item.get("source"),
+                "status": item.get("status"),
+                "scope": item.get("scope"),
+                "scope_ref": item.get("scope_ref"),
+                "confidence": item.get("confidence"),
+                "evidence": item.get("evidence"),
+            }
+            for item in added
+        ],
+        "skipped": skipped,
+        "pending_count": (result.get("counts") or {}).get("proposed", 0),
+        "note": (
+            "已保存为 Agent 提议（status=proposed），尚未生效；"
+            "必须由作者在对话里的提议卡点「确认并启用」，或在项目设置的「作者性合约」里确认/置顶。"
+            "不得声称已确认，也不得说它已经影响下一章生成。"
+        ),
+    }
+
+
+# ====================================================================
 # 模型可见工具的参数 schema
 # ====================================================================
 #
@@ -4293,6 +4376,91 @@ _DIAGNOSTIC_PARAMETERS = {
         "previous_run_id": {"type": "integer"},
     },
 }
+
+# —— 作者性合约（Round 9 P0）：只读 / 只提议 ——
+_MODEL_TOOL_PARAMETERS.update(
+    {
+        "get_authorial_contract": _obj(
+            {
+                "chapter": {
+                    "type": "integer", "minimum": 1, "maximum": 9999,
+                    "description": "章号（默认 1）；用于 effective 投影与逐章策略。",
+                },
+            }
+        ),
+        "propose_authorial_contract": _obj(
+            {
+                "entries": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 4,
+                    "description": (
+                        "要提议的作者性条目（最多 4 条/次）。只是候选："
+                        "服务端强制 source=agent,status=proposed，必须由作者确认后才生效。"
+                    ),
+                    "items": {
+                        "type": "object",
+                        "additionalProperties": False,
+                        "properties": {
+                            "kind": {
+                                "type": "string",
+                                "enum": [
+                                    "scene_priority", "obsession", "silence",
+                                    "underwrite", "pov_notice", "pov_ignore",
+                                    "pov_misread",
+                                ],
+                                "description": (
+                                    "scene_priority=本场非写不可的瞬间；obsession=偏爱道具/动作/关系细节；"
+                                    "silence=不解释的内容；underwrite=允许省略的设定；"
+                                    "pov_notice/pov_ignore/pov_misread=当前视角人物会注意/忽略/误读的点。"
+                                ),
+                            },
+                            "text": {
+                                "type": "string",
+                                "description": "一条可核对的中文命题或锚点，≤240 字。",
+                            },
+                            "scope": {
+                                "type": "string",
+                                "enum": ["book", "volume", "chapter", "scene"],
+                                "default": "book",
+                                "description": "作用域；默认 book。",
+                            },
+                            "scope_ref": {
+                                "type": "string",
+                                "description": (
+                                    "非 book 时必填：chapter 用章号（如 3 或 第3章）；"
+                                    "scene 用 3-1（章-场）；volume 用卷标（≤64 字）。"
+                                ),
+                            },
+                            "expires_when": {
+                                "type": "string",
+                                "description": "可选（≤64 字），如 after_chapter:12；P0 只记录不自动失效。",
+                            },
+                            "confidence": {
+                                "type": "number", "minimum": 0, "maximum": 1,
+                                "description": "你对该提炼的置信度（0–1）；不是作者确认。",
+                            },
+                            "evidence": {
+                                "type": "array", "minItems": 1, "maxItems": 5,
+                                "items": {"type": "string"},
+                                "description": (
+                                    "至少 1 条可核对依据（原文连续引文/大纲条目/设定位置），"
+                                    "每条≤300 字；不要编造证据。"
+                                ),
+                            },
+                        },
+                        "required": ["kind", "text", "confidence", "evidence"],
+                    },
+                },
+                "note": {
+                    "type": "string",
+                    "description": "可选：为什么提议这些条目（≤300 字）。",
+                },
+            },
+            ["entries"],
+        ),
+    }
+)
 
 # 素材包四个工具的参数 schema 与实现集中在 `app.materials.tool`，避免两处漂移。
 _MODEL_TOOL_PARAMETERS.update(_material_tool.MODEL_TOOL_PARAMETERS)
@@ -5007,6 +5175,30 @@ _DEFAULT_SPECS: tuple[ToolSpec, ...] = (
         read_only=True,
         callable=_material_tool.impl_by_use,
         parameters=_MODEL_TOOL_PARAMETERS["material_pack_by_use"],
+    ),
+    ToolSpec(
+        name="get_authorial_contract",
+        description=(
+            "读作者性合约（只读）：返回作者已确认/置顶的偏爱锚点、POV 注意点、"
+            "留白/允许省略项、待确认的 Agent 提议与逐章策略；可选 chapter（默认 1）。"
+            "不写库。用户问「这本书的作者偏爱/哪些不能解释/这一章该怎么收」时先调用它。"
+        ),
+        read_only=True,
+        callable=_impl_get_authorial_contract,
+        parameters=_MODEL_TOOL_PARAMETERS["get_authorial_contract"],
+    ),
+    ToolSpec(
+        name="propose_authorial_contract",
+        description=(
+            "向作者性合约提交候选条目（只写 proposed 候选，不生效）：从大纲/正文提炼"
+            "本场非写不可的瞬间、偏爱道具/动作/关系细节、不解释的内容、允许省略的设定、"
+            "POV 会注意/忽略/误读的点。每条必须有 evidence 与 confidence；"
+            "只能提议，不能确认/置顶/停用/改章节策略。用户必须在项目设置的"
+            "「作者性合约」或对话里的提议卡自己确认；回答时不得声称已确认或已影响生成。"
+        ),
+        read_only=True,
+        callable=_impl_propose_authorial_contract,
+        parameters=_MODEL_TOOL_PARAMETERS["propose_authorial_contract"],
     ),
 )
 

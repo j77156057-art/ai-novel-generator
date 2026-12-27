@@ -1521,6 +1521,31 @@ ACTIONS: tuple[ActionSpec, ...] = (
         read_tool="material_pack_by_use",
         triggers=("用什么素材", "适合什么场景", "章节素材", "用途"),
     ),
+    # ---------- 作者性合约（Round 9 P0）：读快照 / 只提议候选 ----------
+    ActionSpec(
+        key="authorial_contract_read",
+        title="读作者性合约",
+        summary=(
+            "读取作者确认的偏爱锚点、POV 注意点、留白/省略项、逐章策略与待确认提议；只读。"
+            "P0 合约尚未注入生成提示词，不能宣称它已影响正文。"
+        ),
+        category="read",
+        policy="auto_read",
+        read_tool="get_authorial_contract",
+        triggers=("作者性合约", "作者偏爱", "这碟醋", "偏爱锚点", "作者性", "留白点"),
+    ),
+    ActionSpec(
+        key="authorial_contract_propose",
+        title="提议作者性条目",
+        summary=(
+            "从大纲/正文提炼候选偏爱/留白/POV 注意点并写成待确认条目（source=agent,status=proposed）；"
+            "只写提议、不生效，不能确认/置顶/停用/改章节策略；作者需在对话提议卡或项目设置里确认。"
+        ),
+        category="read",
+        policy="auto_read",
+        read_tool="propose_authorial_contract",
+        triggers=("提议作者性", "提炼作者偏爱", "记下偏爱", "作者性条目", "建议留白"),
+    ),
 )
 
 

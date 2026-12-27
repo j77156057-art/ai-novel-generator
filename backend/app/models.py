@@ -2821,3 +2821,31 @@ class EvalRun(Base):
     __table_args__ = (
         Index("ix_eval_runs_scope_project", "scope", "project_id"),
     )
+
+
+class AuthorialContract(Base):
+    """Round 9 P0：作者确认的轻量作者性合约（每项目一行）。
+
+    - **作者所有权**：`confirmed/pinned` 条目与逐章策略只能由作者写接口修改；
+      Agent 只能追加 `source=agent, status=proposed` 的候选条目，不能确认/置顶/停用。
+    - **零迁移**：新表由 ``Base.metadata.create_all`` 自动建，不改既有表列；
+      逻辑在 ``app.authoriality.contract``（校验/状态机/乐观锁）与
+      ``app.routers.authoriality``（HTTP 投影）。
+    - 不设外键；删除项目时由 `routers/projects.py::delete_project` 的反射清理
+      按 `project_id` 自动删除（该表有 project_id 且不在保留清单），避免 id 复用串档；
+      读取前仍校验项目存在。真实库不会被测试触达，新表在服务启动 `init_db()` 时自动建。
+    """
+
+    __tablename__ = "authorial_contracts"
+
+    id = Column(Integer, primary_key=True)
+    project_id = Column(Integer, nullable=False, unique=True, index=True)
+    #: 乐观锁版本：每次成功写（作者或 Agent 提议）+1；GET 不写。
+    revision = Column(Integer, nullable=False, default=0, server_default="0")
+    #: 条目数组（schema 见 docs/P0-authoriality-spec-2026-12-27.md §1.2）。
+    entries = Column(JSON, nullable=False, default=list)
+    #: 章节策略映射：`{"3": {chapter_role, closure_level, linger_budget, focus_count, ...}}`。
+    chapter_policies = Column(JSON, nullable=False, default=dict)
+    updated_at = Column(DateTime, nullable=False, default=_utcnow)
+    #: 最后一次写入者：author | agent。
+    updated_by = Column(String(16), nullable=False, default="author")

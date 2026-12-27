@@ -38,6 +38,7 @@ import type { ExecEvent, ExecPhase, ExecStep } from "@/api/types";
 import { applyExecEvent, emptyExecState, settleExecState, type ExecState } from "@/utils/execEvents";
 import ExecActivity from "@/components/ExecActivity.vue";
 import AssistantActionCard from "@/components/AssistantActionCard.vue";
+import AuthorialProposalChatCards from "@/components/AuthorialProposalChatCards.vue";
 import AssistantDataChips from "@/components/AssistantDataChips.vue";
 import AssistantDataDetail from "@/components/AssistantDataDetail.vue";
 import AssistantGenerationCard from "@/components/AssistantGenerationCard.vue";
@@ -3974,6 +3975,13 @@ function toolResultText(turn: Turn, name: string): string {
   }
 }
 
+/** 本轮工具结果里是否有作者性提议（有才挂对话内确认卡，普通问答不渲染）。 */
+function hasAuthorialProposalResults(turn: { toolResults: Record<string, unknown> }): boolean {
+  return Object.keys(turn.toolResults || {}).some(
+    (key) => String(key).split(":")[0] === "propose_authorial_contract",
+  );
+}
+
 const hasHistory = computed(() => turns.value.length > 0);
 
 /**
@@ -5336,6 +5344,14 @@ onMounted(async () => {
                 <CreativeFeedbackPanel :target="cardFeedbackTarget(turn, card)" />
               </template>
             </div>
+            <!-- 作者性合约（Round 9 P0）：Agent 提议留在对话内让作者确认；
+                 只有本工具真的产出 added 候选时才出现，不占用普通问答。 -->
+            <AuthorialProposalChatCards
+              v-if="hasAuthorialProposalResults(turn)"
+              :key="turn.key + '-authorial'"
+              :project-id="projectId"
+              :tool-results="turn.toolResults"
+            />
           </template>
         </div>
       </div>

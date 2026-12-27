@@ -6047,3 +6047,230 @@ export interface ExportBookOpts {
   force?: boolean;
   fallbackName?: string;
 }
+
+// ─── Round 9 P0：作者性合约与 shadow 报告 ─────────────────────────────────
+
+export type AuthorialEntryKind =
+  | "scene_priority"
+  | "obsession"
+  | "silence"
+  | "underwrite"
+  | "pov_notice"
+  | "pov_ignore"
+  | "pov_misread";
+export type AuthorialEntrySource = "author" | "agent";
+export type AuthorialEntryStatus = "proposed" | "confirmed" | "pinned" | "retired";
+export type AuthorialEntryScope = "book" | "volume" | "chapter" | "scene";
+export type AuthorialChapterRole =
+  | "normal"
+  | "setup"
+  | "transition"
+  | "aftermath"
+  | "quiet"
+  | "build_up"
+  | "climax"
+  | "finale";
+export type AuthorialClosureLevel = "none" | "low" | "medium" | "high";
+
+export interface AuthorialEntry {
+  id: string;
+  kind: AuthorialEntryKind;
+  text: string;
+  source: AuthorialEntrySource;
+  status: AuthorialEntryStatus;
+  scope: AuthorialEntryScope;
+  scope_ref: string | null;
+  confidence: number;
+  expires_when: string | null;
+  evidence: string[];
+  created_at: string;
+  updated_at: string;
+  decided_at: string | null;
+  decided_by: "author" | null;
+}
+
+export interface AuthorialChapterPolicy {
+  chapter: number;
+  chapter_role: AuthorialChapterRole;
+  closure_level: AuthorialClosureLevel;
+  linger_budget: number;
+  focus_count: number;
+  scope: "chapter";
+  source: "author";
+  status: "confirmed";
+  confidence: number;
+  expires_when: string | null;
+  evidence: string[];
+  updated_at: string;
+  decided_at: string;
+  decided_by: "author";
+}
+
+export interface AuthorialEffective {
+  chapter: number;
+  source: "confirmed_only";
+  scene_priority: string | null;
+  obsession: string[];
+  pov_attention: { notices: string[]; ignores: string[]; misreads: string[] };
+  silence: string[];
+  underwrite: string[];
+  chapter_role: AuthorialChapterRole;
+  closure_level: AuthorialClosureLevel;
+  linger_budget: number;
+  focus_count: number;
+  chapter_policy_source: "author" | "default";
+}
+
+export interface AuthorialRoleMeta {
+  key: AuthorialChapterRole;
+  label: string;
+  defaults: {
+    closure_level: AuthorialClosureLevel;
+    linger_budget: number;
+    focus_count: number;
+  };
+}
+
+export interface AuthorialContractMeta {
+  schema_version: number;
+  kinds: { key: AuthorialEntryKind; label: string }[];
+  scopes: { key: AuthorialEntryScope; label: string }[];
+  statuses: { key: AuthorialEntryStatus; label: string }[];
+  sources: { key: AuthorialEntrySource; label: string }[];
+  chapter_roles: AuthorialRoleMeta[];
+  closure_levels: { key: AuthorialClosureLevel; label: string }[];
+  limits: {
+    max_entries: number;
+    max_active: number;
+    max_proposed: number;
+    max_evidence: number;
+    text_max_chars: number;
+  };
+}
+
+export interface AuthorialSkippedProposal {
+  index: number;
+  reason: string;
+  existing_id?: string;
+  kind?: string;
+  text?: string;
+}
+
+/** 合约快照（GET/写接口共用）；写接口另带 entry/added/skipped/chapter_policy。 */
+export interface AuthorialContractResponse {
+  schema_version: number;
+  project_id: number;
+  revision: number;
+  updated_at: string | null;
+  updated_by: "author" | "agent" | null;
+  entries: AuthorialEntry[];
+  chapter_policies: Record<string, AuthorialChapterPolicy>;
+  effective: AuthorialEffective;
+  counts: {
+    entries: number;
+    proposed: number;
+    confirmed: number;
+    pinned: number;
+    retired: number;
+    chapter_policies: number;
+  };
+  meta: AuthorialContractMeta;
+  entry?: AuthorialEntry;
+  chapter_policy?: AuthorialChapterPolicy;
+  added?: AuthorialEntry[];
+  skipped?: AuthorialSkippedProposal[];
+  note?: string;
+}
+
+export interface AuthorialEntryCreateRequest {
+  kind: AuthorialEntryKind;
+  text: string;
+  scope: AuthorialEntryScope;
+  scope_ref: string | null;
+  expires_when: string | null;
+  evidence: string[];
+  pinned: boolean;
+  expected_revision: number;
+}
+
+export interface AuthorialDecisionRequest {
+  action: "confirm" | "pin" | "retire";
+  expected_revision: number;
+}
+
+export interface AuthorialChapterPolicyRequest {
+  chapter_role: AuthorialChapterRole;
+  closure_level: AuthorialClosureLevel;
+  linger_budget: number;
+  focus_count: number;
+  expires_when: string | null;
+  expected_revision: number;
+}
+
+export interface AuthorialShadowEvidence {
+  id: string;
+  quote: string;
+  note: string;
+  location?: string;
+  paragraph?: number;
+  sentence?: number;
+  source?: string;
+  matched_label?: string;
+  established_by?: string;
+  occurrence_no?: number;
+  prior_segment?: number | null;
+  assertive_cue?: string;
+  cues?: string[];
+  signals?: string[];
+  [key: string]: unknown;
+}
+
+export interface AuthorialShadowMetric {
+  id: "recap_restatement" | "setting_label_repetition" | "ending_summary_uplift"
+    | "rhythm_uniformity" | "pov_exposition" | string;
+  label: string;
+  kind: "deterministic" | "semi_deterministic" | string;
+  mode: "shadow";
+  blocking: false;
+  status: "clear" | "watch" | "flagged" | "insufficient_data";
+  value: number;
+  unit: "rate" | "index" | string;
+  confidence: number;
+  needs_human_confirmation: boolean;
+  summary: string;
+  evidence: AuthorialShadowEvidence[];
+  exemptions: string[];
+  suggestion: string;
+  signals: Record<string, unknown>;
+  notes: string;
+}
+
+export interface AuthorialShadowReport {
+  schema_version: number;
+  mode: "shadow";
+  blocking: false;
+  read_only: true;
+  project_id: number;
+  generation_id: number;
+  segment_no: number;
+  chapter: number;
+  generated_at: string;
+  contract_revision: number;
+  contract_used: {
+    revision: number;
+    active_entries: number;
+    proposed_entries: number;
+    chapter_policy_source: "author" | "default";
+  };
+  chapter_policy: {
+    chapter_role: AuthorialChapterRole;
+    closure_level: AuthorialClosureLevel;
+    linger_budget: number;
+    focus_count: number;
+    chapter_policy_source: "author" | "default";
+  };
+  human_review_required: boolean;
+  summary: { clear: number; watch: number; flagged: number; insufficient_data: number };
+  metrics: AuthorialShadowMetric[];
+  disclaimer: string;
+}

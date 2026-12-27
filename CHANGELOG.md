@@ -3,6 +3,45 @@
 格式：`## 版本（YYYY-MM-DD）` + 分组条目（新增 / 变更 / 修复 / 安全）。
 版本号与根目录 `VERSION` 一致，`/healthz` 的 `version` 字段就是它。
 
+## 作者性合约（P0）+ 五项高精度 Shadow 指标（2026-12-27，未发版）
+
+### 新增
+
+- **作者确认的轻量作者性合约**（`backend/app/authoriality/contract.py`、`backend/app/routers/authoriality.py`、`models.AuthorialContract`、`main.py`）：
+  - 新表 `authorial_contracts`（每项目一行；新表由 `Base.metadata.create_all` 自动建，不改既有表、不写真实库；项目删除时由既有反射清理自动带走）。
+  - 条目字段：`id` / `kind`（`scene_priority/obsession/silence/underwrite/pov_notice/pov_ignore/pov_misread`）/ `text` / `source:author|agent` / `status:proposed|confirmed|pinned|retired` / `scope:book|volume|chapter|scene` + `scope_ref` / `confidence` / `expires_when` / `evidence[]` / 审计时间与 `decided_by`。作者条目 `confidence=1.0`；Agent 提议必须带 confidence 与 ≥1 条 evidence；拒绝控制字符/U+FFFD；容量 80 总条 / 50 活跃 / 20 待确认；同 kind+text+scope 去重。
+  - **所有权**：Agent 只能写 `source=agent,status=proposed`（REST `/proposals` 或工具），`StrictRequest` 拒绝伪造 `source/status`；只有作者接口能确认/置顶/停用/恢复/改章节策略；确认后 `source` 仍保留 `agent`。作者写操作全部带 `expected_revision`，过期 409，未知字段/越界 422，项目/条目不存在 404。
+  - 逐章策略：`chapter_role`（normal/setup/transition/aftermath/quiet/build_up/climax/finale）、`closure_level`（none/low/medium/high）、`linger_budget` 0–1、`focus_count` 1–3；各角色默认建议不同（安静章允许 none / 低预算，高潮/终章才高收束），均为可改建议、不是每章配额。`effective` 只投影当前章适用的 confirmed/pinned 条目（book/chapter/scene 前缀；volume 暂存但不解析）与章节策略。
+  - API：`GET /api/projects/{id}/authorial-contract?chapter=N`、`POST .../entries`、`POST .../proposals`、`POST .../entries/{entry_id}/decision`、`PUT .../chapters/{chapter}`。
+- **助手提议与作者确认入口**：
+  - 助手工具 `get_authorial_contract`（只读）与 `propose_authorial_contract`（只追加 proposed 候选；不含 source/status 等作者字段）进入 `ALLOWED_READ_ONLY_TOOLS`、动作目录（`authorial_contract_read` / `authorial_contract_propose`）与 `model_tool_names()`；返回 `added/skipped/revision/pending_count/note`，不能确认/置顶/停用/改章节策略。
+  - `AuthorialProposalChatCards.vue`（挂在 `AssistantWorkspace` 工具结果后）：本轮有 `propose_authorial_contract` 的 `added[]` 才渲染，显示 Agent 来源、状态、置信度与证据；作者点「确认并启用」→ 取最新合约 revision → 调作者 decision 接口；确认后来源仍为 Agent、状态作者已确认；失败/409 显示错误且不误标。普通对话不出现。
+  - `AuthorialContractPanel.vue`（项目设置第 1 步）：条目列表（来源/状态/作用域/置信度/失效条件/证据）、确认/置顶/取消置顶/停用/恢复按钮、作者新增条目表单、逐章策略表单；`ProjectWorkspace` 接入。旧后端 404 温和降级、网络错误可重试。明示 P0 只保存与展示，不注入生成、不改正文。
+- **五项高精度 Shadow 指标**（`backend/app/authoriality/shadow.py`；`GET /api/projects/{id}/authorial-shadow?generation_id=...`，省略取最新非空正文；`AuthorialShadowReport.vue` 挂在阅读区 `DeslopReport` 后，默认折叠）：
+  1. `recap_restatement` 前情重述：最近 ≤3 个前序章 10-gram 覆盖（≥12 字连续或 ≥14 字且覆盖 ≥35%）+ `replay_guard.scene_replay_check`；`value=重述叙述句字符/全章叙述句字符`；排除对白占比 ≥50% 句子。
+  2. `setting_label_repetition` 设定标签复读：从 `plot_bible.characters` 与启用 `StoryCard` 静态设定字段抽 3–28 字标签（≤160，排除示例台词/动态事实）；命中需「标签 + 断言/解释线索 + 前 5 章已出现或本章第 2 次起」，首次出场单次不判。
+  3. `ending_summary_uplift` 章末总结/升华：只检查最后 2 个自然段、正文 ≥120 字；复用 `ai_flavor_catalog` 段尾升华/判断词与 `narrative_signals` 主题明示词，覆盖未来/命运式收尾与明示论点收尾；最后叙述句命中或 ≥2 句命中 → flagged。
+  4. `rhythm_uniformity` 段落/句长均匀度：复用 `features.extract` 句长 CV 与 `ai_flavor_catalog._paragraph_cv`；要求 ≥20 句、≥5 个 ≥10 字段、对白占比 <55%；`sentence_cv<0.35` 且 `paragraph_cv<0.28` 才 watch，更严格阈值 flagged；仅结构提示。
+  5. `pov_exposition` 视角越界/全知解释：只收明确全知/预知/命运口吻（`不知道的是/殊不知/谁也没想到/多年以后/宿命注定` 等，不纳入一般心理描写与「与此同时」），并检查已确认/置顶本章适用的 `pov_notice` 字面覆盖；同义改写可能误报，锚点缺失置信度仅 0.45；`pov_ignore/pov_misread` 语义不自动判。
+  - 每条指标固定输出：稳定 `id`、`status`（clear/watch/flagged/insufficient_data）、`value`、`confidence`、`needs_human_confirmation`、`summary`、`evidence[]`（稳定 `ev_` ID、原文 quote、位置、说明；合约锚点标 `source="contract_anchor"`）、`exemptions[]`、`suggestion`、`signals`、`notes`；顶层 `mode="shadow"`、`blocking=false`、`disclaimer`。`watch/flagged` 必须人工确认；`insufficient_data` 不硬判（短章/对白密集/无前序/无标签等）。
+  - **只读、不阻断、不自动改写**：GET 不写 generation/合约、不创建缺失合约行、不调用模型；报告组件无应用/返修/改写按钮；404/旧接口静默不渲染。
+
+### 测试与验证
+
+- 后端新增 26 条：`tests/test_authoriality_contract.py` 13 条 + `tests/test_authorial_shadow.py` 13 条（所有权/来源/CAS/作用域/章节策略/去重容量/工具权限与对话确认；五项指标正反例/确定性/只读 API/404/跨项目隔离）。前端新增 13 条：`authorialityContract.test.ts` 5 + `authorialShadowReport.test.ts` 4 + `authorialProposalChatCards.test.ts` 4。
+- 定向回归：`test_registry_whitelist` / `test_action_catalog` / `test_assistant_readonly` / `test_assistant_agent_tools` / `test_eval_board` / `test_assistant_chat_stream_cards` / `test_dimension_discovery` / `test_registry_invoke_whitelist` 等通过。
+- 后端全量门禁（隔离 worktree，全新临时 DB/临时目录）：XML **tests=6887 failures=0 errors=0 skipped=2**、time=1378.387s（6,885 条执行通过；2 条为隔离 worktree 缺少不入库本地语料 fixture 的环境跳过——`test_beat::test_on_real_reference_book_slots_are_few` 与 `test_era_dimension::test_no_false_positive_on_local_corpus`；用本机只读 `backend/novel_demo.db` 在同一 worktree 单独复跑这 2 条 → 2 passed，非代码失败）；XML SHA256 `68d60d445aeb45767ab6a5715c7bc11c1bcb6ec8133e1f04a19b480121fa4042`；日志 21,376 bytes / SHA256 `395f36b9073cd099f7b4c1b240caf163e02b1a8444e20e9da3d3c99bd1a4bf1a`。
+- 前端：`vue-tsc --noEmit` exit 0；`vitest run` **70 files / 601 passed**（复核 9.87s；+3 files/+13 tests）；`npm run build` exit 0（`✓ built in 10.30s`，114 files / 3,066,166 bytes，构建后已删除 `dist`）。
+- 本轮新增真实模型调用 **0 次**；未运行真实模型 A/B；真实库 `backend/novel_dev.db` 未触碰。
+
+### 边界与未完成
+
+- P0 只交付合约读写/投影与只读影子测量：**未把合约注入 Writer/规划/候选/文学仲裁提示词**，未启用 Creative Spark，未改 `literary_editor.py`/`deslop_guard.py`/生成默认行为；不宣称已提升正文“人味”。
+- 阈值是保守起点，待人工盲评/参考语料校准；shadow 信号不等于 AI 作者身份，可能是有意写法（回环/反讽/对白推动/评书体等），必须人工确认，不自动返修。
+- 语义指标（旧意象新义、对白关系变化、闲笔偏爱、故意留白）仍不自动判；`pov_exposition` 仅查明确全知线索与已确认 `pov_notice` 字面覆盖；volume 作用域仅保存展示、`effective` 暂不解析；正文跨多章时策略键暂取首个章号。
+- 对话内提议卡依赖当轮 `tool_results`，不写入聊天历史；刷新后可在项目设置「作者性合约」继续确认/置顶/停用。
+- 未用真实模型验证助手工具选用/提议质量、未做真实浏览器 E2E 与人工盲评；后续按规格 Phase B（硬/软分层注入 + prompt trace）→ C（文学仲裁增量 + continuity 硬门槛）→ D（重点场景 Creative Spark + 偏爱保护）推进，真实模型预算另报批。
+
 ## 深规划审校续跑提示 + 整份文本提案编码/差异校验 + 工具未启用明示（2026-12-27，未发版）
 
 ### 修复
