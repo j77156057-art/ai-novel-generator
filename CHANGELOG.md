@@ -3,6 +3,26 @@
 格式：`## 版本（YYYY-MM-DD）` + 分组条目（新增 / 变更 / 修复 / 安全）。
 版本号与根目录 `VERSION` 一致，`/healthz` 的 `version` 字段就是它。
 
+## 作者性小迭代：留白章节的极短对白闸门影子化（2026-12-28，未发版）
+
+### 变更
+
+- **闸门范围**：仅当当前章选入作者 `confirmed/pinned` 且作用域命中的 `silence` 或 `pov_misread` 时，把 `极短纯对白段占比` 这一项单章硬闸降级为影子记录（`backend/app/authoriality/context.py`、`backend/app/generation/engine.py`、`backend/app/style/consistency.py`、`backend/app/style/scene_prose.py`、`backend/app/generation/prompts.py`、`backend/app/routers/generation.py`）；`proposed/retired`、作用域不适用、无合约或仅有其它条目时行为完全不变。
+- **影子留痕**：`generation_gate` 新增 `waivers`、`waived_violations`；`quality.style_gate` 仍保留原阈值/当前值/原话 reason，`scene_prose` 对应 issue 标 `hard=false, waived=true`；质量告警追加“作者性合约放宽（仅记录，不阻断）”。`authorial_context` trace 新增 `gate_waivers`（门槛指标、shadow_only、原因、来源 kinds/条目 IDs）。`passed` 不再因这一项失败，但长度、段数、其它硬指标不受影响。
+- **提示词/预检/重生成同步**：豁免章节的配额块与场景行文指导不再写“必须为 0/避免连续超过 N 段”，改为“作者已确认留白/误解，短答可独立成段，不再按段数或占比硬判；只在真正承载沉默、回避或关系变化时使用”；`_prepare_generation`、`regenerate_segment_stream` 与 `/api/generate-plan` 共享同一份豁免；重写提示不把已豁免项当必改项。
+- **未采纳的实验**：真实重跑时临时测试过一段基于好文章研究的写作校准块（v4），但盲评收益混杂（偏好 v4 6/10，且无任何一对达到真正动人；短答更多、存在连续性错误），**未纳入生产**；只保留实验证据与说明。
+
+### 测试与验证
+
+- 定向回归：`tests/test_authorial_context.py`、`backend/tests/test_scene_prose.py`、`backend/tests/test_dialogue_exemption.py`、`backend/tests/test_short_story_mode.py`、`tests/test_regenerate_auto_rewrite.py`、`backend/tests/test_regenerate_rewrite_guard.py`、`backend/tests/test_rewrite_oversize_skip.py`、`tests/test_prompt_override_wiring.py`、`tests/test_opening_prompt.py` 共 **117 项、0 failed / 0 errors / 0 skipped**（XML `D:/Temp/r10-waiver-targeted.xml`，归档于 `docs/evidence/round10-ab-authoriality-20261227/gate/targeted-tests.xml`）。
+- 全量门禁（隔离 worktree、叠加最终工作区代码并复制只读 `backend/novel_demo.db`；临时库/临时目录隔离）：XML **tests=6906 failures=0 errors=0 skipped=0**、time=1629.922s（上一版 6899，+7 条为本次新增）；XML SHA256 `b538b1dd1fdc2020fb832f1704b928b7c273d480e273b9138e56c830b41093c0`；日志 20,538 bytes / SHA256 `c7632197b30cc5dd87d496f926ff3004f08946529140fd8f1ced3019d99cc508`（归档于 `docs/evidence/round10-ab-authoriality-20261227/gate/`）。
+- 真实模型复测（OpenCode Go `deepseek-v4.1-flash`，隔离 SQLite + 同快照配对）：v3 仅放宽闸门，10 章 `passed=10/10`（旧闸会拦 7/10），36 次调用 / 110,287 tokens，重写 1 次；v4 加临时写作校准 10/10 通过，30 次调用 / 107,915 tokens，0 重写。逐项诊断与好文章研究见 ignored 文档 `docs/QA-craft-diagnosis-2026-12-28.md`、`docs/QA-craft-research-2026-12-28.md`；本轮新增成功调用共 69 次 / 228,710 tokens（含 1 章探针 3 次 / 10,508 tokens）。
+- 真实库 `backend/novel_dev.db`/`novel_demo.db` 未触碰；未启动主服务；未改前端。
+
+### 边界
+
+- 本次只放宽单章极短对白闸门；不代表正文质量/感动度已提升，也不替代人工盲评；连续小说情绪弧、合约章节语义（高收束章如何突破书级 `silence/underwrite`）是下一步，不在本次提交范围。
+
 ## 作者性 Phase B1：软焦点层接入 Writer 提示词 + prompt trace（2026-12-27，未发版）
 
 ### 新增

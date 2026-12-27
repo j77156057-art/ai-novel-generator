@@ -26,6 +26,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from app.authoriality.context import (  # noqa: E402
     HARD_CHANNEL_LABELS,
+    authorial_dialogue_gate_waiver,
     build_soft_selection,
     format_hard_channel_summary,
     prepare_authorial_context,
@@ -53,6 +54,7 @@ from app.generation.engine import (  # noqa: E402
 from app.generation.prompts import build_user_prompt  # noqa: E402
 from app.main import app as fastapi_app  # noqa: E402
 from app.models import AuthorialContract, Generation, Project  # noqa: E402
+from app.style.consistency import generation_gate  # noqa: E402
 
 client = TestClient(fastapi_app)
 
@@ -284,6 +286,35 @@ def test_soft_selection_without_author_policy_uses_normal_defaults_not_quota():
     assert "上限，不要求凑满" in block and "未选中的车票" not in block
 
 
+def test_soft_selection_gate_waiver_only_for_active_silence_or_misread():
+    entries = [
+        {"id": "e1", "kind": "obsession", "text": "旧收音机", "status": "confirmed",
+         "scope": "book", "scope_ref": None, "source": "author"},
+        {"id": "e2", "kind": "silence", "text": "未确认的留白", "status": "proposed",
+         "scope": "book", "scope_ref": None, "source": "agent"},
+        {"id": "e3", "kind": "pov_misread", "text": "把关心误认为催促", "status": "confirmed",
+         "scope": "chapter", "scope_ref": "3", "source": "agent"},
+        {"id": "e4", "kind": "silence", "text": "两人真正的感情", "status": "confirmed",
+         "scope": "book", "scope_ref": None, "source": "agent"},
+    ]
+    ch2 = build_soft_selection(entries, {}, chapter=2)
+    waiver = ch2["dialogue_gate_waiver"]
+    assert waiver["gate_metric"] == "极短纯对白段占比"
+    assert waiver["mode"] == "shadow_only"
+    assert waiver["source_kinds"] == ["silence"]
+    assert waiver["selected_entry_ids"] == ["e4"]
+    # 未确认与被作用域排除的条目不得触发豁免
+    assert "e2" not in waiver["selected_entry_ids"]
+    assert "e3" not in waiver["selected_entry_ids"]
+
+    ch3 = build_soft_selection(entries, {}, chapter=3)
+    assert set(ch3["dialogue_gate_waiver"]["source_kinds"]) == {"pov_misread", "silence"}
+    assert set(ch3["dialogue_gate_waiver"]["selected_entry_ids"]) == {"e3", "e4"}
+
+    no_waiver = build_soft_selection(entries[1:3], {}, chapter=2)
+    assert no_waiver["dialogue_gate_waiver"] is None
+
+
 # ---------------------------------------------------------------------------
 # 2) DB 只读 / 空合约零注入 / trace 结构
 # ---------------------------------------------------------------------------
@@ -367,6 +398,11 @@ def test_prepare_context_active_block_and_trace_are_read_only_and_deterministic(
     }
     assert "hard:object_holding_state" not in hard_ids and "hard:unknown_channel" not in hard_ids
     assert trace["hard_layer"]["policy"] == "hard_facts_and_safety_always_win"
+    assert len(trace["gate_waivers"]) == 1
+    waiver = trace["gate_waivers"][0]
+    assert waiver["gate_metric"] == "极短纯对白段占比"
+    assert waiver["mode"] == "shadow_only"
+    assert set(waiver["source_kinds"]) == {"silence", "pov_misread"}
     assert "hard:continuity_facts(321)" in format_hard_channel_summary(trace)
     assert trace["prompt_block"]["chars"] == len(block)
     # trace 的块指纹与渲染一致
@@ -495,6 +531,85 @@ def test_stream_generation_injects_block_and_persists_trace(db):
     assert trace["soft_layer"] and any(
         item["reason"] == "focus_budget_exceeded" for item in trace["omitted_entries"]
     )
+
+
+def test_authorial_gate_waiver_db_helper_requires_active_silence_or_misread(db):
+    proj = _project(db, "waiver-helper")
+    assert authorial_dialogue_gate_waiver(db, proj, chapter=1) is None
+    seeded = _seed_contract(db, proj)
+    waiver = authorial_dialogue_gate_waiver(db, proj, chapter=1)
+    assert waiver and waiver["mode"] == "shadow_only"
+    assert set(waiver["source_kinds"]) == {"silence", "pov_misread"}
+
+    rev = seeded["revision"]
+    for kind in ("silence", "pov_misread"):
+        out = decide_entry(
+            db, proj.id, seeded["ids"][kind],
+            AuthorialDecisionRequest(action="retire", expected_revision=rev),
+        )
+        rev = out["revision"]
+    assert authorial_dialogue_gate_waiver(db, proj, chapter=1) is None
+
+
+def test_prepare_generation_waives_dialogue_gate_only_with_active_silence(db):
+    proj = _project(db, "waiver-prep")
+    _seed_contract(db, proj)
+    prep = _prepare_generation(
+        db, proj, provider=RecordingProvider(), chapter_range="第1章", max_chars=1800,
+    )
+    limit = prep.gate_limits_meta["chapter_limits"]["极短纯对白段占比"]
+    assert limit["policy"]["authorial_waiver"]["mode"] == "shadow_only"
+    assert prep.gate_limits_meta["authorial_gate_waiver"]["mode"] == "shadow_only"
+    # 提示词不再要求避免连续短答；配额块与行文指导同步改成留白优先。
+    assert "作者已确认本章的留白/误解" in prep.user
+    assert "短答可以独立成段" in prep.user
+    assert "避免连续超过" not in prep.user
+    trace = prep.ctx["_authorial_context"]
+    assert trace["gate_waivers"] == [limit["policy"]["authorial_waiver"]]
+
+    body = "车站外的茶摊已经收摊，最后一班车的灯光在雨幕里渐渐消失。\n" * 50
+    text = "“走吗？”\n“等他。”\n“谁？”\n“她。”\n" + body
+    gate = generation_gate(
+        text, 1800, gate_limits={"极短纯对白段占比": limit},
+    )
+    assert gate["passed"] and not gate["skipped"]
+    assert gate["waived_violations"]
+    assert gate["waived_violations"][0]["metric"] == "极短纯对白段占比"
+    assert gate["waived_violations"][0]["value"] > 0
+    assert gate["scene_prose"]["issues"][0]["hard"] is False
+    assert gate["scene_prose"]["issues"][0]["waived"] is True
+
+
+def test_prepare_generation_without_active_silence_keeps_strict_dialogue_rule(db):
+    proj = _project(db, "waiver-off")
+    seeded = _seed_contract(db, proj)
+    rev = seeded["revision"]
+    for kind in ("silence", "pov_misread"):
+        out = decide_entry(
+            db, proj.id, seeded["ids"][kind],
+            AuthorialDecisionRequest(action="retire", expected_revision=rev),
+        )
+        rev = out["revision"]
+    prep = _prepare_generation(
+        db, proj, provider=RecordingProvider(), chapter_range="第1章", max_chars=1800,
+    )
+    limit = prep.gate_limits_meta["chapter_limits"]["极短纯对白段占比"]
+    assert "authorial_waiver" not in limit["policy"]
+    assert prep.gate_limits_meta["authorial_gate_waiver"] is None
+    assert "避免连续超过" in prep.user
+    assert "短答可以独立成段" not in prep.user
+    assert prep.ctx["_authorial_context"]["gate_waivers"] == []
+
+
+def test_generate_plan_preview_shows_waived_short_dialogue_guidance(db):
+    proj = _project(db, "waiver-preview")
+    _seed_contract(db, proj)
+    resp = client.post("/api/generate-plan", json={"project_id": proj.id})
+    assert resp.status_code == 200
+    body = resp.json()
+    assert "作者已确认本章的留白/误解" in body["user_prompt"]
+    assert "短答可以独立成段" in body["user_prompt"]
+    assert body["authorial_context"]["gate_waivers"][0]["mode"] == "shadow_only"
 
 
 def test_only_proposed_contract_does_not_change_prompt_or_quality(db):

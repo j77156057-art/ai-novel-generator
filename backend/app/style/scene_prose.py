@@ -125,9 +125,19 @@ def guidance(policy: dict) -> str:
     limits = policy["limits"]
     scene = policy["scene"] if policy["scene"] != "general" else "综合场景"
     source = {"scene": "同场景参考章", "book": "全书参考章", "default": "通用经验"}[policy["source"]]
+    if policy.get("authorial_waiver"):
+        dialogue_rule = (
+            "自然应答可以独立成段，换人换段。"
+            "作者已确认本章需要留白/误解：极短对白不再按段数或占比硬判，"
+            "只在沉默、回避或关系变化真正需要时使用；无信息的重复接话仍应删去。"
+        )
+    else:
+        dialogue_rule = (
+            "自然应答可以独立成段，换人换段。"
+            f"避免连续超过{limits['dialogue']}段极短对白。"
+        )
     return (
-        f"【本章行文 · {scene} · {source}】自然应答可以独立成段，换人换段。"
-        f"避免连续超过{limits['dialogue']}段极短对白。"
+        f"【本章行文 · {scene} · {source}】{dialogue_rule}"
         "以下只作提醒，不必凑数。"
         f"同一人物连续动作起句超过{limits['actions']}句时，{_ADVICE['actions']}"
         f"叙述连续短句超过{limits['rhythm']}句时，{_ADVICE['rhythm']}"
@@ -141,6 +151,7 @@ def diagnose(text: str, policy: dict) -> dict:
     issues = []
     for key, advice in _ADVICE.items():
         hard = False
+        waived = False
         if key == "dialogue":
             if stats[key] > limits[key]:
                 evidence = f"连续{stats[key]}段极短对白，超过{limits[key]}段"
@@ -167,6 +178,13 @@ def diagnose(text: str, policy: dict) -> dict:
             evidence = f"连续{stats[key]}句" + ("同主语动作起句" if key == "actions" else "短叙述")
             positions = stats["spans"][key]
         where = "、".join(map(str, dict.fromkeys(positions)))
-        issues.append({"kind": key, "positions": positions, "hard": hard,
-                       "reason": f"第{where}段附近{evidence}。{advice}"})
+        waived = bool(key == "dialogue" and hard and policy.get("authorial_waiver"))
+        if waived:
+            hard = False
+            advice = "作者已确认本章的留白/误解：仅记录，不据此硬判或强制改写。"
+        issue = {"kind": key, "positions": positions, "hard": hard,
+                 "reason": f"第{where}段附近{evidence}。{advice}"}
+        if waived:
+            issue["waived"] = True
+        issues.append(issue)
     return {"policy": policy, "metrics": stats, "issues": issues}

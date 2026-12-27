@@ -1119,7 +1119,8 @@ def _relax_dialogue_limits(limits: dict | None, *, ultra_ratio: float | None) ->
 
 
 def _apply_gate_limits(db, project: Project, seg_no: int | None = None,
-                       *, scene_hint: str = "") -> dict:
+                       *, scene_hint: str = "",
+                       authorial_waiver: dict | None = None) -> dict:
     """把参考语料推出的结构判罚带写进当前 context，返回元信息供留痕。
 
     `seg_no` 用于取本书最近一卷的实测值（对白配比参考线 v12、句长均值参考线 v13）；
@@ -1162,6 +1163,11 @@ def _apply_gate_limits(db, project: Project, seg_no: int | None = None,
     # 常量下限只参与验收，不应在无档案的连载中开启强制排版。
     meta["apply_paragraph_floor"] = bool(chapter_limits)
     policy = scene_prose.policy_for(scene_hint, meta.pop("prose_rows", []), relaxed_ratio=relaxed)
+    if isinstance(authorial_waiver, dict) and authorial_waiver.get("mode") == "shadow_only":
+        policy = {**policy, "authorial_waiver": dict(authorial_waiver)}
+        meta["authorial_gate_waiver"] = dict(authorial_waiver)
+    else:
+        meta["authorial_gate_waiver"] = None
     judge = dict(paragraph_floor_limits(chapter_limits or CHAPTER_GATE_LIMITS, target_chars))
     judge[scene_prose.DIALOGUE] = {"max": policy["limits"]["ratio"], "policy": policy}
     full = paragraph_floor_limits(full_limits or GEN_GATE_LIMITS, target_chars)
@@ -5918,17 +5924,31 @@ def _gate_hard_block(gate_info: dict | None) -> str:
     else:
         dlg_target = f"≤{_dlg_hi:.1%}" if _dlg_hi is not None else "按档案分位"
     actions: list[str] = []
+    waived_dialogue = any(
+        isinstance(item, dict) and item.get("gate_metric") == scene_prose.DIALOGUE
+        for item in ((gate_info or {}).get("waivers") or [])
+    )
     if bad & {"句长均值", "句长CV", "短句占比", "叙述单句段占比"}:
         # 不再写「短句每千字 6–10 处」这类手拍配额：短句占比本身已在上面的
         # 违规行里按档案带渲染，多写一套数字只会和闸门打架（2026-11-14）。
-        actions.append(
-            "① 短句：用动作、停顿、单字应答把长句拆开，短句占比按上面的档案带。"
-            "**≤4 字的对白不得单独成段**：必须与说话人的神态/动作同段，"
-            "或补一句旁人反应；叙述单句段是参考书的正常结构（参考 "
-            + _band("叙述单句段占比")
-            + f"，当前 {single_p:.1%}），**不要为了凑段均去并它**；"
-            "只把语义上被硬拆开的叙述句接回去，不要把短对白单独留成一行。"
-        )
+        if waived_dialogue:
+            actions.append(
+                "① 短句：用动作、停顿、单字应答把长句拆开，短句占比按上面的档案带。"
+                "作者性合约已放宽极短对白硬判：短答可独立成段，只用于有意味的停顿/回避；"
+                "叙述单句段是参考书的正常结构（参考 "
+                + _band("叙述单句段占比")
+                + f"，当前 {single_p:.1%}），**不要为了凑段均去并它**；"
+                "只把语义上被硬拆开的叙述句接回去。"
+            )
+        else:
+            actions.append(
+                "① 短句：用动作、停顿、单字应答把长句拆开，短句占比按上面的档案带。"
+                "**≤4 字的对白不得单独成段**：必须与说话人的神态/动作同段，"
+                "或补一句旁人反应；叙述单句段是参考书的正常结构（参考 "
+                + _band("叙述单句段占比")
+                + f"，当前 {single_p:.1%}），**不要为了凑段均去并它**；"
+                "只把语义上被硬拆开的叙述句接回去，不要把短对白单独留成一行。"
+            )
     if bad & {"长句占比", "长句31_39占比"}:
         actions.append(
             f"② 长句：≥40 字句 {_band('长句占比')}（当前 {long_40:.1%}）；"
@@ -6413,7 +6433,7 @@ def _rewrite_prompt(text: str, reasons: list[str], forbidden: dict | None,
     system += gate_block
     if not style_only:
         findings = [i for i in ((gate_info or {}).get("scene_prose") or {}).get("issues", [])
-                    if not i["hard"]]
+                    if not i["hard"] and not i.get("waived")]
         if findings:
             system += "\n【本轮段落定位，保留事实与说话人】\n" + "\n".join(
                 issue["reason"] for issue in findings
@@ -8938,6 +8958,23 @@ def _authorial_prompt_block(
         return "", None
 
 
+def _authorial_gate_waiver(db, project: Project, chapter: int | None) -> dict | None:
+    """作者确认了 silence / pov_misread 时，仅放宽极短对白这一条硬判。
+
+    返回影子化说明；无合约、未确认或作用域不适用返回 None（旧行为不变）。
+    在拼 Writer 提示词前调用，让提示词、闸门与 trace 共用同一份结论。
+    """
+    if not chapter:
+        return None
+    try:
+        from app.authoriality.context import authorial_dialogue_gate_waiver
+
+        return authorial_dialogue_gate_waiver(db, project, chapter=chapter)
+    except Exception:  # noqa: BLE001 —— 放宽是增强项，读失败时保持原硬判
+        logging.getLogger(__name__).warning("authorial gate waiver skipped", exc_info=True)
+        return None
+
+
 def _prepare_generation(
     db,
     project: Project,
@@ -9048,9 +9085,11 @@ def _prepare_generation(
     era_block, era_prompt_meta, power_block, power_meta = _guard_blocks(project)
     # v12：闸门带（含对白配比参考线）必须在拼提示**之前**写入当前 context——
     # 提示里的极短纯对白段上限与对白参考线都读它；并段仍在其后，硬上限不变。
+    authorial_waiver = _authorial_gate_waiver(db, project, chapter)
     gate_limits_meta = _apply_gate_limits(
         db, project, seg_no=written + 1,
         scene_hint=scene_prose.scene_hint(chapter_outline or chapter_context, instruction),
+        authorial_waiver=authorial_waiver,
     )
     # 复述闸门（写前）：最近已落库章节的摘要 + 大纲，明确禁止重写。
     replay_prior = (
@@ -10236,6 +10275,12 @@ def _assemble_quality(
         enforce_length=_chapter_length_cap_enabled(),
     )
     quality["style_gate"] = gate_final
+    for waived in gate_final.get("waived_violations") or []:
+        if isinstance(waived, dict):
+            warnings.append(
+                "作者性合约放宽（仅记录，不阻断）："
+                + str(waived.get("reason") or "极短纯对白段占比")
+            )
     # 短篇篇幅放宽：超出 1.2× 硬上限不再拦截落库（见 length_guard），但必须留一条
     # 可见告警，避免「用户以为 5000 字、实际拿到 11000 字」而无人知晓。
     if is_short_project(project):
@@ -12152,6 +12197,7 @@ def regenerate_segment_stream(
     gate_limits_meta = _apply_gate_limits(
         db, project, seg_no=segment_no,
         scene_hint=scene_prose.scene_hint(chapter_outline or chapter_context, instruction),
+        authorial_waiver=_authorial_gate_waiver(db, project, chapter),
     )
     if eligible_chars is not None:
         reminders.setdefault("character_constraints", [])

@@ -66,6 +66,8 @@ _SOFT_REASON_BY_KIND: dict[str, str] = {
 
 _FOCUS_KINDS = frozenset({"scene_priority", "obsession"})
 _SHORT_TEXT_LIMIT = 160
+_GATE_WAIVER_KINDS: tuple[str, ...] = ("silence", "pov_misread")
+_DIALOGUE_GATE_METRIC = "极短纯对白段占比"
 
 
 def _clip(text: Any, limit: int = _SHORT_TEXT_LIMIT) -> str:
@@ -223,6 +225,26 @@ def build_soft_selection(
         "linger_budget": effective["linger_budget"],
         "focus_count": focus_limit,
     }
+    waiver_kinds = sorted(
+        {
+            str(item.get("kind") or "")
+            for item in selected_other
+            if str(item.get("kind") or "") in _GATE_WAIVER_KINDS
+        }
+    )
+    dialogue_gate_waiver = None
+    if waiver_kinds:
+        dialogue_gate_waiver = {
+            "gate_metric": _DIALOGUE_GATE_METRIC,
+            "mode": "shadow_only",
+            "reason": "author_confirmed_silence_or_pov_misread",
+            "source_kinds": waiver_kinds,
+            "selected_entry_ids": [
+                item["id"]
+                for item in selected_other
+                if str(item.get("kind") or "") in _GATE_WAIVER_KINDS
+            ],
+        }
     return {
         "effective": effective,
         "soft_layer": soft_layer,
@@ -231,6 +253,7 @@ def build_soft_selection(
         "focus_limit": focus_limit,
         "active_count": len(active),
         "has_author_policy": has_author_policy,
+        "dialogue_gate_waiver": dialogue_gate_waiver,
     }
 
 
@@ -359,9 +382,41 @@ def prepare_authorial_context(
             "hard": "always_retained_and_precedence",
             "soft": "author_confirmed_only_with_focus_budget",
         },
+        "gate_waivers": (
+            [dict(selection["dialogue_gate_waiver"])]
+            if isinstance(selection.get("dialogue_gate_waiver"), dict)
+            else []
+        ),
         "generator": "authoriality.context.prepare_authorial_context",
     }
     return block, trace
+
+
+def authorial_dialogue_gate_waiver(
+    db: Session,
+    project: Any,
+    *,
+    chapter: int | None,
+) -> dict[str, Any] | None:
+    """只读返回本章的极短对白闸门豁免；仅作者确认/置顶的 silence 或 pov_misread 生效。
+
+    只放宽「极短纯对白段占比」一条硬判（改为影子记录）；长度、段数及其它
+    硬指标不受影响。无合约、仅 proposed/retired、作用域不适用或仅含其它
+    条目时返回 None，保持原有闸门与提示词行为。
+    """
+    normalized = _safe_chapter(chapter)
+    if normalized is None or project is None or getattr(project, "id", None) is None:
+        return None
+    row = db.scalar(
+        select(AuthorialContract).where(AuthorialContract.project_id == project.id)
+    )
+    if row is None:
+        return None
+    entries = row.entries if isinstance(row.entries, list) else []
+    policies = row.chapter_policies if isinstance(row.chapter_policies, dict) else {}
+    selection = build_soft_selection(entries, policies, normalized)
+    waiver = selection.get("dialogue_gate_waiver")
+    return dict(waiver) if isinstance(waiver, dict) else None
 
 
 def format_hard_channel_summary(trace: Mapping[str, Any] | None) -> list[str]:
@@ -379,6 +434,7 @@ def format_hard_channel_summary(trace: Mapping[str, Any] | None) -> list[str]:
 __all__ = [
     "HARD_CHANNEL_LABELS",
     "TRACE_VERSION",
+    "authorial_dialogue_gate_waiver",
     "build_soft_selection",
     "format_hard_channel_summary",
     "prepare_authorial_context",

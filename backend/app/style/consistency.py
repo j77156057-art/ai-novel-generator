@@ -1543,9 +1543,15 @@ def generation_gate(
         "soft_deviations": [],
         "length_warning": None,
         "judged_metrics": list(judge_limits.keys()),
+        "waivers": [],
+        "waived_violations": [],
     }
     try:
         policy = judge_limits.get("极短纯对白段占比", {}).get("policy")
+        if policy and isinstance(policy.get("authorial_waiver"), dict) and (
+            policy["authorial_waiver"].get("mode") == "shadow_only"
+        ):
+            out["waivers"].append(dict(policy["authorial_waiver"]))
         if policy and out["hanzi"]:
             from app.style.scene_prose import diagnose
             out["scene_prose"] = diagnose(text, policy)
@@ -1693,7 +1699,21 @@ def generation_gate(
             reason = ""
             if key == "极短纯对白段占比" and policy:
                 report = out["scene_prose"]
-                reason = next((i["reason"] for i in report["issues"] if i["hard"]), "")
+                hard_issue = next((i for i in report["issues"] if i["hard"]), None)
+                if hard_issue:
+                    reason = hard_issue["reason"]
+                else:
+                    waived_issue = next(
+                        (i for i in report["issues"] if i.get("waived")), None
+                    )
+                    if waived_issue:
+                        out["waived_violations"].append({
+                            "metric": key,
+                            "value": value,
+                            "limit": limit,
+                            "reason": waived_issue["reason"],
+                            "waiver": dict(policy.get("authorial_waiver") or {}),
+                        })
             elif lo is not None and value < lo:
                 reason = f"{labels[key]} {value} 低于下限 {lo}"
             elif hi is not None and value > hi:

@@ -34,7 +34,7 @@ from app.generation import (
     generate_loop,
     generate_next_segment,
 )
-from app.generation.engine import _apply_gate_limits, _catalog_skeleton, _character_template_block, _narrative_entity_names, _style_info, _style_narrative, _style_profile, _style_source_ids, _next_segment_no, current_node_prompt, is_short_project, short_part_sizes, preflight_timeline_gate, _timeline_progress, _chapter_ordinal, _authorial_prompt_block
+from app.generation.engine import _apply_gate_limits, _catalog_skeleton, _character_template_block, _narrative_entity_names, _style_info, _style_narrative, _style_profile, _style_source_ids, _next_segment_no, current_node_prompt, is_short_project, short_part_sizes, preflight_timeline_gate, _timeline_progress, _chapter_ordinal, _authorial_prompt_block, _authorial_gate_waiver
 from app.generation.continuity_guard import ContinuityBlocked
 from app.generation.narrative_runtime import NarrativeRuntimeBlocked
 from app.generation.length_guard import LengthBlocked
@@ -968,7 +968,10 @@ def generate_plan(body: GeneratePlanBody, db: Session = Depends(get_db)) -> dict
     # 闸门带必须在拼提示**之前**写入：对白字占比的硬下限（v23）与极短纯对白段
     # 上限都写在 system 里。不写这一句，预检页会把常量表的 6% 当成真实下限，
     # 与实际下发的那份提示不一致。
-    _apply_gate_limits(db, proj, seg_no=_next_segment_no(db, proj.id))
+    _apply_gate_limits(
+        db, proj, seg_no=_next_segment_no(db, proj.id),
+        authorial_waiver=_authorial_gate_waiver(db, proj, chapter),
+    )
     # 短篇：预检的下一段字数与「是不是最后一部分」按真实分段计划算。
     short_idx, short_total, short_max, short_final = 0, 1, (proj.generation_length or 4000), True
     if short:

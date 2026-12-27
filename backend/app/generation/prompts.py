@@ -753,6 +753,20 @@ def _chapter_quota_block(
     # 极短纯对白段上限读当前闸门现推值（v10 起为参考书非零章 p90），不许写死 0。
     jit = gate.get("极短纯对白段占比") or {}
     jit_rule = _dialogue_rule(jit)
+    dialogue_waiver = bool(
+        isinstance(jit.get("policy"), dict) and jit["policy"].get("authorial_waiver")
+    )
+    if dialogue_waiver:
+        dialogue_line = (
+            "- **极短纯对白段（整段只有引号、且 ≤4 字）**：作者已确认本章的留白/误解，"
+            "短答可以独立成段，不再按段数或占比硬判；只在真正承载沉默、回避或关系变化时使用，"
+            "删去无信息的重复接话，也不为凑指标堆短答。"
+        )
+    else:
+        dialogue_line = (
+            f"- **极短纯对白段（整段只有引号、且 ≤4 字）{jit_rule}**："
+            "换人换段，删去无信息的重复接话。"
+        )
     msg_med = float(
         ARCHIVE_CHAPTER_PERCENTILES["消息段字数中位"]["p10"]
     )
@@ -766,8 +780,7 @@ def _chapter_quota_block(
             if isinstance(min_chars, int) and min_chars > 0
             else f"- 目标 {target} 个汉字。"
         ),
-        f"- **极短纯对白段（整段只有引号、且 ≤4 字）{jit_rule}**："
-        "换人换段，删去无信息的重复接话。",
+        dialogue_line,
         "- 短句**不限于对白**：动作、拟声、停顿、单字应答构成的叙述短句同样计入"
         "文风硬指标里的短句区间，不必靠单独成段的短对白凑数。",
         f"- 消息/对白段字数中位参考 {msg_med:g} 字，优先保证人物说话自然。",

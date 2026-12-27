@@ -118,3 +118,60 @@ def test_generation_policy_shared_with_prompt_and_merger_without_cache_mutation(
         assert cached["chapter_limits"] is None and len(cached["prose_rows"]) == 8
 
     contextvars.copy_context().run(exercise)
+
+
+def _waiver_policy(hint=""):
+    policy = prose.policy_for(hint, [])
+    return {
+        **policy,
+        "authorial_waiver": {
+            "gate_metric": prose.DIALOGUE,
+            "mode": "shadow_only",
+            "reason": "author_confirmed_silence_or_pov_misread",
+            "source_kinds": ["silence"],
+            "selected_entry_ids": ["e1"],
+        },
+    }
+
+
+def test_authorial_waiver_downgrades_short_dialogue_to_shadow_only():
+    text = "“走吗？”\n“等他。”\n“谁？”\n“她。”\n" + BODY
+    plain = gate(text)
+    assert not plain["passed"]
+    assert plain["waivers"] == [] and plain["waived_violations"] == []
+
+    policy = _waiver_policy()
+    waived = generation_gate(text, 1800, gate_limits={
+        prose.DIALOGUE: {"max": policy["limits"]["ratio"], "policy": policy},
+    })
+    assert waived["passed"] and not waived["skipped"]
+    # 度量与证据仍保留，只是不再判违规/触发重写。
+    assert waived["metrics"][prose.DIALOGUE] > 0
+    assert waived["scene_prose"]["metrics"]["dialogue"] == 4
+    issue = next(i for i in waived["scene_prose"]["issues"] if i["kind"] == "dialogue")
+    assert issue["hard"] is False and issue["waived"] is True
+    assert "仅记录" in issue["reason"]
+    assert waived["violations"] == [] and waived["reasons"] == []
+    assert waived["waivers"][0]["mode"] == "shadow_only"
+    assert waived["waived_violations"][0]["metric"] == prose.DIALOGUE
+    assert waived["waived_violations"][0]["value"] == waived["metrics"][prose.DIALOGUE]
+    # 豁免后的指导文案不再要求避免/合并连续短答，但仍反对无信息接话。
+    guidance = prose.guidance(policy)
+    assert "不再按段数或占比硬判" in guidance
+    assert "避免连续超过" not in guidance
+    assert "无信息的重复接话仍应删去" in guidance
+
+
+def test_authorial_waiver_does_not_bypass_other_gates():
+    policy = _waiver_policy()
+    text = "“走吗？”\n“等他。”\n“谁？”\n“她。”\n" + BODY * 2
+    result = generation_gate(text, 1800, gate_limits={
+        prose.DIALOGUE: {"max": policy["limits"]["ratio"], "policy": policy},
+    })
+    assert not result["passed"]
+    assert [v["metric"] for v in result["violations"]] == ["正文字数"]
+    # 影子记录仍有，且不会被重写硬指标块渲染成待修项。
+    assert result["waived_violations"]
+    block = engine._gate_hard_block(result)
+    assert "正文总字数 ≤2160 字" in block
+    assert "极短对白占" not in block
