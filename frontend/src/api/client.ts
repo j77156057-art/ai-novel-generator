@@ -596,6 +596,109 @@ export const api = {
   sealPlaySession: (pid: number, sid: number) =>
     request<{ session: import("./theatre").PlaySession }>(
       `/projects/${pid}/play/sessions/${sid}/seal`, jsonInit("POST")),
+  // ── 模式工坊：可生成的数值模拟模式包（与旧 5 模式/playSessions 完全分离） ──
+  modePacks: () =>
+    request<import("./modePacks").ModePackListResponse>("/mode-packs"),
+  modePack: (packId: string) =>
+    request<{ record: import("./modePacks").ModePackRecord }>(
+      `/mode-packs/${encodeURIComponent(packId)}`),
+  generateModePack: (body: import("./modePacks").GenerateModePackBody) =>
+    request<import("./modePacks").ModePackGenerateResponse>(
+      "/mode-packs/generate", jsonInit("POST", body)),
+  validateModePack: (packId: string, simulateRuns = 6) =>
+    request<import("./modePacks").ModePackValidateResponse>(
+      `/mode-packs/${encodeURIComponent(packId)}/validate`,
+      jsonInit("POST", { simulate_runs: simulateRuns })),
+  simulateModePack: (packId: string, runs = 24,
+    strategy: import("./modePacks").SimulationStrategy = "mixed") =>
+    request<import("./modePacks").ModePackSimulateResponse>(
+      `/mode-packs/${encodeURIComponent(packId)}/simulate`,
+      jsonInit("POST", { runs, strategy })),
+  enableModePack: (packId: string, revision?: number, simulateRuns = 24) =>
+    request<import("./modePacks").ModePackEnableResponse>(
+      `/mode-packs/${encodeURIComponent(packId)}/enable`,
+      jsonInit("POST", {
+        ...(revision !== undefined ? { revision } : {}),
+        simulate_runs: simulateRuns,
+      })),
+  disableModePack: (packId: string) =>
+    request<{ ok: boolean; record: import("./modePacks").ModePackRecord }>(
+      `/mode-packs/${encodeURIComponent(packId)}/disable`,
+      jsonInit("POST", {})),
+  // v2 扩展钩子：导出规则包 JSON / 导入为草稿（后端迁移 → 校验 → 自动模拟）
+  exportModePack: (packId: string) =>
+    request<import("./modePacks").ModePackExportEnvelope>(
+      `/mode-packs/${encodeURIComponent(packId)}/export`),
+  importModePack: (payload: Record<string, unknown>, simulateRuns = 12) =>
+    request<import("./modePacks").ModePackImportResponse>(
+      "/mode-packs/import",
+      jsonInit("POST", { payload, simulate_runs: simulateRuns })),
+  // ── 引擎工坊（阶段三）：受限任务提案 → 隔离 worktree → 门禁 → 人工审批 ─────
+  engineWorkshopOverview: () =>
+    request<import("./engineWorkshop").EngineWorkshopOverview>("/engine-workshop/overview"),
+  engineProposal: (proposalId: string) =>
+    request<import("./engineWorkshop").EngineProposal>(
+      `/engine-workshop/proposals/${encodeURIComponent(proposalId)}`),
+  createEngineProposal: (body: import("./engineWorkshop").CreateEngineProposalBody) =>
+    request<import("./engineWorkshop").EngineProposal>(
+      "/engine-workshop/proposals", jsonInit("POST", body)),
+  runEngineProposal: (proposalId: string, revision: number) =>
+    request<import("./engineWorkshop").EngineProposal>(
+      `/engine-workshop/proposals/${encodeURIComponent(proposalId)}/run`,
+      jsonInit("POST", { revision })),
+  approveEngineProposal: (proposalId: string, revision: number, note = "") =>
+    request<import("./engineWorkshop").EngineProposal>(
+      `/engine-workshop/proposals/${encodeURIComponent(proposalId)}/approve`,
+      jsonInit("POST", { revision, note })),
+  rejectEngineProposal: (proposalId: string, revision: number, reason: string) =>
+    request<import("./engineWorkshop").EngineProposal>(
+      `/engine-workshop/proposals/${encodeURIComponent(proposalId)}/reject`,
+      jsonInit("POST", { revision, reason })),
+  abandonEngineProposal: (proposalId: string, revision: number) =>
+    request<import("./engineWorkshop").EngineProposal>(
+      `/engine-workshop/proposals/${encodeURIComponent(proposalId)}/abandon`,
+      jsonInit("POST", { revision })),
+  // ── 创作工坊（写作包 WritingPack v1）：只读写作清单 / 章节视图 / 设定面板 ─────
+  writingPacks: () =>
+    request<import("./writingPacks").WritingPackListResponse>("/writing-packs"),
+  writingPack: (packId: string) =>
+    request<{ record: import("./writingPacks").WritingPackRecord }>(
+      `/writing-packs/${encodeURIComponent(packId)}`),
+  generateWritingPack: (body: import("./writingPacks").GenerateWritingPackBody) =>
+    request<import("./writingPacks").GenerateWritingPackResponse>(
+      "/writing-packs/generate", jsonInit("POST", body)),
+  validateWritingPack: (packId: string) =>
+    request<import("./writingPacks").ValidateWritingPackResponse>(
+      `/writing-packs/${encodeURIComponent(packId)}/validate`, jsonInit("POST", {})),
+  enableWritingPack: (packId: string, projectId: number, revision?: number) =>
+    request<import("./writingPacks").EnableWritingPackResponse>(
+      `/writing-packs/${encodeURIComponent(packId)}/enable`,
+      jsonInit("POST", { project_id: projectId, ...(revision !== undefined ? { revision } : {}) })),
+  disableWritingPack: (packId: string, projectId: number) =>
+    request<import("./writingPacks").DisableWritingPackResponse>(
+      `/writing-packs/${encodeURIComponent(packId)}/disable`,
+      jsonInit("POST", { project_id: projectId })),
+  writingPackRuntime: (projectId: number) =>
+    request<import("./writingPacks").WritingPackRuntime>(
+      `/projects/${projectId}/writing-packs/runtime`),
+  // ── 模式包局：启用后的自定义模式开局/行动；不影响旧文游分区 ─────────────
+  packPlayOverview: (pid: number) =>
+    request<import("./modePacks").PackPlayOverview>(
+      `/projects/${pid}/pack-play/overview`),
+  createPackPlaySession: (
+    pid: number, body: import("./modePacks").CreatePackSessionBody,
+  ) =>
+    request<import("./modePacks").PackSessionView>(
+      `/projects/${pid}/pack-play/sessions`, jsonInit("POST", body)),
+  packPlaySession: (pid: number, sid: number) =>
+    request<import("./modePacks").PackSessionView>(
+      `/projects/${pid}/pack-play/sessions/${sid}`),
+  packPlayAction: (
+    pid: number, sid: number, body: import("./modePacks").PackActionBody,
+  ) =>
+    request<import("./modePacks").PackSessionView>(
+      `/projects/${pid}/pack-play/sessions/${sid}/actions`,
+      jsonInit("POST", body)),
   storyRoom: (pid:number, before?:number) =>
     request<import("./storyPlan").StoryRoom>(`/projects/${pid}/story-room${before ? "?before="+before : ""}`),
   storyRound: (pid:number, id:number) =>

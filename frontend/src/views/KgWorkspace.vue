@@ -44,6 +44,7 @@ type TabKey = (typeof TABS)[number]["key"];
 // vue-tsc 5.x 推断 ref<TabKey>(literal) 会把 T 缩到字面量类型，下方 v-if 改用 (activeTab as string) === "style" 绕过。
 // 保留 `as TabKey` 双重断言确保 ref 真正按 union 处理。
 const activeTab = ref<TabKey>("slice" as TabKey);
+const activeTabLabel = computed(() => TABS.find((t) => t.key === activeTab.value)?.label ?? "片段预览");
 // 每个 tab 只在该页生命周期内加载一次：来回点标签不再重复打接口。
 // 数据变了用各 tab 自带的「刷新」显式重拉，而不是靠切换标签顺手重拉。
 const loadedTabs = reactive<Record<string, boolean>>({ slice: true });
@@ -912,12 +913,29 @@ function bucketChipStyle(bucket: string): Record<string, string> {
 <template>
   <div class="kg-page">
   <ProjectNav :project-id="projectId" />
-  <header class="page-head">
-    <div class="eyebrow">03 · 知识图谱</div>
-    <h1>知识图谱工作台</h1>
-    <p>查看人物、事件、伏笔与一致性告警；数据来自已写正文的自动抽取。</p>
+  <header class="kg-hero">
+    <div class="kg-hero-copy">
+      <div class="eyebrow"><span class="hero-kicker-dot" aria-hidden="true"></span>03 · 项目 / 知识图谱</div>
+      <div class="kg-hero-title">
+        <span class="kg-hero-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="6" cy="6" r="2.2" />
+            <circle cx="18" cy="9" r="2.2" />
+            <circle cx="12" cy="18" r="2.2" />
+            <path d="m8 7 8 1.5M7.2 8.1 10.9 16M16.4 10.9l-3.3 5.2" />
+          </svg>
+        </span>
+        <h1>知识图谱工作台</h1>
+      </div>
+      <p class="kg-hero-lead">查看人物、事件、伏笔与一致性告警；数据来自已写正文的自动抽取。</p>
+    </div>
+    <div class="kg-hero-side">
+      <span class="kg-chip"><i class="kg-chip-dot" aria-hidden="true"></i>只读分析 · 不改正文</span>
+      <span class="kg-chip">当前模块 · <strong>{{ activeTabLabel }}</strong></span>
+    </div>
   </header>
 
+  <div class="kg-status-grid" aria-label="语料与本书范围状态">
   <!-- 语料摄取窗口状态条：failed>0 必须显式报失败，不能退化成「无实体」 -->
   <div
     v-if="corpusWindowsErr"
@@ -982,18 +1000,27 @@ function bucketChipStyle(bucket: string): Record<string, string> {
       <p>{{ bookScopeView.detail }}</p>
     </details>
   </div>
+  </div>
 
-  <nav class="tabs kg-tabs">
-    <button
-      v-for="t in TABS"
-      :key="t.key"
-      class="tab"
-      :class="{ active: activeTab === t.key }"
-      @click="switchTab(t.key)"
-    >
-      {{ t.label }}
-    </button>
-  </nav>
+  <section class="kg-nav-panel" aria-label="分析视图">
+    <div class="kg-nav-head">
+      <span class="kg-nav-label">分析视图</span>
+      <span class="kg-nav-meta">8 个模块 · 按标签读取，结果留在本页</span>
+    </div>
+    <nav class="tabs kg-tabs">
+      <button
+        v-for="(t, index) in TABS"
+        :key="t.key"
+        type="button"
+        class="tab"
+        :class="{ active: activeTab === t.key }"
+        :aria-current="activeTab === t.key ? 'page' : undefined"
+        @click="switchTab(t.key)"
+      >
+        <span class="tab-index" aria-hidden="true">{{ String(index + 1).padStart(2, "0") }}</span>{{ t.label }}
+      </button>
+    </nav>
+  </section>
 
   <div ref="kgBodyEl" class="kg-body">
   <!-- ============ Tab 1：片段预览 ============ -->
@@ -1002,7 +1029,7 @@ function bucketChipStyle(bucket: string): Record<string, string> {
       生成片段预览
       <span class="hint">模型续写这一段时实际注入的知识图谱事实</span>
     </div>
-    <div class="row" style="margin-bottom: var(--gap)">
+    <div class="row kg-toolbar">
       <div class="field" style="width: 110px">
         <label>段号</label>
         <input class="input" type="number" min="1" v-model.number="sliceSeg" />
@@ -1026,6 +1053,24 @@ function bucketChipStyle(bucket: string): Record<string, string> {
     <div v-if="sliceErr" class="notice err">{{ sliceErr }}</div>
 
     <template v-if="slice">
+      <div class="kg-kpi-row" aria-label="片段注入概览">
+        <div class="kg-kpi">
+          <span class="kg-kpi-label"><i class="tone-accent" aria-hidden="true"></i>近期出场实体</span>
+          <strong>{{ slice.recent_entities.length }}</strong>
+        </div>
+        <div class="kg-kpi">
+          <span class="kg-kpi-label"><i class="tone-info" aria-hidden="true"></i>角色状态</span>
+          <strong>{{ slice.character_states.length }}</strong>
+        </div>
+        <div class="kg-kpi">
+          <span class="kg-kpi-label"><i class="tone-warn" aria-hidden="true"></i>未回收伏笔</span>
+          <strong>{{ slice.active_foreshadows.length }}</strong>
+        </div>
+        <div class="kg-kpi">
+          <span class="kg-kpi-label"><i class="tone-ok" aria-hidden="true"></i>已知情报</span>
+          <strong>{{ slice.known_facts.length }}</strong>
+        </div>
+      </div>
       <div class="grid-2">
         <div>
           <div class="card-title" style="font-size: var(--fs-md)">近期出场实体 <span class="hint">{{ slice.recent_entities.length }}</span></div>
@@ -2137,4 +2182,494 @@ function bucketChipStyle(bucket: string): Record<string, string> {
   border-top: 1px dashed var(--border);
 }
 .conflict-list li:first-child { border-top: 0; }
+
+/* ============================================================
+   2026-12-27 视觉升级：图谱数据页改为紧凑的只读分析台。
+   头部导读 → 语料/范围状态卡 → 模块标签段 → 内容面板/KPI。
+   不改任何读取、筛选、查询或只读语义。
+   ============================================================ */
+.kg-hero {
+  flex: none;
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 20px;
+  margin-bottom: 12px;
+}
+.kg-hero-copy { min-width: 0; }
+.kg-hero .eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--accent-ink);
+  font-size: var(--fs-2xs);
+  font-weight: 700;
+  line-height: 1.3;
+  letter-spacing: .13em;
+  text-transform: uppercase;
+}
+.hero-kicker-dot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+.kg-hero-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 3px;
+}
+.kg-hero-mark {
+  display: inline-grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  flex: none;
+  border: 1px solid var(--accent-line);
+  border-radius: 11px;
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+.kg-hero h1 {
+  margin: 0;
+  color: var(--fg);
+  font-family: var(--font-display);
+  font-size: var(--fs-5xl);
+  font-weight: 600;
+  line-height: 1.15;
+  letter-spacing: -.02em;
+}
+.kg-hero-lead {
+  max-width: 78ch;
+  margin: 5px 0 0;
+  color: var(--fg-muted);
+  font-size: var(--fs-sm);
+  line-height: 1.65;
+}
+.kg-hero-side {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 7px;
+  padding-bottom: 3px;
+}
+.kg-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-full);
+  background: var(--bg-elev);
+  color: var(--fg-muted);
+  font-size: var(--fs-2xs);
+  font-weight: 600;
+  line-height: 1.45;
+  white-space: nowrap;
+  box-shadow: var(--shadow-sm);
+}
+.kg-chip strong { color: var(--fg); font-weight: 650; }
+.kg-chip-dot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--ok);
+  box-shadow: 0 0 0 3px var(--ok-soft);
+}
+
+/* 语料摄取与本书范围：并排状态卡，颜色只作状态提示，异常仍保留原文与明细。 */
+.kg-status-grid {
+  flex: none;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 330px), 1fr));
+  gap: 9px;
+  margin-bottom: 12px;
+}
+.kg-status-grid .corpus-status {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  min-height: 48px;
+  margin: 0;
+  padding: 9px 12px 9px 15px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  background: var(--bg-elev);
+  color: var(--fg-muted);
+  font-size: var(--fs-xs);
+  line-height: 1.55;
+  box-shadow: var(--shadow-sm);
+}
+.kg-status-grid .corpus-status::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 3px;
+  background: var(--border-strong);
+}
+.kg-status-grid .corpus-status--ok {
+  border-color: color-mix(in srgb, var(--ok) 24%, var(--border));
+  background: linear-gradient(112deg, color-mix(in srgb, var(--ok-soft) 42%, var(--bg-elev)), var(--bg-elev) 62%);
+  color: var(--fg);
+}
+.kg-status-grid .corpus-status--ok::before { background: var(--ok); }
+.kg-status-grid .corpus-status--warn {
+  border-color: color-mix(in srgb, var(--warn) 26%, var(--border));
+  background: linear-gradient(112deg, color-mix(in srgb, var(--warn-soft) 44%, var(--bg-elev)), var(--bg-elev) 62%);
+  color: var(--fg);
+}
+.kg-status-grid .corpus-status--warn::before { background: var(--warn); }
+.kg-status-grid .corpus-status--error {
+  border-color: color-mix(in srgb, var(--danger) 28%, var(--border));
+  background: linear-gradient(112deg, color-mix(in srgb, var(--danger-soft) 44%, var(--bg-elev)), var(--bg-elev) 62%);
+  color: var(--fg);
+}
+.kg-status-grid .corpus-status--error::before { background: var(--danger); }
+.kg-status-grid .corpus-status__label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--fg-faint);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.5;
+  letter-spacing: .1em;
+  text-transform: uppercase;
+}
+.kg-status-grid .corpus-status__label::before {
+  content: "";
+  width: 5px;
+  height: 5px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--accent);
+}
+.kg-status-grid .corpus-status--ok .corpus-status__label::before { background: var(--ok); }
+.kg-status-grid .corpus-status--warn .corpus-status__label::before { background: var(--warn); }
+.kg-status-grid .corpus-status--error .corpus-status__label::before { background: var(--danger); }
+.kg-status-grid .corpus-status__text {
+  color: var(--fg);
+  font-size: var(--fs-sm);
+  font-weight: 650;
+  line-height: 1.45;
+}
+.kg-status-grid .corpus-status__book {
+  color: var(--fg);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+}
+.kg-status-grid .corpus-status__err { color: var(--danger); line-height: 1.5; }
+.kg-status-grid .corpus-status .hint {
+  color: var(--fg-faint);
+  font-size: var(--fs-2xs);
+  line-height: 1.5;
+}
+.kg-status-grid .corpus-status .tag {
+  flex: none;
+  padding: 1px 7px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-full);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.55;
+}
+.kg-status-grid .scope-detail { width: 100%; margin-top: 0; }
+.kg-status-grid .scope-detail summary,
+.kg-status-grid .corpus-failures summary {
+  color: var(--fg-muted);
+  font-size: var(--fs-2xs);
+  line-height: 1.5;
+}
+
+/* 模块切换：单行紧凑标签段，当前项用墨色实底形成明确焦点。 */
+.kg-nav-panel {
+  flex: none;
+  margin-bottom: 12px;
+  padding: 9px 10px;
+  border: 1px solid var(--border);
+  border-radius: 13px;
+  background: var(--bg-elev);
+  box-shadow: var(--shadow-sm);
+}
+.kg-nav-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 7px;
+  padding: 0 2px 7px;
+  border-bottom: 1px solid var(--border);
+}
+.kg-nav-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--fg);
+  font-size: var(--fs-xs);
+  font-weight: 650;
+  line-height: 1.4;
+}
+.kg-nav-label::before {
+  content: "";
+  width: 3px;
+  height: 11px;
+  flex: none;
+  border-radius: 2px;
+  background: var(--accent);
+}
+.kg-nav-meta {
+  overflow: hidden;
+  color: var(--fg-faint);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  line-height: 1.5;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.kg-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-bottom: 0;
+}
+.kg-tabs .tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px 5px 8px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--fg-muted);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  line-height: 1.5;
+  box-shadow: none;
+}
+.kg-tabs .tab:hover {
+  border-color: transparent;
+  background: var(--bg-sunken);
+  color: var(--fg);
+}
+.kg-tabs .tab.active {
+  border-color: var(--ink);
+  background: var(--ink);
+  color: var(--bg-elev);
+  box-shadow: 0 2px 6px -3px rgba(15, 15, 18, .5);
+}
+.tab-index {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: .01em;
+  opacity: .52;
+}
+.kg-tabs .tab.active .tab-index { color: var(--bg-elev); opacity: .68; }
+
+/* 内容面板与内部 KPI / 空态 / 列表的紧凑层级。 */
+.kg-body { display: flex; flex-direction: column; gap: 12px; }
+.kg-body > .card {
+  position: relative;
+  flex: none;
+  padding: 16px 18px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--bg-elev);
+  box-shadow: var(--shadow-sm);
+}
+.kg-body > .card::before {
+  content: "";
+  position: absolute;
+  inset: 0 18px auto 18px;
+  height: 2px;
+  border-radius: 0 0 2px 2px;
+  background: linear-gradient(90deg, var(--accent), transparent 68%);
+  opacity: .55;
+  pointer-events: none;
+}
+.kg-body .card-title {
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 6px 8px;
+  margin-bottom: 9px;
+  color: var(--fg);
+  font-family: var(--font-sans);
+  font-weight: 650;
+  line-height: 1.4;
+  letter-spacing: -.005em;
+}
+.kg-body > .card > .card-title {
+  margin: 0 0 12px;
+  font-size: var(--fs-lg);
+  letter-spacing: -.01em;
+}
+.kg-body .card-title .hint {
+  color: var(--fg-faint);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 400;
+  line-height: 1.5;
+}
+.kg-body .card-title > .btn {
+  min-height: 30px;
+  margin-left: auto;
+  padding: 4px 10px;
+  border-radius: 7px;
+  font-size: var(--fs-2xs);
+}
+.kg-body .card-title > .field + .btn {
+  /* 筛选下拉已用 margin-left:auto 推到右侧，按钮紧跟其后，不再各占一个 auto 间距。 */
+  margin-left: 0;
+}
+.kg-toolbar {
+  gap: 8px;
+  align-items: flex-end;
+  padding: 10px 11px;
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--bg-sunken) 46%, var(--bg-elev));
+}
+.kg-toolbar .field label {
+  color: var(--fg-muted);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.45;
+}
+.kg-toolbar .field .input { min-height: 35px; }
+.kg-toolbar > .btn { min-height: 35px; padding: 6px 13px; }
+
+.kg-kpi-row {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.kg-kpi {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  padding: 9px 11px 8px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--bg) 55%, var(--bg-elev));
+}
+.kg-kpi-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--fg-muted);
+  font-size: var(--fs-2xs);
+  font-weight: 600;
+  line-height: 1.35;
+}
+.kg-kpi-label i {
+  width: 5px;
+  height: 5px;
+  flex: none;
+  border-radius: 50%;
+}
+.kg-kpi-label i.tone-accent { background: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.kg-kpi-label i.tone-info { background: var(--info); box-shadow: 0 0 0 3px var(--info-soft); }
+.kg-kpi-label i.tone-warn { background: var(--warn); box-shadow: 0 0 0 3px var(--warn-soft); }
+.kg-kpi-label i.tone-ok { background: var(--ok); box-shadow: 0 0 0 3px var(--ok-soft); }
+.kg-kpi strong {
+  color: var(--fg);
+  font-family: var(--font-mono);
+  font-size: var(--fs-2xl);
+  font-weight: 650;
+  line-height: 1.05;
+  letter-spacing: -.02em;
+  font-variant-numeric: tabular-nums;
+}
+.kg-body .empty {
+  margin: 6px 0;
+  padding: 19px 12px;
+  border: 1px dashed var(--border);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--bg-sunken) 40%, transparent);
+  color: var(--fg-muted);
+  font-size: var(--fs-xs);
+  line-height: 1.65;
+}
+.kg-body .empty .spinner { margin-right: 6px; }
+.kg-body .list-item {
+  gap: 8px;
+  padding: 9px 9px;
+  font-size: var(--fs-sm);
+  line-height: 1.6;
+}
+.kg-body .list-item.clickable:hover {
+  background: color-mix(in srgb, var(--bg-sunken) 54%, transparent);
+}
+.kg-body .tag {
+  padding: 1px 7px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-full);
+  font-size: var(--fs-2xs);
+  font-weight: 600;
+  line-height: 1.6;
+}
+.kg-body .notice {
+  font-size: var(--fs-xs);
+  line-height: 1.6;
+}
+.kg-body .promptbox {
+  margin: 0;
+  padding: 11px 12px;
+  border-radius: 10px;
+  font-size: var(--fs-2xs);
+  line-height: 1.7;
+}
+.kg-body .grid-2 { gap: 14px; }
+
+@media (max-width: 880px) {
+  .kg-hero {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 9px;
+    margin-bottom: 11px;
+  }
+  .kg-hero h1 { font-size: var(--fs-4xl); }
+  .kg-hero-side { justify-content: flex-start; padding-bottom: 0; }
+  .kg-status-grid { grid-template-columns: 1fr; }
+  .kg-nav-panel { padding: 8px; }
+  .kg-body > .card { padding: 13px 12px; }
+  .kg-body > .card::before { inset: 0 12px auto 12px; }
+  .kg-body > .card > .card-title { font-size: var(--fs-md); }
+  .kg-kpi-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 560px) {
+  .kg-hero h1 { font-size: var(--fs-3xl); }
+  .kg-hero-mark { width: 32px; height: 32px; border-radius: 9px; }
+  .kg-hero-lead { font-size: var(--fs-xs); line-height: 1.65; }
+  .kg-nav-head { margin-bottom: 6px; padding-bottom: 6px; }
+  .kg-nav-meta { display: none; }
+  .kg-tabs {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    padding-bottom: 2px;
+    scrollbar-width: thin;
+    -webkit-overflow-scrolling: touch;
+  }
+  .kg-tabs .tab { flex: none; padding: 6px 9px 6px 7px; }
+  .kg-toolbar { padding: 9px; }
+  .kg-toolbar .field { flex: 1 1 105px; }
+  .kg-kpi-row { gap: 6px; }
+  .kg-kpi { padding: 7px 9px; }
+  .kg-kpi strong { font-size: var(--fs-xl); }
+}
 </style>

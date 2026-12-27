@@ -6521,7 +6521,10 @@ onMounted(async () => {
   height: calc(100dvh - 146px);
   min-height: 420px;
 }
-.asst-root > .project-nav { flex: none; }
+.asst-root > .project-nav { flex: none; margin: 8px 0 6px 10px; }
+@media (max-width: 640px) {
+  .asst-root > .project-nav { margin: 6px 0 5px 8px; }
+}
 
 .desk {
   display: grid;

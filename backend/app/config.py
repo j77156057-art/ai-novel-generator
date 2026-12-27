@@ -84,6 +84,13 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     database_url: str = "sqlite:///./novel_dev.db"
+    # 模式工坊：生成的 ModePack 与其局存档（本地运行数据，不入库；按仓库根解析）。
+    mode_pack_dir: str = str(REPO_ROOT / "backend" / "data" / "mode_packs")
+    # 引擎工坊（阶段三）：提案记录、临时 worktree 与门禁产物；默认指向当前仓库工作树。
+    engine_workshop_dir: str = str(REPO_ROOT / "backend" / "data" / "engine_workshop")
+    engine_workshop_repo: str = str(REPO_ROOT)
+    # 创作工坊（写作包）：WritingPack 文件存储与按项目启停记录（不入库）。
+    writing_pack_dir: str = str(REPO_ROOT / "backend" / "data" / "writing_packs")
     # 相对路径按 REPO_ROOT 解析（见 app/ingestion/seed.py 的 resolve_seed_dir）。
     seed_dir: str = str(REPO_ROOT / "data" / "seed")
     chunk_size: int = 1200

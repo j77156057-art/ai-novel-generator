@@ -31,6 +31,7 @@ import DecisionTrace from "@/components/DecisionTrace.vue";
 import EditImpact from "@/components/EditImpact.vue";
 import EditReview from "@/components/EditReview.vue";
 import LoadingState from "@/components/LoadingState.vue";
+import WritingPackGuide from "@/components/WritingPackGuide.vue";
 import { api, planGateStatus, WritingCancelled } from "@/api/client";
 import { consentForCurrentPage } from "@/utils/ensembleConsent";
 import { deslopLine } from "@/utils/manuscriptReview";
@@ -1778,6 +1779,9 @@ watch(
             </select>
           </div>
 
+          <!-- 创作工坊：本作品启用中的写作工作流检查清单（只读参考；默认收起；不参与生成、不改状态/提示词）。 -->
+          <WritingPackGuide :project-id="projectId" collapsible class="wp-pack-guide" />
+
           <!-- 操作 -->
           <div class="wp-actions">
             <button
@@ -2576,6 +2580,9 @@ watch(
   padding: 10px 0 8px;
   flex-wrap: wrap;
 }
+/* 写作包检查清单：默认折叠只占一行；展开后限高内部滚动，不把写作操作区挤出面板。 */
+.wp :deep(.wp-pack-guide) { margin: 0 0 8px; flex: none; }
+.wp :deep(.wp-pack-guide .wp-guide-body) { max-height: 190px; overflow-y: auto; }
 .wp-step {
   flex: none;
   width: 28px;

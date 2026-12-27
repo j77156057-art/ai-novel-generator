@@ -90,7 +90,7 @@ const links = computed(() => [
   { label: "文游", to: playTo.value, icon: Gamepad2 },
   { label: "助手", to: assistantTo.value, icon: MessagesSquare },
 ]);
-const active = computed(() => route.path === "/diagnostics" ? "诊断" : route.path === "/usage" ? "成本" : route.path === "/eval" ? "评测" : route.path.endsWith("/assistant") ? "助手" : (route.path.endsWith("/play") || route.path.includes("/play/") || route.path.endsWith("/theatre")) ? "文游" : route.params.id ? "写作" : "书架");
+const active = computed(() => route.path === "/diagnostics" ? "诊断" : route.path === "/usage" ? "成本" : route.path === "/eval" ? "评测" : route.path.endsWith("/assistant") ? "助手" : (route.path.endsWith("/play") || route.path.includes("/play/") || route.path.endsWith("/theatre") || route.path.includes("/pack-play/") || route.path.endsWith("/workshop") || route.path.endsWith("/engine-workshop")) ? "文游" : route.params.id ? "写作" : "书架");
 // ---- 返回上一页 ----
 //
 // 为什么要有：三页形态下隐藏页（章纲 / 图谱 / 素材 / 资产…）仍可直达，
@@ -234,16 +234,50 @@ watch(() => route.params.id, async (id) => {
 .nav a.current { color: var(--accent); font-weight: 650; }
 .nav a.current::after { content: ""; position: absolute; inset: auto 12px 0; height: 2px; background: currentColor; }
 @media(max-width: 760px) {
-  .identity span, .nav svg { display: none; }
-  .project-context { max-width: 110px; }
+  /*
+   * 窄屏改为「项目工具行 + 主导航行」两层：
+   * 子页面（文游/助手/章纲/图谱）顶栏元素多，如果仍挤在一行，
+   * 四个中文导航会被压成竖排换行。导航单独占整行后保持单行可点。
+   */
+  .mast {
+    height: auto;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas: "identity utilities" "nav nav";
+    row-gap: 0;
+    padding: 6px 8px 0;
+  }
+  .identity { grid-area: identity; gap: 2px; min-width: 0; }
+  .identity span { display: none; }
+  .utilities { grid-area: utilities; min-width: 0; gap: 0; }
+  .project-context { max-width: 130px; margin-right: 3px; }
   .project-context small { display: none; }
-  .identity, .nav { gap: 0; }
+  .nav {
+    grid-area: nav;
+    width: 100%;
+    height: 40px;
+    gap: 0;
+    justify-content: space-between;
+    margin-top: 4px;
+    border-top: 1px solid color-mix(in srgb, var(--border) 72%, transparent);
+  }
   .mast .back-btn { margin: 0; }
-  .nav a { padding: 0 12px; }
+  .nav a {
+    flex: 1 1 0;
+    min-width: 0;
+    height: 100%;
+    justify-content: center;
+    gap: 5px;
+    padding: 0 6px;
+    font-size: var(--fs-sm);
+    white-space: nowrap;
+  }
+  .nav svg { display: block; width: 15px; height: 15px; }
+  .nav a.current::after { inset: auto 22% 0; border-radius: 2px 2px 0 0; }
 }
 @media(max-width: 420px) {
-  .mast { padding: 0 6px; }
-  .nav a { padding: 0 7px; }
+  .mast { padding: 6px 6px 0; }
+  .project-context { max-width: 108px; }
+  .nav a { gap: 4px; padding: 0 4px; font-size: var(--fs-xs); }
   .mast button, .utilities a { padding: 6px; }
 }
 </style>

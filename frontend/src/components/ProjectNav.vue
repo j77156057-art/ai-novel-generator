@@ -28,7 +28,9 @@ const activeKey = computed(() => {
   // 缺少路径时默认落在写作，不能让项目导航阻断整页渲染。
   const path = typeof route.path === "string" ? route.path : "";
   if (path.startsWith(`${base.value}/assistant`)) return "assistant";
-  if (path.startsWith(`${base.value}/play`) || path.startsWith(`${base.value}/theatre`)) return "play";
+  if (path.startsWith(`${base.value}/play`) || path.startsWith(`${base.value}/theatre`)
+      || path.startsWith(`${base.value}/pack-play`) || path.startsWith(`${base.value}/workshop`)
+      || path.startsWith(`${base.value}/engine-workshop`)) return "play";
   // 隐藏页（章纲 / 图谱 / 素材 / 资产及其子页）统一归到「写作」：
   // 它们都是写作流程的一部分，只是入口不再常驻导航。
   return "workspace";
@@ -54,39 +56,45 @@ const activeKey = computed(() => {
 .project-nav {
   display: flex;
   flex-wrap: nowrap;
-  gap: 4px;
+  width: fit-content;
+  max-width: 100%;
+  gap: 2px;
   overflow-x: auto;
-  padding: 4px;
-  margin-bottom: var(--gap);
-  border: var(--border-w) solid var(--border);
-  border-radius: var(--radius-md);
-  background: var(--bg-elev);
+  padding: 3px;
+  margin-bottom: 14px;
+  border: var(--border-w) solid color-mix(in srgb, var(--border) 82%, transparent);
+  border-radius: var(--radius-full);
+  background: color-mix(in srgb, var(--bg-sunken) 72%, var(--bg-elev));
   scrollbar-width: thin;
 }
 .project-nav-item {
   flex: none;
-  padding: 7px 13px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 13px;
   border: var(--border-w) solid transparent;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-full);
   color: var(--fg-muted);
-  font-size: var(--fs-sm);
+  font-size: var(--fs-xs);
   font-weight: 600;
   white-space: nowrap;
   transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
 }
 .project-nav-item:hover {
-  background: var(--bg-sunken);
+  background: color-mix(in srgb, var(--bg-elev) 74%, transparent);
   color: var(--fg);
 }
 .project-nav-item.active {
-  background: var(--accent-soft);
-  border-color: var(--accent-line);
+  background: var(--bg-elev);
+  border-color: var(--border);
   color: var(--accent-ink);
+  box-shadow: var(--shadow-sm);
 }
 .project-nav-item.featured {
   color: var(--accent-ink);
-  background: color-mix(in srgb, var(--accent-soft) 55%, var(--bg-elev));
-  border-color: var(--accent-line);
+  background: color-mix(in srgb, var(--accent-soft) 72%, var(--bg-elev));
+  border-color: transparent;
 }
 .project-nav-item.featured:hover,
 .project-nav-item.featured.active {
@@ -95,5 +103,9 @@ const activeKey = computed(() => {
   border-color: #245f5b;
   box-shadow: 0 4px 14px rgba(23, 63, 67, .2);
 }
-.nav-sigil { margin-right: 5px; vertical-align: -3px; }
+.nav-sigil { flex: none; margin: 0; }
+@media (max-width: 640px) {
+  .project-nav { margin-bottom: 12px; }
+  .project-nav-item { padding: 6px 11px; }
+}
 </style>

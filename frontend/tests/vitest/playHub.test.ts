@@ -10,6 +10,8 @@ const apiMock = vi.hoisted(() => ({
   playSessions: vi.fn(),
   createPlaySession: vi.fn(),
   sealPlaySession: vi.fn(),
+  packPlayOverview: vi.fn(),
+  createPackPlaySession: vi.fn(),
 }));
 vi.mock("@/api/client", () => ({ api: apiMock, ApiError: class ApiError extends Error {} }));
 
@@ -44,6 +46,11 @@ beforeEach(() => {
   apiMock.playSessions.mockResolvedValue({ genres: GENRES, sessions: [session()] });
   apiMock.createPlaySession.mockResolvedValue({ session: session({ id: 21 }) });
   apiMock.sealPlaySession.mockResolvedValue({ session: session({ status: "sealed" }) });
+  apiMock.packPlayOverview.mockResolvedValue({ packs: [], sessions: [] });
+  apiMock.createPackPlaySession.mockResolvedValue({
+    session: { id: 31, pack_id: "demo-pack", pack_name: "修仙宗门模拟器", title: "修仙宗门模拟器" },
+    snapshot: {},
+  });
 });
 
 describe("文游分区首页（B6）", () => {
@@ -53,9 +60,14 @@ describe("文游分区首页（B6）", () => {
     const games = wrapper.findAll(".ph-game");
     expect(games.map(g => g.find("h2").text())).toEqual(
       ["文字冒险", "跑团", "模拟经营", "角色剧场"]);
-    // 角色剧场内部保留两个 mode（Q12），因此有两个入口。
-    expect(games[3].findAll("button").map(b => b.text())).toEqual(
-      ["开一局（scene）", "开一局（tavern）"]);
+    // 角色剧场内部保留两个 mode（Q12），因此有一个「开一局」标签 + 两个中文模式入口；
+    // 不把 scene / tavern 这类内部键暴露到用户可见文案。
+    expect(games[3].find(".ph-modes").text()).toContain("开一局");
+    expect(games[3].findAll("button").map(b => b.text())).toEqual(["场景", "酒馆"]);
+    expect(games[3].findAll("button").map(b => b.attributes("aria-label"))).toEqual([
+      "开一局：角色剧场 · 场景",
+      "开一局：角色剧场 · 酒馆",
+    ]);
     expect(apiMock.playSessions).toHaveBeenCalledWith(7);
     wrapper.unmount();
   });
@@ -124,5 +136,102 @@ describe("文游分区首页（B6）", () => {
       expect(theatre).toContain(mode);
     }
     expect(source).toMatch(/path: "\/projects\/:id\/theatre"[\s\S]{0,200}redirect:/);
+  });
+});
+
+describe("文游分区首页 · 自定义模式（模式工坊）", () => {
+  const PACKS = [{
+    id: "demo-pack", name: "修仙宗门模拟器", description: "从炼气到飞升的六十年。",
+    glyph: "☯", accent: "#166953", status: "enabled", builtin: false, revision: 1,
+    attribute_count: 24, derived_count: 6, action_count: 10, ending_count: 6,
+    turn_label: "年", max_turns: 60,
+  }];
+  const PACK_SESSIONS = [
+    { id: 5, project_id: 7, pack_id: "demo-pack", pack_revision: 1, pack_name: "修仙宗门模拟器",
+      pack_glyph: "☯", pack_accent: "#166953", title: "我的修仙局", status: "active" as const,
+      turn: 12, max_turns: 60, turn_label: "年", ending: null, event_count: 11,
+      created_at: "2026-12-27T02:00:00Z", updated_at: "2026-12-27T02:10:00Z" },
+    { id: 4, project_id: 7, pack_id: "demo-pack", pack_revision: 1, pack_name: "修仙宗门模拟器",
+      pack_glyph: "☯", pack_accent: "#166953", title: "上一世", status: "ended" as const,
+      turn: 60, max_turns: 60, turn_label: "年",
+      ending: { id: "turn_limit", title: "道途未竟", summary: "六十年已过。", when: "turn >= 60", tone: "neutral" as const },
+      event_count: 60, created_at: "2026-12-26T02:00:00Z", updated_at: "2026-12-26T03:00:00Z" },
+  ];
+
+  it("启用后的自定义模式与既有四款游戏并列出现，不替换旧入口", async () => {
+    apiMock.packPlayOverview.mockResolvedValue({ packs: PACKS, sessions: PACK_SESSIONS });
+    const wrapper = mountHub();
+    await flushPromises();
+    expect(apiMock.packPlayOverview).toHaveBeenCalledWith(7);
+    // 旧 4 款游戏与旧局仍在
+    expect(wrapper.findAll(".ph-game").length).toBe(4);
+    expect(wrapper.text()).toContain("北港夜话");
+    // 自定义模式区
+    const custom = wrapper.get('[data-testid="play-custom-packs"]');
+    expect(custom.text()).toContain("自定义模式");
+    expect(custom.text()).toContain("修仙宗门模拟器");
+    expect(custom.text()).toContain("30 项属性");
+    expect(custom.text()).toContain("10 行动");
+    expect(custom.text()).toContain("60 年");
+    expect(custom.findAll(".ph-custom-card").length).toBe(1);
+    expect(custom.text()).toContain("我的修仙局");
+    expect(custom.text()).toContain("第 12 年 / 共 60 年");
+    expect(custom.text()).toContain("上一世");
+    expect(custom.text()).toContain("已结束 · 道途未竟");
+    // 已结束的存档只提供回看，不提供另开
+    const endedRow = custom.findAll(".ph-pack-session")[1];
+    expect(endedRow.text()).toContain("回看");
+    expect(endedRow.text()).not.toContain("另开");
+    // 分区顶部始终有模式工坊入口（测试里 RouterLink 被 stub，插槽文本不渲染，检查入口存在）
+    expect(wrapper.find(".ph-workshop-link").exists()).toBe(true);
+    wrapper.unmount();
+  });
+
+  it("开一局自定义模式：创建模式包局并跳到独立舞台 /pack-play/:sid", async () => {
+    apiMock.packPlayOverview.mockResolvedValue({ packs: PACKS, sessions: [] });
+    const wrapper = mountHub();
+    await flushPromises();
+    await wrapper.get(".ph-pack-open").trigger("click");
+    await flushPromises();
+    expect(apiMock.createPackPlaySession).toHaveBeenCalledTimes(1);
+    const [pid, body] = apiMock.createPackPlaySession.mock.calls[0];
+    expect(pid).toBe(7);
+    expect(body.pack_id).toBe("demo-pack");
+    expect(body.request_id).toMatch(/^pack-open-/);
+    expect(push).toHaveBeenCalledWith("/projects/7/pack-play/31");
+    wrapper.unmount();
+  });
+
+  it("继续/另开自定义存档：回看已结束局、另开生成新局", async () => {
+    apiMock.packPlayOverview.mockResolvedValue({ packs: PACKS, sessions: PACK_SESSIONS });
+    const wrapper = mountHub();
+    await flushPromises();
+    const rows = wrapper.findAll(".ph-pack-session");
+    // 活动局「继续」→ 舞台
+    await rows[0].findAll("button")[0].trigger("click");
+    expect(push).toHaveBeenCalledWith("/projects/7/pack-play/5");
+    // 活动局「另开」→ 创建新局后跳转
+    push.mockClear();
+    apiMock.createPackPlaySession.mockResolvedValueOnce({
+      session: { id: 33, pack_id: "demo-pack", pack_name: "修仙宗门模拟器", title: "修仙宗门模拟器" },
+      snapshot: {},
+    });
+    await rows[0].findAll("button")[1].trigger("click");
+    await flushPromises();
+    expect(apiMock.createPackPlaySession).toHaveBeenCalledWith(7, expect.objectContaining({
+      pack_id: "demo-pack", request_id: expect.stringMatching(/^pack-reopen-/),
+    }));
+    expect(push).toHaveBeenCalledWith("/projects/7/pack-play/33");
+    wrapper.unmount();
+  });
+
+  it("自定义模式接口失败不拖垮旧四款游戏", async () => {
+    apiMock.packPlayOverview.mockRejectedValue(new Error("模式包服务暂时不可用"));
+    const wrapper = mountHub();
+    await flushPromises();
+    expect(wrapper.findAll(".ph-game").length).toBe(4);
+    expect(wrapper.find('[data-testid="play-custom-packs"]').exists()).toBe(false);
+    expect(wrapper.text()).not.toContain("读取失败");
+    wrapper.unmount();
   });
 });

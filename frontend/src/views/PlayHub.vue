@@ -15,8 +15,9 @@ import { computed, onMounted, ref } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { api } from "@/api/client";
 import type { PlayGenre, PlayGenreSpec, PlaySession } from "@/api/theatre";
+import type { ModePackSummary, PackSessionSummary } from "@/api/modePacks";
 import { errorText as textOf } from "@/utils/errors";
-import { modeLabel, sessionModeTag, shortModeLabel } from "@/utils/playStage";
+import { sessionModeTag, shortModeLabel } from "@/utils/playStage";
 import ProjectNav from "@/components/ProjectNav.vue";
 
 const route = useRoute();
@@ -29,6 +30,8 @@ const loading = ref(true);
 const busy = ref("");
 const loadError = ref("");
 const actionNotice = ref("");
+const packPacks = ref<ModePackSummary[]>([]);
+const packSessions = ref<PackSessionSummary[]>([]);
 
 const INVITE_KEYS = ["actor", "source", "card"] as const;
 
@@ -82,6 +85,63 @@ async function load(): Promise<void> {
   } finally {
     loading.value = false;
   }
+  // 自定义模式是加法：接口不可用/失败不能让旧 4 款游戏读不出来。
+  void loadPackModes();
+}
+
+async function loadPackModes(): Promise<void> {
+  const loader = (api as unknown as { packPlayOverview?: (id: number) => Promise<{
+    packs?: ModePackSummary[]; sessions?: PackSessionSummary[];
+  }> }).packPlayOverview;
+  if (typeof loader !== "function") return;
+  try {
+    const data = await loader(pid);
+    packPacks.value = data.packs ?? [];
+    packSessions.value = data.sessions ?? [];
+  } catch {
+    packPacks.value = [];
+    packSessions.value = [];
+  }
+}
+
+async function openPackSession(pack: ModePackSummary): Promise<void> {
+  if (busy.value) return;
+  busy.value = `pack-open:${pack.id}`;
+  actionNotice.value = "";
+  try {
+    const created = await api.createPackPlaySession(pid, {
+      pack_id: pack.id,
+      request_id: `pack-open-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`,
+    });
+    await router.push(`/projects/${pid}/pack-play/${created.session.id}`);
+  } catch (err) {
+    actionNotice.value = `开局失败：${textOf(err)}`;
+    await loadPackModes();
+  } finally {
+    busy.value = "";
+  }
+}
+
+async function reopenPackSession(session: PackSessionSummary): Promise<void> {
+  if (busy.value) return;
+  busy.value = `pack-reopen:${session.id}`;
+  actionNotice.value = "";
+  try {
+    const created = await api.createPackPlaySession(pid, {
+      pack_id: session.pack_id,
+      request_id: `pack-reopen-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`,
+    });
+    await router.push(`/projects/${pid}/pack-play/${created.session.id}`);
+  } catch (err) {
+    actionNotice.value = `另开失败：${textOf(err)}`;
+  } finally {
+    busy.value = "";
+  }
+}
+
+async function resumePackSession(session: PackSessionSummary): Promise<void> {
+  actionNotice.value = "";
+  await router.push(`/projects/${pid}/pack-play/${session.id}`);
 }
 
 async function openRound(genre: PlayGenre | string, mode?: string): Promise<void> {
@@ -134,7 +194,10 @@ onMounted(load);
         <h1>文游</h1>
         <p class="ph-lead">挑一款游戏开一局。每一局独立存档，节点随排演推进；封存之后仍可只读回看。</p>
       </div>
-      <router-link class="link-btn ph-back" :to="`/projects/${pid}`">回到写作台</router-link>
+      <div class="ph-head-actions">
+        <router-link class="btn ph-workshop-link" :to="`/projects/${pid}/workshop`">模式工坊</router-link>
+        <router-link class="link-btn ph-back" :to="`/projects/${pid}`">回到写作台</router-link>
+      </div>
     </header>
 
     <div v-if="loadError" class="notice err ph-notice" role="alert" data-testid="playhub-error">
@@ -156,21 +219,110 @@ onMounted(load);
             <h2>{{ spec.label }}</h2>
           </div>
           <p class="ph-desc">{{ spec.description }}</p>
-          <div class="ph-modes">
+          <div class="ph-modes" :class="{ 'ph-modes-multi': spec.modes.length > 1 }">
+            <span v-if="spec.modes.length > 1" class="ph-modes-label" aria-hidden="true">开一局</span>
             <button
               v-for="mode in spec.modes"
               :key="mode"
               class="btn ghost ph-open"
+              :class="{ 'ph-open-mode': spec.modes.length > 1 }"
               type="button"
               :disabled="!!busy"
-              :aria-label="`开一局：${spec.label}${spec.modes.length > 1 ? ' · ' + modeLabel(mode) : ''}`"
+              :aria-label="`开一局：${spec.label}${spec.modes.length > 1 ? ' · ' + shortModeLabel(mode) : ''}`"
               @click="openRound(spec.genre, mode)"
-            >{{ spec.modes.length > 1 ? `开一局（${mode}）` : "开一局" }}</button>
+            >{{ spec.modes.length > 1 ? shortModeLabel(mode) : "开一局" }}</button>
           </div>
-          <p v-if="spec.modes.length > 1" class="ph-mode-note">
-            模式：{{ spec.modes.map(m => shortModeLabel(m)).join(" / ") }}
-          </p>
         </article>
+      </section>
+
+      <!-- 自定义模式（ModePack v1）：模式工坊启用后出现；与旧 4 款游戏/旧专属模式并存 -->
+      <section
+        v-if="packPacks.length || packSessions.length"
+        class="ph-custom"
+        data-testid="play-custom-packs"
+        aria-label="自定义模式"
+      >
+        <div class="ph-section-head ph-custom-head">
+          <div>
+            <h2>自定义模式 <span class="ph-count">{{ packPacks.length }}</span></h2>
+            <small>模式工坊启用 · 规则包可生成；数值由确定性引擎裁决</small>
+          </div>
+          <router-link class="ph-manage-link" :to="`/projects/${pid}/workshop`">管理模式工坊 →</router-link>
+        </div>
+        <div v-if="packPacks.length" class="ph-custom-grid">
+          <article
+            v-for="pack in packPacks"
+            :key="pack.id"
+            class="ph-custom-card"
+            :style="{ '--pack-accent': pack.accent || '#166953' }"
+          >
+            <div class="ph-custom-top">
+              <span class="ph-custom-glyph" aria-hidden="true">{{ pack.glyph || "✦" }}</span>
+              <h3>{{ pack.name }}</h3>
+              <span class="tag">自定义</span>
+            </div>
+            <p class="ph-custom-desc">{{ pack.description }}</p>
+            <div class="ph-custom-meta">
+              <span>{{ pack.attribute_count + pack.derived_count }} 项属性</span>
+              <span>{{ pack.action_count }} 行动</span>
+              <span>{{ pack.ending_count }} 结局</span>
+              <span>{{ pack.max_turns }} {{ pack.turn_label }}</span>
+            </div>
+            <div class="ph-custom-actions">
+              <button
+                type="button"
+                class="btn primary ph-pack-open"
+                :disabled="!!busy"
+                :aria-label="`开一局：${pack.name}`"
+                @click="openPackSession(pack)"
+              >开一局</button>
+            </div>
+          </article>
+        </div>
+        <p v-else class="ph-hint">当前没有启用的自定义模式，可到「模式工坊」生成并启用一个。</p>
+        <div v-if="packSessions.length" class="ph-custom-sessions">
+          <div class="ph-subhead">
+            <h3>自定义模式存档 <span class="ph-count">{{ packSessions.length }}</span></h3>
+            <small>已有存档固定使用开局时的规则快照</small>
+          </div>
+          <ul class="ph-list">
+            <li
+              v-for="session in packSessions"
+              :key="`pack-${session.id}`"
+              class="ph-session ph-pack-session"
+              :class="{ sealed: session.status === 'ended' }"
+              :data-pack-session-id="session.id"
+            >
+              <div class="ph-session-main">
+                <div class="ph-session-title">
+                  <strong>{{ session.title || session.pack_name }}</strong>
+                  <span class="tag">{{ session.pack_name }} · 自定义</span>
+                </div>
+                <span class="ph-meta">
+                  <span class="ph-node-count">第 {{ session.turn }} {{ session.turn_label }} / 共 {{ session.max_turns }} {{ session.turn_label }}</span>
+                  <span>{{ session.status === "ended" ? `已结束 · ${session.ending?.title || "结局已定"}` : "进行中" }}</span>
+                  <span>规则 r{{ session.pack_revision }}</span>
+                </span>
+              </div>
+              <div class="ph-session-actions">
+                <button
+                  type="button"
+                  class="btn ghost"
+                  :disabled="!!busy"
+                  :aria-label="`${session.status === 'ended' ? '回看' : '继续'}自定义模式「${session.title || session.pack_name}」`"
+                  @click="resumePackSession(session)"
+                >{{ session.status === "ended" ? "回看" : "继续" }}</button>
+                <button
+                  v-if="session.status !== 'ended'"
+                  type="button"
+                  class="btn ghost"
+                  :disabled="!!busy"
+                  @click="reopenPackSession(session)"
+                >另开</button>
+              </div>
+            </li>
+          </ul>
+        </div>
       </section>
 
       <section class="ph-sessions" data-testid="play-sessions" aria-label="本项目的局">
@@ -320,6 +472,8 @@ onMounted(load);
 }
 .ph-game {
   position: relative;
+  display: flex;
+  flex-direction: column;
   border: 1px solid var(--border, #dde);
   border-radius: 14px;
   padding: 16px 16px 14px;
@@ -365,21 +519,54 @@ onMounted(load);
   font-size: 12.5px;
   line-height: 1.75;
   min-height: 3.4em;
-  margin: 8px 0 12px;
+  margin: 7px 0 12px;
 }
 .ph-modes {
   display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  margin-top: auto;
 }
-.ph-open {
-  min-height: 36px;
-  font-size: 12px;
-}
-.ph-mode-note {
-  margin: 8px 0 0;
+.ph-modes-label {
+  flex: none;
+  color: var(--fg-muted, #667);
   font-size: 11px;
-  color: var(--fg-faint, var(--fg-muted));
+  font-weight: 600;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+.ph-open.btn {
+  min-height: 32px;
+  padding: 5px 12px;
+  border: 1px solid var(--accent-line, var(--border));
+  border-radius: var(--radius-full, 999px);
+  background: var(--accent-soft, #eef6f2);
+  color: var(--accent-ink, var(--accent));
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+.ph-open.btn:hover:not(:disabled) {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent-soft, #eef6f2) 72%, var(--bg-elev, #fff));
+  color: var(--accent-ink, var(--accent));
+}
+.ph-modes-multi .ph-open-mode.btn {
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 5px 8px;
+  border-color: var(--border-strong, var(--border));
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--bg-elev, #fff) 86%, var(--bg-sunken, #f7f7f5));
+  color: var(--fg, #222);
+}
+.ph-modes-multi .ph-open-mode.btn:hover:not(:disabled) {
+  border-color: var(--accent-line, var(--accent));
+  background: var(--accent-soft, #eef6f2);
+  color: var(--accent-ink, var(--accent));
 }
 .ph-section-head {
   display: flex;
@@ -504,6 +691,188 @@ onMounted(load);
   outline-offset: 2px;
 }
 
+/* ── 自定义模式（模式工坊）────────────────────────────────────────────── */
+.ph-head-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  flex: none;
+}
+.ph-workshop-link {
+  min-height: 36px;
+  padding: 7px 13px;
+  border-radius: var(--radius-full, 999px);
+  border-color: var(--accent-line, var(--border));
+  background: var(--accent-soft, #eef6f2);
+  color: var(--accent-ink, var(--accent));
+  font-size: var(--fs-xs, 12px);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.ph-workshop-link:hover {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent-soft) 68%, var(--bg-elev));
+  color: var(--accent-ink);
+}
+.ph-custom {
+  margin: 0 0 30px;
+  padding: 15px 16px 16px;
+  border: 1px solid var(--border);
+  border-radius: 15px;
+  background: color-mix(in srgb, var(--bg-elev) 76%, var(--bg));
+  box-shadow: var(--shadow-sm);
+}
+.ph-custom-head {
+  margin-bottom: 11px;
+}
+.ph-custom-head > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.ph-subhead h3 {
+  margin: 0;
+  color: var(--fg);
+  font-family: var(--font-serif);
+  font-size: var(--fs-md);
+  font-weight: 600;
+}
+.ph-custom-head small,
+.ph-subhead small {
+  color: var(--fg-faint);
+  font-size: 11px;
+  line-height: 1.55;
+}
+.ph-manage-link {
+  flex: none;
+  color: var(--accent-ink);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.ph-manage-link:hover { text-decoration: underline; }
+.ph-custom-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(235px, 1fr));
+  gap: 9px;
+}
+.ph-custom-card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: 12px 13px 11px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background:
+    radial-gradient(circle at 100% 0%, color-mix(in srgb, var(--pack-accent, var(--accent)) 12%, transparent), transparent 62%),
+    var(--bg-elev);
+  box-shadow: var(--shadow-sm);
+}
+.ph-custom-top {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+.ph-custom-glyph {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  flex: none;
+  border: 1px solid color-mix(in srgb, var(--pack-accent, var(--accent)) 34%, var(--border));
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--pack-accent, var(--accent)) 13%, var(--bg-elev));
+  color: var(--pack-accent, var(--accent));
+  font-family: var(--font-serif);
+  font-size: 15px;
+  line-height: 1;
+}
+.ph-custom-top h3 {
+  margin: 0;
+  color: var(--fg);
+  font-family: var(--font-serif);
+  font-size: var(--fs-md);
+  font-weight: 600;
+  line-height: 1.4;
+}
+.ph-custom-top .tag {
+  margin-left: auto;
+  padding: 1px 7px;
+  border: 1px solid var(--accent-line, var(--border));
+  border-radius: var(--radius-full);
+  background: var(--accent-soft, #eef6f2);
+  color: var(--accent-ink, var(--accent));
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.6;
+  white-space: nowrap;
+}
+.ph-custom-desc {
+  display: -webkit-box;
+  margin: 7px 0 8px;
+  overflow: hidden;
+  color: var(--fg-muted);
+  font-size: 11px;
+  line-height: 1.65;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.ph-custom-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px 5px;
+  margin-bottom: 9px;
+}
+.ph-custom-meta span {
+  padding: 1px 6px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--bg);
+  color: var(--fg-muted);
+  font-family: var(--font-mono);
+  font-size: 9px;
+  line-height: 1.6;
+  white-space: nowrap;
+}
+.ph-custom-actions {
+  display: flex;
+  margin-top: auto;
+}
+.ph-pack-open.btn {
+  min-height: 32px;
+  padding: 5px 13px;
+  border-radius: var(--radius-full, 999px);
+  font-size: 11px;
+  font-weight: 600;
+}
+.ph-custom > .ph-hint {
+  margin: 2px 0 4px;
+  font-size: 12px;
+}
+.ph-custom-sessions {
+  margin-top: 13px;
+  padding-top: 11px;
+  border-top: 1px dashed var(--border);
+}
+.ph-subhead {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  margin-bottom: 7px;
+}
+.ph-custom-sessions .ph-list {
+  margin: 0;
+}
+.ph-pack-session .tag {
+  font-size: 10px;
+}
+
 @media (max-width: 640px) {
   .play-hub {
     padding: 14px 14px 48px;
@@ -538,6 +907,13 @@ onMounted(load);
   }
   .ph-meta {
     gap: 2px 12px;
+  }
+  .ph-modes .ph-open.btn {
+    min-height: 38px;
+    padding: 7px 12px;
+  }
+  .ph-modes-multi .ph-open-mode.btn {
+    padding: 7px 8px;
   }
 }
 @media (prefers-reduced-motion: reduce) {

@@ -3,6 +3,7 @@ import { ref } from "vue";
 import type { AssistantEvidence, AssistantMemory } from "@/api/types";
 import { sourceLabel } from "@/utils/assistantDisplay";
 import WorkflowStrip from "@/components/WorkflowStrip.vue";
+import WritingPackGuide from "@/components/WritingPackGuide.vue";
 
 /**
  * 助手页右栏「本次上下文」。
@@ -94,6 +95,10 @@ defineExpose({ reloadWorkflow });
       </div>
     </details>
 
+    <!-- 创作工坊（写作包）：已在本作品启用的写作工作流只读清单；未启用任何包时不渲染。
+         放在工序链之前，避免长流程把作者定制的清单压到右栏折叠线以下。 -->
+    <WritingPackGuide v-if="!props.badId" :project-id="props.projectId" />
+
     <!-- 工序链：全流程走到哪一步、卡在哪、哪条改动等你批（服务端每次重新评估）。
          WorkflowStrip 是多根组件（进度 + 提案 + 动作 + 历史），class 无法自动继承，
          所以外面套一层容器承载右栏的收窄样式。 -->
@@ -104,7 +109,6 @@ defineExpose({ reloadWorkflow });
         @deepen="emit('deepen', $event)"
       />
     </div>
-
     <div class="ctx-card">
       <h3>
         {{ props.projectTitle }}

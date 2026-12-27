@@ -5230,6 +5230,9 @@ onUnmounted(() => {
       </template>
       <span class="book-info">{{ generations.length }} 段 · {{ totalChars.toLocaleString() }} 字</span>
       <router-link v-if="project && !settingsOpen" class="btn ghost" :to="`/projects/${projectId}/play`"><Gamepad2 :size="16" />进入文游</router-link>
+      <router-link v-if="project && !settingsOpen" class="btn ghost" :to="`/projects/${projectId}/writing-workshop`" title="写作包：工作流清单、章节视图、设定面板"><BookOpen :size="16" />创作工坊</router-link>
+      <router-link v-if="project && !settingsOpen" class="btn ghost" :to="`/projects/${projectId}/chapter-view`" title="章节视图：按已启用的写作包只读查看章纲、进度与正文字数"><ClipboardCheck :size="16" />章节视图</router-link>
+      <router-link v-if="project && !settingsOpen" class="btn ghost" :to="`/projects/${projectId}/setting-panel`" title="设定面板：按已启用的写作包只读查看人物动机、关系、伏笔与设定卡"><List :size="16" />设定面板</router-link>
       <button class="btn ghost" @click="openSettings(1)"><Settings2 :size="16" />项目设置</button>
       <button v-if="project && !settingsOpen" class="btn primary" @click="openWritingPanel('continue')">
         <PenLine :size="16" />{{ generations.length ? "继续写下一段" : "开始写第一段" }}

@@ -63,6 +63,50 @@ const routes = [
     meta: { title: "文游", idx: "02" },
   },
   {
+    // 模式工坊（ModePack v1）：自然语言生成/修改可玩数值模式 → 校验/自动模拟 → 预览 → 启用。
+    path: "/projects/:id/workshop",
+    name: "mode-workshop",
+    component: () => import("@/views/ModeWorkshopView.vue"),
+    meta: { title: "模式工坊", idx: "02" },
+  },
+  {
+    // 模式包局舞台：与旧 /play/:sid 的 TheatreView 完全独立（通用数值模拟运行时）。
+    path: "/projects/:id/pack-play/:sid",
+    name: "pack-play-session",
+    component: () => import("@/views/PackStageView.vue"),
+    meta: { title: "模式包局", idx: "02" },
+  },
+  {
+    // 引擎工坊（阶段三）：受限任务提案 → 隔离 worktree → 门禁 → 待审批 → 人工批准/拒绝。
+    path: "/projects/:id/engine-workshop",
+    name: "engine-workshop",
+    component: () => import("@/views/EngineWorkshopView.vue"),
+    meta: { title: "引擎工坊", idx: "02" },
+  },
+  {
+    // 创作工坊（写作包 WritingPack v1）：把「包 + 工坊」推广到写作工作流 / 章节视图 / 设定面板。
+    path: "/projects/:id/writing-workshop",
+    name: "writing-workshop",
+    component: () => import("@/views/WritingWorkshopView.vue"),
+    meta: { title: "创作工坊", idx: "02" },
+  },
+  {
+    // 章节视图（只读一等页面）：按本作品启用的 chapter_view 写作包渲染真实章纲/进度/正文字数。
+    path: "/projects/:id/chapter-view",
+    name: "chapter-view",
+    component: () => import("@/views/WritingPackSurfaceView.vue"),
+    props: { surface: "chapter_view" },
+    meta: { title: "章节视图", idx: "02" },
+  },
+  {
+    // 设定面板（只读一等页面）：按本作品启用的 setting_panel 写作包渲染真实剧情圣经/伏笔/设定卡。
+    path: "/projects/:id/setting-panel",
+    name: "setting-panel",
+    component: () => import("@/views/WritingPackSurfaceView.vue"),
+    props: { surface: "setting_panel" },
+    meta: { title: "设定面板", idx: "02" },
+  },
+  {
     path: "/projects/:id/theatre",
     name: "theatre",
     redirect: (to: RouteLocationGeneric) => ({ name: "play", params: to.params, query: to.query }),
@@ -234,4 +278,3 @@ setUnauthorizedHandler(() => {
   if (current.name === "login") return;
   void router.replace(loginTarget(current.fullPath));
 });
-

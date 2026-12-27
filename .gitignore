@@ -75,6 +75,12 @@ backend/data/brief_library/
 # 蒸馏档案（参考书派生）与镜头档案（含原文引用/胜率运行态），属内部运行数据
 backend/data/distill_archive/
 backend/data/narrative_lenses.json
+# 模式工坊运行数据：生成的 ModePack、校验/模拟记录与「模式包局」存档（含用户定制规则）
+backend/data/mode_packs/
+# 引擎工坊运行数据：提案记录、临时 worktree（运行中创建并清理）、门禁产物
+backend/data/engine_workshop/
+# 创作工坊（写作包）运行数据：WritingPack 文件与按项目启停记录
+backend/data/writing_packs/
 # 助手附件暂存（用户上传的正文片段，可能含第三方作品原文）：只在本机落盘
 data/attachments/
 # sqlite 旁支（主库 *.db 已被上面的规则忽略）

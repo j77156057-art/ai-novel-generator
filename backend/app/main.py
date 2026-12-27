@@ -27,6 +27,9 @@ from app.routers import story_plan
 from app.routers import theatre
 from app.routers import deslop as deslop_router
 from app.routers import play as play_router
+from app.routers import mode_packs as mode_packs_router
+from app.routers import engine_workshop as engine_workshop_router
+from app.routers import writing_packs as writing_packs_router
 from app.routers import outline_proposal as outline_proposal_router
 from app.routers import assistant_proposals as assistant_proposals_router
 from app.routers import assistant_audit as assistant_audit_router
@@ -246,6 +249,11 @@ app.include_router(story_plan.router)
 app.include_router(theatre.router)
 app.include_router(deslop_router.router)
 app.include_router(play_router.router)
+app.include_router(mode_packs_router.router)
+app.include_router(mode_packs_router.play_router)
+app.include_router(engine_workshop_router.router)
+app.include_router(writing_packs_router.router)
+app.include_router(writing_packs_router.project_router)
 app.include_router(outline_proposal_router.router)
 # 第4 步：提案审批 / 应用 / 回滚。与 assistant_router 共用 /api/assistant 前缀，
 # 两者路径无重叠（qa|diagnose vs proposals|versions|prompts）。

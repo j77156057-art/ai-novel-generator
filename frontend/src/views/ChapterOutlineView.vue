@@ -961,16 +961,29 @@ onUnmounted(() => {
 <template>
   <div class="outline-page">
   <ProjectNav :project-id="projectId" />
-  <header class="page-head">
-    <div class="eyebrow">02 · 项目</div>
-    <h1>
-      章纲
-      <span v-if="project" class="hint">{{ project.title }}</span>
-    </h1>
-    <p>
-      逐章可见：已确认、缺失、超出末章、正文已写但无章纲。写入必须勾选确认；校验未通过时整批都不会写入，
-      错误会带命中词与原文位置。
-    </p>
+  <header class="outline-hero">
+    <div class="hero-copy">
+      <div class="eyebrow"><span class="hero-kicker-dot" aria-hidden="true"></span>02 · 项目 / 章纲</div>
+      <div class="hero-title-row">
+        <span class="hero-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M8 6h12M8 12h12M8 18h12" />
+            <path d="M3.5 6h.01M3.5 12h.01M3.5 18h.01" />
+          </svg>
+        </span>
+        <h1>章纲</h1>
+        <span v-if="project" class="hero-project">{{ project.title }}</span>
+      </div>
+      <p class="hero-lead">
+        逐章可见：已确认、缺失、超出末章、正文已写但无章纲。写入必须勾选确认；校验未通过时整批都不会写入，
+        错误会带命中词与原文位置。
+      </p>
+    </div>
+    <div v-if="data && !isShort" class="hero-actions">
+        <router-link class="btn hero-btn" :to="`/projects/${projectId}/story-plan`">全书总纲</router-link>
+        <router-link class="btn hero-btn" :to="`/projects/${projectId}/chapter-view`" title="只读章节视图：由创作工坊启用的章节视图写作包驱动" data-testid="outline-open-chapter-view">章节视图（只读）</router-link>
+        <router-link class="btn primary hero-btn" :to="`/projects/${projectId}/outline-room`">和助手推敲大纲与钩子</router-link>
+    </div>
   </header>
 
   <div class="outline-scroll">
@@ -991,10 +1004,38 @@ onUnmounted(() => {
   </div>
 
   <template v-else-if="data">
-    <router-link v-if="!isShort" class="btn" :to="`/projects/${projectId}/story-plan`">全书总纲</router-link>
-    <router-link v-if="!isShort" class="btn primary" :to="`/projects/${projectId}/outline-room`">和助手推敲大纲与钩子</router-link>
-    <section class="card">
-      <div class="card-title">区间查看</div>
+    <div v-if="!isShort" class="outline-kpis" aria-label="章纲状态概览">
+      <div class="outline-kpi tone-ok">
+        <span class="kpi-label"><i aria-hidden="true"></i>已确认</span>
+        <strong>{{ counts.confirmed }}</strong>
+        <small>已核对可用</small>
+      </div>
+      <div class="outline-kpi" :class="counts.missing ? 'tone-warn' : 'tone-muted'">
+        <span class="kpi-label"><i aria-hidden="true"></i>缺失</span>
+        <strong>{{ counts.missing }}</strong>
+        <small>待补齐章纲</small>
+      </div>
+      <div class="outline-kpi" :class="counts.writtenMissing ? 'tone-err' : 'tone-muted'">
+        <span class="kpi-label"><i aria-hidden="true"></i>正文已写·无章纲</span>
+        <strong>{{ counts.writtenMissing }}</strong>
+        <small>正文已写但缺蓝图</small>
+      </div>
+      <div class="outline-kpi" :class="counts.beyond ? 'tone-info' : 'tone-muted'">
+        <span class="kpi-label"><i aria-hidden="true"></i>超出末章</span>
+        <strong>{{ counts.beyond }}</strong>
+        <small>当前区间越界提醒</small>
+      </div>
+    </div>
+
+    <div class="outline-dashboard">
+    <section class="card outline-panel outline-range">
+      <div class="panel-head">
+        <div>
+          <div class="panel-kicker">读取范围</div>
+          <div class="card-title">区间查看</div>
+        </div>
+        <span class="panel-badge">按章号加载</span>
+      </div>
       <div class="range-row">
         <div class="field">
           <label for="outline-from">起始章</label>
@@ -1004,7 +1045,7 @@ onUnmounted(() => {
           <label for="outline-to">结束章（留空 = 到末章）</label>
           <input id="outline-to" v-model="toInput" class="input" type="number" min="1" />
         </div>
-        <button type="button" class="btn" :disabled="loading" @click="load">
+        <button type="button" class="btn primary outline-query-btn" :disabled="loading" @click="load">
           {{ loading ? "加载中…" : "加载" }}
         </button>
       </div>
@@ -1016,10 +1057,13 @@ onUnmounted(() => {
       </p>
     </section>
 
-    <section class="card">
-      <div class="card-title">
-        区间状态
-        <span class="hint">{{ data.entries.length }} 章</span>
+    <section class="card outline-panel outline-checks">
+      <div class="panel-head">
+        <div>
+          <div class="panel-kicker">完整性</div>
+          <div class="card-title">区间状态</div>
+        </div>
+        <span class="panel-badge">{{ data.entries.length }} 章</span>
       </div>
       <div class="stat-row">
         <span class="tag ok">已确认 {{ counts.confirmed }}</span>
@@ -1057,21 +1101,32 @@ onUnmounted(() => {
         </ul>
       </div>
     </section>
+    </div>
 
-    <section class="card">
-      <div class="card-title">章纲明细</div>
+    <section class="card outline-panel outline-list-card">
+      <div class="list-head">
+        <div>
+          <div class="panel-kicker">逐章蓝图</div>
+          <div class="card-title">章纲明细</div>
+        </div>
+        <div class="list-head-meta">
+          <span class="panel-badge">{{ data.entries.length }} 章</span>
+          <span v-if="data.entries.length" class="list-tip">点章节展开全文 · 可逐章校对</span>
+        </div>
+      </div>
       <div v-if="!data.entries.length" class="empty">这个区间没有章节。</div>
       <details
         v-for="entry in data.entries"
         :key="entry.chapter"
         :id="`chapter-${entry.chapter}`"
         class="chapter-row"
+        :class="statusClass(entry)"
         :open="!!openChapters[entry.chapter]"
         @toggle="onChapterToggle(entry.chapter, $event)"
       >
         <summary class="chapter-head">
           <span class="chapter-head-line">
-            <strong>第 {{ entry.chapter }} 章</strong>
+            <strong class="chapter-no">第 {{ entry.chapter }} 章</strong>
             <span class="tag" :class="statusClass(entry)">{{ statusLabel(entry) }}</span>
             <span v-if="entry.written" class="tag info">正文已写</span>
             <span v-if="entry.node_range" class="faint mono">
@@ -1138,8 +1193,16 @@ onUnmounted(() => {
       </details>
     </section>
 
-    <section v-if="!isShort" class="card">
-      <div class="card-title">大纲 Agent（一次性生成全书）</div>
+    <details v-if="!isShort" class="card outline-panel outline-tool">
+      <summary class="tool-toggle">
+        <span class="tool-icon" aria-hidden="true">✦</span>
+        <span class="tool-copy">
+          <strong>大纲 Agent（一次性生成全书）</strong>
+          <small>重建全书章纲，或长篇保留既有章节向后续补</small>
+        </span>
+        <span class="tool-action" aria-hidden="true"></span>
+      </summary>
+      <div class="tool-body">
       <div class="range-row">
         <div class="field grow">
           <label for="full-chapters">章节数（留空 = 目标字数 ÷ 单章字数，上限 1200）</label>
@@ -1178,11 +1241,20 @@ onUnmounted(() => {
           · 缺第 {{ (fullResult.missing || []).join("、") }} 章
         </span>
       </p>
-    </section>
+      </div>
+    </details>
 
-    <section v-if="!isShort" class="card">
-      <div class="card-title">全书剧情计划（弧线 / 单元）</div>
-      <div class="actions">
+    <details v-if="!isShort" class="card outline-panel outline-tool">
+      <summary class="tool-toggle">
+        <span class="tool-icon" aria-hidden="true">◈</span>
+        <span class="tool-copy">
+          <strong>全书剧情计划（弧线 / 单元）</strong>
+          <small>查看长篇的弧线、剧情单元与参考书密度预算</small>
+        </span>
+        <span class="tool-action" aria-hidden="true"></span>
+      </summary>
+      <div class="tool-body">
+      <div class="tool-inline-actions">
         <button type="button" class="btn ghost sm" @click="loadStoryPlan">刷新</button>
       </div>
       <p v-if="storyPlanError" class="note err">{{ storyPlanError }}</p>
@@ -1227,12 +1299,19 @@ onUnmounted(() => {
       </template>
       <p v-else class="note">
         还没有弧线计划。生成 200 章以上的全书大纲时，会先按参考书密度生成
-        「弧线 / 剧情单元 / 素材账本」，再逐块写章纲，避免 1000 章写成 100 章的剧情。
+         「弧线 / 剧情单元 / 素材账本」，再逐块写章纲，避免 1000 章写成 100 章的剧情。
       </p>
-    </section>
+      </div>
+    </details>
 
-    <section v-if="!isShort" class="card">
-      <div class="card-title">章纲体检</div>
+    <section v-if="!isShort" class="card outline-panel outline-qa">
+      <div class="panel-head">
+        <div>
+          <div class="panel-kicker">质量检查</div>
+          <div class="card-title">章纲体检</div>
+        </div>
+        <span class="panel-badge">只读检查 · 按需改写</span>
+      </div>
       <div class="range-row">
         <div class="field">
           <label for="qa-from">起始章</label>
@@ -1377,8 +1456,16 @@ onUnmounted(() => {
       </div>
     </section>
 
-    <section v-if="!isShort" class="card">
-      <div class="card-title">AI 起草（草稿态，必须人工确认）</div>
+    <details v-if="!isShort" class="card outline-panel outline-tool">
+      <summary class="tool-toggle">
+        <span class="tool-icon" aria-hidden="true">✎</span>
+        <span class="tool-copy">
+          <strong>AI 起草（草稿态，必须人工确认）</strong>
+          <small>按区间生成候选章纲，逐条校对后再应用</small>
+        </span>
+        <span class="tool-action" aria-hidden="true"></span>
+      </summary>
+      <div class="tool-body">
       <div class="range-row">
         <div class="field">
           <label for="draft-from">起始章</label>
@@ -1434,10 +1521,17 @@ onUnmounted(() => {
           <button type="button" class="btn ghost sm" @click="draft = null">丢弃草稿</button>
         </div>
       </div>
-    </section>
+      </div>
+    </details>
 
-    <section v-if="shownReport" class="card" :class="{ 'invalid-report': !shownReport.ok }">
-      <div class="card-title">校验结果</div>
+    <section v-if="shownReport" class="card outline-panel outline-report" :class="{ 'invalid-report': !shownReport.ok }">
+      <div class="panel-head">
+        <div>
+          <div class="panel-kicker">写入回执</div>
+          <div class="card-title">校验结果</div>
+        </div>
+        <span class="panel-badge" :class="shownReport.ok ? 'ok' : 'err'">{{ shownReport.ok ? "通过" : "未写入" }}</span>
+      </div>
       <p v-if="shownReport.ok" class="note ok">校验通过。</p>
       <p v-else class="note err">
         校验未通过：{{ shownReport.errors.length }} 条错误，没有任何改动被写入。
@@ -1713,5 +1807,699 @@ onUnmounted(() => {
   margin-top: 14px;
   padding-top: 10px;
   border-top: 1px solid var(--line, rgba(127, 127, 127, 0.25));
+}
+
+/* ============================================================
+   2026-12-27 视觉升级：从「表单堆叠」整理为可扫描的章纲工作台。
+   只调整版式/层级与状态呈现，不改数据契约、加载、写入确认或校验逻辑。
+   ============================================================ */
+.outline-page {
+  --ol-panel-radius: 13px;
+}
+.outline-hero {
+  flex: none;
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 20px;
+  margin-bottom: 14px;
+}
+.hero-copy { min-width: 0; }
+.outline-hero .eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--accent-ink);
+  font-size: var(--fs-2xs);
+  font-weight: 700;
+  letter-spacing: .13em;
+  line-height: 1.3;
+  text-transform: uppercase;
+}
+.hero-kicker-dot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+.hero-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 3px;
+}
+.hero-mark {
+  display: inline-grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  flex: none;
+  border: 1px solid var(--accent-line);
+  border-radius: 11px;
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+.outline-hero h1 {
+  margin: 0;
+  color: var(--fg);
+  font-family: var(--font-display);
+  font-size: var(--fs-5xl);
+  font-weight: 600;
+  line-height: 1.15;
+  letter-spacing: -.02em;
+}
+.hero-project {
+  display: inline-flex;
+  align-items: center;
+  max-width: 260px;
+  padding: 3px 10px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-full);
+  background: var(--bg-elev);
+  color: var(--fg-muted);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  line-height: 1.5;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.hero-lead {
+  max-width: 82ch;
+  margin: 5px 0 0;
+  color: var(--fg-muted);
+  font-size: var(--fs-sm);
+  line-height: 1.65;
+}
+.hero-actions {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-bottom: 2px;
+}
+.hero-actions .btn {
+  min-height: 36px;
+  padding: 7px 13px;
+  white-space: nowrap;
+  font-size: var(--fs-sm);
+}
+.outline-scroll {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  scrollbar-gutter: stable;
+}
+.outline-scroll > * {
+  flex: none;
+  margin-top: 0 !important;
+  margin-bottom: 0;
+}
+
+/* 顶部状态概览：与区间控件、逐章列表分开，先给结论再给明细。 */
+.outline-kpis {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+.outline-kpi {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas: "label strong" "sub sub";
+  align-items: center;
+  gap: 3px 10px;
+  min-width: 0;
+  padding: 10px 13px 9px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg-elev);
+  box-shadow: var(--shadow-sm);
+}
+.kpi-label {
+  grid-area: label;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  color: var(--fg-muted);
+  font-size: var(--fs-xs);
+  font-weight: 650;
+  line-height: 1.4;
+}
+.kpi-label i {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--fg-faint);
+}
+.outline-kpi strong {
+  grid-area: strong;
+  color: var(--fg);
+  font-family: var(--font-mono);
+  font-size: var(--fs-3xl);
+  font-weight: 650;
+  line-height: 1;
+  letter-spacing: -.03em;
+  font-variant-numeric: tabular-nums;
+}
+.outline-kpi small {
+  grid-area: sub;
+  color: var(--fg-faint);
+  font-size: var(--fs-2xs);
+  line-height: 1.4;
+}
+.outline-kpi.tone-ok {
+  border-color: color-mix(in srgb, var(--ok) 26%, var(--border));
+  background: linear-gradient(125deg, color-mix(in srgb, var(--ok-soft) 55%, var(--bg-elev)), var(--bg-elev) 68%);
+}
+.outline-kpi.tone-ok .kpi-label i { background: var(--ok); box-shadow: 0 0 0 3px var(--ok-soft); }
+.outline-kpi.tone-warn {
+  border-color: color-mix(in srgb, var(--warn) 28%, var(--border));
+  background: linear-gradient(125deg, color-mix(in srgb, var(--warn-soft) 55%, var(--bg-elev)), var(--bg-elev) 68%);
+}
+.outline-kpi.tone-warn .kpi-label i { background: var(--warn); box-shadow: 0 0 0 3px var(--warn-soft); }
+.outline-kpi.tone-err {
+  border-color: color-mix(in srgb, var(--danger) 28%, var(--border));
+  background: linear-gradient(125deg, color-mix(in srgb, var(--danger-soft) 55%, var(--bg-elev)), var(--bg-elev) 68%);
+}
+.outline-kpi.tone-err .kpi-label i { background: var(--danger); box-shadow: 0 0 0 3px var(--danger-soft); }
+.outline-kpi.tone-info {
+  border-color: color-mix(in srgb, var(--info) 28%, var(--border));
+  background: linear-gradient(125deg, color-mix(in srgb, var(--info-soft) 55%, var(--bg-elev)), var(--bg-elev) 68%);
+}
+.outline-kpi.tone-info .kpi-label i { background: var(--info); box-shadow: 0 0 0 3px var(--info-soft); }
+.outline-kpi.tone-muted strong { color: var(--fg-muted); }
+.outline-kpi.tone-muted small { opacity: .82; }
+
+/* 查询 + 状态并排的紧凑工具带。 */
+.outline-dashboard {
+  display: grid;
+  grid-template-columns: minmax(0, 1.04fr) minmax(0, 1fr);
+  gap: 12px;
+  align-items: start;
+}
+.outline-dashboard > .card + .card { margin-top: 0; }
+.outline-panel {
+  min-width: 0;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--ol-panel-radius);
+  background: var(--bg-elev);
+  box-shadow: var(--shadow-sm);
+}
+.panel-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 9px;
+}
+.panel-kicker {
+  margin-bottom: 2px;
+  color: var(--fg-faint);
+  font-size: var(--fs-3xs);
+  font-weight: 700;
+  line-height: 1.3;
+  letter-spacing: .12em;
+  text-transform: uppercase;
+}
+.outline-panel .card-title {
+  justify-content: flex-start;
+  gap: 8px;
+  margin: 0;
+  color: var(--fg);
+  font-family: var(--font-sans);
+  font-size: var(--fs-lg);
+  font-weight: 650;
+  line-height: 1.35;
+  letter-spacing: -.01em;
+}
+.panel-badge {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  padding: 2px 9px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-full);
+  background: var(--bg-sunken);
+  color: var(--fg-muted);
+  font-size: var(--fs-2xs);
+  font-weight: 600;
+  line-height: 1.6;
+  white-space: nowrap;
+}
+.panel-badge.ok {
+  border-color: color-mix(in srgb, var(--ok) 28%, transparent);
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+.panel-badge.err {
+  border-color: color-mix(in srgb, var(--danger) 28%, transparent);
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+.outline-range .range-row {
+  gap: 8px;
+  align-items: flex-end;
+  margin-bottom: 7px;
+}
+.outline-range .field {
+  flex: 1 1 130px;
+  min-width: 112px;
+}
+.outline-range .field label {
+  color: var(--fg-muted);
+  font-size: var(--fs-2xs);
+  font-weight: 600;
+}
+.outline-query-btn {
+  min-height: 37px;
+  padding: 7px 17px;
+  white-space: nowrap;
+}
+.outline-range > .hint {
+  display: block;
+  margin: 0;
+  color: var(--fg-faint);
+  font-size: var(--fs-2xs);
+  line-height: 1.6;
+}
+.outline-checks .stat-row {
+  gap: 6px;
+  margin-bottom: 7px;
+}
+.outline-checks .stat-row .tag {
+  padding: 2px 8px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-full);
+  font-size: var(--fs-2xs);
+  line-height: 1.5;
+  font-weight: 600;
+}
+.outline-checks .note {
+  margin-top: 4px;
+  font-size: var(--fs-xs);
+  line-height: 1.6;
+}
+.outline-checks .checks {
+  margin-top: 7px;
+  padding-top: 7px;
+  border-top: 1px dashed var(--border);
+}
+.outline-checks .sub-title {
+  margin: 0 0 5px;
+  color: var(--fg-faint);
+  font-size: var(--fs-3xs);
+  letter-spacing: .11em;
+}
+.outline-checks .checks ul {
+  gap: 5px;
+  margin-top: 0;
+}
+.outline-checks .checks li {
+  align-items: flex-start;
+  font-size: var(--fs-xs);
+  line-height: 1.55;
+}
+.outline-checks .tag {
+  flex: none;
+  font-size: var(--fs-2xs);
+}
+
+/* 章纲明细：每条是一张可展开的章目行，状态由左侧细色条提示。 */
+.outline-list-card { padding: 14px 16px 16px; }
+.list-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+.list-head-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.list-tip {
+  color: var(--fg-faint);
+  font-size: var(--fs-2xs);
+  line-height: 1.5;
+}
+.outline-list-card > .empty {
+  margin: 0;
+  padding: 26px 14px;
+  border: 1px dashed var(--border);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--bg-sunken) 45%, transparent);
+  font-size: var(--fs-sm);
+}
+.outline-list-card .chapter-row {
+  position: relative;
+  margin: 0 0 7px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  background: var(--bg-elev);
+  transition: border-color .16s ease, box-shadow .16s ease, background .16s ease;
+}
+.outline-list-card .chapter-row:first-of-type { border-top: 1px solid var(--border); }
+.outline-list-card .chapter-row:last-of-type { margin-bottom: 0; }
+.outline-list-card .chapter-row::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 3px;
+  background: var(--warn);
+  opacity: .82;
+}
+.outline-list-card .chapter-row.ok::before { background: var(--ok); }
+.outline-list-card .chapter-row.err::before { background: var(--danger); }
+.outline-list-card .chapter-row.info::before { background: var(--info); }
+.outline-list-card .chapter-row:hover {
+  border-color: var(--border-strong);
+  background: color-mix(in srgb, var(--bg-elev) 82%, var(--bg-sunken));
+}
+.outline-list-card .chapter-row[open] {
+  border-color: var(--accent-line);
+  background: var(--bg-elev);
+  box-shadow: 0 8px 22px -20px rgba(25, 39, 37, .42), var(--shadow-sm);
+}
+.outline-list-card .chapter-head {
+  gap: 5px;
+  margin: 0;
+  padding: 10px 13px 10px 15px;
+  border-radius: 0;
+  transition: background .14s ease;
+}
+.outline-list-card .chapter-head:hover {
+  background: color-mix(in srgb, var(--accent-soft) 24%, transparent);
+}
+.outline-list-card .chapter-head-line {
+  gap: 7px 8px;
+  align-items: center;
+}
+.outline-list-card .chapter-head-line::before {
+  content: "";
+  width: 5px;
+  height: 5px;
+  flex: none;
+  margin-right: 2px;
+  border-right: 1.5px solid var(--fg-muted);
+  border-bottom: 1.5px solid var(--fg-muted);
+  transform: rotate(-45deg);
+  transition: transform .16s ease;
+}
+.outline-list-card .chapter-row[open] .chapter-head-line::before {
+  content: "";
+  transform: rotate(45deg) translate(-1px, -2px);
+}
+.chapter-no {
+  color: var(--fg);
+  font-family: var(--font-sans);
+  font-size: var(--fs-md);
+  font-weight: 700;
+  line-height: 1.4;
+  letter-spacing: .01em;
+  white-space: nowrap;
+}
+.outline-list-card .chapter-head .tag {
+  padding: 1px 8px;
+  border-radius: var(--radius-full);
+  font-size: var(--fs-2xs);
+  font-weight: 600;
+  line-height: 1.6;
+}
+.outline-list-card .chapter-head .tag.err,
+.outline-list-card .chapter-head .tag.warn,
+.outline-list-card .chapter-head .tag.ok,
+.outline-list-card .chapter-head .tag.info {
+  border-color: transparent;
+}
+.outline-list-card .chapter-head .faint {
+  font-size: var(--fs-2xs);
+}
+.outline-list-card .chapter-head .btn {
+  min-height: 28px;
+  padding: 3px 9px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--bg-elev);
+  color: var(--fg-muted);
+  font-size: var(--fs-xs);
+  opacity: .84;
+}
+.outline-list-card .chapter-head .btn:hover:not(:disabled) {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  opacity: 1;
+}
+.chapter-preview {
+  display: -webkit-box;
+  padding-left: 16px;
+  overflow: hidden;
+  color: var(--fg-muted);
+  font-size: var(--fs-sm);
+  line-height: 1.6;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow-wrap: anywhere;
+}
+.outline-list-card .pov-badge {
+  align-self: flex-start;
+  margin: 0 0 0 16px;
+  padding: 1px 8px;
+  border-color: var(--accent-line);
+  border-radius: var(--radius-full);
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-size: var(--fs-2xs);
+  font-weight: 600;
+}
+.chapter-body {
+  padding: 2px 13px 13px 31px;
+}
+.chapter-text {
+  margin: 0;
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--bg) 65%, var(--bg-elev));
+  color: var(--fg);
+  font-family: var(--font-serif);
+  font-size: var(--fs-lg);
+  line-height: 1.9;
+}
+.chapter-text.absent {
+  border-style: dashed;
+  background: var(--bg-sunken);
+  color: var(--fg-muted);
+  font-family: var(--font-sans);
+  font-size: var(--fs-sm);
+  font-style: normal;
+}
+.editor {
+  margin-top: 0;
+  padding: 12px;
+  border: 1px solid var(--accent-line);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--accent-soft) 24%, var(--bg-elev));
+}
+.editor textarea,
+.draft-item textarea {
+  font-family: var(--font-sans);
+  font-size: var(--fs-sm);
+  line-height: 1.7;
+}
+
+/* 体检与校验结果：用更轻的区块头，把长操作区留在明细之后。 */
+.outline-qa .range-row {
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.outline-qa .field { flex: 0 1 132px; min-width: 110px; }
+.outline-qa .field label,
+.outline-tool .field label {
+  color: var(--fg-muted);
+  font-size: var(--fs-2xs);
+  font-weight: 600;
+}
+.outline-qa .actions {
+  gap: 7px;
+  margin-top: 2px;
+}
+.outline-qa .actions .btn {
+  min-height: 34px;
+  padding: 6px 11px;
+  font-size: var(--fs-xs);
+}
+.outline-qa .check-line { margin-top: 7px; font-size: var(--fs-xs); }
+.outline-qa > .hint { display: block; margin: 7px 0 0; line-height: 1.65; }
+.qa-block {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--bg) 60%, var(--bg-elev));
+}
+.qa-block .sub-title { margin: 0 0 6px; }
+.qa-block .note { margin-top: 0; }
+.outline-report .panel-head { margin-bottom: 7px; }
+.outline-report .note { margin: 0 0 6px; font-size: var(--fs-sm); }
+.outline-report .checks { margin-top: 8px; }
+
+/* 生成类低频操作收进可展开抽屉：默认只占一行，展开后仍保留原有表单。 */
+details.outline-tool {
+  padding: 0;
+  overflow: hidden;
+}
+details.outline-tool > summary.tool-toggle {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 11px 15px;
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+  transition: background .14s ease;
+}
+details.outline-tool > summary.tool-toggle::-webkit-details-marker { display: none; }
+details.outline-tool > summary.tool-toggle:hover {
+  background: color-mix(in srgb, var(--bg-sunken) 52%, transparent);
+}
+details.outline-tool[open] > summary.tool-toggle {
+  border-bottom: 1px solid var(--border);
+  background: color-mix(in srgb, var(--accent-soft) 34%, var(--bg-elev));
+}
+.tool-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  flex: none;
+  border: 1px solid var(--accent-line);
+  border-radius: 8px;
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-size: var(--fs-xs);
+  line-height: 1;
+}
+.tool-copy {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+.tool-copy strong {
+  color: var(--fg);
+  font-size: var(--fs-sm);
+  font-weight: 650;
+  line-height: 1.45;
+}
+.tool-copy small {
+  color: var(--fg-faint);
+  font-size: var(--fs-2xs);
+  line-height: 1.45;
+}
+.tool-action {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 5px;
+  padding: 3px 9px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-full);
+  background: var(--bg-elev);
+  color: var(--fg-muted);
+  font-size: var(--fs-2xs);
+  font-weight: 600;
+  line-height: 1.5;
+}
+.tool-action::before { content: "展开"; }
+.tool-action::after {
+  content: "";
+  width: 5px;
+  height: 5px;
+  border-right: 1.3px solid currentColor;
+  border-bottom: 1.3px solid currentColor;
+  transform: rotate(45deg) translateY(-1px);
+  transition: transform .16s ease;
+}
+.outline-tool[open] .tool-action {
+  border-color: var(--accent-line);
+  background: var(--bg-elev);
+  color: var(--accent-ink);
+}
+.outline-tool[open] .tool-action::before { content: "收起"; }
+.outline-tool[open] .tool-action::after { transform: rotate(225deg) translate(-1px, -2px); }
+.tool-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 13px 15px 15px;
+}
+.tool-body .range-row { margin-bottom: 0; }
+.tool-body .note { margin-top: 0; }
+.tool-body .check-line { margin-top: 0; }
+.tool-body > .hint { line-height: 1.65; }
+.tool-inline-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: -2px;
+}
+.outline-tool .actions { margin-top: 0; }
+
+@media (max-width: 880px) {
+  .outline-hero {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 10px;
+    margin-bottom: 12px;
+  }
+  .outline-hero h1 { font-size: var(--fs-4xl); }
+  .hero-actions { justify-content: flex-start; padding-bottom: 0; }
+  .outline-dashboard { grid-template-columns: 1fr; }
+  .outline-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 560px) {
+  .outline-hero h1 { font-size: var(--fs-3xl); }
+  .hero-mark { width: 32px; height: 32px; border-radius: 9px; }
+  .hero-lead { font-size: var(--fs-xs); line-height: 1.65; }
+  .hero-actions { width: 100%; }
+  .hero-actions .btn { flex: 1 1 auto; }
+  .outline-kpis { gap: 7px; }
+  .outline-kpi { padding: 8px 10px; }
+  .outline-kpi strong { font-size: var(--fs-2xl); }
+  .outline-kpi small { font-size: 10px; }
+  .outline-panel,
+  .outline-list-card { padding: 12px; }
+  .outline-range .field { flex: 1 1 88px; min-width: 88px; }
+  .outline-query-btn { flex: none; padding: 7px 13px; }
+  .list-head {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 7px;
+  }
+  .list-head-meta { justify-content: flex-start; }
+  .list-tip { display: none; }
+  .outline-list-card .chapter-head { padding: 10px 10px 10px 12px; }
+  .chapter-preview { padding-left: 0; }
+  .outline-list-card .pov-badge { margin-left: 0; }
+  .outline-list-card .chapter-head .btn { min-height: 30px; padding: 3px 8px; }
+  .chapter-body { padding: 2px 10px 10px 12px; }
+  .chapter-text { padding: 10px 11px; font-size: var(--fs-md); line-height: 1.85; }
+  .outline-qa .actions .btn { flex: 1 1 auto; }
+  .tool-copy small { display: none; }
+  details.outline-tool > summary.tool-toggle { padding: 10px 11px; }
+  .tool-body { padding: 12px 11px 13px; }
+  .qa-block { padding: 9px 10px; }
 }
 </style>
