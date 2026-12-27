@@ -16,6 +16,9 @@ interface ProposalItem {
   id: string;
   kind: string;
   text: string;
+  pov_character?: string | null;
+  misread_target?: string | null;
+  misread_action?: string | null;
   scope: string;
   scope_ref: string | null;
   confidence: number;
@@ -60,6 +63,9 @@ function asItem(raw: unknown): ProposalItem | null {
     id,
     kind: typeof data.kind === "string" ? data.kind : "",
     text,
+    pov_character: typeof data.pov_character === "string" ? data.pov_character : null,
+    misread_target: typeof data.misread_target === "string" ? data.misread_target : null,
+    misread_action: typeof data.misread_action === "string" ? data.misread_action : null,
     scope: typeof data.scope === "string" ? data.scope : "book",
     scope_ref: typeof data.scope_ref === "string" ? data.scope_ref : null,
     confidence: typeof data.confidence === "number" ? data.confidence : 0,
@@ -106,6 +112,9 @@ function applyEntry(entry: AuthorialEntry): void {
     [entry.id]: {
       kind: entry.kind,
       text: entry.text,
+      pov_character: entry.pov_character ?? null,
+      misread_target: entry.misread_target ?? null,
+      misread_action: entry.misread_action ?? null,
       scope: entry.scope,
       scope_ref: entry.scope_ref,
       confidence: entry.confidence,
@@ -197,6 +206,13 @@ onMounted(syncStatuses);
         <span class="faint">置信度 {{ percent(item.confidence) }}</span>
       </div>
       <p class="chat-item-text">{{ item.text }}</p>
+      <p
+        v-if="item.kind === 'pov_misread' && item.pov_character && item.misread_target && item.misread_action"
+        class="chat-item-pov"
+        data-testid="authorial-chat-pov-structured"
+      >
+        视角人物：{{ item.pov_character }} · 误读对象：{{ item.misread_target }} · 可见行动：{{ item.misread_action }}
+      </p>
       <div v-if="item.evidence.length" class="chat-item-evidence" data-testid="authorial-chat-evidence">
         <span class="ev-label">证据</span>
         <ul>

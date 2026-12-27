@@ -746,3 +746,171 @@ def test_tool_cannot_write_chapter_policy_or_confirm_directly(db):
     db.expire_all()
     snap = C.get_contract_snapshot(db, project.id)
     assert snap["revision"] == 0 and snap["chapter_policies"] == {}
+
+
+# ---------------------------------------------------------------------------
+# 6) 章节级「必须发生的变化」与 pov_misread 结构化字段（2026-12-28 小迭代）
+# ---------------------------------------------------------------------------
+
+
+def test_chapter_policy_required_change_persists_and_projects(db):
+    project = _project(db, "policy-change")
+    base = f"/api/projects/{project.id}/authorial-contract"
+
+    # HTTP 作者接口：高潮/终章可带本章必须发生的变化；旧请求不传仍合法（默认 None）。
+    r = client.put(
+        f"{base}/chapters/6",
+        json={
+            "chapter_role": "finale", "closure_level": "high",
+            "linger_budget": 0.8, "focus_count": 2,
+            "required_change": "老周拆开信并承认那晚没拦姐姐；阿宁不再用沉默替两人做决定。",
+            "expected_revision": 0,
+        },
+    )
+    assert r.status_code == 200
+    policy = r.json()["chapter_policy"]
+    assert policy["required_change"] == (
+        "老周拆开信并承认那晚没拦姐姐；阿宁不再用沉默替两人做决定。"
+    )
+    assert r.json()["effective"]["required_change"] == policy["required_change"]
+    r = client.put(
+        f"{base}/chapters/2",
+        json={
+            "chapter_role": "quiet", "closure_level": "none",
+            "linger_budget": 0.2, "focus_count": 1, "expected_revision": 1,
+        },
+    )
+    assert r.status_code == 200 and r.json()["chapter_policy"]["required_change"] is None
+    assert client.get(f"{base}", params={"chapter": 2}).json()["effective"]["required_change"] is None
+    # 空白 required_change 归一为 None；控制字符在服务层拒绝。
+    out = C.set_chapter_policy(
+        db, project.id, 7,
+        C.ChapterPolicyRequest(
+            chapter_role="climax", closure_level="high", linger_budget=0.7,
+            focus_count=2, required_change="   ", expected_revision=2,
+        ),
+    )
+    assert out["chapter_policy"]["required_change"] is None
+    with pytest.raises(C.AuthorialContractError) as exc:
+        C.set_chapter_policy(
+            db, project.id, 8,
+            C.ChapterPolicyRequest(
+                chapter_role="finale", closure_level="high", linger_budget=0.8,
+                focus_count=2, required_change="拆\u0001信", expected_revision=3,
+            ),
+        )
+    assert exc.value.code == "invalid_character"
+    # 超长由 Pydantic 拒绝
+    with pytest.raises(ValidationError):
+        C.ChapterPolicyRequest(
+            chapter_role="finale", closure_level="high", linger_budget=0.8,
+            focus_count=2, required_change="长" * (C.MAX_TEXT_CHARS + 1),
+            expected_revision=0,
+        )
+
+
+def test_pov_misread_structured_fields_validate_store_and_flow(db):
+    project = _project(db, "pov-fields")
+    base = f"/api/projects/{project.id}/authorial-contract"
+    # 非 pov_misread 条目不得携带结构化 POV 字段。
+    with pytest.raises(ValidationError):
+        C.AuthorEntryCreate(
+            kind="obsession", text="旧收音机", pov_character="老周",
+            expected_revision=0,
+        )
+    # pov_misread 旧文本模式仍合法（三项皆空）。
+    legacy = C.add_author_entry(
+        db, project.id,
+        C.AuthorEntryCreate(
+            kind="pov_misread", text="把关心误认为催促", expected_revision=0,
+        ),
+    )
+    assert "pov_character" not in legacy["entry"]
+    # 结构化字段必须三项齐全。
+    with pytest.raises(ValidationError):
+        C.AuthorEntryCreate(
+            kind="pov_misread", text="把沉默误认为责怪", pov_character="老周",
+            misread_target="阿宁的沉默", expected_revision=1,
+        )
+    with pytest.raises(ValidationError):
+        C.AuthorEntryCreate(
+            kind="pov_misread", text="把沉默误认为责怪", pov_character="老周",
+            misread_target="  ", misread_action="背过身去收网",
+            expected_revision=1,
+        )
+
+    r = client.post(
+        f"{base}/entries",
+        json={
+            "kind": "pov_misread", "text": "把阿宁的沉默误认为责怪",
+            "scope": "book",
+            "pov_character": "老周", "misread_target": "阿宁的沉默与避开不谈",
+            "misread_action": "他故意背过身去收网，把茶杯推远，不再看她",
+            "expected_revision": 1,
+        },
+    )
+    assert r.status_code == 200
+    structured = r.json()["entry"]
+    assert structured["pov_character"] == "老周"
+    assert structured["misread_target"] == "阿宁的沉默与避开不谈"
+    assert structured["misread_action"] == "他故意背过身去收网，把茶杯推远，不再看她"
+    snap = client.get(base).json()
+    saved = next(e for e in snap["entries"] if e["id"] == structured["id"])
+    assert saved["misread_action"] == structured["misread_action"]
+    # effective.pov_attention.misreads 保持原 shape（text 列表），旧消费者不受影响。
+    assert saved["text"] in snap["effective"]["pov_attention"]["misreads"]
+
+    # Agent 提议同样接受结构化三元组，确认后仍保留字段；部分字段/非 pov 拒绝。
+    out = C.propose_entries(
+        db, project.id,
+        C.AuthorialProposalRequest(entries=[
+            C.AuthorialProposalEntry(
+                kind="pov_misread", text="把阿宁避开视线误认为厌恶",
+                pov_character="阿宁", misread_target="老周的沉默",
+                misread_action="她把药放在门槛上就转身走，不回头",
+                confidence=0.8, evidence=["第3章：她把药放下就走"],
+            )
+        ]),
+    )
+    assert out["added"][0]["pov_character"] == "阿宁"
+    added = out["added"][0]
+    decided = C.decide_entry(
+        db, project.id, added["id"],
+        C.AuthorialDecisionRequest(action="confirm", expected_revision=out["revision"]),
+    )
+    assert decided["entry"]["status"] == "confirmed"
+    assert decided["entry"]["misread_target"] == "老周的沉默"
+    with pytest.raises(ValidationError):
+        C.AuthorialProposalEntry(
+            kind="pov_misread", text="x", pov_character="老周",
+            misread_target="y", confidence=0.8, evidence=["e"],
+        )
+
+
+def test_tool_propose_authorial_contract_accepts_structured_pov(db):
+    project = _project(db, "tool-pov")
+    good = invoke_tool(
+        "propose_authorial_contract", db, project_id=project.id,
+        entries=[{
+            "kind": "pov_misread", "text": "把阿宁的沉默误认为责怪",
+            "pov_character": "老周", "misread_target": "阿宁避开视线",
+            "misread_action": "他背过身去收网，把茶杯推远",
+            "confidence": 0.8, "evidence": ["第2章：他看见她转头便不再看她"],
+        }],
+    )
+    assert good["ok"] is True
+    added = good["added"][0]
+    assert added["pov_character"] == "老周"
+    assert added["misread_target"] == "阿宁避开视线"
+    assert added["misread_action"] == "他背过身去收网，把茶杯推远"
+    assert added["source"] == "agent" and added["status"] == "proposed"
+
+    bad = invoke_tool(
+        "propose_authorial_contract", db, project_id=project.id,
+        entries=[{
+            "kind": "pov_misread", "text": "缺少可见行动",
+            "pov_character": "老周", "misread_target": "阿宁的沉默",
+            "confidence": 0.8, "evidence": ["第2章：x"],
+        }],
+    )
+    assert bad["ok"] is False and bad["error"] == "invalid_proposal"

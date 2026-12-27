@@ -3699,6 +3699,11 @@ def _impl_propose_authorial_contract(*, db: Any, project_id: int,
                 "scope_ref": item.get("scope_ref"),
                 "confidence": item.get("confidence"),
                 "evidence": item.get("evidence"),
+                **{
+                    field: item[field]
+                    for field in ("pov_character", "misread_target", "misread_action")
+                    if item.get(field) is not None
+                },
             }
             for item in added
         ],
@@ -4397,6 +4402,8 @@ _MODEL_TOOL_PARAMETERS.update(
                     "description": (
                         "要提议的作者性条目（最多 4 条/次）。只是候选："
                         "服务端强制 source=agent,status=proposed，必须由作者确认后才生效。"
+                        "pov_misread 可选带 pov_character/misread_target/misread_action 三元组，"
+                        "把误读写成可演的视角人物、误读对象与可见行动（三项须同时给出）。"
                     ),
                     "items": {
                         "type": "object",
@@ -4435,6 +4442,27 @@ _MODEL_TOOL_PARAMETERS.update(
                             "expires_when": {
                                 "type": "string",
                                 "description": "可选（≤64 字），如 after_chapter:12；P0 只记录不自动失效。",
+                            },
+                            "pov_character": {
+                                "type": "string",
+                                "description": (
+                                    "仅 pov_misread 可选：谁在误读（视角人物，≤64 字）；"
+                                    "与 misread_target、misread_action 同时填写。"
+                                ),
+                            },
+                            "misread_target": {
+                                "type": "string",
+                                "description": (
+                                    "仅 pov_misread 可选：被误读的对象/行为（≤240 字）；"
+                                    "与 pov_character、misread_action 同时填写。"
+                                ),
+                            },
+                            "misread_action": {
+                                "type": "string",
+                                "description": (
+                                    "仅 pov_misread 可选：误读后做出的可见行动/反应（≤240 字）；"
+                                    "让读者从行动看出误读，不靠旁白解释；三项同时填写。"
+                                ),
                             },
                             "confidence": {
                                 "type": "number", "minimum": 0, "maximum": 1,

@@ -77,12 +77,17 @@ const draftScope = ref<AuthorialEntryScope>("book");
 const draftScopeRef = ref("");
 const draftExpires = ref("");
 const draftEvidence = ref("");
+// pov_misread 可选的结构化三元组（三项同时填写才生效；全部留空走旧文本模式）
+const draftPovCharacter = ref("");
+const draftMisreadTarget = ref("");
+const draftMisreadAction = ref("");
 
 // 逐章策略表单
 const policyRole = ref<AuthorialChapterRole>("normal");
 const policyClosure = ref<AuthorialClosureLevel>("medium");
 const policyLinger = ref(0.3);
 const policyFocus = ref<string>("1");
+const policyRequiredChange = ref("");
 const policyExpires = ref("");
 
 const kinds = computed(() => contract.value?.meta?.kinds ?? Object.entries(FALLBACK_KINDS).map(([key, label]) => ({ key, label })));
@@ -149,6 +154,7 @@ function syncPolicyFromContract(): void {
     policyClosure.value = saved.closure_level;
     policyLinger.value = saved.linger_budget;
     policyFocus.value = String(saved.focus_count);
+    policyRequiredChange.value = saved.required_change ?? "";
     policyExpires.value = saved.expires_when ?? "";
     return;
   }
@@ -156,6 +162,7 @@ function syncPolicyFromContract(): void {
   policyClosure.value = FALLBACK_ROLE_DEFAULTS.normal.closure_level;
   policyLinger.value = FALLBACK_ROLE_DEFAULTS.normal.linger_budget;
   policyFocus.value = String(FALLBACK_ROLE_DEFAULTS.normal.focus_count);
+  policyRequiredChange.value = "";
   policyExpires.value = "";
 }
 
@@ -211,10 +218,17 @@ async function addEntry(): Promise<void> {
     error.value = "非全书作用域需要填写作用域引用：单章填章号（如 3），单场填 3-1，整卷填卷名。";
     return;
   }
+  const povCharacter = draftPovCharacter.value.trim();
+  const misreadTarget = draftMisreadTarget.value.trim();
+  const misreadAction = draftMisreadAction.value.trim();
+  if (draftKind.value === "pov_misread" && (!povCharacter || !misreadTarget || !misreadAction)) {
+    error.value = "pov_misread 需要同时填写「视角人物」「误读对象」和「可见行动」，把误读写成可演的细节。";
+    return;
+  }
   const evidence = draftEvidence.value.trim() ? [draftEvidence.value.trim()] : [];
   busy.value = "add";
   try {
-    const snapshot = await api.createAuthorialEntry(props.projectId, {
+    const body = {
       kind: draftKind.value,
       text: message,
       scope: draftScope.value,
@@ -223,11 +237,22 @@ async function addEntry(): Promise<void> {
       evidence,
       pinned: false,
       expected_revision: contract.value?.revision ?? 0,
-    });
+      ...(draftKind.value === "pov_misread"
+        ? {
+            pov_character: povCharacter,
+            misread_target: misreadTarget,
+            misread_action: misreadAction,
+          }
+        : {}),
+    };
+    const snapshot = await api.createAuthorialEntry(props.projectId, body);
     applyContract(snapshot);
     draftText.value = "";
     draftEvidence.value = "";
     draftExpires.value = "";
+    draftPovCharacter.value = "";
+    draftMisreadTarget.value = "";
+    draftMisreadAction.value = "";
     if (draftScope.value !== "book") draftScopeRef.value = "";
     notice.value = "已新增为作者确认条目（source=author, status=confirmed）。";
   } catch (err) {
@@ -284,6 +309,7 @@ async function savePolicy(): Promise<void> {
       closure_level: policyClosure.value,
       linger_budget: linger,
       focus_count: Math.round(Number(policyFocus.value)) || 1,
+      required_change: policyRequiredChange.value.trim() || null,
       expires_when: policyExpires.value.trim() || null,
       expected_revision: contract.value.revision,
     };
@@ -361,6 +387,14 @@ onMounted(load);
             <span v-if="entry.expires_when" class="entry-meta">失效条件：{{ entry.expires_when }}</span>
           </div>
           <p class="entry-text">{{ entry.text }}</p>
+          <p
+            v-if="entry.kind === 'pov_misread' && entry.pov_character && entry.misread_target && entry.misread_action"
+            class="entry-pov"
+            data-testid="entry-pov-structured"
+          >
+            <span class="evidence-label">误读结构</span>
+            视角人物：{{ entry.pov_character }} · 误读对象：{{ entry.misread_target }} · 可见行动：{{ entry.misread_action }}
+          </p>
           <div v-if="entry.evidence.length" class="entry-evidence" data-testid="entry-evidence">
             <span class="evidence-label">证据</span>
             <ul>
@@ -427,6 +461,23 @@ onMounted(load);
             <input id="authorial-text" v-model="draftText" class="input" maxlength="240"
               placeholder="例：雨夜里两个人修坏掉的收音机，比解释关系更重要" data-testid="authorial-draft-text" />
           </div>
+          <template v-if="draftKind === 'pov_misread'">
+            <div class="field">
+              <label for="authorial-pov-character">视角人物（谁在误读）</label>
+              <input id="authorial-pov-character" v-model="draftPovCharacter" class="input" maxlength="64"
+                placeholder="例：老周" data-testid="authorial-draft-pov-character" />
+            </div>
+            <div class="field grow">
+              <label for="authorial-misread-target">误读对象（他把什么当成什么）</label>
+              <input id="authorial-misread-target" v-model="draftMisreadTarget" class="input" maxlength="240"
+                placeholder="例：把阿宁的沉默误认为责怪" data-testid="authorial-draft-misread-target" />
+            </div>
+            <div class="field grow">
+              <label for="authorial-misread-action">可见行动（他因此做了什么）</label>
+              <input id="authorial-misread-action" v-model="draftMisreadAction" class="input" maxlength="240"
+                placeholder="例：他故意背过身去收网，不再看她" data-testid="authorial-draft-misread-action" />
+            </div>
+          </template>
           <div class="field">
             <label for="authorial-scope">作用域</label>
             <select id="authorial-scope" v-model="draftScope" class="input" data-testid="authorial-draft-scope">
@@ -491,6 +542,12 @@ onMounted(load);
               <option value="3">3</option>
             </select>
           </div>
+          <div class="field grow">
+            <label for="authorial-required-change">本章必须发生的变化 / 兑现（≤240 字；高收束章建议填写）</label>
+            <input id="authorial-required-change" v-model="policyRequiredChange" class="input" maxlength="240"
+              placeholder="例：老周拆开信并承认那晚没拦姐姐；阿宁承认信是她寄的"
+              data-testid="authorial-policy-required-change" />
+          </div>
           <div class="field">
             <label for="authorial-policy-expires">失效条件（可选）</label>
             <input id="authorial-policy-expires" v-model="policyExpires" class="input" maxlength="64"
@@ -505,6 +562,7 @@ onMounted(load);
           <span v-if="selectedPolicySaved" class="tag">已由作者设置</span>
           <span v-else class="tag ghost">尚未设置 · 当前按默认常规推进</span>
           <span class="faint">焦点数 1–3 是“允许重点展开的焦点上限”，不是每章必须凑满；安静章可选“不强行收束”。</span>
+          <span class="faint">高收束 / 高潮 / 终章会自动要求一次不可逆的选择与兑现；书级“只留悬念”的省略项在这些章不再压制变化。</span>
         </p>
       </div>
     </template>
@@ -533,6 +591,7 @@ onMounted(load);
 .badge.st-retired { background: #eceef1; color: #5a6472; }
 .entry-meta { color: var(--fg-muted, #667); }
 .entry-text { margin: 5px 0; font-size: var(--fs-sm); line-height: 1.6; }
+.entry-pov { margin: 3px 0; font-size: 12px; line-height: 1.5; color: var(--fg-muted, #667); }
 .entry-evidence { font-size: 12px; margin: 4px 0; }
 .entry-evidence ul { margin: 2px 0 0; padding-left: 18px; }
 .entry-evidence li { white-space: pre-wrap; overflow-wrap: anywhere; }

@@ -18,6 +18,10 @@
 本模块只负责合约读写/投影；P0 的影子报告在 ``shadow.py``。Phase B（Round 10）起，
 Writer 初稿/流式/重生成/预检通过 ``context.py`` 把作者确认/置顶条目作为**软焦点层**
 注入提示词并落 prompt trace（硬事实/安全约束优先；无生效合约时旧提示词零变化）。
+章节策略支持 ``required_change``（本章必须发生的变化/兑现）；``pov_misread`` 条目
+可选带 ``pov_character / misread_target / misread_action`` 结构化三元组（三项须
+同时给出，旧文本模式仍兼容）。高收束/收尾章对书级 ``underwrite`` 的限缩在
+``context.py`` 选择层实现。
 本模块仍不调用模型、不改正文、不改文学仲裁/去 AI 味改写默认逻辑，也不启用 Creative Spark。
 """
 from __future__ import annotations
@@ -27,7 +31,7 @@ import re
 from datetime import datetime, timezone
 from typing import Any, Literal
 
-from pydantic import ConfigDict, Field
+from pydantic import ConfigDict, Field, model_validator
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -65,6 +69,13 @@ ChapterRole = Literal[
 ]
 ClosureLevel = Literal["none", "low", "medium", "high"]
 DecisionAction = Literal["confirm", "pin", "retire"]
+
+#: pov_misread 的结构化字段（视角人物 / 误读对象 / 可见行动）；旧文本模式仍兼容。
+POV_STRUCTURED_FIELDS: tuple[str, ...] = (
+    "pov_character",
+    "misread_target",
+    "misread_action",
+)
 
 KIND_LABELS: dict[str, str] = {
     "scene_priority": "非写不可的瞬间",
@@ -229,6 +240,56 @@ def _clean_evidence(items: Any, *, required: bool) -> list[str]:
     return cleaned
 
 
+def _structured_pov_fields(
+    kind: str,
+    *,
+    pov_character: Any,
+    misread_target: Any,
+    misread_action: Any,
+    field_prefix: str = "",
+) -> dict[str, str]:
+    """校验并归一 pov_misread 的三元组；三项全空返回 {}（旧条目兼容）。"""
+    values = (pov_character, misread_target, misread_action)
+    if kind != "pov_misread":
+        if any(value is not None for value in values):
+            raise AuthorialContractError(
+                "invalid_pov_fields",
+                f"{field_prefix}只有 pov_misread 条目可以填写 pov_character / misread_target / misread_action",
+                422,
+            )
+        return {}
+    present = [bool(str(value).strip()) if value is not None else False for value in values]
+    if not any(present):
+        return {}
+    if not all(present):
+        raise AuthorialContractError(
+            "invalid_pov_fields",
+            f"{field_prefix}pov_misread 的 pov_character / misread_target / misread_action "
+            "需三项同时填写，或全部留空使用旧文本模式",
+            422,
+        )
+    return {
+        "pov_character": _clean_str(
+            pov_character,
+            field=f"{field_prefix}pov_character",
+            max_len=MAX_REF_CHARS,
+            required=True,
+        ),
+        "misread_target": _clean_str(
+            misread_target,
+            field=f"{field_prefix}misread_target",
+            max_len=MAX_TEXT_CHARS,
+            required=True,
+        ),
+        "misread_action": _clean_str(
+            misread_action,
+            field=f"{field_prefix}misread_action",
+            max_len=MAX_TEXT_CHARS,
+            required=True,
+        ),
+    }
+
+
 def normalize_chapter(value: Any) -> int:
     """章节键归一：整数 1..9999；非法 → 422。"""
     try:
@@ -282,27 +343,51 @@ class _AuthorialRequest(StrictRequest):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
 
-class AuthorEntryCreate(_AuthorialRequest):
-    """作者新增条目：只能写 source=author、status=confirmed|pinned。"""
+class _AuthorEntryFields(_AuthorialRequest):
+    """作者条目/Agent 提议条目的共同字段（含 pov_misread 可选结构化三元组）。
+
+    为兼容既有条目与请求，pov_misread 的三个结构化字段可全部留空（旧文本模式）；
+    只要填写就必须三项齐全。非 pov_misread 类型不得填写这三个字段。
+    """
 
     kind: EntryKind
     text: str = Field(min_length=1, max_length=MAX_TEXT_CHARS)
     scope: EntryScope = "book"
     scope_ref: str | None = Field(default=None, max_length=MAX_REF_CHARS)
     expires_when: str | None = Field(default=None, max_length=MAX_REF_CHARS)
+    pov_character: str | None = Field(default=None, max_length=MAX_REF_CHARS)
+    misread_target: str | None = Field(default=None, max_length=MAX_TEXT_CHARS)
+    misread_action: str | None = Field(default=None, max_length=MAX_TEXT_CHARS)
+
+    @model_validator(mode="after")
+    def _validate_pov_structured_fields(self):
+        values = (self.pov_character, self.misread_target, self.misread_action)
+        if self.kind != "pov_misread":
+            if any(value is not None for value in values):
+                raise ValueError(
+                    "只有 pov_misread 条目可以填写 pov_character / misread_target / misread_action"
+                )
+            return self
+        present = [bool(str(value).strip()) if value is not None else False for value in values]
+        if any(present) and not all(present):
+            raise ValueError(
+                "pov_misread 的 pov_character / misread_target / misread_action 需三项同时填写，"
+                "或全部留空使用旧文本模式"
+            )
+        return self
+
+
+class AuthorEntryCreate(_AuthorEntryFields):
+    """作者新增条目：只能写 source=author、status=confirmed|pinned。"""
+
     evidence: list[str] = Field(default_factory=list, max_length=MAX_EVIDENCE)
     pinned: bool = False
     expected_revision: int = Field(ge=0)
 
 
-class AuthorialProposalEntry(_AuthorialRequest):
+class AuthorialProposalEntry(_AuthorEntryFields):
     """Agent 提议条目：不含 source/status（服务端强制 proposed）。"""
 
-    kind: EntryKind
-    text: str = Field(min_length=1, max_length=MAX_TEXT_CHARS)
-    scope: EntryScope = "book"
-    scope_ref: str | None = Field(default=None, max_length=MAX_REF_CHARS)
-    expires_when: str | None = Field(default=None, max_length=MAX_REF_CHARS)
     confidence: float = Field(ge=0.0, le=1.0, allow_inf_nan=False)
     evidence: list[str] = Field(min_length=1, max_length=MAX_EVIDENCE)
 
@@ -324,6 +409,8 @@ class ChapterPolicyRequest(_AuthorialRequest):
     closure_level: ClosureLevel
     linger_budget: float = Field(ge=0.0, le=1.0, allow_inf_nan=False)
     focus_count: int = Field(ge=1, le=3)
+    #: 本章必须发生的变化 / 关系突破 / 兑现（可选；高收束章为空时仍自动要求一次不可逆选择）。
+    required_change: str | None = Field(default=None, max_length=MAX_TEXT_CHARS)
     expires_when: str | None = Field(default=None, max_length=MAX_REF_CHARS)
     expected_revision: int = Field(ge=0)
 
@@ -406,6 +493,7 @@ def _default_policy(chapter: int) -> dict[str, Any]:
         "closure_level": defaults["closure_level"],
         "linger_budget": defaults["linger_budget"],
         "focus_count": defaults["focus_count"],
+        "required_change": None,
         "source": "default",
         "status": "default",
     }
@@ -450,6 +538,7 @@ def build_effective(entries: list[dict[str, Any]], policies: dict[str, Any], cha
         "closure_level": str(policy.get("closure_level") or defaults["closure_level"]),
         "linger_budget": policy.get("linger_budget", defaults["linger_budget"]),
         "focus_count": policy.get("focus_count", defaults["focus_count"]),
+        "required_change": policy.get("required_change") or None,
         "chapter_policy_source": source,
     }
 
@@ -574,6 +663,12 @@ def add_author_entry(
     scope_ref = normalize_scope_ref(body.scope, body.scope_ref)
     expires_when = _clean_optional(body.expires_when, field="expires_when", max_len=MAX_REF_CHARS)
     evidence = _clean_evidence(body.evidence, required=False)
+    pov_fields = _structured_pov_fields(
+        body.kind,
+        pov_character=body.pov_character,
+        misread_target=body.misread_target,
+        misread_action=body.misread_action,
+    )
 
     entries = copy.deepcopy(row.entries) if row is not None and isinstance(row.entries, list) else []
     active = sum(1 for item in entries if item.get("status") != "retired")
@@ -598,6 +693,7 @@ def add_author_entry(
         "confidence": 1.0,
         "expires_when": expires_when,
         "evidence": evidence,
+        **pov_fields,
         "created_at": _iso(now),
         "updated_at": _iso(now),
         "decided_at": _iso(now),
@@ -641,6 +737,13 @@ def propose_entries(
             proposal.expires_when, field=f"entries[{index}].expires_when", max_len=MAX_REF_CHARS
         )
         evidence = _clean_evidence(proposal.evidence, required=True)
+        pov_fields = _structured_pov_fields(
+            proposal.kind,
+            pov_character=proposal.pov_character,
+            misread_target=proposal.misread_target,
+            misread_action=proposal.misread_action,
+            field_prefix=f"entries[{index}].",
+        )
         confidence = round(float(proposal.confidence), 4)
         if confidence < 0.0 or confidence > 1.0:
             raise AuthorialContractError("invalid_field", "confidence 必须在 0..1", 422)
@@ -687,6 +790,7 @@ def propose_entries(
             "confidence": confidence,
             "expires_when": expires_when,
             "evidence": evidence,
+            **pov_fields,
             "created_at": now_iso,
             "updated_at": now_iso,
             "decided_at": None,
@@ -784,6 +888,9 @@ def set_chapter_policy(
     row = _load_row(db, project_id)
     current = _check_revision(row, body.expected_revision)
     expires_when = _clean_optional(body.expires_when, field="expires_when", max_len=MAX_REF_CHARS)
+    required_change = _clean_optional(
+        body.required_change, field="required_change", max_len=MAX_TEXT_CHARS
+    )
     now = _utcnow()
     now_iso = _iso(now)
     policy = {
@@ -792,6 +899,7 @@ def set_chapter_policy(
         "closure_level": body.closure_level,
         "linger_budget": round(float(body.linger_budget), 3),
         "focus_count": int(body.focus_count),
+        "required_change": required_change,
         "scope": "chapter",
         "source": "author",
         "status": "confirmed",

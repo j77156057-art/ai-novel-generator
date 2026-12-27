@@ -12,6 +12,14 @@
     （`reason="focus_budget_exceeded"`）；
   * `pov_notice/pov_ignore/pov_misread`、`silence`、`underwrite` 全部按当前章
     作用域选入（它们是写法/注意力约束，不是可无限扩大的焦点）；
+  * `pov_misread` 可带结构化三元组 `pov_character/misread_target/misread_action`，
+    渲染为可按演的视角人物 / 误读对象 / 可见行动；旧文本条目仍兼容；
+  * 章节策略可带 `required_change`（本章必须发生的变化 / 关系突破 / 兑现）。
+    高潮 / 终章或 `closure_level=high` 的收尾章自动要求一次不可逆选择，且书级
+    `underwrite`（“只留悬念 / 不重新交代”）只服务前中场、在这些章会被省略并写入
+    trace（`reason="book_underwrite_deferred_to_closing"`），避免压住兑付；
+  * 当前章选入作者确认/置顶的 `silence` 或 `pov_misread` 时，`极短纯对白段占比`
+    单项硬闸降级为影子记录（度量/告警/trace 保留，其它硬指标不变）；
   * 未确认（`proposed`）、已停用（`retired`）、作用域不适用、或将来的 `volume`
     条目不会进入提示词，原因逐条写进 trace（`reason`）。
 - **默认零变化**：项目没有合约行、或没有生效条目且当前章未设置策略时，不返回
@@ -32,6 +40,7 @@ from app.authoriality.contract import (
     CLOSURE_LABELS,
     KIND_LABELS,
     MAX_CHAPTER,
+    POV_STRUCTURED_FIELDS,
     ROLE_META,
     _scope_matches,
     build_effective,
@@ -73,6 +82,20 @@ _DIALOGUE_GATE_METRIC = "极短纯对白段占比"
 def _clip(text: Any, limit: int = _SHORT_TEXT_LIMIT) -> str:
     value = str(text or "")
     return value if len(value) <= limit else value[: max(1, limit - 1)] + "…"
+
+
+def _is_closing_chapter(effective: Mapping[str, Any]) -> bool:
+    """高收束/收尾章：书级“只留悬念”省略项不再压制兑现（由 trap 规则处理）。"""
+    role = str(effective.get("chapter_role") or "normal")
+    closure = str(effective.get("closure_level") or "medium")
+    return closure == "high" or role in {"climax", "finale"}
+
+
+def _is_structured_misread(item: Mapping[str, Any]) -> bool:
+    return item.get("kind") == "pov_misread" and all(
+        isinstance(item.get(field), str) and bool(str(item.get(field)).strip())
+        for field in POV_STRUCTURED_FIELDS
+    )
 
 
 def _safe_chapter(chapter: Any) -> int | None:
@@ -135,6 +158,7 @@ def build_soft_selection(
     active = resolve_chapter_entries(entries, chapter)
     policy_raw = policies.get(str(chapter))
     has_author_policy = isinstance(policy_raw, dict)
+    closing_chapter = _is_closing_chapter(effective)
 
     focus_indexed = [
         (index, item)
@@ -156,6 +180,20 @@ def build_soft_selection(
         for item in active
         if item.get("kind") not in _FOCUS_KINDS
         and item.get("kind") in _SOFT_REASON_BY_KIND
+        # 书级 underwrite（“只留悬念/不必重新交代”）只服务前中场；
+        # 进入高潮/终章/高收束章时从本块省略，避免压住本章必须发生的兑现。
+        and not (
+            closing_chapter
+            and item.get("kind") == "underwrite"
+            and str(item.get("scope") or "book") == "book"
+        )
+    ]
+    book_underwrite_deferred_ids = [
+        str(item.get("id") or "")
+        for item in active
+        if closing_chapter
+        and item.get("kind") == "underwrite"
+        and str(item.get("scope") or "book") == "book"
     ]
     selected_ids = selected_focus_ids | {str(item.get("id") or "") for item in selected_other}
 
@@ -165,19 +203,22 @@ def build_soft_selection(
         if item_id not in selected_ids:
             continue
         kind = str(item.get("kind") or "")
-        soft_layer.append(
-            {
-                "id": item_id,
-                "kind": kind,
-                "kind_label": KIND_LABELS.get(kind, kind),
-                "text": str(item.get("text") or ""),
-                "source": str(item.get("source") or "author"),
-                "status": str(item.get("status") or ""),
-                "scope": str(item.get("scope") or "book"),
-                "scope_ref": item.get("scope_ref"),
-                "reason": _SOFT_REASON_BY_KIND.get(kind, "selected"),
-            }
-        )
+        record = {
+            "id": item_id,
+            "kind": kind,
+            "kind_label": KIND_LABELS.get(kind, kind),
+            "text": str(item.get("text") or ""),
+            "source": str(item.get("source") or "author"),
+            "status": str(item.get("status") or ""),
+            "scope": str(item.get("scope") or "book"),
+            "scope_ref": item.get("scope_ref"),
+            "reason": _SOFT_REASON_BY_KIND.get(kind, "selected"),
+        }
+        for field in POV_STRUCTURED_FIELDS:
+            value = item.get(field)
+            if isinstance(value, str) and value.strip():
+                record[field] = value.strip()
+        soft_layer.append(record)
 
     omitted_entries: list[dict[str, Any]] = []
     for item in entries:
@@ -207,6 +248,9 @@ def build_soft_selection(
             record["reason"] = (
                 "volume_scope_not_resolved" if scope == "volume" else "scope_not_applicable"
             )
+        elif closing_chapter and kind == "underwrite" and scope == "book":
+            record["reason"] = "book_underwrite_deferred_to_closing"
+            record["deferred_for"] = "closing_chapter"
         elif kind in _FOCUS_KINDS:
             if item.get("status") == "pinned":
                 record["pinned_but_over_budget"] = True
@@ -224,6 +268,7 @@ def build_soft_selection(
         "closure_level": effective["closure_level"],
         "linger_budget": effective["linger_budget"],
         "focus_count": focus_limit,
+        "required_change": effective.get("required_change"),
     }
     waiver_kinds = sorted(
         {
@@ -253,6 +298,8 @@ def build_soft_selection(
         "focus_limit": focus_limit,
         "active_count": len(active),
         "has_author_policy": has_author_policy,
+        "closing_chapter": closing_chapter,
+        "book_underwrite_deferred_ids": book_underwrite_deferred_ids,
         "dialogue_gate_waiver": dialogue_gate_waiver,
     }
 
@@ -271,6 +318,8 @@ def render_authorial_block(
     closure_label = CLOSURE_LABELS.get(closure, closure)
     linger = float(effective.get("linger_budget") or 0.0)
     focus_limit = int(selection.get("focus_limit") or 1)
+    required_change = str(effective.get("required_change") or "").strip()
+    closing_chapter = bool(selection.get("closing_chapter"))
 
     lines: list[str] = [
         "【作者性合约（作者确认 · 软焦点层 · 硬事实优先）】",
@@ -286,6 +335,34 @@ def render_authorial_block(
         ),
     ]
 
+    if required_change or closing_chapter:
+        lines += ["", "【本章必须发生的变化 / 兑现（优先于留白、省略与“不先开口”偏好）】"]
+        if required_change:
+            lines += [f"- {required_change}"]
+        if closing_chapter:
+            lines += [
+                (
+                    "- 本章要求高收束：必须发生一次不可逆的选择 / 关系突破 / 兑现；结果要发生在正文里"
+                    "（不能只准备、承诺或推到下一章），并让人物付出代价或使关系 / 局面回不去。"
+                    "不要用新秘密或新悬念收尾。"
+                ),
+                (
+                    "- 若与「不解释 / 留白」「不肯先开口」「允许省略 / 只留悬念」等偏好冲突，"
+                    "以本章必须发生的变化为准：偏好只决定表达方式，不能取消变化本身。"
+                ),
+                (
+                    "- 书级『允许省略』在本章不再压制兑现；此前埋下的核心疑点 / 关系"
+                    "必须在本章给出结果或让人物做出选择。"
+                ),
+            ]
+        else:
+            lines += [
+                (
+                    "- 这一变化必须发生在正文里，并让人物付出代价或改变下一步；"
+                    "不要仅靠旁白解释。"
+                )
+            ]
+
     scene_items = [
         item for item in soft
         if item["kind"] == "scene_priority"
@@ -299,16 +376,26 @@ def render_authorial_block(
         lines += ["", "【值得停留的偏爱锚点（道具 / 动作 / 关系细节；可以多给一点笔墨）】"]
         lines += [f"- {item['text']}" for item in obsessions]
 
-    pov_groups = (
-        ("会注意", "pov_notice"),
-        ("会忽略", "pov_ignore"),
-        ("会误读", "pov_misread"),
-    )
     pov_lines = []
-    for label, kind in pov_groups:
+    for label, kind in (("会注意", "pov_notice"), ("会忽略", "pov_ignore")):
         texts = [item["text"] for item in soft if item["kind"] == kind]
         if texts:
             pov_lines.append(f"- {label}：" + "；".join(texts))
+    structured_misreads = [
+        item for item in soft if _is_structured_misread(item)
+    ]
+    legacy_misreads = [
+        item["text"] for item in soft
+        if item["kind"] == "pov_misread" and not _is_structured_misread(item)
+    ]
+    for item in structured_misreads:
+        pov_lines.append(
+            f"- 会误读（视角人物：{item['pov_character']}；误读对象：{item['misread_target']}）："
+            f"{item['text']}。可见行动：{item['misread_action']}。"
+            "不要用旁白解释，让读者从对方反应里看出不对。"
+        )
+    if legacy_misreads:
+        pov_lines.append("- 会误读：" + "；".join(legacy_misreads))
     if pov_lines:
         lines += ["", "【当前视角人物的注意力（只写他能感知的；不要替读者补全）】"]
         lines += pov_lines
@@ -320,9 +407,19 @@ def render_authorial_block(
 
     underwrite = [item["text"] for item in soft if item["kind"] == "underwrite"]
     if underwrite:
-        lines += ["", "【允许省略 / 不必重复解释的设定（不要重新交代）】"]
+        if closing_chapter:
+            lines += ["", "【可省略的背景（只表示不必重讲设定，不等于禁止兑现本章变化）】"]
+        else:
+            lines += ["", "【允许省略 / 不必重复解释的设定（不要重新交代）】"]
         lines += [f"- {text}" for text in underwrite]
 
+    if closing_chapter:
+        closing_tail = (
+            "本章进入高收束：可以并且必须让此前留白的内容通过行动 / 结果兑现；"
+            "留白只决定怎么说，不决定是否发生。"
+        )
+    else:
+        closing_tail = "不要解释「不解释」的内容；不要重复展开「允许省略」的设定。"
     lines += [
         "",
         "【停留与结束方式】",
@@ -330,7 +427,7 @@ def render_authorial_block(
             f"本章按「{role_label}」写，收束程度：{closure_label}。"
             f"允许在已选偏爱细节/闲笔上按停留预算（{linger:.2f}；越高越允许放慢）多停留一点，"
             "但不要为凑满焦点、留白或回响而硬加内容，也不必把本章写成独立完整的小作文。"
-            "不要解释「不解释」的内容；不要重复展开「允许省略」的设定。"
+            + closing_tail
         ),
     ]
     return "\n".join(lines)
@@ -371,6 +468,10 @@ def prepare_authorial_context(
         "injected": True,
         "chapter_policy": dict(selection["chapter_policy"]),
         "focus_limit": int(selection["focus_limit"]),
+        "closing_chapter": bool(selection.get("closing_chapter")),
+        "book_underwrite_deferred_ids": list(
+            selection.get("book_underwrite_deferred_ids") or []
+        ),
         "soft_layer": list(selection["soft_layer"]),
         "omitted_entries": list(selection["omitted_entries"]),
         "hard_layer": _hard_layer_trace(hard_channels),

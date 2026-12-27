@@ -91,6 +91,7 @@ function policy(over: Partial<AuthorialChapterPolicy> = {}): AuthorialChapterPol
     closure_level: "none",
     linger_budget: 0.2,
     focus_count: 1,
+    required_change: null,
     scope: "chapter",
     source: "author",
     status: "confirmed",
@@ -130,6 +131,7 @@ function snapshot(
       closure_level: "medium",
       linger_budget: 0.3,
       focus_count: 1,
+      required_change: null,
       chapter_policy_source: "default",
     },
     counts: {
@@ -296,7 +298,7 @@ describe("AuthorialContractPanel（项目设置 · 作者性合约）", () => {
   });
 
   it("章节策略按章载入/切换默认值，保存时按当前章与当前 revision 发送", async () => {
-    const saved = policy({ chapter: 2 });
+    const saved = policy({ chapter: 2, required_change: "老周把信放到桌上" });
     apiMock.getAuthorialContract.mockResolvedValue(snapshot([entry()], { "2": saved }, 5));
     apiMock.saveAuthorialChapterPolicy.mockImplementation(
       async (_pid: number, chapter: number, body: AuthorialChapterPolicyRequest) =>
@@ -308,6 +310,7 @@ describe("AuthorialContractPanel（项目设置 · 作者性合约）", () => {
             closure_level: body.closure_level,
             linger_budget: body.linger_budget,
             focus_count: body.focus_count,
+            required_change: body.required_change ?? null,
             expires_when: body.expires_when,
           }),
         }, 6),
@@ -317,6 +320,8 @@ describe("AuthorialContractPanel（项目设置 · 作者性合约）", () => {
     expect((wrapper.get('[data-testid="authorial-policy-role"]').element as HTMLSelectElement).value).toBe("quiet");
     expect((wrapper.get('[data-testid="authorial-policy-closure"]').element as HTMLSelectElement).value).toBe("none");
     expect((wrapper.get('[data-testid="authorial-policy-linger"]').element as HTMLInputElement).value).toBe("0.2");
+    expect((wrapper.get('[data-testid="authorial-policy-required-change"]').element as HTMLInputElement).value)
+      .toBe("老周把信放到桌上");
     expect(wrapper.get('[data-testid="authorial-policy"]').text()).toContain("已由作者设置");
 
     // 切到未设置的第 3 章 → 回到默认 normal/medium/0.3/1
@@ -326,6 +331,8 @@ describe("AuthorialContractPanel（项目设置 · 作者性合约）", () => {
     expect((wrapper.get('[data-testid="authorial-policy-role"]').element as HTMLSelectElement).value).toBe("normal");
     expect((wrapper.get('[data-testid="authorial-policy-closure"]').element as HTMLSelectElement).value).toBe("medium");
     expect((wrapper.get('[data-testid="authorial-policy-linger"]').element as HTMLInputElement).value).toBe("0.3");
+    expect((wrapper.get('[data-testid="authorial-policy-required-change"]').element as HTMLInputElement).value)
+      .toBe("");
     expect(wrapper.get('[data-testid="authorial-policy"]').text()).toContain("尚未设置");
 
     // 选高潮 → 自动套用建议值（high / 0.7 / 2），但焦点数/收束仍可改
@@ -340,6 +347,7 @@ describe("AuthorialContractPanel（项目设置 · 作者性合约）", () => {
     await wrapper.get('[data-testid="authorial-policy-closure"]').setValue("low");
     await wrapper.get('[data-testid="authorial-policy-linger"]').setValue("0.45");
     await wrapper.get('[data-testid="authorial-policy-focus"]').setValue(1);
+    await wrapper.get('[data-testid="authorial-policy-required-change"]').setValue("老周拆开信并承认那晚没拦姐姐");
     await wrapper.get('[data-testid="authorial-policy-save"]').trigger("click");
     await flushPromises();
     expect(apiMock.saveAuthorialChapterPolicy).toHaveBeenCalledWith(7, 3, {
@@ -347,11 +355,57 @@ describe("AuthorialContractPanel（项目设置 · 作者性合约）", () => {
       closure_level: "low",
       linger_budget: 0.45,
       focus_count: 1,
+      required_change: "老周拆开信并承认那晚没拦姐姐",
       expires_when: null,
       expected_revision: 5,
     });
     expect(wrapper.get('[data-testid="authorial-notice"]').text()).toContain("第 3 章策略已保存");
     expect(wrapper.get('[data-testid="authorial-policy"]').text()).toContain("已由作者设置");
+    wrapper.unmount();
+  });
+
+  it("新增 pov_misread 需同时填写视角人物/误读对象/可见行动，并展示结构化误读", async () => {
+    const structured = entry({
+      id: "ae_author_misread", source: "author", status: "confirmed", kind: "pov_misread",
+      text: "把阿宁的沉默误认为责怪",
+      pov_character: "老周", misread_target: "阿宁的沉默与避开不谈",
+      misread_action: "他故意背过身去收网，把茶杯推远",
+      confidence: 1, evidence: [], decided_by: "author",
+    });
+    apiMock.createAuthorialEntry.mockResolvedValue(snapshot([structured, entry()], {}, 4));
+    const wrapper = await mountPanel(1);
+    await wrapper.get('[data-testid="authorial-draft-kind"]').setValue("pov_misread");
+    await flushPromises();
+    await wrapper.get('[data-testid="authorial-draft-text"]').setValue("把阿宁的沉默误认为责怪");
+    // 只填一部分 → 前端拦截，不请求
+    await wrapper.get('[data-testid="authorial-draft-pov-character"]').setValue("老周");
+    await wrapper.get('[data-testid="authorial-draft-misread-target"]').setValue("阿宁的沉默与避开不谈");
+    await wrapper.get('[data-testid="authorial-add-submit"]').trigger("click");
+    await flushPromises();
+    expect(apiMock.createAuthorialEntry).not.toHaveBeenCalled();
+    expect(wrapper.get('[data-testid="authorial-error"]').text()).toContain("需要同时填写");
+
+    await wrapper.get('[data-testid="authorial-draft-misread-action"]')
+      .setValue("他故意背过身去收网，把茶杯推远");
+    await wrapper.get('[data-testid="authorial-add-submit"]').trigger("click");
+    await flushPromises();
+    expect(apiMock.createAuthorialEntry).toHaveBeenCalledWith(7, {
+      kind: "pov_misread",
+      text: "把阿宁的沉默误认为责怪",
+      scope: "book",
+      scope_ref: null,
+      expires_when: null,
+      evidence: [],
+      pinned: false,
+      expected_revision: 3,
+      pov_character: "老周",
+      misread_target: "阿宁的沉默与避开不谈",
+      misread_action: "他故意背过身去收网，把茶杯推远",
+    });
+    const card = wrapper.get('[data-testid="authorial-entry-ae_author_misread"]');
+    expect(card.get('[data-testid="entry-pov-structured"]').text()).toContain("视角人物：老周");
+    expect(card.get('[data-testid="entry-pov-structured"]').text()).toContain("误读对象：阿宁的沉默与避开不谈");
+    expect(card.get('[data-testid="entry-pov-structured"]').text()).toContain("可见行动：他故意背过身去收网");
     wrapper.unmount();
   });
 

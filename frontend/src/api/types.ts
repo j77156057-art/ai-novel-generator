@@ -6076,6 +6076,9 @@ export interface AuthorialEntry {
   id: string;
   kind: AuthorialEntryKind;
   text: string;
+  pov_character?: string | null;
+  misread_target?: string | null;
+  misread_action?: string | null;
   source: AuthorialEntrySource;
   status: AuthorialEntryStatus;
   scope: AuthorialEntryScope;
@@ -6095,6 +6098,7 @@ export interface AuthorialChapterPolicy {
   closure_level: AuthorialClosureLevel;
   linger_budget: number;
   focus_count: number;
+  required_change?: string | null;
   scope: "chapter";
   source: "author";
   status: "confirmed";
@@ -6118,6 +6122,7 @@ export interface AuthorialEffective {
   closure_level: AuthorialClosureLevel;
   linger_budget: number;
   focus_count: number;
+  required_change?: string | null;
   chapter_policy_source: "author" | "default";
 }
 
@@ -6191,6 +6196,9 @@ export interface AuthorialEntryCreateRequest {
   evidence: string[];
   pinned: boolean;
   expected_revision: number;
+  pov_character?: string | null;
+  misread_target?: string | null;
+  misread_action?: string | null;
 }
 
 export interface AuthorialDecisionRequest {
@@ -6203,6 +6211,7 @@ export interface AuthorialChapterPolicyRequest {
   closure_level: AuthorialClosureLevel;
   linger_budget: number;
   focus_count: number;
+  required_change?: string | null;
   expires_when: string | null;
   expected_revision: number;
 }

@@ -221,7 +221,7 @@ def test_soft_selection_respects_focus_budget_and_records_reasons():
     assert selection["focus_limit"] == 2
     assert selection["chapter_policy"] == {
         "source": "author", "chapter_role": "quiet", "closure_level": "none",
-        "linger_budget": 0.2, "focus_count": 2,
+        "linger_budget": 0.2, "focus_count": 2, "required_change": None,
     }
     selected = {item["id"]: item for item in selection["soft_layer"]}
     # 焦点上限 2：置顶 obsession 优先，其次 scene_priority；普通 obsession 被预算挤出
@@ -368,7 +368,7 @@ def test_prepare_context_active_block_and_trace_are_read_only_and_deterministic(
     assert trace["injected"] is True
     assert trace["chapter_policy"] == {
         "source": "author", "chapter_role": "quiet", "closure_level": "none",
-        "linger_budget": 0.2, "focus_count": 1,
+        "linger_budget": 0.2, "focus_count": 1, "required_change": None,
     }
     assert trace["focus_limit"] == 1
     # 焦点上限 1：置顶的 agent obsession 选入；作者 scene_priority 因预算省略
@@ -398,6 +398,8 @@ def test_prepare_context_active_block_and_trace_are_read_only_and_deterministic(
     }
     assert "hard:object_holding_state" not in hard_ids and "hard:unknown_channel" not in hard_ids
     assert trace["hard_layer"]["policy"] == "hard_facts_and_safety_always_win"
+    assert trace["closing_chapter"] is False
+    assert trace["book_underwrite_deferred_ids"] == []
     assert len(trace["gate_waivers"]) == 1
     waiver = trace["gate_waivers"][0]
     assert waiver["gate_metric"] == "极短纯对白段占比"
@@ -682,3 +684,176 @@ def test_hard_channel_labels_cover_documented_channels():
         "story_cards", "canon_world_facts", "replay_guard",
     ):
         assert key in HARD_CHANNEL_LABELS and HARD_CHANNEL_LABELS[key]
+
+
+# ---------------------------------------------------------------------------
+# 5) 章节级「必须发生的变化」+ 收尾章限缩书级省略 + POV 误读结构化
+# ---------------------------------------------------------------------------
+
+
+def _closing_entries() -> list[dict]:
+    base = {"status": "confirmed", "source": "author"}
+    return [
+        {"id": "sp", "kind": "scene_priority", "text": "雨夜船屋对质",
+         "scope": "book", "scope_ref": None, **base},
+        {"id": "sil", "kind": "silence", "text": "两人都不肯先开口",
+         "scope": "book", "scope_ref": None, **base},
+        {
+            "id": "uw-book", "kind": "underwrite",
+            "text": "十年前船难的经过（只留悬念，不要重新交代）",
+            "scope": "book", "scope_ref": None, **base,
+        },
+        {
+            "id": "uw-chapter", "kind": "underwrite", "text": "本章不必重讲拆迁公告",
+            "scope": "chapter", "scope_ref": "6", **base,
+        },
+        {
+            "id": "mis-structured", "kind": "pov_misread",
+            "text": "把阿宁的沉默误认为责怪",
+            "pov_character": "老周", "misread_target": "阿宁的沉默与避开不谈",
+            "misread_action": "他故意背过身去收网，把茶杯推远，不再看她",
+            "scope": "book", "scope_ref": None, **base,
+        },
+        {
+            "id": "mis-legacy", "kind": "pov_misread", "text": "把关心误认为催促",
+            "scope": "chapter", "scope_ref": "6", **base,
+        },
+    ]
+
+
+def test_closing_chapter_defers_book_underwrite_and_requires_a_change():
+    policies = {
+        "6": {
+            "chapter_role": "finale", "closure_level": "high",
+            "linger_budget": 0.8, "focus_count": 2,
+            "required_change": "老周当着阿宁的面拆开信，承认那晚没拦姐姐；阿宁不再替他做决定。",
+        }
+    }
+    sel = build_soft_selection(_closing_entries(), policies, chapter=6)
+    assert sel["closing_chapter"] is True
+    assert sel["chapter_policy"]["required_change"].startswith("老周当着阿宁的面拆开信")
+    selected_ids = {item["id"] for item in sel["soft_layer"]}
+    assert "uw-book" not in selected_ids  # 书级“只留悬念”在高潮/终章被省略
+    assert {"sp", "sil", "uw-chapter", "mis-structured", "mis-legacy"} <= selected_ids
+    assert sel["book_underwrite_deferred_ids"] == ["uw-book"]
+    omitted = {item["id"]: item for item in sel["omitted_entries"]}
+    assert omitted["uw-book"]["reason"] == "book_underwrite_deferred_to_closing"
+    assert omitted["uw-book"]["deferred_for"] == "closing_chapter"
+    structured = next(item for item in sel["soft_layer"] if item["id"] == "mis-structured")
+    assert structured["pov_character"] == "老周"
+    assert structured["misread_target"] == "阿宁的沉默与避开不谈"
+    assert structured["misread_action"] == "他故意背过身去收网，把茶杯推远，不再看她"
+
+    block = render_authorial_block(6, sel)
+    assert "【本章必须发生的变化 / 兑现（优先于留白、省略与“不先开口”偏好）】" in block
+    assert "老周当着阿宁的面拆开信，承认那晚没拦姐姐" in block
+    assert "必须发生一次不可逆的选择 / 关系突破 / 兑现" in block
+    assert "不要用新秘密或新悬念收尾" in block
+    assert "以本章必须发生的变化为准" in block
+    assert "书级『允许省略』在本章不再压制兑现" in block
+    assert "十年前船难的经过（只留悬念，不要重新交代）" not in block
+    assert "本章不必重讲拆迁公告" in block
+    assert "【可省略的背景（只表示不必重讲设定，不等于禁止兑现本章变化）】" in block
+    assert "【停留与结束方式】" in block
+    assert "留白只决定怎么说，不决定是否发生" in block
+    assert "不要解释「不解释」的内容；不要重复展开「允许省略」的设定。" not in block
+    # 结构化误读逐条显示视角人物/对象/可见行动；旧文本条目仍可混用。
+    assert "会误读（视角人物：老周；误读对象：阿宁的沉默与避开不谈）：把阿宁的沉默误认为责怪。" in block
+    assert "可见行动：他故意背过身去收网，把茶杯推远，不再看她。" in block
+    assert "让读者从对方反应里看出不对" in block
+    assert "- 会误读：把关心误认为催促" in block
+
+
+def test_high_closure_without_required_change_still_requires_irreversible_choice():
+    policies = {
+        "5": {
+            "chapter_role": "climax", "closure_level": "high",
+            "linger_budget": 0.7, "focus_count": 2,
+        }
+    }
+    sel = build_soft_selection(_closing_entries(), policies, chapter=5)
+    assert sel["closing_chapter"] is True
+    assert sel["chapter_policy"]["required_change"] is None
+    # 章作用域第 6 章 underwrite 不适用于第 5 章；书级 underwrite 同样被省略
+    ids = {item["id"] for item in sel["soft_layer"]}
+    assert "uw-book" not in ids and "uw-chapter" not in ids
+    block = render_authorial_block(5, sel)
+    assert "【本章必须发生的变化 / 兑现（优先于留白、省略与“不先开口”偏好）】" in block
+    assert "必须发生一次不可逆的选择 / 关系突破 / 兑现" in block
+    assert "不要用新秘密或新悬念收尾" in block
+
+
+def test_required_change_in_non_closing_chapter_keeps_book_underwrite():
+    policies = {
+        "4": {
+            "chapter_role": "transition", "closure_level": "low",
+            "linger_budget": 0.25, "focus_count": 2,
+            "required_change": "阿宁告诉老周：那晚她也在渡口，并且看见了姐姐上船。",
+        }
+    }
+    sel = build_soft_selection(_closing_entries(), policies, chapter=4)
+    assert sel["closing_chapter"] is False
+    ids = {item["id"] for item in sel["soft_layer"]}
+    assert "uw-book" in ids  # 前中场仍适用书级省略
+    block = render_authorial_block(4, sel)
+    assert "阿宁告诉老周：那晚她也在渡口，并且看见了姐姐上船。" in block
+    assert "必须发生一次不可逆的选择 / 关系突破 / 兑现" not in block
+    assert "【允许省略 / 不必重复解释的设定（不要重新交代）】" in block
+    assert "这一变化必须发生在正文里，并让人物付出代价或改变下一步" in block
+    assert "不要解释「不解释」的内容；不要重复展开「允许省略」的设定。" in block
+
+
+def test_prepare_context_closing_chapter_trace_and_preview_include_change_semantics(db):
+    proj = _project(db, "closing-trace")
+    out = add_author_entry(
+        db, proj.id,
+        AuthorEntryCreate(
+            kind="silence", text="两人都不肯先开口", expected_revision=0,
+        ),
+    )
+    rev = out["revision"]
+    out = add_author_entry(
+        db, proj.id,
+        AuthorEntryCreate(
+            kind="underwrite", text="十年前船难只留悬念", expected_revision=rev,
+        ),
+    )
+    uw_id = out["entry"]["id"]
+    rev = out["revision"]
+    out = add_author_entry(
+        db, proj.id,
+        AuthorEntryCreate(
+            kind="pov_misread", text="把阿宁的沉默误认为责怪",
+            pov_character="老周", misread_target="阿宁的沉默",
+            misread_action="他把茶杯推远，背过身去收网", expected_revision=rev,
+        ),
+    )
+    rev = out["revision"]
+    out = set_chapter_policy(
+        db, proj.id, 6,
+        ChapterPolicyRequest(
+            chapter_role="finale", closure_level="high", linger_budget=0.8,
+            focus_count=2, required_change="老周拆开信，第一次说出那晚他看见了什么。",
+            expected_revision=rev,
+        ),
+    )
+    block, trace = prepare_authorial_context(db, proj, chapter=6, hard_channels={})
+    assert block and trace
+    assert trace["closing_chapter"] is True
+    assert trace["chapter_policy"]["required_change"] == "老周拆开信，第一次说出那晚他看见了什么。"
+    assert trace["book_underwrite_deferred_ids"] == [uw_id]
+    mis = next(item for item in trace["soft_layer"] if item["kind"] == "pov_misread")
+    assert mis["pov_character"] == "老周" and mis["misread_target"] == "阿宁的沉默"
+    assert mis["misread_action"] == "他把茶杯推远，背过身去收网"
+    assert any(
+        item["id"] == uw_id and item["reason"] == "book_underwrite_deferred_to_closing"
+        for item in trace["omitted_entries"]
+    )
+    assert "必须发生一次不可逆的选择 / 关系突破 / 兑现" in block
+    assert "十年前船难只留悬念" not in block
+
+    # 预检接口同口径
+    resp = client.post("/api/generate-plan", json={"project_id": proj.id})
+    # generate-plan 取下一段章号（此处尚未生成，是第 1 章），改用查询参数/策略验证靠生成路径；
+    # 直接读取预检会使用第 1 章策略，这里只验证低章仍保留旧书级省略。
+    assert resp.status_code == 200

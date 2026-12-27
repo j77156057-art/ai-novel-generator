@@ -3,6 +3,26 @@
 格式：`## 版本（YYYY-MM-DD）` + 分组条目（新增 / 变更 / 修复 / 安全）。
 版本号与根目录 `VERSION` 一致，`/healthz` 的 `version` 字段就是它。
 
+## 作者性合约：章节级变化/兑现与结构化误读（2026-12-28，未发版）
+
+### 新增与变更
+
+- **章节策略 `required_change`**（`authoriality/contract.py`、`context.py`）：逐章策略可填写“本章必须发生的变化 / 关系突破 / 兑现”（≤240 字）；旧策略缺省为 `None`，不改既有表列。`build_effective` 暴露该字段，Writer trace `chapter_policy.required_change` 留痕。
+- **收尾章语义**：`closure_level=high` 或 `chapter_role in {climax, finale}` 视为收尾章——即使没填 `required_change`，提示词也自动要求一次不可逆选择/关系突破/兑现，并要求结果发生在正文里、不要用新秘密/新悬念收尾。收尾章不再注入**书级** `underwrite`（“只留悬念/不要重新交代”），在 `omitted_entries` 记 `reason="book_underwrite_deferred_to_closing"`、trace 记 `book_underwrite_deferred_ids`；章作用域 `underwrite` 仍可选入，前中场行为不变。提示词新增“本章必须发生的变化 / 兑现（优先于留白、省略与‘不先开口’偏好）”块；收尾章末尾不再写“不要解释/不要重复展开”的抑制句。
+- **结构化 `pov_misread`**：作者条目/Agent 提议可带 `pov_character`（视角人物，≤64 字）、`misread_target`（误读对象，≤240 字）、`misread_action`（可见行动，≤240 字）；三项须同时给出，或全部留空走旧文本模式；非 `pov_misread` 不得携带。Writer 渲染为“会误读（视角人物：…；误读对象：…）：… 可见行动：…；不要用旁白解释，让读者从对方反应里看出不对”。旧条目的 `pov_attention.misreads` 字符串列表形状不变。
+- **UI / Agent 工具**：`AuthorialContractPanel.vue` 新增“本章必须发生的变化/兑现”输入与结构化误读三项输入/展示（新增 `pov_misread` 时三项必填）；`AuthorialProposalChatCards.vue` 展示结构化误读；`propose_authorial_contract` schema 与 `added` 投影保留三项字段；`action_catalog.py` 摘要同步；`api/types.ts` 增补可选字段（旧条目/旧场景请求形状兼容）。
+
+### 测试与验证
+
+- 后端定向：`tests/test_authoriality_contract.py`、`tests/test_authorial_context.py`、`tests/test_authorial_shadow.py`、`tests/test_action_catalog.py`、`backend/tests/test_registry_invoke_whitelist.py`、`backend/tests/test_scene_prose.py`、`tests/test_prompt_override_wiring.py`、`tests/test_opening_prompt.py` 全部通过；新增覆盖：`required_change` 持久化/投影、收尾章书级 underwrite 省略与 trace、无 required_change 仍强制不可逆选择、非收尾章对照、结构化误读校验/落库/提议/渲染、工具 schema。
+- 前端：`npm run typecheck` exit 0；`npx vitest run` **70 files / 602 passed**（+1 用例）；`npm run build` exit 0（11.25s，114 files / 3,069,785 bytes；构建后 `dist` 已删除）。
+- 后端全量门禁（隔离 worktree、叠加最终工作区代码、复制只读 `backend/novel_demo.db`、独立临时库/临时目录）：XML **tests=6913 failures=0 errors=0 skipped=0**、time=1414.548s（上一版 6906，+7 条新增/更新用例）；XML SHA256 `5c1d5919a3770047f334790faf5df8844b35679b236f878da5aad09327f52b58`；日志 19,552 bytes / SHA256 `fe1d560d1808d11bb20160224be0598ee4deadaf7331ce5ce9eb0eaf83cd2f02`（归档于 `docs/evidence/round11-authorial-chain-20261228/gate/`）。
+- 真实模型（OpenCode Go `deepseek-v4.1-flash`，thinking off；隔离 SQLite，clean 模式）：连续 6 章 A 链（无合约）vs B 链（章节级合约），各章真实模型生成。A：26 次调用 / 75,337 tokens，5/6 passed（ch3 挂旧极短对白闸），5 次重写；B：21 次调用 / 63,632 tokens，6/6 passed、0 重写（ch5/ch6 极短对白豁免各 1 次影子违规）。B 提示词 6/6 带 `required_change` 与结构化误读，ch5/ch6 自动省略 2 条书级 underwrite；链结论、连续性问题与盲评包见 ignored 文档 `docs/QA-authorial-chain-2026-12-28.md` 与 `docs/evidence/round11-authorial-chain-20261228/`。B 链在关系推进/收束上明显优于 A，但仍有连续性矛盾（ch5 已拆信/烧票，ch6 又称未拆并取出该票）与终章新钩子；clean 模式关闭了连续性守卫/状态层，需产品默认链路复测。
+
+### 边界
+
+- 本轮不启用 v4 写作校准块；不启用 Creative Spark、不改文学仲裁/候选评分；收尾章书级 underwrite 限缩仅作用于 Writer 软层选择，不修改作者存储的合约条目。
+
 ## 作者性小迭代：留白章节的极短对白闸门影子化（2026-12-28，未发版）
 
 ### 变更

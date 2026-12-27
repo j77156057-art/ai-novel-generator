@@ -1540,7 +1540,8 @@ ACTIONS: tuple[ActionSpec, ...] = (
         title="提议作者性条目",
         summary=(
             "从大纲/正文提炼候选偏爱/留白/POV 注意点并写成待确认条目（source=agent,status=proposed）；"
-            "只写提议、不生效，不能确认/置顶/停用/改章节策略；作者需在对话提议卡或项目设置里确认。"
+            "pov_misread 可附视角人物/误读对象/可见行动三元组；只写提议、不生效，"
+            "不能确认/置顶/停用/改章节策略；作者需在对话提议卡或项目设置里确认。"
         ),
         category="read",
         policy="auto_read",
