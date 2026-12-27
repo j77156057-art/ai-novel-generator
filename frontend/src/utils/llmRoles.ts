@@ -9,7 +9,7 @@
  *     漏一处就是运行时 400。这里集中成一张表，组件只读表。
  *   - SFC 的 `<script setup>` 不能 export 具名常量，所以放普通 .ts。
  */
-import type { LlmRole } from "@/api/types";
+import type { LlmConfigIn, LlmRole, LlmRoleSavePayload } from "@/api/types";
 
 /** 角色顺序 = 界面顺序（生成 → 助手 → 蒸馏）。 */
 export const LLM_ROLES: readonly LlmRole[] = ["writer", "assistant", "distiller"] as const;
@@ -88,5 +88,27 @@ export function roleMeta(role: LlmRole): LlmRoleMeta {
     savedText: "已保存。",
     supportsChain: false,
     supportsLimits: false,
+  };
+}
+
+/**
+ * 角色表单载荷 → PUT /api/settings/llm 请求体。
+ *
+ * 这里集中转换：以前 LlmSettings 的 onSave 手抄字段时漏了 thinking /
+ * budget_floor，导致界面能选思考档位、保存后却不生效；单一转换函数
+ * 让以后新增可配字段只需改一处。
+ */
+export function roleSavePayloadToConfigIn(payload: LlmRoleSavePayload): LlmConfigIn {
+  return {
+    provider: payload.provider,
+    api_key: payload.api_key,
+    model: payload.model,
+    models: payload.models ?? null,
+    role: payload.role,
+    base_url: payload.base_url ?? null,
+    max_tokens: payload.max_tokens ?? null,
+    timeout: payload.timeout ?? null,
+    thinking: payload.thinking ?? null,
+    budget_floor: payload.budget_floor ?? null,
   };
 }

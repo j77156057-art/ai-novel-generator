@@ -1,4 +1,4 @@
-﻿"""「模型 → 思考行为」实测表：能力、预算地板、以及**未验证**这一档的语义。
+"""「模型 → 思考行为」实测表：能力、预算地板、以及**未验证**这一档的语义。
 
 ## 为什么要有这个文件
 
@@ -33,8 +33,10 @@ from app.llm.thinking_models import (  # noqa: E402
     FLOOR_FULL,
     FLOOR_THINKS_LESS,
     TABLE,
+    THINK_OFF_CAPABLE,
     UNVERIFIED,
     budget_floor,
+    default_thinking_for,
     lookup,
     thinking_levels,
     thinking_mode,
@@ -65,29 +67,36 @@ def test_channel_filter_comes_first():
 
 
 # ── 2. 「未验证」这一档的语义 ─────────────────────────────────────
-def test_opencode_default_model_offers_no_switch_but_says_unverified():
-    """`deepseek-v4.1-flash`：不给开关，但**必须说清是「未实测」**。
+def test_opencode_default_model_now_offers_verified_disable_switch():
+    """OpenCode Go deepseek-v4.1-flash：2026-12-27 真实调用验证可关闭思考。
 
-    2026-11-02 拍板：「先按『未验证 ⇒ 不给开关』处理」。
-    这条钉住两件事 —— 不给开关（levels 为空），且 verification 明确写成 unverified
-    （而不是让它看起来像「这个模型本来就不思考」）。
+    旧表曾把它标为 UNVERIFIED；实测显式传 thinking={"type":"disabled"} 后
+    reasoning_tokens=0、输出完整无 `</final>`/截断，因此改为已验证的开关，
+    且渠道默认设为 off（开思考 185s 且截断；关思考 31.6s 完整）。
     """
     c = thinking_control_for("opencode-go", "deepseek-v4.1-flash")
-    assert c["mode"] == "none"
-    assert c["levels"] == ()
-    assert c["verification"] == "unverified", (
-        "未实测的模型必须标成 unverified —— 否则界面上分不清"
-        "「模型本来不思考」与「平台没做完」"
-    )
-    # 但要说明「已知它共预算」这件事（用户据此知道预算为什么要给足）
-    assert "共用" in c["note"], c["note"]
+    assert c["mode"] == "disable"
+    assert c["field"] == "thinking"
+    assert c["levels"] == ("off", "default")
+    assert c["verification"] == "verified"
+    assert c["default"] == "off"
+    assert "关" in c["note"] and "共用" in c["note"]
+    assert thinking_levels("opencode-go", "deepseek-v4.1-flash") == ("off", "default")
+    assert thinking_mode("opencode-go", "deepseek-v4.1-flash") == "disable"
+    assert lookup("opencode-go", "deepseek-v4.1-flash").thinking == THINK_OFF_CAPABLE
+    assert default_thinking_for("opencode-go") == "off"
+    assert default_thinking_for("zhipu") == "high"
 
 
 def test_unverified_offers_zero_levels_and_sends_nothing():
-    """未验证 ⇒ 一个字段都不发（不是「发了个没人认的字段」）。"""
-    assert thinking_levels("opencode-go", "deepseek-v4.1-flash") == ()
-    assert thinking_mode("opencode-go", "deepseek-v4.1-flash") == "none"
-    assert lookup("opencode-go", "deepseek-v4.1-flash").thinking == UNVERIFIED
+    """未验证的渠道/模型 ⇒ 界面上不给开关，也不发任何字段。"""
+    assert thinking_levels("zhipu", "deepseek-flash") == ()
+    assert thinking_mode("zhipu", "deepseek-flash") == "none"
+    assert lookup("zhipu", "deepseek-flash").thinking == UNVERIFIED
+    c = thinking_control_for("zhipu", "deepseek-flash")
+    assert c["mode"] == "none" and c["levels"] == ()
+    assert c["verification"] == "unverified"
+    assert c["default"] == "high"
 
 
 def test_verified_models_do_offer_levels():
@@ -119,8 +128,8 @@ def test_no_floor_for_models_we_know_nothing_about():
 
 def test_floor_applies_where_budget_is_known_to_be_shared():
     """实测共预算的模型：该给地板。"""
-    # 未验证但共预算 ⇒ 最坏情况
-    assert budget_floor("opencode-go", "deepseek-v4.1-flash") == FLOOR_FULL
+    # 已验证能关、但未关 ⇒ 按「思考少」实测档（2026-12-27：8192/180 足够）
+    assert budget_floor("opencode-go", "deepseek-v4.1-flash") == FLOOR_THINKS_LESS
     # 能关但没关 ⇒ 实测够用那一档
     assert budget_floor("openai", "deepseek-flash") == FLOOR_THINKS_LESS
 
@@ -155,10 +164,10 @@ def test_m31_floor_lands_on_the_instance():
 
 
 def test_opencode_floor_only_when_thinking_is_on():
-    """opencode-go：默认关思考 ⇒ 不加预算（行为不变）；显式开思考 ⇒ 抬到最坏情况。
+    """opencode-go：默认关思考 ⇒ 不加预算；显式开思考 ⇒ 抬到「思考少」档。
 
-    前者守住「不改变默认路径」；后者是新加的保护 ——
-    否则用户一开思考就会拿到「正文 0 字」（实测症状）。
+    2026-12-27 实测：开思考时 8192/180 仍能完整完成调用（completion 4291），
+    因此与其它可关闭思考的模型同档（FLOOR_THINKS_LESS）；默认关思考时不需要地板。
     """
     default = build_provider("opencode-go", "k", "deepseek-v4.1-flash")
     assert default.extra_body.get("thinking") == {"type": "disabled"}
@@ -166,8 +175,8 @@ def test_opencode_floor_only_when_thinking_is_on():
 
     on = build_provider("opencode-go", "k", "deepseek-v4.1-flash", thinking_off=False)
     assert "thinking" not in on.extra_body
-    assert on.max_tokens == FLOOR_FULL[0]
-    assert on.timeout == FLOOR_FULL[1]
+    assert on.max_tokens == FLOOR_THINKS_LESS[0]
+    assert on.timeout == FLOOR_THINKS_LESS[1]
 
 
 def test_opencode_is_still_the_same_class():

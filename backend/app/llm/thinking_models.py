@@ -1,4 +1,4 @@
-﻿"""「模型 → 思考行为」实测表：**一处回答三个问题**。
+"""「模型 → 思考行为」实测表：**一处回答三个问题**。
 
 ## 为什么要一张表（2026-11-02 拍板：B1）
 
@@ -67,6 +67,22 @@ THINKING_LEVELS: tuple[str, ...] = (
 #: 思考档默认值。用户原话：「之前经常因为没给高导致撞墙」——默认取高，
 #: 同时地板默认 FULL，两层保证都不会被思考吃光正文预算。
 DEFAULT_THINKING: str = "high"
+
+#: 按渠道覆盖默认思考档。
+#:
+#: OpenCode Go 的 deepseek-v4.1-flash 在 2026-12-27 真实验收中：
+#: 思考开启（默认高/渠道默认）时单篇 185s、报 reasoning token、出现 `</final>`
+#: 标签泄漏与截断；显式关闭后 31.6s、无截断。因此该渠道默认改为 `off`，
+#: 作者仍可在「模型设置」或助手对话框右上角切回「渠道默认」开启思考。
+#: 其它渠道保持历史默认 high，不改变既有行为。
+DEFAULT_THINKING_BY_PROVIDER: dict[str, str] = {
+    "opencode-go": "off",
+}
+
+
+def default_thinking_for(provider: str = "") -> str:
+    """未显式配置角色思考档时，该渠道的默认档位。"""
+    return DEFAULT_THINKING_BY_PROVIDER.get((provider or "").strip().lower(), DEFAULT_THINKING)
 
 #: 角色预算的合法区间（PUT 时校验，越界当场 400，不回退）。
 MAX_TOKENS_MIN: int = 1
@@ -141,20 +157,21 @@ TABLE: tuple[ModelThinking, ...] = (
     ModelThinking(
         provider="opencode-go",
         model_prefix="deepseek-v4.1-flash",
-        # ⚠️ 关键一条：**没实测过它能不能关**。
-        # 渠道层默认关思考（OpenCodeGoChatProvider 的 thinking_off 默认 True），
-        # 那条默认值是**照上个模型的实测搬过来的**，不是这个模型自己的实测。
-        thinking=UNVERIFIED,
-        # 但「思考 token 与正文共用预算」这一条有实测（max_tokens=64 ⇒ 正文 0 字），
-        # 所以预算地板必须按思考型给 —— 这一项不能因为「未验证」就放松。
+        # 2026-12-27 真实验收：显式 thinking={"type":"disabled"} 时
+        # reasoning_tokens=0；不关时（默认/渠道默认）会思考并可能截断正文。
+        thinking=THINK_OFF_CAPABLE,
+        # 「思考 token 与正文共用预算」有实测（max_tokens=64 ⇒ 正文 0 字）；
+        # 关闭思考后不再占用正文预算。
         budget_shared_with_thinking=True,
-        thinks_less_when_configured=False,
-        levels=(),
-        note="这个模型没有思考开关（未实测关不关得掉）。"
-             "已知：它的思考 token 与正文共用同一份 max_tokens 预算，"
-             "预算太小会让正文一个字都没有 —— 所以写手预算按思考型给足",
-        evidence="2026-11-01 实测：max_tokens=64 时 finish_reason=length、正文 0 字；"
-                 "「能不能显式关掉」**未实测**",
+        thinks_less_when_configured=True,
+        levels=("off", "default"),
+        note="可关闭思考：默认关（推荐，速度与完整性更好）；切到「渠道默认」= 开思考。"
+             "思考 token 与正文共用同一份 max_tokens 预算，预算太小会让正文一个字都没有，"
+             "所以开启思考时预算地板仍按思考型给足",
+        evidence="2026-12-27 实测（OpenCode Go，deepseek-v4.1-flash）："
+                 "显式关闭⇒reasoning_tokens=0、31.63s、1651 字且无截断/标签；"
+                 "开思考⇒reasoning_tokens>0、185.22s、1121 字且出现 </final> 与截断告警；"
+                 "更早 2026-11-01 实测 max_tokens=64 时 finish_reason=length、正文 0 字",
     ),
     # ── Command Code 网关 ──────────────────────────────────────────
     ModelThinking(

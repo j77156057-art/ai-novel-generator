@@ -16,6 +16,7 @@ import { errorText } from "@/utils/errors";
 import KgExtractPanel from "@/components/KgExtractPanel.vue";
 import RoleModelPanel from "@/components/RoleModelPanel.vue";
 import { useLlmConfig } from "@/composables/useLlmConfig";
+import { roleSavePayloadToConfigIn } from "@/utils/llmRoles";
 import type {
   LlmKgExtractSavePayload,
   LlmRole,
@@ -73,16 +74,9 @@ async function onSave(payload: LlmRoleSavePayload): Promise<void> {
   busy[role] = "save";
   notices[role] = null;
   try {
-    config.value = await api.saveLlmConfig({
-      provider: payload.provider,
-      api_key: payload.api_key,
-      model: payload.model,
-      models: payload.models ?? null,
-      role: payload.role,
-      base_url: payload.base_url ?? null,
-      max_tokens: payload.max_tokens ?? null,
-      timeout: payload.timeout ?? null,
-    });
+    // 统一走 roleSavePayloadToConfigIn：确保 thinking / budget_floor 也真的送到
+    // 后端（此前手抄字段漏了它们，界面选了思考档位保存后不生效）。
+    config.value = await api.saveLlmConfig(roleSavePayloadToConfigIn(payload));
     notices[role] = { kind: "ok", text: roleMeta(role).savedText };
   } catch (err) {
     const text = err instanceof Error ? err.message : String(err);
@@ -302,6 +296,7 @@ async function onSaveKgExtract(payload: LlmKgExtractSavePayload): Promise<void> 
       :purpose="roleMeta(role).purpose"
       :config="roleConfig(role)"
       :providers="config.providers ?? {}"
+      :thinking-options="config.thinking_options"
       :busy="busy[role]"
       :notice="notices[role]"
       :test-result="testResults[role]"

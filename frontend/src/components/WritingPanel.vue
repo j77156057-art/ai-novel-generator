@@ -32,6 +32,7 @@ import EditImpact from "@/components/EditImpact.vue";
 import EditReview from "@/components/EditReview.vue";
 import LoadingState from "@/components/LoadingState.vue";
 import WritingPackGuide from "@/components/WritingPackGuide.vue";
+import ThinkingQuickSelect from "@/components/ThinkingQuickSelect.vue";
 import { api, planGateStatus, WritingCancelled } from "@/api/client";
 import { consentForCurrentPage } from "@/utils/ensembleConsent";
 import { deslopLine } from "@/utils/manuscriptReview";
@@ -1803,6 +1804,8 @@ watch(
                 ? runtimeRepairInstruction ? `确认按建议改写第 ${currentSegmentNo} 段` : `确认覆盖第 ${currentSegmentNo} 段`
                 : "重新生成本段" }}
             </button>
+            <!-- 写作对话框内快捷切换正文生成模型（writer）的思考档位；无开关的渠道不渲染。 -->
+            <ThinkingQuickSelect role="writer" />
             <label class="faint wp-foreshadow-mode">
               伏笔
               <select

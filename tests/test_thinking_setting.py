@@ -1,4 +1,4 @@
-﻿"""思考档位（thinking）的可配置化：接口 ↔ 渠道能力必须对得上。
+"""思考档位（thinking）的可配置化：接口 ↔ 渠道能力必须对得上。
 
 ## 为什么要有这个文件
 
@@ -156,6 +156,20 @@ def test_legacy_m3_off_becomes_thinking_disabled():
 
 def test_deepseek_off_becomes_thinking_disabled():
     assert _thinking_kwargs("openai", "deepseek-v4-pro", "off") == {"thinking_off": True}
+
+
+def test_opencode_go_off_and_default_map_to_thinking_flag():
+    """OpenCode Go：off=显式关思考；default（或其它思考档）=不关（开思考）。"""
+    assert _thinking_kwargs("opencode-go", "deepseek-v4.1-flash", "off") == {"thinking_off": True}
+    assert _thinking_kwargs("opencode-go", "deepseek-v4.1-flash", "default") == {"thinking_off": False}
+    assert _thinking_kwargs("opencode-go", "deepseek-v4.1-flash", "high") == {"thinking_off": False}
+
+    c = thinking_control_for("opencode-go", "deepseek-v4.1-flash")
+    assert c["mode"] == "disable"
+    assert c["field"] == "thinking"
+    assert c["levels"] == ("off", "default")
+    assert c["default"] == "off"
+    assert c["verification"] == "verified"
 
 
 def test_empty_thinking_sends_nothing():

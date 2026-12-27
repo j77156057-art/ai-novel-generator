@@ -22,8 +22,14 @@ import type {
   LlmRoleConfig,
   LlmRoleSavePayload,
   LlmRoleTestPayload,
+  LlmThinkingControl,
   LlmTestResult,
 } from "@/api/types";
+import {
+  controlForProvider,
+  defaultThinkingLevel,
+  thinkingLabel,
+} from "@/utils/llmThinking";
 import { needsBaseUrl, roleMeta } from "@/utils/llmRoles";
 import { splitCsv as splitChain } from "@/utils/text";
 
@@ -41,6 +47,8 @@ const props = defineProps<{
   /** 当前生效配置（null = 还没取到）。 */
   config: LlmRoleConfig | null;
   providers: Record<string, LlmProviderMeta>;
+  /** 各渠道默认模型的思考控制契约（换渠道未保存时用于显示选项/默认档）。 */
+  thinkingOptions?: Record<string, LlmThinkingControl>;
   /** 父级持有的异步忙态："save" | "test" | null。 */
   busy: "save" | "test" | null;
   /** 父级持有的保存 / 测试结果提示。 */
@@ -173,8 +181,9 @@ function switchProvider(p: string): void {
   // 端点也不跨渠道复用：换回需要自定义端点的渠道时让用户重新填，
   // 否则会拿着 A 渠道的地址去打 B 渠道（表现为莫名其妙的 404）。
   form.baseUrl = "";
-  // 思考档位与渠道强弱相关：换渠道后回到「默认 high」（不拿 A 渠道的档位去打 B）。
-  form.thinking = "high";
+  // 思考档位与渠道相关：换渠道后回到该渠道的默认档（OpenCode Go=off，其余 high），
+  // 不拿 A 渠道的档位去打 B；等保存后后端会再次确认实际默认值。
+  form.thinking = defaultThinkingLevel(props.thinkingOptions?.[p]);
   // 本机模型清单属于上一个渠道的探测结果，换渠道即作废。
   localModels.value = [];
   localModelsError.value = null;
@@ -243,7 +252,9 @@ async function fetchLocalModels(): Promise<void> {
 }
 
 /** 该渠道+模型可选的思考档位（后端实测表下发，前端不重复渠道知识）。 */
-const thinkingControl = computed(() => props.config?.thinking_control ?? null);
+const thinkingControl = computed(() => controlForProvider(
+  props.config, props.thinkingOptions, form.provider, form.model,
+));
 const thinkingOptions = computed(() => {
   // mode=none：该渠道没有可用的思考开关，不给下拉（避免「选了但没效果」的假象）。
   if (!thinkingControl.value || thinkingControl.value.mode === "none") return [];
@@ -252,19 +263,6 @@ const thinkingOptions = computed(() => {
   if (form.thinking && !levels.includes(form.thinking)) levels.unshift(form.thinking);
   return levels;
 });
-/** 思考档位的中文名：内部键（high/medium/low/off）不直接展示。 */
-const THINKING_LABELS: Record<string, string> = {
-  high: "高",
-  medium: "中",
-  low: "低",
-  off: "关",
-  none: "关",
-};
-
-function thinkingLabel(level: string): string {
-  return THINKING_LABELS[level] ?? "默认";
-}
-
 const thinkingNote = computed(() => {
   const c = thinkingControl.value;
   if (!c) return "";

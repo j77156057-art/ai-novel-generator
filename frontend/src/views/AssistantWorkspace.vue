@@ -61,6 +61,7 @@ import WizardStepCard from "@/components/WizardStepCard.vue";
 import WizardPlanDebug from "@/components/WizardPlanDebug.vue";
 import WritingProgressAside from "@/components/WritingProgressAside.vue";
 import WritingPanel from "@/components/WritingPanel.vue";
+import ThinkingQuickSelect from "@/components/ThinkingQuickSelect.vue";
 import ProjectNav from "@/components/ProjectNav.vue";
 import { useLlmConfig } from "@/composables/useLlmConfig";
 import { useDistillPolling } from "@/composables/useDistillPolling";
@@ -4762,6 +4763,8 @@ onMounted(async () => {
             {{ bookSegments }} 段 · {{ bookChars === null ? "字数未知" : `${bookChars.toLocaleString()} 字` }}
           </span>
           <span v-else-if="bookSegments === 0" class="tag mono">还没写正文</span>
+          <!-- 对话框内快捷切换助手思考档位（模型设置页之外的入口；无思考开关的渠道不渲染）。 -->
+          <ThinkingQuickSelect role="assistant" :config="assistantCfg" :reload="loadLlm" />
           <!-- 模型徽标同时是设置入口：三页形态下模型设置不再占全局导航，
                助手页右上角是它的规范入口（显示当前模型 + 点开配置）。 -->
           <button

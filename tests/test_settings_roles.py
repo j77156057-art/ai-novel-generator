@@ -837,6 +837,33 @@ def test_default_thinking_is_high_for_every_role(db_session):
         )
 
 
+def test_opencode_go_default_thinking_is_off_but_explicit_level_wins(db_session):
+    """OpenCode Go 默认关思考（实测开思考 185s 且截断）；显式保存 high 仍可开。"""
+    for role in ("writer", "assistant", "distiller"):
+        assert settings.effective_thinking(role, "opencode-go") == "off", role
+    # 其它渠道保持历史默认 high，不被这次调整带偏
+    assert settings.effective_thinking("assistant", "zhipu") == "high"
+
+    settings.assistant_provider = "opencode-go"
+    settings.assistant_api_key = "k"
+    settings.assistant_model = "deepseek-v4.1-flash"
+    settings.assistant_thinking = ""
+    llm_provider_mod.reset_assistant_provider_cache()
+    reset_provider_registry()
+    block = _get(db_session)["assistant"]
+    assert block["thinking"] == "off"
+    assert block["thinking_control"]["mode"] == "disable"
+    assert block["thinking_control"]["levels"] == ("off", "default")
+    assert block["thinking_control"]["default"] == "off"
+
+    # 作者显式选了「渠道默认 / high」——仍按用户选择开思考，默认不覆盖显式值
+    settings.assistant_thinking = "high"
+    assert settings.effective_thinking("assistant", "opencode-go") == "high"
+    settings.assistant_thinking = "default"
+    assert settings.effective_thinking("assistant", "opencode-go") == "default"
+    settings.assistant_thinking = ""
+
+
 def test_minimax_legacy_effort_is_fallback_only(db_session):
     """老键 MINIMAX_REASONING_EFFORT：只对 minimax 兜底，角色显式值优先。"""
     settings.minimax_reasoning_effort = "low"

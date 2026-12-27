@@ -97,7 +97,12 @@ def thinking_control_for(provider: str, model: str = "") -> dict:
     本函数只把表**翻译成界面契约**。`mode="none"` 有两种含义，靠
     `verification` 区分：`verified`（模型本来就不思考）与 `unverified`（没测过）。
     """
-    from app.llm.thinking_models import THINK_OFF_CAPABLE, THINK_TUNABLE, lookup
+    from app.llm.thinking_models import (
+        THINK_OFF_CAPABLE,
+        THINK_TUNABLE,
+        default_thinking_for,
+        lookup,
+    )
 
     row = lookup(provider, model)
     mode = "none"
@@ -111,6 +116,8 @@ def thinking_control_for(provider: str, model: str = "") -> dict:
         "mode": mode,
         "field": field,
         "levels": row.levels if mode != "none" else (),
+        # 未显式保存档位时该渠道的默认值（换渠道时前端据此回填，而不是硬编码 high）。
+        "default": default_thinking_for(provider),
         "note": row.note,
         # 界面据此决定「没有开关」这句话怎么说。
         "verification": "verified" if row.thinking != "unverified" else "unverified",

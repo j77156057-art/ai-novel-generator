@@ -1310,6 +1310,8 @@ export interface LlmConfig {
   model: string;
   keys: Record<string, LlmKeyStatus>;
   providers: Record<string, LlmProviderMeta>;
+  /** 各渠道默认模型的思考控制契约（换渠道尚未保存时前端按它回填档位/选项）。 */
+  thinking_options?: Record<string, LlmThinkingControl>;
   effective: {
     provider: string;
     model: string;
@@ -1694,6 +1696,8 @@ export interface LlmThinkingControl {
   field: string | null;
   /** 可选档位；none 时为空数组。 */
   levels: string[];
+  /** 未显式保存档位时该渠道的默认值（opencode-go=off，其余=high）。 */
+  default?: string;
   note: string;
   verification: "verified" | "unverified";
   evidence: string;

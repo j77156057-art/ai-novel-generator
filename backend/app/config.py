@@ -985,7 +985,7 @@ class Settings(BaseSettings):
         `provider` 留空时按角色推断实际渠道：writer 看 `writer_provider`，
         为空则回落到它委托的 legacy 渠道 `llm_provider`；其余角色看 `<role>_provider`。
         """
-        from app.llm.thinking_models import DEFAULT_THINKING
+        from app.llm.thinking_models import default_thinking_for
 
         explicit = str(getattr(self, f"{role}_thinking", "") or "").strip().lower()
         if explicit:
@@ -999,7 +999,9 @@ class Settings(BaseSettings):
         legacy = str(self.minimax_reasoning_effort or "").strip().lower()
         if channel == "minimax" and legacy:
             return legacy
-        return DEFAULT_THINKING
+        # 渠道默认：OpenCode Go 默认 off（实测开思考会拖慢并截断正文），
+        # 其余渠道保持 high。作者可在角色设置 / 对话框中显式切换。
+        return default_thinking_for(channel)
 
     def get_provider_config(self, role: str) -> dict[str, object]:
         """按 role 读取 writer / assistant / distiller 的独立配置块。

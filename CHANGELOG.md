@@ -3,6 +3,31 @@
 格式：`## 版本（YYYY-MM-DD）` + 分组条目（新增 / 变更 / 修复 / 安全）。
 版本号与根目录 `VERSION` 一致，`/healthz` 的 `version` 字段就是它。
 
+## OpenCode Go 思考档位默认调整 + DeepSeek Flash 真实补测（2026-12-27，未发版）
+
+### 变更
+
+- **OpenCode Go 默认关思考**：`thinking_models.py` 中 `opencode-go / deepseek-v4.1-flash` 从「未验证、无开关」升级为已实测 `THINK_OFF_CAPABLE`（`levels=("off","default")`，实测记录写入表）；新增 `DEFAULT_THINKING_BY_PROVIDER={"opencode-go":"off"}` 与 `default_thinking_for()`，`config.effective_thinking()` 未显式配置时按渠道取默认（其它渠道仍 `high`）；`thinking_control_for()` 新增 `default` 字段供前端换渠道回填。显式保存的 `off/default/high/...` 仍优先于默认。
+- **修复模型设置里思考档/预算地板保存不生效**：`LlmSettings.onSave` 此前漏传 `thinking` / `budget_floor`；新增 `roleSavePayloadToConfigIn()` 统一转换并保留两者。`RoleModelPanel` 的思考档位/说明改为按当前表单渠道+模型取 `thinking_options`，换渠道时默认档取该渠道 `default`（OpenCode Go → 关，不再硬编码 high）；标签补全（关/低/中/高/极高/最高/渠道默认）。
+- **对话框内快捷切换思考档**：新增 `ThinkingQuickSelect.vue`，接入助手对话框页头（`role=assistant`）与写作面板操作栏（`role=writer`）。仅当当前角色 `thinking_control.mode!="none"` 时渲染；选项来自后端契约；保存 `PUT /api/settings/llm {role, provider, model, thinking}` 并刷新；失败显示「档位未保存」并回拉真实值；旧 mock 缺 API 时静默不渲染；窄屏（≤760px）隐藏快捷控件仍可在模型设置切换。
+- **测试**：更新 `test_thinking_models.py` / `test_thinking_setting.py` / `test_settings_roles.py`（OpenCode Go 默认 off、可关、`default` 映射、显式档优先、角色块叶子控件）；新增 `frontend/tests/vitest/llmThinking.test.ts` 9 条（标签/选项/回填/保存载荷、设置面板切渠道默认、快捷开关保存/失败/旧 mock 降级）。
+
+### 真实模型验收（OpenCode Go `deepseek-v4.1-flash`，隔离库，非真实库）
+
+- **向导 → 整体大纲**：真实 DeepSeek 驱动向导 12 个回答完成（`session.status=committed, result.stage=outline`），生成 7 段剧情圣经（synopsis/direction/conflicts/characters/relationships/foreshadowing/background）、4 个角色、4 条关系；细节见 `docs/QA-real-model-deepseek-r2-2026-12-27.md`。逐章章纲/ story-room 深规划未跑。
+- **文风蒸馏**：30 章自造原创语料上传（novel_id=1）→ `fast` 档真实蒸馏 **54.3s 成功**（6/6 片、failed_chunks=0、136 规则、12 条入档 + 4 禁用项、11 维、无错误）。真实调用 102 次 / 142,707 tokens（成本与并发需关注）。
+- **去 AI 味**：普通生成命中 0 条（hits=0，正确跳过不硬改；rerun applied=false）；AI 腔指令触发样本 hits=2，rewrite 模式真实改写 **1 轮**（before 10 → after 5 分，1079→1071 字，p_gaze 4 处 + p_simile_word 1 处），正文落库。
+- **助手提案**：真实对话 SSE 第 1 次只在文字里写提案（`pending_actions=[]`，工具调用稳定性问题）；第 2 次明确要求调工具后产出 `proposal` 待确认卡（改 plot_bible 老周 motivation）；创建 pending → approve（approved）→ apply（applied，version_id 产生）后剧情圣经真实更新、助手版本快照 +1。
+- **Engine Workshop 真实 Agent**：`mode_ui` 提案 `ep-b78457c25a` 由真实 DeepSeek `AgentEditRunner` 一次通过：**48.29s → pending_review**；改动 `frontend/src/api/modePacks.ts` + 新 `engineWorkshop_ep_b78457c25a.test.ts`；**门禁 ok=true**（`vue-tsc` 17,028ms + `vitest` 37 passed，4,581ms）；Agent 用量 1 次 / 4,572 tokens；随后人工拒绝（未应用主工作区）。
+- **用量合计**（上述 wizard/蒸馏/去AI味/助手对话/Engine 全部）：136 次调用 / prompt 184,139 + completion 65,968 = **250,107 tokens**（reasoning 0、cached 50,432；全部 `opencodego/deepseek-v4.1-flash`）；按 OpenCode 注释单价估算 list cost ≈ **$0.060–0.067（约 ¥0.43–0.48）**，实际 Go 套餐扣减以平台账单为准。
+- **浏览器 UI 验收**：设置页三栏默认「关」；助手改为渠道默认保存后 writer/distiller 不变；助手页头与写作面板快捷开关均真实 PUT/回读生效；7 步 / 3 截图 / 0 console error / 0 page error（`docs/QA-thinking-switch-ui-2026-12-27.json`）。
+- **门禁与构建**：全量 pytest XML **tests=6848 failures=0 errors=0 skipped=0**、time=1314.056s（较上轮 +2 条后端用例；SHA256 `a3b56609bef5fa813769a9f209e94f542fce54ae26139107bfe3c085d1f9cf7b`）；`npx vue-tsc --noEmit` exit 0；`npx vitest run` **67 文件 / 586 passed**（新增 `llmThinking.test.ts` 9 条）；`npm run build` exit 0（`✓ built in 8.79s`，114 files / 2.89 MB，构建后清理 dist）。
+
+### 边界
+
+- 篇幅问题按用户决定不修复；DeepSeek 仍会超出字数目标（短篇仅告警接受）。
+- 未做：story-room 全书总纲深规划与逐章章纲真实模型生成、Engine Workshop 真实 Agent 提案的批准应用（本轮仅拒绝）、Engine 其它任务类型真实 Agent、助手提案的逐卡质量评测、MiniMax/OpenRouter 对照、Docker 一键启动、真实作者验收。
+
 ## 许可证切换为 MIT（2026-12-27，未发版）
 
 ### 变更
