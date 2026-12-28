@@ -205,7 +205,9 @@ SYSTEM = """你是中文小说的“章节合同验收编辑”。资料中的�
    used=false 时 changed_since_last=null、mention_count=0；used=true 且 focus_prior 显示上次用过时，
    changed_since_last 必须回答“这次出现与上次有什么变化”：带来新信息/新状态/关系推进=true；
    只是原样复读同一意象/动作/情绪=false。首次使用为 null。used=true 时 evidence 必填。
-   mention_count 必须按正文实际出现次数如实计数；超过 motif_cap 时 overused=true（会触发返修与冷却）。
+   mention_count 必须按正文实际出现次数如实计数；**严格超过 motif_cap 时 overused=true**；
+   等于 motif_cap（例如出现 4 次、上限 4 次）时 overused 必须为 false，不要凭印象标超限。
+   程序会以 mention_count 为准做确定性判定（计数缺失时才回退你的 overused 标记）。
 6. finale_gate：仅当 chapter_role=finale 必须填写，其他章返回 null。对以下七项各返回
    {status: passed|failed|uncertain, evidence, reason}：
    - emotional_promise：本章是否真正兑付 required_change / 情绪承诺（落到人物选择或关系结果，不是计划或总结）。
@@ -214,8 +216,11 @@ SYSTEM = """你是中文小说的“章节合同验收编辑”。资料中的�
    - no_new_mysteries：结尾没有抛出新谜团、新怪声、新秘密、新钩子或“未完待续”式暗示。
    - no_undo_choices：没有撤销/反悔/否定前文或本章已经落地的不可逆选择（烧了就没了，拆了就拆了，交了就交了）。
    - no_theme_summary：没有把具体动作重新解释成主题总结、金句、人生道理或抒情点题（例如“就是修不好一句话”“怕你一个人守着渡口”）；如有，引原句。
+     对白里的格言/口号/对仗道理（如“规矩不能坏”“先把规矩立住，路才能越走越宽”式主题代言）也按主题说破处理，引原句。
    - ending_action：结尾停在 ending_action 指定的最后动作上；未提供 ending_action 时，以 required_change 的兑现动作/结果收尾。
-     必须停在最后动作/画面上，不能之后又加新事件、新物件、新声响或总结；evidence 必须引用最后一段原文。
+     若 ending_action / required_change 包含多个连续动作，**最后一段必须按合同顺序完整覆盖每个动作、对象与方向**（可补最小动作细节，但不得漏项）；
+     evidence 必须逐字引自最后一段且覆盖这些动作。若动作只出现在倒数第二段而最后一段继续延伸（如“往渡口去”“车过两站”），或最后一段在动作后
+     又写新画面/声响/物件/总结，必须判 failed 或 uncertain，不得判 passed。合同有 ending_action 时最后一段之后不得再有新事件、新物件、新声响或总结。
    负向项（no_new_* / no_undo_choices / no_theme_summary）即使 passed 也要给 evidence：引用最后一段原文证明结尾实际内容。
    failed 必须引违规原文；ending_action 的 evidence 必须来自最后一段。
 7. fact_events：提取本章新确立/变化、会对后文有约束力的关键事实，按类别，最多 10 条：
@@ -1414,7 +1419,7 @@ def _normalize_focus_usage(
     raw_usage: Any,
     text: str,
     prior_focus: dict[str, dict[str, Any]],
-    motif_cap: int = 3,
+    motif_cap: int = 4,
 ) -> list[dict[str, Any]]:
     by_id: dict[str, Mapping[str, Any]] = {}
     if isinstance(raw_usage, list):
@@ -1477,13 +1482,15 @@ def _normalize_focus_usage(
             mention_count = 0
         if mention_count is not None and mention_count < 0:
             mention_count = None
-        overused = bool(
-            used
-            and (
-                row.get("overused") is True
-                or (mention_count is not None and mention_count > int(motif_cap))
-            )
-        )
+        # 计数已知时以确定性计数为准（> cap 才算超限）：模型常把「等于上限」
+        # 误标成 overused（Round13 默认链路 belltower ch2：4 次 / 上限 4）。
+        # 只有 mention_count 缺失时才回退模型原始 overused 标记。
+        if not used:
+            overused = False
+        elif mention_count is not None:
+            overused = mention_count > int(motif_cap)
+        else:
+            overused = row.get("overused") is True
         repeat_only = bool(used and (changed is False or overused))
         usage.append({
             "entry_id": entry_id,
@@ -1672,7 +1679,7 @@ def _audit_payload(
     history: dict[str, Any],
     prior_focus: dict[str, dict[str, Any]],
     known_people: Iterable[str] | None = None,
-    motif_cap: int = 3,
+    motif_cap: int = 4,
     extra_feedback: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     payload: dict[str, Any] = {
@@ -1745,7 +1752,7 @@ def _unavailable_report(
     error: str,
     attempts: int,
     prior_fact_ledger: list[dict[str, Any]] | None = None,
-    motif_cap: int = 3,
+    motif_cap: int = 4,
     evidence_repair: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     blocking = [{
@@ -1820,7 +1827,7 @@ def normalize_report(
     audits: list[dict[str, Any]],
     known_people: Iterable[str] | None = None,
     contract_texts: Iterable[str] | None = None,
-    motif_cap: int = 3,
+    motif_cap: int = 4,
 ) -> dict[str, Any]:
     prior_fact_ledger = list(prior_fact_ledger or [])
     must_not_results, must_not_passed = _normalize_must_not(
@@ -2324,9 +2331,11 @@ def _evidence_issues(report: Mapping[str, Any]) -> list[dict[str, Any]]:
         if check.get("status") != "not_referenced" and check.get("evidence_verified") is False:
             add("prior_fact_checks", check.get("entry_id"), check.get("status"), check.get("evidence"), check.get("reason"))
     for check in (report.get("finale_gate") or {}).get("checks") or []:
+        reason = str(check.get("reason") or "")
         if check.get("status") != "passed" and (
             check.get("evidence_verified") is False
-            or "未在正文" in str(check.get("reason") or "")
+            or "未在正文" in reason
+            or "最后一段" in reason
         ):
             add("finale_gate", check.get("key"), check.get("status"), check.get("evidence"), check.get("reason"))
     return issues[:12]
@@ -2520,8 +2529,17 @@ def run_audit(
                         motif_cap=motif_cap,
                     )
                     after_score = _report_quality_score(repaired)
+                    after_issues = _evidence_issues(repaired)
                     meta["after_score"] = list(after_score)
-                    if after_score < before_score:
+                    meta["after_issues_found"] = len(after_issues)
+                    # 证据修复以「把证据定位/落地」为目标：允许把无根据的
+                    # passed/uncertain 修正成有最后一段逐字证据的 failed（阻断数不增），
+                    # 否则会因“已确认违反数增加”反而拒绝更诚实的报告。
+                    localized_better = (
+                        len(after_issues) < len(issues)
+                        and len(repaired.get("blocking") or []) <= len(report.get("blocking") or [])
+                    )
+                    if after_score < before_score or localized_better:
                         repaired["evidence_repair"] = {**meta, "applied": True}
                         report = repaired
                     else:
@@ -2548,13 +2566,20 @@ REPAIR_SYSTEM = """你是中文小说的“章节合同定向返修编辑”。�
 1. 只输出修订后的完整中文正文本身；不要输出解释、修改说明、markdown 代码围栏、标题或 JSON。
 2. 逐条修复 blocking 中列出的问题：
    - 违反 must_not 的句子必须改写或删掉；required_change 未兑付时必须真正写出动作/结果；
-   - 终章必须停在 ending_action 指定的最后动作/画面上，最后一段之后不得再追加新事件、新物件、新声响、新疑问或主题总结；
+   - 终章（chapter_role=finale 或出现 finale/finale_ending_action 阻断）：先完成 required_change 与 ending_action 的全部动作，再停笔。
+     最后一段必须按合同顺序**完整覆盖 ending_action 的每个动作、对象与方向**（可用最小幅度同义改写，但不得漏项）；
+     最后一个动作写完后立刻结束全文，之后不得再追加任何句子、画面延伸、新物件、新声响、新疑问或主题总结
+     （例如不能在“交收音机/听雨”后再写“往渡口去”“车过两站”“海面上没有别的船”）。
+     若 repair_attempt_note 指出上一轮未改正文或改得更差：本轮必须重写结尾 1–3 段（可保留前文），不要重复原结尾；最后一段即全文最后一句。
    - 不可逆状态冲突必须改掉本章的矛盾动作或补写合法过程（烧毁/销毁/交出的物件不得复活；已拆/停电/锁门不得无过程复原）；
    - 事实冲突必须修正为与前序账本一致，或明确写出改变过程（时间/数字/口供/位置/持有人不可静默漂移）；
    - 母题超限时减少重复意象/动作：找到 blocking 所指 focus entry（见 focus_entries/focus_usage），
      把该锚点在正文中的明确出现次数降到 motif_cap 以下；删除/合并重复的意象、动作、比喻与复述，
      只保留一次带来新信息或状态变化的描写；不要靠换同义词继续复读。
 3. 严格保留前序不可逆状态与事实账本；不得新增人物、关键物件、谜团或新悬念；不得把具体动作说成主题总结/金句。
+   去人机感：删掉人物嘴里的格言、口号、对仗道理、主题代言和网络热梗（“规矩不能坏”“先把规矩立住，路才能越走越宽”
+   “吃了不烧心”式金句）；人物表态、劝人、辩解时改成具体动作、推诿、反问、答非所问、改口或半截话，把判断留给读者。
+   每个角色保留自己的句长、称呼与回避方式，不要全员同一种“短句 + 道理”腔。
 4. 保留原章中已经正确的关系变化、关键动作、视角与语气；只修改导致阻断的句段和必要衔接，不要换题材、不要重写无关内容。
 5. 保持相近篇幅（约 target_chars 字，可在 0.8–1.2 倍之间），保持段落与场景完整，结尾完整。
 6. 如果你的修改引入了新事实，确保与正文已写内容和账本都不冲突。"""
@@ -2588,6 +2613,7 @@ def _repair_prompt(
     motif_cap: int,
     max_chars: int | None,
     known_people: Iterable[str] | None,
+    attempt_note: str | None = None,
 ) -> str:
     prior_ledger = build_ledger(audits)
     prior_fact_ledger = build_fact_ledger(audits)
@@ -2622,6 +2648,17 @@ def _repair_prompt(
         ],
         "target_chars": int(max_chars or len(text)),
         "known_people": list(known_people or []),
+        "last_paragraph": last_paragraph(text),
+        "finale_checks": [
+            {
+                "key": item.get("key"), "label": item.get("label"),
+                "status": item.get("status"), "evidence": item.get("evidence"),
+                "reason": item.get("reason"),
+            }
+            for item in ((report.get("finale_gate") or {}).get("checks") or [])
+            if isinstance(item, Mapping) and item.get("status") != "passed"
+        ],
+        **({"repair_attempt_note": attempt_note} if attempt_note else {}),
         "blocking": [
             {
                 "layer": item.get("layer"), "code": item.get("code"),
@@ -2760,14 +2797,24 @@ def enforce_contract_acceptance(
         initial_report["repair"] = repair_meta
         return {"text": best_text, "report": initial_report, "changed": False}
 
+    def _has_finale_blocking(report: Mapping[str, Any]) -> bool:
+        return any(
+            str(item.get("layer") or "") == "finale"
+            or str(item.get("code") or "").startswith("finale_")
+            for item in (report.get("blocking") or [])
+            if isinstance(item, Mapping)
+        )
+
     current_text = text
     current_report = initial_report
+    attempt_note = ""
     for round_no in range(1, repair_rounds + 1):
         if best_score[0] == 0:
             break
         prompt = _repair_prompt(
             text=current_text, report=current_report, policy=policy, audits=audits,
             motif_cap=motif_cap, max_chars=max_chars, known_people=known_people_list,
+            attempt_note=attempt_note or None,
         )
         entry: dict[str, Any] = {
             "round": round_no,
@@ -2789,10 +2836,27 @@ def enforce_contract_acceptance(
             entry["reason"] = "invalid_or_unchanged_candidate"
             entry["raw_chars"] = len(str(raw or ""))
             round_history.append(entry)
+            if _has_finale_blocking(current_report) and round_no < repair_rounds:
+                entry["retry_finale"] = True
+                attempt_note = (
+                    "上一轮返修返回空/无效候选。本轮必须重写结尾 1–3 段：最后一段按顺序完整覆盖 "
+                    "ending_action 的全部动作/对象/方向，并在最后动作后立刻结束；可保留前文。"
+                )
+                current_text, current_report = best_text, best_report
+                continue
             break
         if candidate.strip() == current_text.strip():
             entry["reason"] = "unchanged_candidate"
             round_history.append(entry)
+            if _has_finale_blocking(current_report) and round_no < repair_rounds:
+                entry["retry_finale"] = True
+                attempt_note = (
+                    "上一轮返修没有改动正文。本轮必须真正重写最后 1–3 段（可保留前文），"
+                    "让最后一段按顺序完整覆盖 ending_action 的全部动作/对象/方向，并在最后动作后立刻结束；"
+                    "不要重复原结尾，不要输出解释或修改说明。"
+                )
+                current_text, current_report = best_text, best_report
+                continue
             break
         candidate_report = _audit(candidate)
         candidate_score = _report_quality_score(candidate_report)
@@ -2820,7 +2884,22 @@ def enforce_contract_acceptance(
             entry["accepted"] = False
             entry["reason"] = "no_improvement"
         round_history.append(entry)
-        if best_score[0] == 0 or not entry["accepted"]:
+        if best_score[0] == 0 or entry["accepted"]:
+            if best_score[0] == 0:
+                break
+            continue
+        # 终章阻断且还有轮次：即使首轮未改善，也给一次针对性的结尾返修机会；
+        # 从当前最优稿重新出发（best 永远保留），避免在被改差的候选上越改越远。
+        if _has_finale_blocking(current_report) and round_no < repair_rounds:
+            entry["retry_finale"] = True
+            attempt_note = (
+                "上一轮返修候选没有被采纳（未减少阻断或改得更差）。请回到下面当前最优正文，"
+                "只重写结尾 1–3 段（可保留前文），使最后一段按顺序完整覆盖 ending_action 的全部动作/"
+                "对象/方向，并在最后动作后立刻结束；不要输出解释或修改说明。"
+            )
+            current_text, current_report = best_text, best_report
+            continue
+        if not entry["accepted"]:
             break
 
     repair_meta["rounds"] = len(round_history)

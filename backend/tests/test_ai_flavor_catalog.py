@@ -132,6 +132,36 @@ def test_multi_speaker_paragraphs_reported_not_forced():
     assert rule["verdict"] == "hit"
 
 
+def test_dialogue_maxim_flags_ai_short_drama_style_aphorisms():
+    """Round14：对白里的“规矩体/格言体/不烧心体”只作 mid 提示，不硬判。"""
+    from app.generation.ai_flavor_catalog import locate
+
+    one = "她说：“规矩不能坏。”"
+    report_one = scan(one)
+    rule_one = _rule(report_one, "p_dialogue_maxim")
+    assert rule_one["count"] == 1
+    assert rule_one["exceeded"] is False  # 偶发一句金句不报
+    assert rule_one["enforced"] is False
+
+    text = (
+        "老周说：“规矩不能坏。”\n"
+        "阿宁说：“你学手艺是为了修更多东西，不是为了在这破楼里耗一辈子。”\n"
+        "陆守拙说：“锈是它的年头，不是毛病。”\n"
+        "小满说：“贵是贵点，但吃了不烧心。”\n"
+    )
+    report = scan(text)
+    rule = _rule(report, "p_dialogue_maxim")
+    assert rule["count"] == 4
+    assert rule["exceeded"] is True
+    assert rule["enforced"] is False
+    assert rule["verdict"] == "hit"
+    assert len(locate(text, "p_dialogue_maxim")) == 4
+    assert "格言体" in prompt_block() and "规矩不能坏" in prompt_block()
+    # 正常对白不应命中
+    clean = "老周说：“明天雨停了，我把它拿回去看看。”阿宁说：“你别忘了。”"
+    assert _rule(scan(clean), "p_dialogue_maxim")["count"] == 0
+
+
 def test_two_multi_speaker_paragraphs_are_allowed():
     text = "\n".join(["「走。」「嗯。」"] * 2 + ["他走了。"])
     rule = _rule(scan(text), "p_dialogue_jam")
@@ -268,6 +298,7 @@ LOCATE_SAMPLE = "\n".join([
     "他既想去又怕去还懒得去。",
     "首先，他没有钱。其次，他没人。第一，他没有时间。",
     "总之，这事没戏。",
+    "老周说：“规矩不能坏。”",
 ])
 
 #: 不可定位的规则（全局统计量）。
@@ -283,7 +314,7 @@ def _count(rule_id: str) -> int:
 def test_all_thirty_four_rules_locate_something():
     """V1：34 条可定位规则逐条有非空定位结果；`p_para_cv` 恒为空。"""
     locatable = [r.id for r in RULES if r.id not in UNLOCATABLE]
-    assert len(locatable) == 36
+    assert len(locatable) == 37
     for rule_id in locatable:
         spans = locate(LOCATE_SAMPLE, rule_id)
         assert spans, rule_id
@@ -351,11 +382,13 @@ def test_flag_label_uses_short_labels_for_the_historic_four():
     assert flag_label("p_colon_reveal") == "冒号揭示"
     assert flag_label("p_emotion_gesture") == "情绪配动作"
     assert flag_label("p_dialogue_explain") == "对白解释"
+    assert flag_label("p_dialogue_maxim") == "格言式对白"
     # 其余回落 Rule.label（长标签）
     assert flag_label("p_inventory") == next(
         r.label for r in RULES if r.id == "p_inventory")
     assert set(FLAG_LABELS) == {
-        "p_gaze", "p_colon_reveal", "p_emotion_gesture", "p_dialogue_explain"}
+        "p_gaze", "p_colon_reveal", "p_emotion_gesture", "p_dialogue_explain",
+        "p_dialogue_maxim"}
 
 
 def test_sentence_spans_reproduce_the_split_sentences():
@@ -440,11 +473,11 @@ def test_simile_type_ratio_is_arbitrated_by_reference_corpus():
 
 
 def test_new_rules_are_registered_with_both_threshold_sides():
-    """4 条新判据：`RULES` 39 条、可定位 36 条、两条全局统计量不可定位。"""
+    """新判据：`RULES` 40 条、可定位 37 条、两条全局统计量不可定位。"""
     from app.generation.ai_flavor_catalog import locate
 
     ids = [r.id for r in RULES]
-    assert len(RULES) == 39
+    assert len(RULES) == 40
     for rule_id in ("p_simile_type", "p_simile_word", "p_syllable_rhythm", "p_low_freq"):
         assert rule_id in ids
     assert locate("他像一堵墙。", "p_syllable_rhythm") == []

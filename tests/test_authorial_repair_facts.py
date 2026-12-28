@@ -407,6 +407,40 @@ def test_motif_overuse_blocks_authorial_and_extends_cooldown():
     assert cooldown["ae_a"]["cooldown_until_chapter"] == 8  # 第 6 章使用；复读/超限冷却到第 8 章
 
 
+def test_motif_overuse_uses_deterministic_count_when_mention_count_known():
+    """Round14：计数已知时 overused 只由 > motif_cap 决定，不信模型自相矛盾的标记。"""
+    entries = [{"entry_id": "ae_a", "kind": "obsession", "text": "旧收音机"}]
+    text = "旧收音机响了一下，又旧收音机。"
+
+    def usage(count, raw_overused):
+        return A._normalize_focus_usage(
+            entries,
+            [{"entry_id": "ae_a", "used": True, "changed_since_last": True,
+              "mention_count": count, "overused": raw_overused,
+              "evidence": "旧收音机", "change_note": "同上章一样只是沙沙声"}],
+            text, {}, motif_cap=4,
+        )[0]
+
+    # 4 次、上限 4：模型误标 overused=True 也不能阻断（Round13 belltower ch2 实际误杀）。
+    assert usage(4, True)["overused"] is False
+    # 5 次：模型漏标 overused=False 仍按确定性计数判超限。
+    assert usage(5, False)["overused"] is True
+    # 计数缺失时才回退模型原始标记。
+    assert usage(None, True)["overused"] is True
+    assert usage(None, False)["overused"] is False
+
+    raw = _raw(focus_usage=[{
+        "entry_id": "ae_a", "used": True, "changed_since_last": True,
+        "mention_count": 4, "overused": True, "evidence": "旧收音机", "change_note": "复读",
+    }])
+    report = A.normalize_report(
+        raw, text=text, chapter=2, policy=_normal_policy(),
+        prior_ledger=[], prior_fact_ledger=[], focus_entries=entries, audits=[],
+    )
+    assert report["authorial_passed"] is True
+    assert not any(b["code"] == "motif_cap_exceeded" for b in report["blocking"])
+
+
 def test_focus_window_cap_blocks_repeated_use_after_cooldown_until_window_passes():
     entries = [
         {"id": "ae_a", "kind": "obsession", "text": "旧收音机", "scope": "book",
@@ -611,6 +645,116 @@ def test_enforce_keeps_original_when_repair_is_not_better_and_disabled_makes_no_
     assert disabled["changed"] is False
     assert disabled["report"]["repair"]["outcome"] == "disabled"
     assert len(disabled_provider.calls) == 1
+
+
+def test_evidence_repair_accepts_grounded_finale_failure_with_last_paragraph_evidence():
+    """终章证据修复：把「passed 但引倒数第二段」纠正为「failed 且引最后一段」应被采纳。"""
+    policy = _policy()
+    text = (
+        "雨停之前，老周把修好的收音机用油布包好交给阿宁。\n"
+        "两人并肩坐在门槛上听雨，谁也没有再提明天，雨声把旧铁皮顶敲得很轻。"
+    )
+    raw = _passing_raw_for(text, policy)
+    raw["finale_gate"]["ending_action"] = {
+        "status": "passed",
+        "evidence": "雨停之前，老周把修好的收音机用油布包好交给阿宁。",
+        "reason": "以为停在交收音机",
+    }
+    fixed = _passing_raw_for(text, policy)
+    fixed["finale_gate"]["ending_action"] = {
+        "status": "failed",
+        "evidence": A.last_paragraph(text),
+        "reason": "交出收音机后又追加听雨画面，未停在合同最后动作",
+    }
+    provider = ScriptedProvider(
+        audits=[json.dumps(raw, ensure_ascii=False)],
+        evidence=[json.dumps(fixed, ensure_ascii=False)],
+    )
+    report = A.run_audit(
+        provider, text=text, chapter=6, policy=policy, history=[],
+        max_attempts=1, retry_backoff_seconds=0.0, evidence_repair=True,
+    )
+    ending = next(row for row in report["finale_gate"]["checks"] if row["key"] == "ending_action")
+    assert ending["status"] == "failed"
+    assert ending["evidence_verified"] is True
+    assert report["evidence_repair"]["attempted"] is True
+    assert report["evidence_repair"]["applied"] is True
+    assert report["evidence_repair"]["after_issues_found"] == 0
+    assert report["finale_passed"] is False
+
+
+def test_finale_repair_retries_after_no_improvement_and_rewrites_tail():
+    """终章返修：首轮候选更差时不停手，第二轮带针对性提示重写结尾并采用。"""
+    policy = _policy()
+    original = (
+        "天还没亮，雨丝落在铁皮顶上。老周把修好的收音机用油布包好，试了试声音，交给阿宁。"
+        "阿宁抱着收音机站了一会儿，又把旧信和存根收进帆布袋。\n"
+        "两人并肩坐在门槛上听雨，谁也没有再提明天。\n"
+        "老周起身拎起马灯，往渡口去，阿宁跟在他身后。"
+    )
+    last = A.last_paragraph(original)
+    failing = _passing_raw_for(original, policy)
+    failing["finale_gate"]["ending_action"] = {
+        "status": "failed", "evidence": last, "reason": "交收音机后又追加往渡口去",
+    }
+    candidate = original.replace("谁也没有再提明天", "谁也没有提明天的事")
+    worse = _passing_raw_for(candidate, policy)
+    worse["finale_gate"]["ending_action"] = {
+        "status": "failed", "evidence": A.last_paragraph(candidate), "reason": "结尾仍延伸",
+    }
+    worse["must_not_results"][0] = {
+        "id": "must_not_001", "status": "violated", "evidence": A.last_paragraph(candidate),
+    }
+    fixed = (
+        "天还没亮，雨丝落在铁皮顶上。老周把修好的收音机用油布包好，试了试声音，交给阿宁。"
+        "阿宁抱着收音机站了一会儿，又把旧信和存根收进帆布袋。\n"
+        "两人并肩坐在门槛上听雨，谁也没有再提明天，雨声把旧铁皮顶敲得很轻。"
+    )
+    provider = ScriptedProvider(
+        audits=[
+            json.dumps(failing, ensure_ascii=False),
+            json.dumps(worse, ensure_ascii=False),
+            json.dumps(_passing_raw_for(fixed, policy), ensure_ascii=False),
+        ],
+        repairs=[candidate, fixed],
+    )
+    result = A.enforce_contract_acceptance(
+        provider, text=original, chapter=6, policy=policy, history=[],
+        audit_attempts=1, evidence_repair=False, repair_enabled=True, repair_rounds=2,
+        max_chars=1800,
+    )
+    assert result["changed"] is True
+    assert result["text"] == fixed
+    rep = result["report"]["repair"]
+    assert rep["outcome"] == "passed"
+    assert rep["rounds"] == 2
+    assert rep["text_changed"] is True
+    hist = rep["history"]
+    assert hist[0]["accepted"] is False and hist[0]["retry_finale"] is True
+    assert hist[1]["accepted"] is True
+    assert len(provider.calls) == 5
+    payload1 = json.loads(provider.calls[1][1])
+    payload2 = json.loads(provider.calls[3][1])
+    assert "repair_attempt_note" not in payload1
+    assert "最后" in payload2["repair_attempt_note"]
+    assert payload2["finale_checks"][0]["key"] == "ending_action"
+    assert payload2["last_paragraph"] == last
+
+
+def test_round14_prompts_ban_aphoristic_dialogue_and_require_complete_ending_tail():
+    assert "完整覆盖" in A.SYSTEM and "最后一段" in A.SYSTEM
+    assert "格言" in A.REPAIR_SYSTEM and "去人机感" in A.REPAIR_SYSTEM
+    from app.generation.prompts import build_user_prompt
+
+    user = build_user_prompt([], [], None, 1800)
+    assert "去人机感/去规矩体" in user and "格言" in user
+    from app.generation.ai_flavor_catalog import prompt_block, scan
+
+    block = prompt_block()
+    assert "格言体" in block and "规矩体" in block and "网络热梗" in block
+    report = scan("“规矩不能坏。”“先把规矩立住，路才能越走越宽。”")
+    rule = next(r for r in report["rules"] if r["id"] == "p_dialogue_maxim")
+    assert rule["count"] == 2 and rule["exceeded"] is True
 
 
 def test_engine_enforce_helper_updates_text_and_summary_after_repair(db):

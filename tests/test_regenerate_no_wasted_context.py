@@ -152,13 +152,17 @@ PLOT_BIBLE = {
 #:      不受此限）。”；“禁止段尾升华：…习惯性地总结、拔高、抒情。”→“…**下判断、做总结**…
 #:      段落收在**具体的物件、动作或感官**上是可以的…”。是**提示词口径的有意变更**，
 #:      与 `test_qa_attack_ai_flavor_loop.py` 的 v25_deltas 同源。
+#:   ⑯ 2026-12-28 Round14：提示词有意新增去人机感/去「规矩体·格言体·金句体」对白规则
+#:      （system 的 AI 腔自查块 + user 的【对白工艺】块）——针对“不烧心”式 AI 短剧模板台词，
+#:      要求人物用动作/岔开/反问/半截话表态，不替作者宣讲价值观。重生成路径口径随之变更，
+#:      本常量重算；`test_qa_attack_ai_flavor_loop.py::test_e1` 因自查块整体扣除仍通过。
 #:   以上全部是**提示词口径的有意变更**，与本次「重生成不再白跑 RAG」的改动无关
 #:   （后者只搬移 constraints 的组装位置，不产生字符）。
 # Runtime continuity guidance is now part of regeneration prompts whenever the
 # project has author-owned characters, story cards, or scene state.
 # v25 与 b2823c8 同夹具逐行核对。变化限于去除机械闲笔、对白工艺、
 # 短应答和消息配额，以及新增场景行文指引。
-PROMPT_SHA256 = "f08a7d22c18f067c02b245d54e189d2f9a696740c5ae6a24f9834f1c17c66324"
+PROMPT_SHA256 = "78ad3835dc7be0d9f42e9aa1398111e0abcf6176effaed35ac2c57527cf80fd7"
 
 
 class RecordingProvider:

@@ -293,6 +293,14 @@ RULES: tuple[Rule, ...] = (
     Rule("p_dialogue_explain", "对白解释过满", "prose", SEVERITY_MID,
          "dialogue_explain", threshold=3,
          hint="对白少解释、多留空白；允许人物答非所问、打断、重复。"),
+    # 2026-12-28（Round14）：对白里的「规矩体/格言体/口号体」——近期 AI 短剧
+    # 模板台词（“规矩不能坏”“先把规矩立住，路才能越走越宽”“吃了不烧心”）
+    # 的典型人机感。只作 mid 提示，不直接硬判；阈值 2 条起记，避免误伤偶发金句。
+    Rule("p_dialogue_maxim", "格言/口号式对白", "prose", SEVERITY_MID,
+         "dialogue_maxim_count", threshold=2,
+         hint="对白里的格言/口号/对仗道理最容易像 AI 短剧模板（“规矩不能坏”"
+              "“先把规矩立住，路才能越走越宽”“吃了不烧心”式金句）；"
+              "让人物用具体动作、岔开、反问或半截话表态，把判断留给读者。"),
     Rule("p_clue_dump", "线索一次给全", "prose", SEVERITY_MID,
          "clue_dump_count", threshold=1,
          hint="线索不要一次读完：让角色看错、漏掉，或先注意到无关细节。"),
@@ -531,6 +539,9 @@ def _measure(rule: Rule, text: str) -> tuple[float, int]:
             r"“[^”]{0,40}(?:因为|所以|就是|意思是|也就是说)[^”]{0,40}”",
             text or ""))
         return float(n), n
+    if rule.metric == "dialogue_maxim_count":
+        n = _dialogue_maxim_count(text or "")
+        return float(n), n
     if rule.metric == "clue_dump_count":
         n = 0
         for para in paras:
@@ -584,6 +595,7 @@ FLAG_LABELS: dict[str, str] = {
     "p_colon_reveal": "冒号揭示",
     "p_emotion_gesture": "情绪配动作",
     "p_dialogue_explain": "对白解释",
+    "p_dialogue_maxim": "格言式对白",
 }
 
 #: `locate()` / `flag_label()` 认全部规则（含 `POSITIVE_RULES`）；`_RULE_ORDER`
@@ -603,6 +615,34 @@ _EMOTION_GESTURE_RE = re.compile(
 _DIALOGUE_EXPLAIN_RE = re.compile(
     r"“[^”]{0,40}(?:因为|所以|就是|意思是|也就是说)[^”]{0,40}”"
 )
+_DIALOGUE_QUOTE_RE = re.compile(r"“([^”]{2,100})”|「([^」]{2,100})」")
+_DIALOGUE_MAXIM_PATTERNS = (
+    re.compile(
+        r"不烧心|贵是贵点|规矩不能(?:坏|丢|破)|不能坏了规矩|先把规矩立住|路才能越走越宽"
+        r"|宁可少?[挣钱赚][^。！？]{0,12}(?:也)?不能|人不能(?:没|丢|忘)良心"
+    ),
+    re.compile(r"怕[^。！？]{0,8}更怕|图它[^。！？]{0,6}|抢得走[^。！？]{0,8}抢不走"),
+    re.compile(r"^[^，。！？]{1,10}是[^，。！？]{1,18}，不是[^，。！？]{1,18}$"),
+    re.compile(r"是为了[^。！？]{1,20}，不是为了[^。！？]{1,20}"),
+    re.compile(r"先[^。！？]{1,10}(?:立住|定下|说清)[^。！？]{0,6}，[^。！？]{0,12}才"),
+)
+
+
+def _dialogue_maxim_spans(text: str) -> list[tuple[int, int]]:
+    """在直接引语中定位“格言/口号/对仗道理”式台词（只认明确模板，宁缺毋滥）。"""
+    spans: list[tuple[int, int]] = []
+    for match in _DIALOGUE_QUOTE_RE.finditer(text or ""):
+        content = (match.group(1) or match.group(2) or "").strip()
+        core = content.rstrip("。！？!?…")
+        if core and any(pattern.search(core) for pattern in _DIALOGUE_MAXIM_PATTERNS):
+            spans.append(match.span())
+    return spans
+
+
+def _dialogue_maxim_count(text: str) -> int:
+    return len(_dialogue_maxim_spans(text))
+
+
 _COLON_REVEAL_RE = re.compile(r"：(?![“「])")
 _CLUE_WORDS_RE = re.compile(r"小票|杯底|背面|日期|03:00|时间|写着|备注")
 
@@ -783,6 +823,8 @@ def _locate_tokens(rule: Rule, text: str, sents, paras) -> list[Span]:
         hits = [m.span() for m in _EMOTION_GESTURE_RE.finditer(text)]
     elif metric == "dialogue_explain":
         hits = [m.span() for m in _DIALOGUE_EXPLAIN_RE.finditer(text)]
+    elif metric == "dialogue_maxim_count":
+        hits = _dialogue_maxim_spans(text)
     elif metric == "sequence_markers":
         hits = [m.span() for m in _SEQUENCE_MARKERS.finditer(text)]
     elif metric == "simile_type_ratio":
@@ -1089,6 +1131,12 @@ def prompt_block() -> str:
         "不要把所有小票/日期排成一列一次读完。\n"
         "- 角色不解释隐喻或主题：解释性台词改成动作、反问或不相干的话；"
         "闲笔要合乎当下的情境。\n"
+        "- 禁止“规矩体/格言体/金句体”对白：人物不许用完整、对仗、可摘抄的格言、口号或人生道理"
+        "总结关系/主题（如“规矩不能坏”“先把规矩立住，路才能越走越宽”“吃了不烧心”式模板）；"
+        "不要让人物替作者表态或互相宣讲价值观。\n"
+        "- 人物要表态、劝人、辩解时，改成具体动作、推诿、反问、答非所问、改口或半截话，"
+        "把判断留给读者。每个角色保持自己的句长、称呼与回避方式，不要全员同一种“短句+道理”腔；"
+        "不用网络热梗/流行语制造生活感。\n"
         "- 例外：【叙事档案】明确把某种手法写成作者惯用技法（借喻自嘲、破折号拆穿内心、"
         "瞳孔反应代替回答）时，可以按档案的用法保留一次；仍不许按 AI 的密度堆叠"
         "（每段都用、每段升华、每段排比）。\n"
