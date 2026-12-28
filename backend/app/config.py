@@ -660,6 +660,21 @@ class Settings(BaseSettings):
     recall_revision_candidates: int = Field(default=4, ge=1, le=4)
     continuity_guard_prompt_enabled: bool = True
     continuity_guard_mode: str = "rewrite"  # report | rewrite | block
+    #: 章节合同写后验收（Round 12）：审计失败/证据不实时的自动返修闭环（Round 13）。
+    #: 只对「有可执行章节合同且触发验收」的章节生效；无合同零调用。
+    #: 返修 = 把 must_not / required_change / 不可逆状态 / 终章门的阻断证据回灌给定向重写，
+    #: 再复验；最多 N 轮，保留阻断最少的候选稿（通过则立即停）。
+    authorial_contract_repair_enabled: bool = True
+    authorial_contract_repair_rounds: int = Field(default=2, ge=0, le=3)
+    #: 审计调用遇到网络/非法 JSON 时的总尝试次数（含首次）。
+    authorial_contract_audit_attempts: int = Field(default=3, ge=1, le=5)
+    #: 审计返回的 evidence 在正文中定位不到时，追加一次“证据定位修复”重问（不改正文）。
+    authorial_contract_evidence_repair_enabled: bool = True
+    #: 每个被选焦点锚点在本章正文中的出现上限（审计算 mention_count；超出标记 overused）。
+    authorial_motif_cap: int = Field(default=4, ge=1, le=12)
+    #: 同一书级/卷级焦点在最近 N 章最多被选入几次（超过则该章省略，窗口上限）。
+    authorial_motif_window: int = Field(default=4, ge=2, le=12)
+    authorial_motif_window_max: int = Field(default=2, ge=1, le=6)
     #: 去 AI 味定向改写（2026-12）：`report` 只记录标记句；`rewrite` 命中后
     #: 只改被标记的句子（删除优先），失败保留原稿。只有命中规则数达到
     #: `deslop_min_hits` 才触发，避免每章都多烧一次模型调用。

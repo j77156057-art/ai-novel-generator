@@ -14,7 +14,7 @@ import os
 import re
 import time
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Mapping
 
 from sqlalchemy import func, or_, select, update
 
@@ -10551,6 +10551,7 @@ def _assemble_quality(
         authorial_trace=ctx.get("_authorial_context"),
         structure_passed=structure_passed,
         legacy_continuity_high=(quality.get("continuity_check") or {}).get("high"),
+        precomputed_report=ctx.get("_contract_acceptance"),
     )
     return quality, warnings, repetition
 
@@ -10591,6 +10592,7 @@ def _attach_authorial_contract_acceptance(
     authorial_trace: dict | None = None,
     structure_passed: bool,
     legacy_continuity_high: int | None = None,
+    precomputed_report: dict | None = None,
 ) -> dict | None:
     """写后合同验收 + 分层交付。
 
@@ -10600,49 +10602,54 @@ def _attach_authorial_contract_acceptance(
     """
     from app.authoriality import acceptance
 
-    resolved = chapter or (
-        plot_progress.single_chapter(chapter_label) if chapter_label else None
-    )
-    if not resolved:
-        return None
-    try:
-        policy = acceptance.chapter_policy(db, project.id, int(resolved))
-        history = acceptance.load_history(
-            db, project.id, int(resolved), before_segment=before_segment
+    report = precomputed_report
+    if report is None:
+        resolved = chapter or (
+            plot_progress.single_chapter(chapter_label) if chapter_label else None
         )
-    except Exception:  # noqa: BLE001 —— 读不到策略/历史时保持旧口径，不阻断生成
-        logging.getLogger(__name__).warning(
-            "章节合同验收策略/历史读取失败 project=%s chapter=%s",
-            getattr(project, "id", None), resolved, exc_info=True,
-        )
-        return None
-    if not acceptance.audit_required(policy, history.get("audits")):
-        return None
-    focus_entries = _authorial_focus_from_trace(authorial_trace)
-    try:
-        report = acceptance.run_audit(
-            provider,
-            text=text,
-            chapter=int(resolved),
-            policy=policy,
-            history=history,
-            db=db,
-            project_id=project.id,
-            focus_entries=focus_entries,
-        )
-    except Exception as exc:  # noqa: BLE001
-        logging.getLogger(__name__).warning(
-            "章节合同验收执行异常 project=%s chapter=%s: %s",
-            project.id, resolved, exc, exc_info=True,
-        )
-        report = acceptance._unavailable_report(
-            chapter=int(resolved),
-            policy=policy or {},
-            prior_ledger=acceptance.build_ledger(history.get("audits")),
-            status="unavailable",
-            error=f"{type(exc).__name__}: {str(exc)[:240]}",
-            attempts=0,
-        )
+        if not resolved:
+            return None
+        try:
+            policy = acceptance.chapter_policy(db, project.id, int(resolved))
+            history = acceptance.load_history(
+                db, project.id, int(resolved), before_segment=before_segment
+            )
+        except Exception:  # noqa: BLE001 —— 读不到策略/历史时保持旧口径，不阻断生成
+            logging.getLogger(__name__).warning(
+                "章节合同验收策略/历史读取失败 project=%s chapter=%s",
+                getattr(project, "id", None), resolved, exc_info=True,
+            )
+            return None
+        if not acceptance.audit_required(policy, history.get("audits")):
+            return None
+        focus_entries = _authorial_focus_from_trace(authorial_trace)
+        try:
+            report = acceptance.run_audit(
+                provider,
+                text=text,
+                chapter=int(resolved),
+                policy=policy,
+                history=history,
+                db=db,
+                project_id=project.id,
+                focus_entries=focus_entries,
+                known_people=acceptance.project_people(project),
+                contract_texts=acceptance.load_contract_texts(db, project.id, int(resolved)),
+            )
+        except Exception as exc:  # noqa: BLE001
+            logging.getLogger(__name__).warning(
+                "章节合同验收执行异常 project=%s chapter=%s: %s",
+                project.id, resolved, exc, exc_info=True,
+            )
+            report = acceptance._unavailable_report(
+                chapter=int(resolved),
+                policy=policy or {},
+                prior_ledger=acceptance.build_ledger(history.get("audits")),
+                prior_fact_ledger=acceptance.build_fact_ledger(history.get("audits")),
+                status="unavailable",
+                error=f"{type(exc).__name__}: {str(exc)[:240]}",
+                attempts=0,
+            )
     quality["authorial_contract_audit"] = report
     delivery = acceptance.build_delivery(
         structure_passed,
@@ -10652,6 +10659,16 @@ def _attach_authorial_contract_acceptance(
     )
     quality["delivery"] = delivery
     quality["passed"] = bool(delivery["final_delivery_passed"])
+    repair = report.get("repair") if isinstance(report, Mapping) else None
+    if isinstance(repair, Mapping) and repair.get("text_changed"):
+        warnings.append(
+            f"章节合同自动返修：{int(repair.get('rounds') or 0)} 轮，阻断 "
+            f"{repair.get('initial_blocking', '?')}→{repair.get('final_blocking', '?')}"
+            f"（{repair.get('outcome') or 'done'}）"
+        )
+    evidence_repair = report.get("evidence_repair") if isinstance(report, Mapping) else None
+    if isinstance(evidence_repair, Mapping) and evidence_repair.get("applied"):
+        warnings.append("章节合同审计已执行证据定位修复（未改正文，仅逐字复核引文）")
     for message in acceptance.audit_messages(report, delivery):
         if message not in warnings:
             warnings.append(message)
@@ -10660,6 +10677,87 @@ def _attach_authorial_contract_acceptance(
     ):
         warnings.insert(0, "最终交付未通过：章节合同验收未通过（详见 quality.delivery）")
     return report
+
+
+def _enforce_authorial_contract_acceptance(
+    db,
+    project: Project,
+    provider,
+    text: str,
+    summary: str,
+    *,
+    chapter: int | None,
+    chapter_label: str | None = None,
+    before_segment: int | None = None,
+    authorial_trace: dict | None = None,
+    max_chars: int | None = None,
+) -> tuple[str, str, dict | None]:
+    """审计 → 证据修复 → 失败自动返修复验；返回 (final_text, summary, report)。
+
+    无合同/无策略时原样返回 (text, summary, None)，零模型调用。
+    """
+    from app.authoriality import acceptance
+
+    resolved = chapter or (
+        plot_progress.single_chapter(chapter_label) if chapter_label else None
+    )
+    if not resolved:
+        return text, summary, None
+    try:
+        policy = acceptance.chapter_policy(db, project.id, int(resolved))
+        history = acceptance.load_history(
+            db, project.id, int(resolved), before_segment=before_segment
+        )
+    except Exception:  # noqa: BLE001
+        logging.getLogger(__name__).warning(
+            "章节合同验收策略/历史读取失败 project=%s chapter=%s",
+            getattr(project, "id", None), resolved, exc_info=True,
+        )
+        return text, summary, None
+    if not acceptance.audit_required(policy, history.get("audits")):
+        return text, summary, None
+    focus_entries = _authorial_focus_from_trace(authorial_trace)
+    try:
+        result = acceptance.enforce_contract_acceptance(
+            provider,
+            text=text,
+            chapter=int(resolved),
+            policy=policy,
+            history=history,
+            db=db,
+            project_id=project.id,
+            focus_entries=focus_entries,
+            max_chars=max_chars,
+            known_people=acceptance.project_people(project),
+            contract_texts=acceptance.load_contract_texts(db, project.id, int(resolved)),
+        )
+    except Exception as exc:  # noqa: BLE001 —— 验收/返修异常按不可用关闭
+        logging.getLogger(__name__).warning(
+            "章节合同验收/返修异常 project=%s chapter=%s: %s",
+            project.id, resolved, exc, exc_info=True,
+        )
+        report = acceptance._unavailable_report(
+            chapter=int(resolved), policy=policy or {},
+            prior_ledger=acceptance.build_ledger(history.get("audits")),
+            prior_fact_ledger=acceptance.build_fact_ledger(history.get("audits")),
+            status="unavailable", error=f"{type(exc).__name__}: {str(exc)[:240]}",
+            attempts=0,
+        )
+        report["repair"] = {
+            "enabled": True, "rounds": 0, "text_changed": False,
+            "outcome": "exception", "history": [],
+        }
+        return text, summary, report
+    final_text = str(result.get("text") or text)
+    report = result.get("report")
+    final_summary = summary
+    if final_text != text:
+        try:
+            final_summary = provider.summarize(final_text) if provider is not None else summary
+        except Exception:  # noqa: BLE001
+            logging.getLogger(__name__).warning("返修后摘要重生成失败，保留旧摘要", exc_info=True)
+            final_summary = summary
+    return final_text, final_summary, report
 
 
 #: 闸门违规关键词 → 叙事规则维度。只用于「失败降权」，不做通过升权，
@@ -11441,6 +11539,24 @@ def _generate_next_segment_once(
     text = refined.text
     summary = refined.summary
 
+    # 章节合同验收 + 自动返修复验（先于终稿度量，返修后的正文会重新计算所有质量指标）。
+    text, summary, contract_report = _enforce_authorial_contract_acceptance(
+        db, project, provider, text, summary,
+        chapter=chapter,
+        chapter_label=chapter_range,
+        before_segment=written + 1,
+        authorial_trace=ctx.get("_authorial_context"),
+        max_chars=max_chars,
+    )
+    if contract_report is not None:
+        ctx["_contract_acceptance"] = contract_report
+        if text != refined.text:
+            refined.text = text
+            refined.summary = summary
+            # 返修后的正文需要重算连续性检查，避免沿用返修前的旧结论。
+            refined.continuity_check = None
+            refined.continuity_info = None
+
     # 终稿度量与留痕（同步 / 流式共用，见 _assemble_quality）。
     if candidate_selection:
         ctx["candidate_selection"] = candidate_selection
@@ -11802,6 +11918,23 @@ def _generate_next_segment_stream_once(
     )
     text = refined.text
     summary = refined.summary
+
+    # 章节合同验收 + 自动返修复验（同步/流式同口径；返修后重新计算全部终稿指标）。
+    text, summary, contract_report = _enforce_authorial_contract_acceptance(
+        db, project, provider, text, summary,
+        chapter=chapter,
+        chapter_label=chapter_range,
+        before_segment=written + 1,
+        authorial_trace=ctx.get("_authorial_context"),
+        max_chars=max_chars,
+    )
+    if contract_report is not None:
+        ctx["_contract_acceptance"] = contract_report
+        if text != refined.text:
+            refined.text = text
+            refined.summary = summary
+            refined.continuity_check = None
+            refined.continuity_info = None
 
     # 终稿度量与留痕（与同步版共用实现；流式多一项 draft_stream）。
     yield {"type": "stage", "stage": "post",
@@ -12900,6 +13033,26 @@ def regenerate_segment_stream(
     # 返回 not_applicable，不报「篇幅不足」。
     yield {"type": "stage", "stage": "post",
            "label": "计算质量与保存正文", "percent": 88}
+    # 重生成路径同样先做章节合同验收 + 自动返修，再重算终稿质量指标。
+    contract_report: dict | None = None
+    before_contract_text = text
+    text, summary, contract_report = _enforce_authorial_contract_acceptance(
+        db, project, provider, text, summary,
+        chapter=chapter,
+        chapter_label=label,
+        before_segment=segment_no,
+        authorial_trace=authorial_context_out.get("authorial_context"),
+        max_chars=max_chars,
+    )
+    if contract_report is not None and text != before_contract_text:
+        continuity_check = _run_continuity_check(
+            db, project, text, chapter, before_segment=segment_no
+        )
+        if isinstance(continuity_info, dict):
+            continuity_info = {
+                **continuity_info,
+                "final_high": (continuity_check or {}).get("high", 0),
+            }
     quality, repetition, warnings = _quality_check(text, is_rewrite=True)
     # Phase B（Round 9）：重生成初稿的作者性软层注入留痕（无生效合约时不写键）。
     if isinstance(authorial_context_out.get("authorial_context"), dict):
@@ -12987,6 +13140,7 @@ def regenerate_segment_stream(
             and quality.get("truncated") is not True
         ),
         legacy_continuity_high=(continuity_check or {}).get("high"),
+        precomputed_report=contract_report,
     )
 
     narrative_runtime = quality.get("narrative_runtime") or {}

@@ -198,8 +198,6 @@ def test_soft_selection_renders_must_not_ending_action_and_focus_cooldown():
          "status": "confirmed", "source": "author"},
         {"id": "ae_c", "kind": "scene_priority", "text": "两人并肩坐在门槛上", "scope": "book",
          "status": "confirmed", "source": "author"},
-        {"id": "ae_d", "kind": "obsession", "text": "这章必须出现的旧茶缸", "scope": "chapter",
-         "scope_ref": "第6章", "status": "confirmed", "source": "author"},
     ]
     policies = {
         "6": {
@@ -224,7 +222,7 @@ def test_soft_selection_renders_must_not_ending_action_and_focus_cooldown():
     block = render_authorial_block(6, fresh)
     assert "不得新增铁盒谜团" in block and "不得追加新的悬念" in block
     assert "老周把修好的收音机交给阿宁" in block
-    assert "使用纪律" not in block
+    assert "使用纪律" in block and "母题上限" in block
 
     # 第 5 章用过 ae_a 且带来变化 → 第 6 章冷却 ae_a，预算落到 ae_b；提示词出现使用纪律。
     history = [{
@@ -789,7 +787,9 @@ def test_run_audit_unavailable_and_invalid_json_fail_closed():
 
 
 def test_run_audit_builds_payload_with_prior_states_focus_and_previous_chapter():
-    provider = RecordingProvider(json.dumps(_passing_raw(), ensure_ascii=False))
+    raw = _passing_raw()
+    raw["prior_state_checks"] = [{"entry_id": "st_5_01", "status": "not_referenced"}]
+    provider = RecordingProvider(json.dumps(raw, ensure_ascii=False))
     policy = _policy()
     history = {
         "audits": [_prior_burn_audit()],
@@ -885,7 +885,7 @@ def test_engine_helper_skips_without_contract_and_blocks_with_violated_contract(
     )
     failing_raw = _passing_raw()
     failing_raw["must_not_results"] = [
-        {"id": "must_not_001", "status": "violated", "evidence": "从枕头底下摸出那张旧船票"},
+        {"id": "must_not_001", "status": "violated", "evidence": "两人并肩坐在门槛上听雨"},
     ]
     provider2 = RecordingProvider(json.dumps(failing_raw, ensure_ascii=False))
     quality2 = {"passed": True, "style_gate": {"passed": True}}

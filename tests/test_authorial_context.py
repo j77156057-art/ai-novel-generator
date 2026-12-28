@@ -190,7 +190,7 @@ def test_soft_selection_respects_focus_budget_and_records_reasons():
          "scope": "book", "scope_ref": None, "source": "author"},
         {"id": "e3", "kind": "scene_priority", "text": "雨夜修收音机", "status": "confirmed",
          "scope": "book", "scope_ref": None, "source": "author"},
-        {"id": "e4", "kind": "obsession", "text": "未选中的车票", "status": "confirmed",
+        {"id": "e4", "kind": "obsession", "text": "本章触发的车票", "status": "confirmed",
          "scope": "chapter", "scope_ref": "2", "source": "agent"},
         {"id": "e5", "kind": "obsession", "text": "别章偏爱", "status": "confirmed",
          "scope": "chapter", "scope_ref": "3", "source": "agent"},
@@ -224,10 +224,10 @@ def test_soft_selection_respects_focus_budget_and_records_reasons():
         "linger_budget": 0.2, "focus_count": 2, "required_change": None,
     }
     selected = {item["id"]: item for item in selection["soft_layer"]}
-    # 焦点上限 2：置顶 obsession 优先，其次 scene_priority；普通 obsession 被预算挤出
+    # 焦点上限 2：当前章触发的 e4 权重最高；书级里置顶 e2 优先；e1/e3 被预算挤出
     assert "e2" in selected and selected["e2"]["reason"] == "obsession_selected"
-    assert "e3" in selected and selected["e3"]["reason"] == "scene_priority_selected"
-    assert "e1" not in selected and "e4" not in selected
+    assert "e4" in selected and selected["e4"]["reason"] == "obsession_selected"
+    assert "e1" not in selected and "e3" not in selected
     # 非焦点约束全部选入（POV / silence / underwrite），不占焦点预算
     assert {"e7", "e8", "e9", "e10", "e11"} <= set(selected)
     assert selected["e7"]["reason"] == "pov_notice_selected"
@@ -239,7 +239,8 @@ def test_soft_selection_respects_focus_budget_and_records_reasons():
     omitted = {item["id"]: item for item in selection["omitted_entries"]}
     assert omitted["e1"]["reason"] == "focus_budget_exceeded"
     assert omitted["e1"]["focus_count"] == 2
-    assert omitted["e4"]["reason"] == "focus_budget_exceeded"
+    assert omitted["e3"]["reason"] == "focus_budget_exceeded"
+    assert "e4" not in omitted
     assert omitted["e5"]["reason"] == "scope_not_applicable"
     assert omitted["e6"]["reason"] == "awaiting_author_confirmation"
     assert omitted["e12"]["reason"] == "volume_scope_not_resolved"
@@ -253,11 +254,11 @@ def test_soft_selection_respects_focus_budget_and_records_reasons():
     assert "第 2 章" in block and "安静 / 日常" in block
     assert "不强行收束" in block and "停留预算：0.20" in block
     assert "重点展开焦点上限：2 个" in block and "上限，不要求凑满" in block
-    assert "冷掉的茶" in block and "雨夜修收音机" in block
+    assert "冷掉的茶" in block and "本章触发的车票" in block
     for text in ("对方手上的伤", "远处的争执", "把关心误认为催促", "两人真正的感情", "组织背景"):
         assert text in block
     # 省略的焦点/未确认/别章/停用内容不得泄漏进提示词
-    for hidden in ("旧收音机", "未选中的车票", "别章偏爱", "未确认的留白", "整卷偏好", "已停用设定"):
+    for hidden in ("旧收音机", "雨夜修收音机", "别章偏爱", "未确认的留白", "整卷偏好", "已停用设定"):
         assert hidden not in block
     # 内部 ID / 理由码不进入 Writer 提示词（只在 trace）
     for item in entries:

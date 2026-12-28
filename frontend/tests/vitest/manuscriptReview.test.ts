@@ -777,3 +777,425 @@ describe("分层交付与章节合同验收", () => {
     expect(onlyAudit.status).not.toBe("已采纳");
   });
 });
+
+// ── Round 13：关键事实账本、母题上限、自动返修与证据定位修复 ─────────────
+
+const r13Blocking: Delivery["blocking"] = [
+  {
+    layer: "continuity", code: "fact_contradicted", ref: "fact_5_03",
+    message: "事实冲突（口供/知情断言）：那晚是否在船上 第 5 章为“不在”，本章出现冲突且无明确更新过程",
+    evidence: "老周说那晚他在船上", reason: "同一说话人改口且未承认",
+    prior_evidence: "老周说那晚他不在船上",
+  },
+  {
+    layer: "continuity", code: "fact_uncertain", ref: "fact_5_04",
+    message: "事实无法确认（位置）：老周 第 5 章为“船屋”",
+    evidence: "老周去了码头", reason: "位置变化未确认更新过程",
+    prior_evidence: "老周一直待在船屋",
+  },
+  {
+    layer: "continuity", code: "fact_event_evidence_invalid", ref: "fact_6_03",
+    message: "事实事件“时间/期限·试镜日期=后天”的证据未在正文逐字定位，事实账本不可信",
+    evidence: "不存在的句子",
+  },
+  {
+    layer: "authorial", code: "motif_cap_exceeded", ref: "ae_obs1",
+    message: "焦点母题超出上限：ae_obs1 在正文出现 5 次（上限 3 次）",
+    evidence: "他又把耳朵贴在收音机壳上", reason: "同一意象反复出现",
+  },
+];
+
+const r13Repair: NonNullable<ContractAudit["repair"]> = {
+  enabled: true,
+  max_rounds: 2,
+  rounds: 2,
+  text_changed: true,
+  outcome: "improved",
+  initial_blocking: 4,
+  final_blocking: 2,
+  initial_score: [4, 3, 2],
+  final_score: [2, 1, 0],
+  history: [
+    {
+      round: 1, accepted: true, before_blocking: 4, after_blocking: 2,
+      score: [2, 1, 0], candidate_chars: 1420,
+    },
+    {
+      round: 2, accepted: false, before_blocking: 2, after_blocking: 2,
+      score: [2, 1, 1], candidate_chars: 1500, reason: "no_improvement",
+    },
+  ],
+};
+
+const repairedAudit: ContractAudit = {
+  ...passingAudit,
+  chapter: 6,
+  fact_events: [
+    {
+      id: "fact_6_01", category: "number", subject: "改记录时长", value: "30分钟",
+      evidence: "老周说改记录花了三十分钟", evidence_verified: true,
+    },
+    {
+      id: "fact_6_03", category: "time", subject: "试镜日期", value: "后天",
+      evidence: "不存在的句子", evidence_verified: false,
+    },
+  ],
+  prior_fact_checks: [
+    {
+      entry_id: "fact_5_01", category: "time", category_label: "时间/期限",
+      subject: "试镜日期", value: "明天下午", prior_chapter: 5,
+      prior_evidence: "试镜定在明天下午", status: "updated",
+      evidence: "试镜改到后天", evidence_verified: true, reason: "明确写出改期过程",
+    },
+    {
+      entry_id: "fact_5_02", category: "number", category_label: "数字/次数/数量",
+      subject: "改记录时长", value: "20分钟", prior_chapter: 5,
+      prior_evidence: "改记录只花了二十分钟", status: "consistent",
+      evidence: "改记录花了二十分钟", evidence_verified: true,
+    },
+    {
+      entry_id: "fact_5_03", category: "testimony", category_label: "口供/知情断言",
+      subject: "那晚是否在船上", value: "不在", speaker: "老周", prior_chapter: 5,
+      prior_evidence: "老周说那晚他不在船上", status: "contradicted",
+      evidence: "老周说那晚他在船上", evidence_verified: true,
+      reason: "同一说话人改口且未承认",
+    },
+    {
+      entry_id: "fact_5_04", category: "location", category_label: "位置",
+      subject: "老周", value: "船屋", prior_chapter: 5,
+      prior_evidence: "老周一直待在船屋", status: "uncertain",
+      evidence: "老周去了码头", evidence_verified: false,
+      reason: "位置变化未确认更新过程",
+    },
+  ],
+  fact_ledger_after: [
+    {
+      entry_id: "fact_5_02", category: "number", subject: "改记录时长", value: "30分钟",
+      chapter: 6, evidence: "老周说改记录花了三十分钟", updated_by: "llm_updated",
+    },
+  ],
+  fact_continuity_passed: false,
+  continuity_passed: false,
+  authorial_passed: false,
+  focus_usage: [{
+    entry_id: "ae_obs1", kind: "obsession", used: true, changed_since_last: true,
+    mention_count: 5, motif_cap: 3, prior_mention_count: 2,
+    overused: true, repeat_only: true, evidence: "他又把耳朵贴在收音机壳上",
+    evidence_verified: true, change_note: "同一意象反复出现", status: "reviewed",
+  }],
+  motif_cap: 3,
+  blocking: r13Blocking,
+  repair: r13Repair,
+  evidence_repair: {
+    attempted: true,
+    applied: true,
+    issues_found: 2,
+    issue_refs: ["prior_fact_checks:fact_5_04", "fact_events:fact_6_03"],
+    before_score: [4, 3, 2],
+    after_score: [4, 2, 1],
+  },
+  summary: {
+    fact_events: 2,
+    fact_ledger_after: 1,
+    prior_fact_checks: 4,
+    fact_contradicted: 1,
+    fact_uncertain: 1,
+    motif_overused: 1,
+    blocking: 4,
+  },
+};
+
+const repairedDelivery: Delivery = {
+  ...passingDelivery,
+  continuity_passed: false,
+  authorial_passed: false,
+  fact_continuity_passed: false,
+  final_delivery_passed: false,
+  status: "blocked",
+  blocking: r13Blocking,
+  repair: r13Repair,
+};
+
+describe("Round 13 关键事实账本、母题上限与返修", () => {
+  it("事实连续性失败/事实冲突导致最终交付未通过，明细与讨论提示带事实证据", () => {
+    const review = report({
+      delivery: repairedDelivery,
+      authorial_contract_audit: repairedAudit,
+    });
+    expect(review.status).toBe("最终交付未通过");
+    expect(review.finalDeliveryBlocked).toBe(true);
+    const delivery = review.results.find(item => item.label === "最终交付")!;
+    expect(delivery.state).toBe("issue");
+    expect(delivery.detail).toContain("最终交付未通过");
+    expect(delivery.detail).toContain("连续性未通过");
+    expect(delivery.detail).toContain("作者性未通过");
+    expect(delivery.detail).toContain("事实冲突（口供/知情断言）");
+    expect(delivery.detail).toContain("老周说那晚他在船上");
+    expect(delivery.detail).toContain("老周说那晚他不在船上");
+
+    const audit = review.results.find(item => item.label === "章节合同验收")!;
+    expect(audit.state).toBe("issue");
+    expect(audit.detail).toContain("事实账本：1 条记录");
+    expect(audit.detail).toContain("事实事件 2 / 前序核对 4");
+    expect(audit.detail).toContain("事实冲突 1 / 不确定 1");
+    expect(audit.detail).toContain("母题超限 1");
+    expect(audit.detail).toContain("自动返修 2 轮 outcome=improved（有改善）");
+    expect(audit.detail).toContain("证据定位修复已采用");
+    expect(audit.detail).toContain("连续性：事实冲突（口供/知情断言）");
+    expect(audit.detail).toContain("那晚是否在船上 第 5 章为“不在”");
+    expect(audit.detail).toContain("证据「老周说那晚他在船上」");
+    expect(audit.detail).toContain("前章证据「老周说那晚他不在船上」");
+    expect(audit.detail).toContain("同一说话人改口且未承认");
+    expect(audit.detail).toContain("连续性：事实事件「时间/期限·试镜日期=后天」证据未核验");
+    expect(audit.detail).toContain("作者性：焦点母题超出上限：ae_obs1 在正文出现 5 次（上限 3 次）");
+    // 已在具体原因里说明的事实冲突，不再重复追加一条阻断文本。
+    expect(audit.detail.match(/事实冲突（口供\/知情断言）/g)).toHaveLength(1);
+
+    const hints = manuscriptDiscussionHints(review);
+    expect(hints).toContain("最终交付阻断");
+    expect(hints).toContain("事实冲突（口供/知情断言）");
+    expect(hints).toContain("老周说那晚他在船上");
+    expect(hints).toContain("老周说那晚他不在船上");
+    expect(hints).toContain("焦点母题超出上限：ae_obs1 在正文出现 5 次（上限 3 次）");
+    expect(hints).toContain("他又把耳朵贴在收音机壳上");
+
+    const auditOnly = report({ authorial_contract_audit: repairedAudit });
+    const auditHints = manuscriptDiscussionHints(auditOnly);
+    expect(auditHints).toContain("章节合同验收阻断");
+    expect(auditHints).toContain("老周说那晚他在船上");
+    expect(auditHints).toContain("他又把耳朵贴在收音机壳上");
+
+    // 仅 delivery.fact_continuity_passed=false（无 audit）也不能显示通过。
+    const deliveryOnly = report({
+      delivery: { ...passingDelivery, fact_continuity_passed: false },
+    });
+    expect(deliveryOnly.finalDeliveryBlocked).toBe(true);
+    expect(deliveryOnly.results[0].state).toBe("issue");
+    expect(deliveryOnly.results[0].detail).toContain("连续性未通过");
+  });
+
+  it("overused focus 导致作者性失败，即使汇总布尔值漏标也 fail-closed", () => {
+    const overusedFocus = {
+      entry_id: "ae_obs1", kind: "obsession", used: true, changed_since_last: true,
+      mention_count: 5, motif_cap: 3, prior_mention_count: 2,
+      overused: true, repeat_only: true, evidence: "他又把耳朵贴在收音机壳上",
+      evidence_verified: true, change_note: "同一意象反复出现", status: "reviewed",
+    };
+    const audit: ContractAudit = {
+      ...passingAudit,
+      fact_events: [],
+      prior_fact_checks: [],
+      fact_ledger_after: [],
+      fact_continuity_passed: true,
+      authorial_passed: false,
+      focus_usage: [overusedFocus],
+      motif_cap: 3,
+      blocking: [r13Blocking[3]],
+    };
+    const delivery: Delivery = {
+      ...passingDelivery,
+      authorial_passed: false,
+      fact_continuity_passed: true,
+      final_delivery_passed: false,
+      status: "blocked",
+      blocking: [r13Blocking[3]],
+    };
+    const review = report({ delivery, authorial_contract_audit: audit });
+    expect(review.status).toBe("最终交付未通过");
+    expect(review.finalDeliveryBlocked).toBe(true);
+    expect(review.results[0].state).toBe("issue");
+    expect(review.results[0].detail).toContain("最终交付未通过");
+    expect(review.results[0].detail).toContain("作者性未通过");
+    expect(review.results[0].detail).toContain("焦点母题超出上限");
+    const auditRow = review.results.find(item => item.label === "章节合同验收")!;
+    expect(auditRow.state).toBe("issue");
+    expect(auditRow.detail).toContain("作者性：焦点母题超出上限：ae_obs1 在正文出现 5 次（上限 3 次）");
+    expect(auditRow.detail).toContain("证据「他又把耳朵贴在收音机壳上」");
+    expect(auditRow.detail).toContain("母题超限 1");
+    expect(auditRow.detail).toContain("事实冲突 0 / 不确定 0");
+    expect(auditRow.detail).not.toContain("自动返修"); // 未提供 repair 时不伪造返修摘要
+    expect(manuscriptDiscussionHints(review)).toContain("他又把耳朵贴在收音机壳上");
+
+    // 汇总 authorial_passed 仍为 true 且 blocking 为空：明细 overused 必须拦住。
+    const hidden = report({
+      delivery: { ...passingDelivery, authorial_passed: true, fact_continuity_passed: true },
+      authorial_contract_audit: {
+        ...passingAudit,
+        authorial_passed: true,
+        fact_continuity_passed: true,
+        fact_events: [],
+        prior_fact_checks: [],
+        fact_ledger_after: [],
+        focus_usage: [overusedFocus],
+        motif_cap: 3,
+        blocking: [],
+      },
+    });
+    expect(hidden.finalDeliveryBlocked).toBe(true);
+    expect(hidden.status).toBe("最终交付未通过");
+    expect(hidden.results[0].state).toBe("issue");
+    expect(hidden.results[0].detail).toContain("作者性未通过");
+    const hiddenAudit = hidden.results.find(item => item.label === "章节合同验收")!;
+    expect(hiddenAudit.state).toBe("issue");
+    expect(hiddenAudit.detail).toContain("作者性：焦点母题超出上限");
+    expect(hiddenAudit.detail).not.toContain("验收未通过（原因未明）");
+    expect(manuscriptDiscussionHints(hidden)).toContain("焦点母题超出上限");
+  });
+
+  it("纯事实/状态全通过仍 ok，事实/母题/返修摘要出现在明细", () => {
+    const cleanRepair: NonNullable<ContractAudit["repair"]> = {
+      enabled: true,
+      max_rounds: 2,
+      rounds: 1,
+      text_changed: true,
+      outcome: "passed",
+      initial_blocking: 1,
+      final_blocking: 0,
+      initial_score: [1, 0, 0],
+      final_score: [0, 0, 0],
+      history: [{
+        round: 1, accepted: true, before_blocking: 1, after_blocking: 0,
+        score: [0, 0, 0], candidate_chars: 1000,
+      }],
+    };
+    const cleanAudit: ContractAudit = {
+      ...passingAudit,
+      fact_events: [{
+        id: "fact_6_01", category: "number", subject: "改记录时长", value: "20分钟",
+        evidence: "老周说改记录花了二十分钟", evidence_verified: true,
+      }],
+      prior_fact_checks: [
+        {
+          entry_id: "fact_5_01", category: "time", category_label: "时间/期限",
+          subject: "试镜日期", value: "明天下午", prior_chapter: 5,
+          prior_evidence: "试镜定在明天下午", status: "consistent",
+          evidence: "阿宁说试镜改到明天下午", evidence_verified: true,
+        },
+        {
+          entry_id: "fact_5_02", category: "number", category_label: "数字/次数/数量",
+          subject: "改记录时长", value: "20分钟", prior_chapter: 5,
+          prior_evidence: "改记录只花了二十分钟", status: "updated",
+          evidence: "老周说改记录花了二十分钟", evidence_verified: true,
+        },
+        {
+          entry_id: "fact_5_05", category: "custody", category_label: "持有人",
+          subject: "旧表", value: "老周", holder: "老周", prior_chapter: 5,
+          prior_evidence: "旧表由老周收着", status: "not_referenced",
+          evidence: "", evidence_verified: false,
+        },
+      ],
+      fact_ledger_after: [
+        {
+          entry_id: "fact_5_02", category: "number", subject: "改记录时长", value: "20分钟",
+          chapter: 6, evidence: "老周说改记录花了二十分钟", updated_by: "llm_updated",
+        },
+        {
+          entry_id: "fact_5_05", category: "custody", subject: "旧表", value: "老周",
+          holder: "老周", chapter: 5, evidence: "旧表由老周收着",
+        },
+      ],
+      fact_continuity_passed: true,
+      focus_usage: [{
+        entry_id: "ae_obs2", kind: "scene_priority", used: true, changed_since_last: true,
+        mention_count: 1, motif_cap: 3, overused: false, repeat_only: false,
+        evidence: "老周把旧表交给阿宁", evidence_verified: true,
+      }],
+      motif_cap: 3,
+      repair: cleanRepair,
+      evidence_repair: {
+        attempted: true,
+        applied: true,
+        issues_found: 1,
+        issue_refs: ["fact_events:fact_6_01"],
+        before_score: [1, 0, 0],
+        after_score: [0, 0, 0],
+      },
+      summary: {
+        fact_events: 1,
+        fact_ledger_after: 2,
+        prior_fact_checks: 3,
+        fact_contradicted: 0,
+        fact_uncertain: 0,
+        motif_overused: 0,
+      },
+    };
+    const cleanDelivery: Delivery = {
+      ...passingDelivery,
+      fact_continuity_passed: true,
+      repair: cleanRepair,
+    };
+    const review = report({ delivery: cleanDelivery, authorial_contract_audit: cleanAudit });
+    expect(review.finalDeliveryBlocked).toBe(false);
+    const delivery = review.results[0];
+    expect(delivery.state).toBe("ok");
+    expect(delivery.detail).toContain("最终交付通过");
+    expect(delivery.detail).toContain("连续性通过");
+    expect(delivery.detail).toContain("作者性通过");
+    const audit = review.results.find(item => item.label === "章节合同验收")!;
+    expect(audit.state).toBe("ok");
+    expect(audit.detail).toContain("must_not 1/1");
+    expect(audit.detail).toContain("不可逆状态无冲突");
+    expect(audit.detail).toContain("事实账本：2 条记录");
+    expect(audit.detail).toContain("事实事件 1 / 前序核对 3");
+    expect(audit.detail).toContain("事实冲突 0 / 不确定 0");
+    expect(audit.detail).toContain("母题超限 0");
+    expect(audit.detail).toContain("自动返修 1 轮 outcome=passed（复验通过）");
+    expect(audit.detail).toContain("证据定位修复已采用");
+    expect(manuscriptDiscussionHints(review)).not.toContain("阻断");
+  });
+
+  it("返修失败与证据定位修复未采用在明细中说明，且 fail-closed", () => {
+    const failedRepair: NonNullable<ContractAudit["repair"]> = {
+      enabled: true,
+      max_rounds: 2,
+      rounds: 1,
+      text_changed: false,
+      outcome: "failed",
+      initial_blocking: 2,
+      final_blocking: 2,
+      initial_score: [2, 2, 1],
+      final_score: [2, 2, 1],
+      history: [{
+        round: 1, accepted: false, before_blocking: 2, after_blocking: 2,
+        score: [2, 2, 2], candidate_chars: 1000, reason: "no_improvement",
+      }],
+    };
+    const audit: ContractAudit = {
+      ...passingAudit,
+      fact_events: [],
+      prior_fact_checks: [],
+      fact_ledger_after: [],
+      fact_continuity_passed: true,
+      focus_usage: [],
+      blocking: [],
+      repair: failedRepair,
+      evidence_repair: {
+        attempted: true,
+        applied: false,
+        issues_found: 1,
+        issue_refs: ["prior_fact_checks:fact_5_03"],
+        before_score: [2, 2, 1],
+        after_score: [2, 2, 1],
+        error: "TimeoutError: provider timeout",
+        note: "keep original",
+      },
+    };
+    const delivery: Delivery = {
+      ...passingDelivery,
+      fact_continuity_passed: true,
+      repair: failedRepair,
+    };
+    const review = report({ delivery, authorial_contract_audit: audit });
+    expect(review.finalDeliveryBlocked).toBe(true);
+    expect(review.status).toBe("最终交付未通过");
+    expect(review.results[0].state).toBe("issue");
+    const auditRow = review.results.find(item => item.label === "章节合同验收")!;
+    expect(auditRow.state).toBe("issue");
+    expect(auditRow.detail).toContain("自动返修未通过：1 轮，阻断 2 → 2，正文未改（返修失败（failed））");
+    expect(auditRow.detail).toContain("证据定位修复未采用：TimeoutError: provider timeout");
+    expect(auditRow.detail).toContain("自动返修 1 轮 outcome=failed（返修失败）");
+    expect(auditRow.detail).toContain("证据定位修复未采用");
+    expect(manuscriptDiscussionHints(review)).toContain("自动返修未通过");
+    expect(manuscriptDiscussionHints(review)).toContain("证据定位修复未采用");
+  });
+});

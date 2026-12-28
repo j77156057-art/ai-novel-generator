@@ -41,6 +41,14 @@ const PRIOR_STATUS_LABELS: Record<string, string> = {
 const FINALE_STATUS_LABELS: Record<string, string> = {
   passed: "通过", failed: "未通过", uncertain: "无法确认",
 };
+const FACT_CATEGORY_LABELS: Record<string, string> = {
+  time: "时间/期限", number: "数字/次数/数量", testimony: "口供/知情断言",
+  location: "位置", custody: "持有人",
+};
+const REPAIR_OUTCOME_LABELS: Record<string, string> = {
+  passed: "复验通过", improved: "有改善", failed: "返修失败", disabled: "未启用",
+  not_attempted: "未尝试", audit_unavailable: "审计不可用", exception: "返修异常",
+};
 
 function deliveryLayerLabel(layer: string): string {
   return DELIVERY_LAYER_LABELS[layer] ?? layer ?? "其他";
@@ -49,6 +57,102 @@ function deliveryTriText(value: boolean | null | undefined, required: boolean): 
   if (value === true) return "通过";
   if (value === false) return "未通过";
   return required ? "未评估" : "未启用";
+}
+function factCategoryLabel(category?: string | null, label?: string | null): string {
+  if (label) return label;
+  if (category && FACT_CATEGORY_LABELS[category]) return FACT_CATEGORY_LABELS[category];
+  return category || "事实";
+}
+function repairOutcomeLabel(outcome?: string | null): string {
+  if (!outcome) return "未知";
+  const label = REPAIR_OUTCOME_LABELS[outcome];
+  return label ? `${label}（${outcome}）` : outcome;
+}
+function repairFailed(repair?: { outcome?: string } | null): boolean {
+  return repair?.outcome === "failed" || repair?.outcome === "exception";
+}
+function auditSummaryCount(audit: ContractAudit, key: string): number {
+  const value = audit.summary?.[key];
+  return typeof value === "number" ? value : 0;
+}
+function factContinuityIssues(audit: ContractAudit): boolean {
+  if (audit.fact_continuity_passed === false) return true;
+  if (auditSummaryCount(audit, "fact_contradicted") > 0
+    || auditSummaryCount(audit, "fact_uncertain") > 0) return true;
+  const factChecks = Array.isArray(audit.prior_fact_checks) ? audit.prior_fact_checks : [];
+  if (factChecks.some(row => !["consistent", "updated", "not_referenced"].includes(String(row.status)))) {
+    return true;
+  }
+  const factEvents = Array.isArray(audit.fact_events) ? audit.fact_events : [];
+  if (factEvents.some(event => event.evidence_verified === false)) return true;
+  return false;
+}
+function authorialNewFieldIssues(audit: ContractAudit): boolean {
+  if (auditSummaryCount(audit, "motif_overused") > 0) return true;
+  const focus = Array.isArray(audit.focus_usage) ? audit.focus_usage : [];
+  return focus.some(row => row.overused === true);
+}
+/**
+ * 关键事实账本 / 母题上限 / 自动返修的新字段 fail-closed 检查。
+ * 即使汇总布尔值（continuity_passed / authorial_passed）漏标，明细仍必须拦住。
+ */
+function contractNewFieldsPassed(audit: ContractAudit): boolean {
+  if (factContinuityIssues(audit)) return false;
+  if (authorialNewFieldIssues(audit)) return false;
+  if (repairFailed(audit.repair)) return false;
+  return true;
+}
+/** 事实/母题/返修摘要：仅在记录确实带有新字段（或修复记录）时输出，老数据保持原明细。 */
+function factAuditSummary(audit: ContractAudit): string | null {
+  const checksKnown = Array.isArray(audit.prior_fact_checks);
+  const eventsKnown = Array.isArray(audit.fact_events);
+  const ledgerKnown = Array.isArray(audit.fact_ledger_after);
+  const summary = audit.summary ?? {};
+  const summaryKeys = [
+    "fact_events", "prior_fact_checks", "fact_ledger_after",
+    "fact_contradicted", "fact_uncertain", "motif_overused",
+  ];
+  const hasSummary = summaryKeys.some(key => Object.hasOwn(summary, key));
+  const repair = audit.repair ?? null;
+  const evidenceRepair = audit.evidence_repair;
+  if (!checksKnown && !eventsKnown && !ledgerKnown
+    && !hasSummary && !repair && !evidenceRepair?.attempted) {
+    return null;
+  }
+  const priorFacts = checksKnown ? audit.prior_fact_checks ?? [] : [];
+  const factEvents = eventsKnown ? audit.fact_events ?? [] : [];
+  const ledger = ledgerKnown ? audit.fact_ledger_after ?? [] : [];
+  const focus = Array.isArray(audit.focus_usage) ? audit.focus_usage : [];
+  const summaryNumber = (key: string): number | null => {
+    const value = summary[key];
+    return typeof value === "number" ? value : null;
+  };
+  const ledgerCount = ledgerKnown ? ledger.length : (summaryNumber("fact_ledger_after") ?? 0);
+  const eventCount = eventsKnown ? factEvents.length : (summaryNumber("fact_events") ?? 0);
+  const checkCount = checksKnown ? priorFacts.length : (summaryNumber("prior_fact_checks") ?? 0);
+  const contradicted = checksKnown
+    ? priorFacts.filter(row => row.status === "contradicted").length
+    : (summaryNumber("fact_contradicted") ?? 0);
+  const uncertain = checksKnown
+    ? priorFacts.filter(row => row.status === "uncertain").length
+    : (summaryNumber("fact_uncertain") ?? 0);
+  const overused = focus.length
+    ? focus.filter(row => row.overused === true).length
+    : (summaryNumber("motif_overused") ?? 0);
+  const parts = [
+    `事实账本：${ledgerCount} 条记录`,
+    `事实事件 ${eventCount} / 前序核对 ${checkCount}`,
+    `事实冲突 ${contradicted} / 不确定 ${uncertain}`,
+    `母题超限 ${overused}`,
+  ];
+  if (repair) {
+    const outcomeLabel = REPAIR_OUTCOME_LABELS[repair.outcome] ?? repair.outcome;
+    parts.push(`自动返修 ${repair.rounds} 轮 outcome=${repair.outcome}（${outcomeLabel}）`);
+  }
+  if (evidenceRepair?.attempted) {
+    parts.push(`证据定位修复${evidenceRepair.applied ? "已采用" : "未采用"}`);
+  }
+  return parts.join("；");
 }
 function blockingLine(item: {
   layer: string; code?: string; message?: string; evidence?: string; reason?: string; prior_evidence?: string;
@@ -67,18 +171,20 @@ function blockingLine(item: {
 function deliveryPassed(delivery: Delivery | null | undefined, audit?: ContractAudit | null): boolean {
   if (!delivery || delivery.final_delivery_passed !== true) return false;
   if (delivery.structure_passed === false) return false;
-  if (delivery.continuity_passed === false) return false;
+  if (delivery.continuity_passed === false || delivery.fact_continuity_passed === false) return false;
   if (delivery.authorial_passed === false) return false;
   if (delivery.finale_passed === false) return false;
   if (delivery.finale_required && delivery.finale_passed !== true) return false;
   if (delivery.audit_required && delivery.audit_status !== "reviewed") return false;
   if ((delivery.blocking?.length ?? 0) > 0) return false;
+  if (repairFailed(delivery.repair)) return false;
   if (audit) {
     if (delivery.audit_required && audit.status !== "reviewed") return false;
     if ((audit.blocking?.length ?? 0) > 0) return false;
     if (audit.continuity_passed === false || audit.authorial_passed === false || audit.finale_passed === false) {
       return false;
     }
+    if (!contractNewFieldsPassed(audit)) return false;
   }
   return true;
 }
@@ -100,6 +206,7 @@ function contractAuditPassed(audit: ContractAudit): boolean {
   if (audit.continuity_passed === false || audit.authorial_passed === false || audit.finale_passed === false) {
     return false;
   }
+  if (!contractNewFieldsPassed(audit)) return false;
   const prior = Array.isArray(audit.prior_state_checks) ? audit.prior_state_checks : [];
   if (prior.some(row => !["consistent", "reacquired", "not_referenced"].includes(row.status))) return false;
   const events = Array.isArray(audit.state_events) ? audit.state_events : [];
@@ -120,8 +227,18 @@ function deliveryCheck(delivery: Delivery, audit?: ContractAudit | null): Check 
   const auditRequired = delivery.audit_required === true;
   const structure = delivery.structure_passed === true ? "结构通过"
     : delivery.structure_passed === false ? "结构未通过" : "结构未评估";
-  const continuity = `连续性${deliveryTriText(delivery.continuity_passed, auditRequired)}`;
-  const authorial = `作者性${deliveryTriText(delivery.authorial_passed, auditRequired)}`;
+  const factContinuityFailed = delivery.fact_continuity_passed === false
+    || Boolean(audit && factContinuityIssues(audit));
+  const continuity = `连续性${deliveryTriText(
+    factContinuityFailed ? false : delivery.continuity_passed,
+    auditRequired,
+  )}`;
+  const authorialFailed = delivery.authorial_passed === false
+    || Boolean(audit && authorialNewFieldIssues(audit));
+  const authorial = `作者性${deliveryTriText(
+    authorialFailed ? false : delivery.authorial_passed,
+    auditRequired,
+  )}`;
   const finale = !delivery.finale_required
     ? "终章收束门未启用"
     : `终章收束门${deliveryTriText(delivery.finale_passed, true)}`;
@@ -166,24 +283,31 @@ function contractAuditCheck(audit: ContractAudit): Check {
   const required = audit.required_change_check;
   const prior = Array.isArray(audit.prior_state_checks) ? audit.prior_state_checks : [];
   const events = Array.isArray(audit.state_events) ? audit.state_events : [];
+  const factChecks = Array.isArray(audit.prior_fact_checks) ? audit.prior_fact_checks : [];
+  const factEvents = Array.isArray(audit.fact_events) ? audit.fact_events : [];
+  const focusUsage = Array.isArray(audit.focus_usage) ? audit.focus_usage : [];
   const finale = audit.finale_gate;
+  const auditSummary = factAuditSummary(audit);
   if (passed) {
     const requiredText = audit.required_change
       ? "required_change 已核对"
       : "required_change 已核对（本章未设置）";
+    const detailParts = [
+      `must_not ${satisfied}/${mustNotResults.length}`,
+      requiredText,
+      "不可逆状态无冲突",
+    ];
+    if (auditSummary) detailParts.push(auditSummary);
+    detailParts.push(finale ? "终章门通过" : "终章门未启用");
     return {
       label,
       state: "ok",
-      detail: [
-        `must_not ${satisfied}/${mustNotResults.length}`,
-        requiredText,
-        "不可逆状态无冲突",
-        finale ? "终章门通过" : "终章门未启用",
-      ].join("、"),
+      detail: detailParts.join("、"),
       contractAudit: audit,
     };
   }
   const reasons: string[] = [];
+  const coveredBlocking = new Set<string>();
   if (audit.status !== "reviewed") {
     reasons.push(audit.status === "unavailable"
       ? "验收未完成，不能交付：章节合同验收暂不可用（unavailable）"
@@ -244,9 +368,57 @@ function contractAuditCheck(audit: ContractAudit): Check {
       + (event.evidence ? `「${event.evidence}」` : "（无原文证据）"),
     );
   }
+  let factProblem = false;
+  for (const row of factChecks) {
+    if (row.status !== "contradicted" && row.status !== "uncertain") continue;
+    const category = factCategoryLabel(row.category, row.category_label);
+    const holder = row.category === "custody" ? `（持有人：${row.holder ?? ""}）` : "";
+    const message = row.status === "contradicted"
+      ? `事实冲突（${category}）：${row.subject} 第 ${row.prior_chapter ?? "?"} 章为“${row.value ?? "?"}”${holder}，本章出现冲突且无明确更新过程`
+      : `事实无法确认（${category}）：${row.subject} 第 ${row.prior_chapter ?? "?"} 章为“${row.value ?? "?"}”${holder}`;
+    reasons.push(
+      `连续性：${message}`
+      + (row.evidence ? `，证据「${row.evidence}」` : "，未提供原文证据")
+      + (row.evidence_verified === false ? "（未核验）" : "")
+      + (row.prior_evidence ? `；前章证据「${row.prior_evidence}」` : "")
+      + (row.reason ? `；${row.reason}` : ""),
+    );
+    coveredBlocking.add(`${row.status === "contradicted" ? "fact_contradicted" : "fact_uncertain"}::${row.entry_id}`);
+    factProblem = true;
+  }
+  for (const event of factEvents) {
+    if (event.evidence_verified !== false) continue;
+    reasons.push(
+      `连续性：事实事件「${factCategoryLabel(event.category)}·${event.subject}=${event.value}」证据未核验`
+      + (event.evidence ? `，证据「${event.evidence}」` : "（无原文证据）"),
+    );
+    coveredBlocking.add(`fact_event_evidence_invalid::${event.id ?? ""}`);
+    factProblem = true;
+  }
+  for (const row of focusUsage) {
+    if (row.overused !== true) continue;
+    const cap = row.motif_cap ?? audit.motif_cap ?? "?";
+    reasons.push(
+      `作者性：焦点母题超出上限：${row.entry_id} 在正文出现 ${row.mention_count ?? "?"} 次（上限 ${cap} 次）`
+      + (row.evidence ? `，证据「${row.evidence}」` : "")
+      + (row.reason ? `；${row.reason}` : row.change_note ? `；${row.change_note}` : ""),
+    );
+    coveredBlocking.add(`motif_cap_exceeded::${row.entry_id}`);
+  }
+  const summaryFactProblems = auditSummaryCount(audit, "fact_contradicted")
+    + auditSummaryCount(audit, "fact_uncertain") > 0;
+  if ((audit.fact_continuity_passed === false || summaryFactProblems) && !factProblem) {
+    reasons.push("事实连续性未通过（关键事实账本存在冲突、不确定或证据未核验）");
+    factProblem = true;
+  }
+  const summaryOverused = auditSummaryCount(audit, "motif_overused");
+  if (summaryOverused > 0 && !focusUsage.some(row => row.overused === true)) {
+    reasons.push(`作者性：焦点母题超出上限（${summaryOverused} 项）`);
+  }
   if (audit.continuity_passed === false
     && !prior.some(row => row.status === "violated" || row.status === "uncertain")
-    && !events.some(event => event.evidence_verified === false)) {
+    && !events.some(event => event.evidence_verified === false)
+    && !factProblem) {
     reasons.push("连续性未通过（不可逆状态或证据核验存在冲突）");
   }
   if (finale) {
@@ -287,7 +459,23 @@ function contractAuditCheck(audit: ContractAudit): Check {
   if (audit.finale_passed === false && !reasons.some(reason => reason.includes("终章"))) {
     reasons.push("终章门未通过");
   }
+  const failedRepair = audit.repair;
+  if (repairFailed(failedRepair) && failedRepair) {
+    reasons.push(
+      `自动返修未通过：${failedRepair.rounds} 轮，阻断 ${failedRepair.initial_blocking ?? "?"} → ${failedRepair.final_blocking ?? "?"}`
+      + (failedRepair.text_changed ? "，正文已改" : "，正文未改")
+      + `（${repairOutcomeLabel(failedRepair.outcome)}）`,
+    );
+  }
+  const evidenceRepair = audit.evidence_repair;
+  if (evidenceRepair?.attempted && evidenceRepair.applied !== true) {
+    reasons.push(
+      "证据定位修复未采用"
+      + (evidenceRepair.error ? `：${evidenceRepair.error}` : evidenceRepair.note ? `：${evidenceRepair.note}` : ""),
+    );
+  }
   for (const item of audit.blocking ?? []) {
+    if (coveredBlocking.has(`${item.code}::${item.ref ?? ""}`)) continue;
     if (!reasons.some(reason => item.message && reason.includes(item.message))) {
       reasons.push(blockingLine(item));
     }
@@ -295,6 +483,7 @@ function contractAuditCheck(audit: ContractAudit): Check {
   if (audit.status === "reviewed" && reasons.length === 0) {
     reasons.push("验收未通过（原因未明）");
   }
+  if (auditSummary) reasons.push(auditSummary);
   return {
     label,
     state: "issue",
@@ -701,6 +890,41 @@ export function manuscriptReview(segment: Segment, history: Record<string, Creat
     pending: !!target && (!saved || saved.feedback === "revise") };
 }
 
+type HintBlocking = {
+  layer: string; code?: string; message?: string; evidence?: string;
+  reason?: string; prior_evidence?: string;
+};
+/** 事实/母题等新增阻断优先进入讨论提示，避免被更早的普通阻断或长明细截断。 */
+function hintBlockingLines(items: HintBlocking[], prefix: string): string[] {
+  const prioritized = [
+    ...items.filter(item => /^(fact_|motif_)/.test(item.code ?? "")),
+    ...items.filter(item => !/^(fact_|motif_)/.test(item.code ?? "")),
+  ];
+  return prioritized.slice(0, 6).map(item => `${prefix}${blockingLine(item)}`);
+}
+function auditRepairHintLines(audit?: ContractAudit | null): string[] {
+  if (!audit) return [];
+  const lines: string[] = [];
+  const repair = audit.repair;
+  if (repair) {
+    const outcomeLabel = REPAIR_OUTCOME_LABELS[repair.outcome] ?? repair.outcome;
+    lines.push(
+      `自动返修 ${repair.rounds} 轮 outcome=${repair.outcome}（${outcomeLabel}）`
+      + `：阻断 ${repair.initial_blocking ?? "?"} → ${repair.final_blocking ?? "?"}`
+      + (repair.text_changed ? "，正文已改" : "，正文未改"),
+    );
+  }
+  const evidenceRepair = audit.evidence_repair;
+  if (evidenceRepair?.attempted) {
+    lines.push(
+      `证据定位修复${evidenceRepair.applied ? "已采用" : "未采用"}：待定位 ${evidenceRepair.issues_found ?? 0} 项`
+      + (evidenceRepair.error ? `，错误：${evidenceRepair.error}`
+        : evidenceRepair.note ? `，说明：${evidenceRepair.note}` : ""),
+    );
+  }
+  return lines;
+}
+
 /** Put runtime findings first so the assistant receives concrete continuity evidence. */
 export function manuscriptDiscussionHints(
   review: Pick<ReturnType<typeof manuscriptReview>, "issues">,
@@ -709,6 +933,9 @@ export function manuscriptDiscussionHints(
   const remaining = review.issues.filter(item => item.label !== "角色与场景");
   const lines = [...runtime, ...remaining]
     .flatMap(item => [
+      ...hintBlockingLines(item.delivery?.blocking ?? [], "最终交付阻断·"),
+      ...auditRepairHintLines(item.contractAudit),
+      ...hintBlockingLines(item.contractAudit?.blocking ?? [], "章节合同验收阻断·"),
       `${item.label}：${item.detail}`,
       item.world?.rehearsal?.check === "issue" && item.world.rehearsal.source
         ? `请核对「${item.world.rehearsal.source.quote}」发生前人物是否到场、持有物件并已获知所需信息。` : null,
@@ -716,10 +943,6 @@ export function manuscriptDiscussionHints(
         `第${c.before.chapter}章「${c.before.quote}」与第${c.after.chapter}章「${c.after.quote}」。${c.reason}`),
       ...(item.continuity?.checks ?? []).slice(0, 3).map(c =>
         `第${item.continuity?.prior_chapter ?? "前"}章「${c.prior_sources[0]?.quote ?? ""}」与第${item.continuity?.chapter ?? "本"}章「${c.sources[0]?.quote ?? ""}」。${c.reason}`),
-      ...(item.delivery?.blocking ?? []).slice(0, 6).map(item =>
-        `最终交付阻断·${blockingLine(item)}`),
-      ...(item.contractAudit?.blocking ?? []).slice(0, 6).map(item =>
-        `章节合同验收阻断·${blockingLine(item)}`),
       ...(!item.contractAudit?.blocking?.length
         ? (item.contractAudit?.must_not_results ?? [])
           .filter(row => row.status !== "satisfied")

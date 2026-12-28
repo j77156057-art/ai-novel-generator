@@ -1101,6 +1101,7 @@ export interface GenerationDelivery {
   audit_status: "reviewed" | "unavailable" | "invalid_evidence" | "not_applicable";
   structure_passed: boolean;
   continuity_passed: boolean | null;
+  fact_continuity_passed?: boolean | null;
   authorial_passed: boolean | null;
   finale_required: boolean;
   finale_passed: boolean | null;
@@ -1111,6 +1112,7 @@ export interface GenerationDelivery {
   blocking: DeliveryBlockingItem[];
   note?: string;
   legacy_continuity_high?: number;
+  repair?: ContractRepairSummary | null;
 }
 
 export interface AuthorialAuditBlockingItem {
@@ -1181,11 +1183,92 @@ export interface ContractFocusUsage {
   kind?: string;
   used: boolean;
   changed_since_last: boolean | null;
+  mention_count?: number | null;
+  overused?: boolean;
+  motif_cap?: number;
   evidence: string;
   evidence_verified: boolean;
   change_note?: string;
   status?: string;
   reason?: string;
+  prior_used_chapter?: number | null;
+  prior_mention_count?: number | null;
+  repeat_only?: boolean;
+}
+
+export interface ContractFactEvent {
+  id: string;
+  category: "time" | "number" | "testimony" | "location" | "custody" | string;
+  subject: string;
+  value: string;
+  holder?: string;
+  speaker?: string;
+  evidence: string;
+  evidence_verified: boolean;
+}
+
+export interface ContractPriorFactCheck {
+  entry_id: string;
+  category: "time" | "number" | "testimony" | "location" | "custody" | string;
+  category_label?: string;
+  subject: string;
+  value: string | null;
+  holder?: string;
+  speaker?: string;
+  prior_chapter: number | null;
+  prior_evidence: string | null;
+  status: "consistent" | "contradicted" | "updated" | "not_referenced" | "uncertain";
+  evidence: string;
+  evidence_verified: boolean;
+  reason?: string;
+  source?: string;
+}
+
+export interface ContractFactLedgerEntry {
+  entry_id: string;
+  category: string;
+  subject: string;
+  value: string;
+  holder?: string;
+  speaker?: string;
+  chapter: number;
+  evidence: string;
+  updated_by?: string;
+}
+
+export interface ContractRepairRound {
+  round: number;
+  accepted: boolean;
+  before_blocking?: number;
+  after_blocking?: number;
+  score?: number[];
+  candidate_chars?: number;
+  reason?: string;
+}
+
+export interface ContractRepairSummary {
+  enabled: boolean;
+  max_rounds?: number;
+  rounds: number;
+  text_changed: boolean;
+  outcome: "passed" | "improved" | "failed" | "disabled" | "not_attempted" |
+    "audit_unavailable" | "exception" | string;
+  initial_blocking?: number;
+  final_blocking?: number;
+  initial_score?: number[];
+  final_score?: number[];
+  history: ContractRepairRound[];
+}
+
+export interface ContractEvidenceRepairSummary {
+  attempted: boolean;
+  applied: boolean;
+  issues_found?: number;
+  issue_refs?: string[];
+  before_score?: number[];
+  after_score?: number[];
+  error?: string;
+  note?: string;
 }
 
 export interface ContractFinaleCheck {
@@ -1208,7 +1291,7 @@ export interface ContractFinaleGate {
 }
 
 export interface AuthorialContractAudit {
-  version: "authorial-contract-audit-v1";
+  version: "authorial-contract-audit-v1" | "authorial-contract-audit-v2" | string;
   schema: number;
   status: "reviewed" | "unavailable" | "invalid_evidence";
   chapter: number;
@@ -1224,15 +1307,24 @@ export interface AuthorialContractAudit {
   state_events: ContractStateEvent[];
   prior_state_checks: ContractPriorStateCheck[];
   ledger_after: ContractLedgerEntry[];
+  fact_events?: ContractFactEvent[];
+  prior_fact_checks?: ContractPriorFactCheck[];
+  prior_fact_ledger?: ContractFactLedgerEntry[];
+  fact_ledger_after?: ContractFactLedgerEntry[];
   focus_usage: ContractFocusUsage[];
+  motif_cap?: number;
   finale_gate: ContractFinaleGate | null;
   continuity_passed: boolean | null;
+  fact_continuity_passed?: boolean | null;
   authorial_passed: boolean | null;
   finale_passed: boolean | null;
   blocking: AuthorialAuditBlockingItem[];
   warnings: string[];
   attempts?: number;
   error?: string;
+  evidence_repair?: ContractEvidenceRepairSummary;
+  repair?: ContractRepairSummary | null;
+  summary?: Record<string, number | string | null>;
 }
 
 export interface NarrativeRuntimeReport {

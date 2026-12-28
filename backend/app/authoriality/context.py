@@ -21,10 +21,13 @@
   * 章节策略可带 `must_not`（写后逐条负向验收）与 `ending_action`（终章最后动作）；
     书级焦点按历史验收 `focus_usage` 做衰减冷却：用过的锚点默认冷却 1 章，只是复读的
     冷却 2 章（`reason="authorial_focus_cooldown"`），并明确要求再次出现必须带来变化；
+  * 焦点权重：章/场作用域（当前触发）> 卷作用域（当前卷权重，需总纲分卷可解析）> 书级；
+    同一书级/卷级焦点还受最近 N 章最多选入 K 次的窗口上限约束；每个已选焦点锚点在
+    正文中出现次数超过 `motif_cap` 会被审计算出 `overused` 并阻断/返修；
   * 当前章选入作者确认/置顶的 `silence` 或 `pov_misread` 时，`极短纯对白段占比`
     单项硬闸降级为影子记录（度量/告警/trace 保留，其它硬指标不变）；
-  * 未确认（`proposed`）、已停用（`retired`）、作用域不适用、或将来的 `volume`
-    条目不会进入提示词，原因逐条写进 trace（`reason`）。
+  * 未确认（`proposed`）、已停用（`retired`）、作用域不适用或当前卷不匹配的
+    `volume` 条目不会进入提示词，原因逐条写进 trace（`reason`）。
 - **默认零变化**：项目没有合约行、或没有生效条目且当前章未设置策略时，不返回
   提示词块，也不写 trace；旧项目/旧测试的 prompt 与 quality 逐字节不变。
 - **不碰**：Creative Spark、文学仲裁、候选池打分、去 AI 味改写/补写/压缩默认逻辑；
@@ -32,6 +35,7 @@
 """
 from __future__ import annotations
 
+import copy
 import hashlib
 import re
 from typing import Any, Mapping
@@ -50,6 +54,7 @@ from app.authoriality.contract import (
     resolve_chapter_entries,
 )
 from app.models import AuthorialContract
+from app.config import settings
 
 TRACE_VERSION = 1
 
@@ -80,6 +85,15 @@ _FOCUS_KINDS = frozenset({"scene_priority", "obsession"})
 _SHORT_TEXT_LIMIT = 160
 _GATE_WAIVER_KINDS: tuple[str, ...] = ("silence", "pov_misread")
 _DIALOGUE_GATE_METRIC = "极短纯对白段占比"
+_ACTION_LABELS = {
+    "burned": "烧毁", "destroyed": "销毁", "consumed": "用尽", "handed_over": "交出",
+    "lost": "遗失", "opened": "拆开/打开", "closed": "关闭/锁上", "power_off": "停电",
+    "healed": "伤口愈合", "reacquired": "重新获得",
+}
+_FACT_LABELS = {
+    "time": "时间/期限", "number": "数字/数量", "testimony": "口供/知情",
+    "location": "位置", "custody": "持有人",
+}
 
 
 def _clip(text: Any, limit: int = _SHORT_TEXT_LIMIT) -> str:
@@ -109,6 +123,152 @@ def _safe_chapter(chapter: Any) -> int | None:
     except (TypeError, ValueError):
         return None
     return value if 1 <= value <= MAX_CHAPTER else None
+
+
+_CN_DIGITS = {
+    "零": 0, "〇": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4,
+    "五": 5, "六": 6, "七": 7, "八": 8, "九": 9,
+}
+
+
+def _cn_number(text: str) -> int | None:
+    value = str(text or "").strip()
+    if not value:
+        return None
+    if value.isdigit():
+        return int(value)
+    if value in _CN_DIGITS:
+        return _CN_DIGITS[value]
+    if "十" in value:
+        left, _, right = value.partition("十")
+        tens = _CN_DIGITS.get(left, 1) if left else 1
+        ones = _CN_DIGITS.get(right, 0) if right else 0
+        if (left and left not in _CN_DIGITS) or (right and right not in _CN_DIGITS):
+            return None
+        return tens * 10 + ones
+    return None
+
+
+def _volume_ref_matches(ref: Any, volume: Mapping[str, Any]) -> bool:
+    """把 scope_ref（卷名/卷号/第N卷/起止章）匹配到当前卷。"""
+    raw = str(ref or "").strip()
+    if not raw or not isinstance(volume, Mapping):
+        return False
+    title = str(volume.get("title") or "").strip()
+    if title and (
+        raw.casefold() == title.casefold()
+        or (len(title) >= 2 and (title.casefold() in raw.casefold() or raw.casefold() in title.casefold()))
+    ):
+        return True
+    try:
+        index = int(volume.get("index") or 0)
+        start = int(volume.get("start") or 0)
+        end = int(volume.get("end") or 0)
+    except (TypeError, ValueError):
+        return False
+    cleaned = re.sub(r"(?:第|[卷部篇\s])", "", raw)
+    number = _cn_number(cleaned)
+    if number is not None and index and number == index:
+        return True
+    m = re.fullmatch(r"\s*(\d+)\s*[-–—~至]\s*(\d+)\s*", raw)
+    if m and int(m.group(1)) == start and int(m.group(2)) == end:
+        return True
+    return False
+
+
+def resolve_current_volume(db: Any, project_id: int, chapter: int) -> dict[str, Any] | None:
+    """只读解析当前章所属卷（来自当前生效全书总纲的 volumes）。
+
+    没有总纲/分卷或读取失败时返回 None；不写库、不调模型。
+    """
+    if db is None or not project_id or not chapter:
+        return None
+    try:
+        from app.generation import story_plan
+
+        row = story_plan.active_row(db, project_id)
+        if row is None:
+            return None
+        payload = getattr(row, "payload", None)
+        plan = payload.get("plan") if isinstance(payload, Mapping) else None
+        volumes = plan.get("volumes") if isinstance(plan, Mapping) else None
+        for index, item in enumerate(volumes or [], 1):
+            if not isinstance(item, Mapping):
+                continue
+            try:
+                start, end = int(item.get("start")), int(item.get("end"))
+            except (TypeError, ValueError):
+                continue
+            if start <= int(chapter) <= end:
+                return {
+                    "index": index,
+                    "title": str(item.get("title") or "").strip(),
+                    "start": start,
+                    "end": end,
+                }
+    except Exception:  # noqa: BLE001 —— 总纲缺失/旧库不影响原行为
+        return None
+    return None
+
+
+def _scope_weight(item: Mapping[str, Any], current_volume: Mapping[str, Any] | None = None) -> float:
+    scope = str(item.get("scope") or "book")
+    if scope == "scene":
+        base = 4.0
+    elif scope == "chapter":
+        base = 3.0
+    elif scope == "volume":
+        base = 2.0 if current_volume and _volume_ref_matches(item.get("scope_ref"), current_volume) else 0.0
+    elif scope == "book":
+        base = 1.0
+    else:
+        base = 0.0
+    if base <= 0:
+        return 0.0
+    if item.get("status") == "pinned":
+        base += 0.75
+    if item.get("kind") == "scene_priority":
+        base += 0.25
+    return base
+
+
+def _prior_ledger_snapshot(
+    audits: list[dict[str, Any]] | None,
+    chapter: int,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """取最近一次已审阅验收的不可逆状态/事实账本快照，供下一章 Writer 提示使用。"""
+    reviewed = [
+        audit for audit in (audits or [])
+        if isinstance(audit, dict)
+        and audit.get("status") == "reviewed"
+        and 0 < int(audit.get("chapter") or 0) < int(chapter)
+    ]
+    if not reviewed:
+        return [], []
+    latest = max(reviewed, key=lambda audit: int(audit.get("chapter") or 0))
+    states = [
+        {
+            "subject": str(entry.get("subject") or ""),
+            "action": str(entry.get("action") or ""),
+            "state": str(entry.get("state") or ""),
+            "chapter": int(entry.get("chapter") or 0),
+        }
+        for entry in (latest.get("ledger_after") or [])[:12]
+        if isinstance(entry, Mapping) and str(entry.get("subject") or "").strip()
+    ]
+    facts = [
+        {
+            "category": str(entry.get("category") or ""),
+            "subject": str(entry.get("subject") or ""),
+            "value": str(entry.get("value") or ""),
+            "holder": str(entry.get("holder") or ""),
+            "speaker": str(entry.get("speaker") or ""),
+            "chapter": int(entry.get("chapter") or 0),
+        }
+        for entry in (latest.get("fact_ledger_after") or [])[:12]
+        if isinstance(entry, Mapping) and str(entry.get("subject") or "").strip()
+    ]
+    return states, facts
 
 
 def _hard_layer_trace(hard_channels: Mapping[str, Any] | None) -> dict[str, Any]:
@@ -156,11 +316,23 @@ def build_soft_selection(
     chapter: int,
     *,
     focus_history: list[dict[str, Any]] | None = None,
+    current_volume: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """纯函数：给定合约条目/策略，决定注入与省略（不碰 DB/模型/文件）。"""
     policies = chapter_policies if isinstance(chapter_policies, dict) else {}
     effective = build_effective(entries, policies, chapter)
     active = resolve_chapter_entries(entries, chapter)
+    if current_volume:
+        active_ids = {str(item.get("id") or "") for item in active}
+        for item in entries:
+            if (
+                isinstance(item, dict)
+                and item.get("status") in ("confirmed", "pinned")
+                and str(item.get("scope") or "book") == "volume"
+                and str(item.get("id") or "") not in active_ids
+                and _volume_ref_matches(item.get("scope_ref"), current_volume)
+            ):
+                active.append(copy.deepcopy(item))
     policy_raw = policies.get(str(chapter))
     has_author_policy = isinstance(policy_raw, dict)
     closing_chapter = _is_closing_chapter(effective)
@@ -168,36 +340,45 @@ def build_soft_selection(
     focus_indexed = [
         (index, item)
         for index, item in enumerate(active)
-        if item.get("kind") in _FOCUS_KINDS
+        if item.get("kind") in _FOCUS_KINDS and _scope_weight(item, current_volume) > 0
     ]
     focus_indexed.sort(
-        key=lambda pair: (
-            0 if pair[1].get("status") == "pinned" else 1,
-            0 if pair[1].get("kind") == "scene_priority" else 1,
-            pair[0],
-        )
+        key=lambda pair: (-_scope_weight(pair[1], current_volume), pair[0])
     )
     focus_limit = max(1, min(3, int(effective.get("focus_count") or 1)))
-    # 焦点衰减 / 冷却：上一章用过的书级焦点默认冷却 1 章；只是复读的冷却 2 章。
-    # 章/场作用域的焦点是作者明确为本章触发，绕过冷却；历史为空时旧行为不变。
+    # 焦点衰减 / 冷却：上一章用过的书级/卷级焦点默认冷却 1 章；只是复读或超出
+    # 母题上限的冷却 2 章；最近 N 章用满 K 次的再触发窗口上限。章/场作用域是
+    # 作者明确为本章触发，绕过冷却/窗口上限；历史为空时旧行为不变。
     cooldown: dict[str, dict[str, Any]] = {}
     if focus_history:
         from app.authoriality.acceptance import focus_cooldown_state
 
         cooldown = focus_cooldown_state(focus_history)
     cooled_ids: dict[str, dict[str, Any]] = {}
+    window_capped: dict[str, dict[str, Any]] = {}
+    window = max(2, int(getattr(settings, "authorial_motif_window", 4)))
+    window_max = max(1, int(getattr(settings, "authorial_motif_window_max", 2)))
     eligible_focus: list[tuple[int, dict[str, Any]]] = []
     for index, item in focus_indexed:
         item_id = str(item.get("id") or "")
         state = cooldown.get(item_id)
         scope = str(item.get("scope") or "book")
-        if (
-            scope == "book"
-            and state
-            and int(state.get("cooldown_until_chapter") or 0) >= chapter
-        ):
-            cooled_ids[item_id] = state
-            continue
+        if scope in ("book", "volume") and state:
+            if int(state.get("cooldown_until_chapter") or 0) >= chapter:
+                cooled_ids[item_id] = state
+                continue
+            recent = [
+                int(ch) for ch in (state.get("use_chapters") or [])
+                if chapter - window <= int(ch) < chapter
+            ]
+            if len(recent) >= window_max:
+                window_capped[item_id] = {
+                    **state,
+                    "recent_use_chapters": recent,
+                    "window": window,
+                    "window_max": window_max,
+                }
+                continue
         eligible_focus.append((index, item))
     selected_focus = [item for _, item in eligible_focus[:focus_limit]]
     selected_focus_ids = {str(item.get("id") or "") for item in selected_focus}
@@ -270,9 +451,17 @@ def build_soft_selection(
             record["reason"] = "retired"
         elif status not in ("confirmed", "pinned"):
             record["reason"] = "inactive_status"
-        elif not _scope_matches(item, chapter):
+        elif not (
+            _scope_matches(item, chapter)
+            or (
+                scope == "volume"
+                and current_volume is not None
+                and _volume_ref_matches(item.get("scope_ref"), current_volume)
+            )
+        ):
             record["reason"] = (
-                "volume_scope_not_resolved" if scope == "volume" else "scope_not_applicable"
+                ("volume_scope_not_resolved" if current_volume is None else "volume_not_current")
+                if scope == "volume" else "scope_not_applicable"
             )
         elif closing_chapter and kind == "underwrite" and scope == "book":
             record["reason"] = "book_underwrite_deferred_to_closing"
@@ -284,6 +473,17 @@ def build_soft_selection(
                 record["last_used_chapter"] = state.get("last_used_chapter")
                 record["cooldown_until_chapter"] = state.get("cooldown_until_chapter")
                 record["repeat_only"] = bool(state.get("repeat_only"))
+                record["overused"] = bool(state.get("overused"))
+                omitted_entries.append(record)
+                continue
+            if item_id in window_capped:
+                state = window_capped[item_id]
+                record["reason"] = "authorial_focus_window_cap"
+                record["recent_use_chapters"] = state.get("recent_use_chapters")
+                record["window"] = state.get("window")
+                record["window_max"] = state.get("window_max")
+                if item.get("status") == "pinned":
+                    record["pinned_but_motif_capped"] = True
                 omitted_entries.append(record)
                 continue
             if item.get("status") == "pinned":
@@ -328,6 +528,7 @@ def build_soft_selection(
                 if str(item.get("kind") or "") in _GATE_WAIVER_KINDS
             ],
         }
+    prior_irreversible_states, prior_facts = _prior_ledger_snapshot(focus_history, chapter)
     return {
         "effective": effective,
         "soft_layer": soft_layer,
@@ -345,6 +546,16 @@ def build_soft_selection(
             }
             for entry_id, state in cooled_ids.items()
         ],
+        "focus_window_caps": [
+            {"id": entry_id, **state}
+            for entry_id, state in window_capped.items()
+        ],
+        "prior_irreversible_states": prior_irreversible_states,
+        "prior_facts": prior_facts,
+        "current_volume": dict(current_volume) if current_volume else None,
+        "motif_cap": int(getattr(settings, "authorial_motif_cap", 4)),
+        "motif_window": window,
+        "motif_window_max": window_max,
         "focus_history_chapters": sorted(
             {
                 int(audit.get("chapter") or 0)
@@ -428,6 +639,35 @@ def render_authorial_block(
             f"- {ending_action}",
         ]
 
+    prior_states = list(selection.get("prior_irreversible_states") or [])
+    if prior_states:
+        lines += [
+            "",
+            "【前序不可逆状态（硬约束；不得无过程复活/撤销；确需找回/归还须写出明确过程）】",
+        ]
+        for entry in prior_states:
+            action = str(entry.get("action") or "")
+            state = str(entry.get("state") or _ACTION_LABELS.get(action, action))
+            lines.append(f"- {entry.get('subject')}：第 {entry.get('chapter')} 章 {state}")
+
+    prior_facts = list(selection.get("prior_facts") or [])
+    if prior_facts:
+        lines += [
+            "",
+            "【前序关键事实（时间/数字/口供/位置/持有人；改写须写出明确变化过程并保持一致）】",
+        ]
+        for entry in prior_facts:
+            category = str(entry.get("category") or "")
+            label = _FACT_LABELS.get(category, category or "事实")
+            subject = str(entry.get("subject") or "")
+            if category == "custody":
+                text = f"{subject} 持有人={entry.get('holder') or entry.get('value')}"
+            elif category == "testimony":
+                text = f"{subject}（{entry.get('speaker') or '某人'} 的说法）={entry.get('value')}"
+            else:
+                text = f"{subject}={entry.get('value')}"
+            lines.append(f"- [{label}] {text}（第 {entry.get('chapter')} 章）")
+
     scene_items = [
         item for item in soft
         if item["kind"] == "scene_priority"
@@ -440,13 +680,20 @@ def render_authorial_block(
     if obsessions:
         lines += ["", "【值得停留的偏爱锚点（道具 / 动作 / 关系细节；可以多给一点笔墨）】"]
         lines += [f"- {item['text']}" for item in obsessions]
-        if selection.get("focus_history_chapters"):
-            lines += [
-                (
-                    "- 使用纪律：同一个道具 / 意象再次出现时，必须带来与上次不同的新信息、新状态"
-                    "或关系变化；不要原样复读或只贴标签。若本章没有新变化，宁可少写或不写。"
-                )
-            ]
+    if scene_items or obsessions:
+        motif_cap = int(selection.get("motif_cap") or getattr(settings, "authorial_motif_cap", 4))
+        lines += [
+            "",
+            "【焦点使用纪律 / 母题上限】",
+            (
+                f"- 每个已选焦点锚点在本章正文中明确出现（含同义复述）不超过 {motif_cap} 次；"
+                "超出会被视为复读，触发返修并冷却。"
+            ),
+            (
+                "- 同一个道具 / 意象再次出现时，必须带来与上次不同的新信息、新状态"
+                "或关系变化；不要原样复读或只贴标签。若本章没有新变化，宁可少写或不写。"
+            ),
+        ]
 
     pov_lines = []
     for label, kind in (("会注意", "pov_notice"), ("会忽略", "pov_ignore")):
@@ -527,7 +774,10 @@ def prepare_authorial_context(
         return None, None
     entries = row.entries if isinstance(row.entries, list) else []
     policies = row.chapter_policies if isinstance(row.chapter_policies, dict) else {}
-    selection = build_soft_selection(entries, policies, normalized)
+    current_volume = resolve_current_volume(db, project.id, normalized)
+    selection = build_soft_selection(
+        entries, policies, normalized, current_volume=current_volume
+    )
     if not selection["active_count"] and not selection["has_author_policy"]:
         return None, None
     # 只读历史验收：为焦点冷却提供上一章及更早的 focus_usage；无历史时零变化。
@@ -537,9 +787,10 @@ def prepare_authorial_context(
         focus_history = load_prior_audits(db, project.id, normalized)
     except Exception:  # noqa: BLE001 —— 历史不可用只影响冷却，不阻断作者性软层
         focus_history = []
-    if focus_history:
+    if focus_history or current_volume:
         selection = build_soft_selection(
-            entries, policies, normalized, focus_history=focus_history
+            entries, policies, normalized, focus_history=focus_history,
+            current_volume=current_volume,
         )
 
     block = render_authorial_block(normalized, selection)
@@ -577,6 +828,21 @@ def prepare_authorial_context(
         trace["focus_cooldown"] = list(selection.get("focus_cooldown") or [])
     if selection.get("focus_history_chapters"):
         trace["focus_history_chapters"] = list(selection.get("focus_history_chapters") or [])
+    if selection.get("focus_window_caps"):
+        trace["focus_window_caps"] = list(selection.get("focus_window_caps") or [])
+    if selection.get("current_volume"):
+        trace["current_volume"] = dict(selection["current_volume"])
+    if any(
+        item.get("kind") in _FOCUS_KINDS
+        for item in (selection.get("soft_layer") or [])
+    ):
+        trace["motif_cap"] = int(selection.get("motif_cap") or 4)
+    if selection.get("prior_irreversible_states"):
+        trace["prior_irreversible_states"] = len(
+            selection.get("prior_irreversible_states") or []
+        )
+    if selection.get("prior_facts"):
+        trace["prior_facts"] = len(selection.get("prior_facts") or [])
     return block, trace
 
 
@@ -602,7 +868,10 @@ def authorial_dialogue_gate_waiver(
         return None
     entries = row.entries if isinstance(row.entries, list) else []
     policies = row.chapter_policies if isinstance(row.chapter_policies, dict) else {}
-    selection = build_soft_selection(entries, policies, normalized)
+    selection = build_soft_selection(
+        entries, policies, normalized,
+        current_volume=resolve_current_volume(db, project.id, normalized),
+    )
     waiver = selection.get("dialogue_gate_waiver")
     return dict(waiver) if isinstance(waiver, dict) else None
 
@@ -627,4 +896,5 @@ __all__ = [
     "format_hard_channel_summary",
     "prepare_authorial_context",
     "render_authorial_block",
+    "resolve_current_volume",
 ]

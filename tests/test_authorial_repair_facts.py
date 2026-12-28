@@ -1,0 +1,747 @@
+# -*- coding: utf-8 -*-
+"""Round 13：自动返修闭环、证据定位修复、账本降噪、事实账本、卷权重与母题上限。"""
+from __future__ import annotations
+
+import json
+import os
+import sys
+from types import SimpleNamespace
+
+_BACKEND = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "backend"))
+if _BACKEND not in sys.path:
+    sys.path.insert(0, _BACKEND)
+
+import pytest  # noqa: E402
+
+from app.authoriality import acceptance as A  # noqa: E402
+from app.authoriality import contract as C  # noqa: E402
+from app.authoriality.context import (  # noqa: E402
+    build_soft_selection,
+    prepare_authorial_context,
+    render_authorial_block,
+    resolve_current_volume,
+)
+from app.db import Base, SessionLocal, engine  # noqa: E402
+from app.generation import engine as E  # noqa: E402
+from app.models import Project  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _clean_db():
+    Base.metadata.drop_all(bind=engine)
+    Base.metadata.create_all(bind=engine)
+    yield
+    Base.metadata.drop_all(bind=engine)
+
+
+@pytest.fixture()
+def db():
+    session = SessionLocal()
+    try:
+        yield session
+    finally:
+        session.close()
+
+
+def _project(db, title="r13") -> Project:
+    project = Project(
+        title=f"authorial-round13-test-{title}",
+        target_length=5000, generation_length=1800, mode="quick", status="created",
+        genre="悬疑", premise="雨夜渡口，两个人都不肯先开口。", reference_novel_ids=[],
+        plot_bible={"characters": [
+            {"name": "老周"}, {"name": "阿宁"}, {"name": "陈伯"}, {"name": "陈屿"}, {"name": "老陈"},
+        ]},
+    )
+    db.add(project)
+    db.commit()
+    db.refresh(project)
+    return project
+
+
+def _policy(**over):
+    data = {
+        "chapter": 6, "chapter_role": "finale", "closure_level": "high",
+        "linger_budget": 0.7, "focus_count": 2,
+        "required_change": "老周把修好的收音机交给阿宁，两人并肩坐在门槛上听雨。",
+        "must_not": ["不得重新出现已烧毁的船票", "不得追加新的悬念"],
+        "ending_action": "老周把修好的收音机交给阿宁，两人并肩坐在门槛上听雨。",
+        "expected_revision": 0,
+    }
+    data.update(over)
+    return A.normalize_policy(data)
+
+
+def _normal_policy(**over):
+    return _policy(
+        chapter_role="normal", closure_level="medium", required_change=None,
+        must_not=[], ending_action=None, **over,
+    )
+
+
+FINALE_TEXT = "两人并肩坐在门槛上听雨，谁也没有再提明天。"
+REPAIRED_TEXT = (
+    "雨停之前，老周把修好的收音机交给阿宁，说：“修不好也听。”阿宁接过，坐到门槛上，"
+    "把线头理好，又把桌上的搪瓷杯挪开。\n"
+    "两人并肩坐在门槛上听雨，谁也没有再提明天，雨声把船屋的旧铁皮顶敲得很轻。"
+)
+
+
+class ScriptedProvider:
+    def __init__(self, *, audits: list[str | Exception] | None = None,
+                 repairs: list[str | Exception] | None = None,
+                 evidence: list[str | Exception] | None = None) -> None:
+        self.audits = list(audits or [])
+        self.repairs = list(repairs or [])
+        self.evidence = list(evidence or [])
+        self.calls: list[tuple[str, str, dict]] = []
+        self.summaries: list[str] = []
+
+    def chat(self, system: str, user: str, constraints: dict | None = None, **kwargs) -> str:
+        self.calls.append((system, user, kwargs))
+        queue = self.audits
+        if "定向返修编辑" in system:
+            queue = self.repairs
+        elif "证据定位修复回合" in system:
+            queue = self.evidence
+        if not queue:
+            raise RuntimeError("scripted queue exhausted")
+        item = queue.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+    def summarize(self, text: str) -> str:
+        self.summaries.append(text)
+        return "返修摘要"
+
+
+def _raw(**over):
+    data = {
+        "must_not_results": [], "required_change_check": None,
+        "state_events": [], "prior_state_checks": [],
+        "focus_usage": [], "fact_events": [], "prior_fact_checks": [],
+        "finale_gate": None,
+    }
+    data.update(over)
+    return data
+
+
+def _passing_raw_for(text: str = FINALE_TEXT, policy: dict | None = None, quote: str | None = None) -> dict:
+    policy = policy or _policy()
+    last = A.last_paragraph(text)
+    q = quote or (last if len(last) <= 120 else last[:80])
+    if q not in text:
+        q = text[-30:]
+    must_not = [
+        {"id": f"must_not_{i:03d}", "status": "satisfied", "evidence": q}
+        for i in range(1, len(policy.get("must_not") or []) + 1)
+    ]
+    finale = None
+    if policy.get("finale"):
+        finale = {
+            key: {"status": "passed", "evidence": last if key == "ending_action" else q, "reason": ""}
+            for key in A.FINALE_KEYS
+        }
+    return _raw(
+        must_not_results=must_not,
+        required_change_check=(
+            {"status": "satisfied", "evidence": q} if policy.get("required_change") else None
+        ),
+        finale_gate=finale,
+    )
+
+
+# ---------------------------------------------------------------------------
+# 1) 账本降噪
+# ---------------------------------------------------------------------------
+
+
+def test_state_noise_filter_drops_people_everyday_actions_and_noisy_states():
+    text = (
+        "陈屿把一碗鱼丸汤端给老陈。老周把收音机插头拔了，船屋门关着。"
+        "阿宁手腕上的旧伤已经结痂。陈伯把旧怀表交给老周。旧信被拆开。上弦记录本烧成了灰。"
+    )
+    raw = _raw(state_events=[
+        {"subject": "陈屿", "category": "object", "action": "handed_over", "resulting_state": "端汤",
+         "evidence": "陈屿把一碗鱼丸汤端给老陈"},
+        {"subject": "鱼丸汤", "category": "object", "action": "handed_over", "resulting_state": "递给老陈",
+         "evidence": "陈屿把一碗鱼丸汤端给老陈"},
+        {"subject": "收音机插头", "category": "object", "action": "power_off", "resulting_state": "拔下",
+         "evidence": "老周把收音机插头拔了"},
+        {"subject": "船屋门", "category": "place", "action": "closed", "resulting_state": "关着",
+         "evidence": "船屋门关着"},
+        {"subject": "阿宁手腕旧伤", "category": "body", "action": "healed", "resulting_state": "结痂",
+         "evidence": "阿宁手腕上的旧伤已经结痂"},
+        {"subject": "旧怀表", "category": "object", "action": "handed_over", "resulting_state": "交给老周",
+         "evidence": "陈伯把旧怀表交给老周"},
+        {"subject": "旧信", "category": "object", "action": "opened", "resulting_state": "已拆开",
+         "evidence": "旧信被拆开"},
+        {"subject": "上弦记录本", "category": "object", "action": "burned", "resulting_state": "已烧毁",
+         "evidence": "上弦记录本烧成了灰"},
+    ])
+    report = A.normalize_report(
+        raw, text=text, chapter=6, policy=_normal_policy(),
+        prior_ledger=[], prior_fact_ledger=[], focus_entries=[], audits=[],
+        known_people=["陈屿", "老陈", "老周", "阿宁", "陈伯"],
+        contract_texts=["旧怀表", "旧信", "上弦记录本"],
+    )
+    actions = {row["subject"]: row["action"] for row in report["state_events"]}
+    assert actions["陈屿"] == "other"
+    assert actions["鱼丸汤"] == "other"
+    assert actions["收音机插头"] == "other"
+    assert actions["船屋门"] == "other"
+    assert actions["阿宁手腕旧伤"] == "healed"
+    assert actions["旧怀表"] == "handed_over"
+    assert actions["旧信"] == "opened"
+    assert actions["上弦记录本"] == "burned"
+    ledger_subjects = {row["subject"] for row in report["ledger_after"]}
+    assert ledger_subjects == {"阿宁手腕旧伤", "旧怀表", "旧信", "上弦记录本"}
+    assert report["continuity_passed"] is True
+
+
+# ---------------------------------------------------------------------------
+# 2) 事实账本
+# ---------------------------------------------------------------------------
+
+
+PRIOR_FACTS = [
+    {"entry_id": "fact_5_01", "category": "time", "subject": "试镜日期", "value": "明天下午",
+     "holder": "", "speaker": "", "chapter": 5, "evidence": "试镜定在明天下午。"},
+    {"entry_id": "fact_5_02", "category": "number", "subject": "改记录时长", "value": "20分钟",
+     "holder": "", "speaker": "", "chapter": 5, "evidence": "改记录只花了二十分钟。"},
+    {"entry_id": "fact_5_03", "category": "testimony", "subject": "那晚是否在船上", "value": "不在",
+     "holder": "", "speaker": "老周", "chapter": 5, "evidence": "老周说那晚他不在船上。"},
+    {"entry_id": "fact_5_04", "category": "location", "subject": "老周", "value": "船屋",
+     "holder": "", "speaker": "", "chapter": 5, "evidence": "老周一直待在船屋。"},
+    {"entry_id": "fact_5_05", "category": "custody", "subject": "旧表", "value": "老周", "holder": "老周",
+     "speaker": "", "chapter": 5, "evidence": "旧表由老周收着。"},
+]
+
+
+def test_fact_ledger_detects_time_number_testimony_location_drift_and_custody_transfer():
+    text = (
+        "阿宁说试镜改到后天。老周说改记录花了三十分钟。老周说那晚他在船上。"
+        "老周去了码头。老周把旧表交给阿宁，阿宁把旧表收进布包。"
+    )
+    raw = _raw(
+        state_events=[{
+            "subject": "旧表", "category": "object", "action": "handed_over",
+            "resulting_state": "交给阿宁", "evidence": "老周把旧表交给阿宁",
+        }],
+        fact_events=[
+            {"category": "time", "subject": "试镜日期", "value": "后天", "evidence": "阿宁说试镜改到后天"},
+            {"category": "number", "subject": "改记录时长", "value": "30分钟", "evidence": "老周说改记录花了三十分钟"},
+            {"category": "testimony", "subject": "那晚是否在船上", "speaker": "老周", "value": "在船上",
+             "evidence": "老周说那晚他在船上"},
+            {"category": "location", "subject": "老周", "value": "码头", "evidence": "老周去了码头"},
+            {"category": "custody", "subject": "旧表", "holder": "阿宁", "value": "阿宁",
+             "evidence": "老周把旧表交给阿宁"},
+        ],
+        prior_fact_checks=[
+            {"entry_id": "fact_5_01", "status": "consistent", "evidence": "阿宁说试镜改到后天"},
+            {"entry_id": "fact_5_02", "status": "updated", "evidence": "老周说改记录花了三十分钟"},
+            {"entry_id": "fact_5_03", "status": "contradicted", "evidence": "老周说那晚他在船上"},
+            {"entry_id": "fact_5_04", "status": "consistent", "evidence": "老周去了码头"},
+            {"entry_id": "fact_5_05", "status": "consistent", "evidence": "老周把旧表交给阿宁"},
+        ],
+    )
+    report = A.normalize_report(
+        raw, text=text, chapter=6, policy=_normal_policy(),
+        prior_ledger=[], prior_fact_ledger=PRIOR_FACTS, focus_entries=[], audits=[],
+        known_people=["老周", "阿宁"],
+    )
+    checks = {c["entry_id"]: c for c in report["prior_fact_checks"]}
+    # 时间/数字/位置在无明确 updated 时不能静默改账；即使 LLM 写 consistent 也降为 uncertain。
+    assert checks["fact_5_01"]["status"] == "uncertain"
+    assert checks["fact_5_02"]["status"] == "updated"
+    assert checks["fact_5_03"]["status"] == "contradicted"
+    assert checks["fact_5_04"]["status"] == "uncertain"
+    # 交出物有明确 handed_over 证据 + 新持有人 → 自动 updated。
+    assert checks["fact_5_05"]["status"] == "updated"
+    ledger = {row["entry_id"]: row for row in report["fact_ledger_after"]}
+    assert ledger["fact_5_01"]["value"] == "明天下午"  # 未确认更新，保留旧账
+    assert ledger["fact_5_02"]["value"] == "30分钟"
+    assert ledger["fact_5_03"]["value"] == "不在"
+    assert ledger["fact_5_04"]["value"] == "船屋"
+    assert ledger["fact_5_05"]["holder"] == "阿宁"
+    assert report["fact_continuity_passed"] is False
+    assert report["continuity_passed"] is False
+    codes = {b["code"] for b in report["blocking"]}
+    assert {"fact_contradicted", "fact_uncertain"} <= codes
+    delivery = A.build_delivery(True, report)
+    assert delivery["continuity_passed"] is False
+    assert delivery["final_delivery_passed"] is False
+    # 状态账本也记录了旧表交出
+    assert any(row["subject"] == "旧表" and row["action"] == "handed_over" for row in report["ledger_after"])
+
+
+def test_fact_ledger_all_consistent_or_updated_passes_and_invalid_evidence_blocks():
+    text = "阿宁说试镜改到明天下午。老周说改记录花了二十分钟。老周说那晚他不在船上。老周留在船屋。旧表由老周收着。"
+    raw = _raw(
+        fact_events=[
+            {"category": "time", "subject": "试镜日期", "value": "明天下午", "evidence": "阿宁说试镜改到明天下午"},
+            {"category": "number", "subject": "改记录时长", "value": "20分钟", "evidence": "老周说改记录花了二十分钟"},
+            {"category": "testimony", "subject": "那晚是否在船上", "speaker": "老周", "value": "不在",
+             "evidence": "老周说那晚他不在船上"},
+            {"category": "location", "subject": "老周", "value": "船屋", "evidence": "老周留在船屋"},
+            {"category": "custody", "subject": "旧表", "holder": "老周", "evidence": "旧表由老周收着"},
+        ],
+        prior_fact_checks=[
+            {"entry_id": f"fact_5_{i:02d}", "status": "consistent", "evidence": ev}
+            for i, ev in enumerate([
+                "阿宁说试镜改到明天下午", "老周说改记录花了二十分钟", "老周说那晚他不在船上",
+                "老周留在船屋", "旧表由老周收着",
+            ], 1)
+        ],
+    )
+    report = A.normalize_report(
+        raw, text=text, chapter=6, policy=_normal_policy(),
+        prior_ledger=[], prior_fact_ledger=PRIOR_FACTS, focus_entries=[], audits=[],
+    )
+    assert report["fact_continuity_passed"] is True
+    assert report["continuity_passed"] is True
+    assert not any(b["code"].startswith("fact_") for b in report["blocking"])
+
+    bad = _raw(fact_events=[{
+        "category": "time", "subject": "试镜日期", "value": "后天", "evidence": "这句话不存在于正文",
+    }])
+    report_bad = A.normalize_report(
+        bad, text=text, chapter=6, policy=_normal_policy(),
+        prior_ledger=[], prior_fact_ledger=[], focus_entries=[], audits=[],
+    )
+    assert report_bad["fact_continuity_passed"] is False
+    assert any(b["code"] == "fact_event_evidence_invalid" for b in report_bad["blocking"])
+    assert report_bad["fact_ledger_after"] == []
+
+
+def test_fact_not_referenced_with_mention_and_updated_without_quote_are_uncertain():
+    text = "老周又提起旧表，说试镜日期改到后天。"
+    raw = _raw(prior_fact_checks=[
+        {"entry_id": "fact_5_05", "status": "not_referenced"},
+        {"entry_id": "fact_5_01", "status": "updated", "evidence": "不存在的证据"},
+    ])
+    report = A.normalize_report(
+        raw, text=text, chapter=6, policy=_normal_policy(),
+        prior_ledger=[], prior_fact_ledger=[PRIOR_FACTS[4], PRIOR_FACTS[0]],
+        focus_entries=[], audits=[],
+    )
+    checks = {c["entry_id"]: c for c in report["prior_fact_checks"]}
+    assert checks["fact_5_05"]["status"] == "uncertain"
+    assert checks["fact_5_01"]["status"] == "uncertain"
+    assert report["fact_continuity_passed"] is False
+
+
+def test_fact_materiality_tolerates_paraphrase_and_extension_but_catches_day_and_number_changes():
+    assert not A._fact_changed_materially(
+        "time", {"value": "明天下午潮退之前全部洗出来"}, {"value": "明天下午潮退之前能弄完"}
+    )
+    assert not A._fact_changed_materially(
+        "time", {"value": "明早七点的车"}, {"value": "明早七点的车，后天回来"}
+    )
+    assert A._fact_changed_materially(
+        "time", {"value": "明天下午"}, {"value": "后天"}
+    )
+    assert A._fact_changed_materially(
+        "number", {"value": "20分钟"}, {"value": "三十分钟"}
+    )
+    assert not A._fact_changed_materially(
+        "number", {"value": "20分钟"}, {"value": "二十分钟"}
+    )
+    # 口供长句由 LLM 判是否改口，不做字符串级确定性覆盖。
+    assert not A._fact_changed_materially(
+        "testimony", {"value": "阿菱说胶卷是陈母七年前交给她保管"},
+        {"value": "阿菱承认七年前收下胶卷一直收着"},
+    )
+
+
+# ---------------------------------------------------------------------------
+# 3) 母题上限、冷却与窗口上限
+# ---------------------------------------------------------------------------
+
+
+def test_motif_overuse_blocks_authorial_and_extends_cooldown():
+    text = "旧收音机的沙沙声又响了。老周修旧收音机，旧收音机却只有沙沙声；他拍旧收音机，旧收音机没反应。"
+    raw = _raw(focus_usage=[{
+        "entry_id": "ae_a", "used": True, "changed_since_last": True,
+        "mention_count": 5, "overused": False, "evidence": "旧收音机",
+        "change_note": "同上章一样只是沙沙声",
+    }])
+    report = A.normalize_report(
+        raw, text=text, chapter=6, policy=_normal_policy(),
+        prior_ledger=[], prior_fact_ledger=[],
+        focus_entries=[{"entry_id": "ae_a", "kind": "obsession", "text": "旧收音机的沙沙声"}],
+        audits=[], motif_cap=3,
+    )
+    usage = report["focus_usage"][0]
+    assert usage["used"] is True
+    assert usage["mention_count"] == 5
+    assert usage["overused"] is True
+    assert usage["repeat_only"] is True
+    assert report["authorial_passed"] is False
+    assert any(b["code"] == "motif_cap_exceeded" for b in report["blocking"])
+    delivery = A.build_delivery(True, report)
+    assert delivery["authorial_passed"] is False
+    assert delivery["final_delivery_passed"] is False
+    cooldown = A.focus_cooldown_state([report])
+    assert cooldown["ae_a"]["overused"] is True
+    assert cooldown["ae_a"]["cooldown_until_chapter"] == 8  # 第 6 章使用；复读/超限冷却到第 8 章
+
+
+def test_focus_window_cap_blocks_repeated_use_after_cooldown_until_window_passes():
+    entries = [
+        {"id": "ae_a", "kind": "obsession", "text": "旧收音机", "scope": "book",
+         "status": "pinned", "source": "author"},
+        {"id": "ae_b", "kind": "obsession", "text": "旧纱布", "scope": "book",
+         "status": "confirmed", "source": "author"},
+    ]
+    policies = {"5": {"chapter": 5, "chapter_role": "normal", "closure_level": "medium",
+                      "linger_budget": 0.3, "focus_count": 1, "source": "author"},
+                "6": {"chapter": 6, "chapter_role": "normal", "closure_level": "medium",
+                      "linger_budget": 0.3, "focus_count": 1, "source": "author"}}
+    history = [
+        {"chapter": 1, "status": "reviewed",
+         "focus_usage": [{"entry_id": "ae_a", "used": True, "changed_since_last": True,
+                          "mention_count": 1, "overused": False}]},
+        {"chapter": 3, "status": "reviewed",
+         "focus_usage": [{"entry_id": "ae_a", "used": True, "changed_since_last": True,
+                          "mention_count": 1, "overused": False}]},
+    ]
+    ch5 = build_soft_selection(entries, policies, 5, focus_history=history)
+    assert [i["id"] for i in ch5["soft_layer"]] == ["ae_b"]
+    omitted = {i["id"]: i for i in ch5["omitted_entries"]}
+    assert omitted["ae_a"]["reason"] == "authorial_focus_window_cap"
+    assert omitted["ae_a"]["recent_use_chapters"] == [1, 3]
+    assert ch5["focus_window_caps"][0]["id"] == "ae_a"
+    # 第 6 章窗口 [2,3,4,5] 只剩第 3 章一次 → 解禁，置顶 ae_a 回来。
+    ch6 = build_soft_selection(entries, policies, 6, focus_history=history)
+    assert [i["id"] for i in ch6["soft_layer"]] == ["ae_a"]
+
+
+# ---------------------------------------------------------------------------
+# 4) 卷权重与卷作用域解析
+# ---------------------------------------------------------------------------
+
+
+def test_volume_scope_weight_overrides_book_but_chapter_trigger_overrides_volume():
+    entries = [
+        {"id": "book_pin", "kind": "obsession", "text": "全书偏爱", "scope": "book",
+         "status": "pinned", "source": "author"},
+        {"id": "book_scene", "kind": "scene_priority", "text": "全书场景", "scope": "book",
+         "status": "confirmed", "source": "author"},
+        {"id": "vol_focus", "kind": "obsession", "text": "本卷重点", "scope": "volume",
+         "scope_ref": "第一卷", "status": "confirmed", "source": "author"},
+        {"id": "ch_focus", "kind": "obsession", "text": "本章触发", "scope": "chapter",
+         "scope_ref": "6", "status": "confirmed", "source": "author"},
+        {"id": "vol_mismatch", "kind": "obsession", "text": "别卷重点", "scope": "volume",
+         "scope_ref": "第二卷", "status": "confirmed", "source": "author"},
+    ]
+    policies = {"6": {"chapter": 6, "chapter_role": "normal", "closure_level": "medium",
+                      "linger_budget": 0.3, "focus_count": 2, "source": "author"}}
+    volume = {"index": 1, "title": "第一卷 雨夜", "start": 1, "end": 6}
+    selection = build_soft_selection(entries, policies, 6, current_volume=volume)
+    selected = {i["id"] for i in selection["soft_layer"] if i["kind"] in ("obsession", "scene_priority")}
+    # 章触发 3.0 > 卷确认 2.0 > 书级置顶 1.75 > 书级场景 1.25
+    assert selected == {"ch_focus", "vol_focus"}
+    omitted = {i["id"]: i for i in selection["omitted_entries"]}
+    assert omitted["book_pin"]["reason"] == "focus_budget_exceeded"
+    assert omitted["book_scene"]["reason"] == "focus_budget_exceeded"
+    assert omitted["vol_mismatch"]["reason"] == "volume_not_current"
+    assert selection["current_volume"]["index"] == 1
+    block = render_authorial_block(6, selection)
+    assert "本卷重点" in block and "本章触发" in block
+
+    no_volume = build_soft_selection(entries, policies, 6)
+    selected_no_vol = {i["id"] for i in no_volume["soft_layer"] if i["kind"] in ("obsession", "scene_priority")}
+    assert selected_no_vol == {"ch_focus", "book_pin"}
+    omitted_no_vol = {i["id"]: i for i in no_volume["omitted_entries"]}
+    assert omitted_no_vol["vol_focus"]["reason"] == "volume_scope_not_resolved"
+
+    wrong_volume = {"index": 2, "title": "第二卷 潮声", "start": 7, "end": 12}
+    mismatch = build_soft_selection(entries, policies, 6, current_volume=wrong_volume)
+    omitted_mis = {i["id"]: i for i in mismatch["omitted_entries"]}
+    assert omitted_mis["vol_focus"]["reason"] == "volume_not_current"
+
+
+def test_resolve_current_volume_from_active_story_plan(monkeypatch):
+    from app.generation import story_plan
+
+    fake_row = SimpleNamespace(payload={"plan": {"volumes": [
+        {"title": "第一卷 雨夜", "start": 1, "end": 6},
+        {"title": "第二卷 潮声", "start": 7, "end": 12},
+    ]}})
+    monkeypatch.setattr(story_plan, "active_row", lambda db, pid: fake_row)
+    assert resolve_current_volume(object(), 1, 5) == {
+        "index": 1, "title": "第一卷 雨夜", "start": 1, "end": 6,
+    }
+    assert resolve_current_volume(object(), 1, 9)["index"] == 2
+    monkeypatch.setattr(story_plan, "active_row", lambda db, pid: None)
+    assert resolve_current_volume(object(), 1, 5) is None
+
+
+# ---------------------------------------------------------------------------
+# 5) 审计重试、证据定位修复、自动返修
+# ---------------------------------------------------------------------------
+
+
+def test_transport_retry_retries_network_errors_then_succeeds():
+    policy = _normal_policy()
+    raw = _raw()
+    provider = ScriptedProvider(audits=[
+        RuntimeError("connection reset"), RuntimeError("ssl eof"), json.dumps(raw, ensure_ascii=False),
+    ])
+    report = A.run_audit(
+        provider, text="普通正文。", chapter=1, policy=policy, history=[],
+        max_attempts=3, retry_backoff_seconds=0.0,
+    )
+    assert report["status"] == "reviewed"
+    assert report["attempts"] == 3
+    assert len(provider.calls) == 3
+
+
+def test_evidence_repair_reasks_only_bad_evidence_and_can_pass():
+    policy = _policy()
+    bad = _passing_raw_for(FINALE_TEXT, policy)
+    bad["must_not_results"][0]["evidence"] = "一句被润色过的假引文"
+    good = _passing_raw_for(FINALE_TEXT, policy)
+    provider = ScriptedProvider(
+        audits=[json.dumps(bad, ensure_ascii=False)],
+        evidence=[json.dumps(good, ensure_ascii=False)],
+    )
+    report = A.run_audit(
+        provider, text=FINALE_TEXT, chapter=6, policy=policy, history=[],
+        max_attempts=1, retry_backoff_seconds=0.0, evidence_repair=True,
+    )
+    assert report["status"] == "reviewed"
+    assert report["must_not_passed"] is True
+    assert report["blocking"] == []
+    assert report["evidence_repair"]["attempted"] is True
+    assert report["evidence_repair"]["applied"] is True
+    assert len(provider.calls) == 2
+    assert "证据定位修复回合" in provider.calls[1][0]
+    payload = json.loads(provider.calls[1][1])
+    assert payload["evidence_repair_feedback"]["issues"]
+    assert any(item["field"] == "must_not_results" for item in payload["evidence_repair_feedback"]["issues"])
+
+
+def test_enforce_contract_repairs_failing_text_and_keeps_best_candidate():
+    policy = _policy()
+    failing = _passing_raw_for(FINALE_TEXT, policy)
+    failing["must_not_results"][0] = {
+        "id": "must_not_001", "status": "violated", "evidence": "两人并肩坐在门槛上听雨",
+    }
+    repaired_raw = _passing_raw_for(REPAIRED_TEXT, policy)
+    provider = ScriptedProvider(
+        audits=[json.dumps(failing, ensure_ascii=False), json.dumps(repaired_raw, ensure_ascii=False)],
+        repairs=[REPAIRED_TEXT],
+    )
+    focus_entries = [{"entry_id": "ae_focus", "kind": "obsession", "text": "旧收音机"}]
+    result = A.enforce_contract_acceptance(
+        provider, text=FINALE_TEXT, chapter=6, policy=policy, history=[],
+        audit_attempts=1, evidence_repair=False, repair_enabled=True, repair_rounds=2,
+        max_chars=1800, focus_entries=focus_entries,
+    )
+    assert result["changed"] is True
+    assert result["text"] == REPAIRED_TEXT
+    report = result["report"]
+    assert report["status"] == "reviewed"
+    assert report["blocking"] == []
+    assert report["repair"]["outcome"] == "passed"
+    assert report["repair"]["rounds"] == 1
+    assert report["repair"]["history"][0]["accepted"] is True
+    assert report["repair"]["initial_blocking"] >= 1
+    assert len(provider.calls) == 3
+    assert "定向返修编辑" in provider.calls[1][0]
+    repair_payload = json.loads(provider.calls[1][1])
+    assert repair_payload["blocking"] and repair_payload["must_not"]
+    assert repair_payload["focus_entries"][0]["entry_id"] == "ae_focus"
+    assert repair_payload["focus_entries"][0]["text"] == "旧收音机"
+
+
+def test_enforce_keeps_original_when_repair_is_not_better_and_disabled_makes_no_call():
+    policy = _policy()
+    failing = _passing_raw_for(FINALE_TEXT, policy)
+    failing["must_not_results"][0] = {
+        "id": "must_not_001", "status": "violated", "evidence": "两人并肩坐在门槛上听雨",
+    }
+    worse = _passing_raw_for(REPAIRED_TEXT, policy)
+    worse["must_not_results"][0] = {
+        "id": "must_not_001", "status": "violated", "evidence": "两人并肩坐在门槛上听雨",
+    }
+    worse["required_change_check"] = {
+        "status": "violated", "evidence": "两人并肩坐在门槛上听雨",
+    }
+    provider = ScriptedProvider(
+        audits=[json.dumps(failing, ensure_ascii=False), json.dumps(worse, ensure_ascii=False)],
+        repairs=[REPAIRED_TEXT],
+    )
+    result = A.enforce_contract_acceptance(
+        provider, text=FINALE_TEXT, chapter=6, policy=policy, history=[],
+        audit_attempts=1, evidence_repair=False, repair_enabled=True, repair_rounds=2,
+    )
+    assert result["changed"] is False
+    assert result["text"] == FINALE_TEXT
+    assert result["report"]["repair"]["outcome"] == "failed"
+    assert result["report"]["repair"]["history"][0]["accepted"] is False
+
+    disabled_provider = ScriptedProvider(audits=[json.dumps(failing, ensure_ascii=False)])
+    disabled = A.enforce_contract_acceptance(
+        disabled_provider, text=FINALE_TEXT, chapter=6, policy=policy, history=[],
+        audit_attempts=1, evidence_repair=False, repair_enabled=False, repair_rounds=2,
+    )
+    assert disabled["changed"] is False
+    assert disabled["report"]["repair"]["outcome"] == "disabled"
+    assert len(disabled_provider.calls) == 1
+
+
+def test_engine_enforce_helper_updates_text_and_summary_after_repair(db):
+    project = _project(db, "engine-enforce")
+    C.set_chapter_policy(
+        db, project.id, 6,
+        C.ChapterPolicyRequest(
+            chapter_role="finale", closure_level="high", linger_budget=0.7, focus_count=2,
+            required_change="老周把修好的收音机交给阿宁，两人并肩坐在门槛上听雨。",
+            must_not=["不得重新出现已烧毁的船票", "不得追加新的悬念"],
+            ending_action="老周把收音机交给阿宁，两人并肩坐在门槛上听雨。",
+            expected_revision=0,
+        ),
+    )
+    policy = A.chapter_policy(db, project.id, 6)
+    failing = _passing_raw_for(FINALE_TEXT, policy)
+    failing["must_not_results"][0] = {
+        "id": "must_not_001", "status": "violated", "evidence": "两人并肩坐在门槛上听雨",
+    }
+    repaired_raw = _passing_raw_for(REPAIRED_TEXT, policy)
+    provider = ScriptedProvider(
+        audits=[json.dumps(failing, ensure_ascii=False), json.dumps(repaired_raw, ensure_ascii=False)],
+        repairs=[REPAIRED_TEXT],
+    )
+    text, summary, report = E._enforce_authorial_contract_acceptance(
+        db, project, provider, FINALE_TEXT, "旧摘要",
+        chapter=6, chapter_label="第6章", before_segment=1,
+        authorial_trace={"soft_layer": []}, max_chars=1800,
+    )
+    assert text == REPAIRED_TEXT
+    assert summary == "返修摘要"
+    assert report is not None and report["repair"]["outcome"] == "passed"
+    assert provider.summaries == [REPAIRED_TEXT]
+
+    # 预计算报告接入 _attach 时不再重复调用审计，并写入 delivery/最终交付。
+    quality: dict = {}
+    warnings: list[str] = []
+    attached = E._attach_authorial_contract_acceptance(
+        db, project, provider, text, quality, warnings,
+        chapter=6, chapter_label="第6章", before_segment=1,
+        authorial_trace={"soft_layer": []}, structure_passed=True,
+        precomputed_report=report,
+    )
+    assert attached is report
+    assert quality["delivery"]["final_delivery_passed"] is True
+    assert quality["passed"] is True
+    assert any("章节合同自动返修" in item for item in warnings)
+    assert len(provider.calls) == 3  # 无额外审计调用
+
+
+def test_clean_revised_text_rejects_too_short_or_unfinished():
+    assert A._clean_revised_text("太短。", FINALE_TEXT, 1800) is None
+    assert A._clean_revised_text(REPAIRED_TEXT[:-1], FINALE_TEXT, 1800) is None
+    assert A._clean_revised_text("```text\n" + REPAIRED_TEXT + "\n```", FINALE_TEXT, 1800) == REPAIRED_TEXT
+
+
+# ---------------------------------------------------------------------------
+# 6) 助手质量摘要包含返修与事实信息
+# ---------------------------------------------------------------------------
+
+
+def test_quality_brief_exposes_repair_and_fact_summary():
+    from app.agents.author import _quality_brief
+
+    quality = {
+        "passed": True, "style_gate": {"passed": True},
+        "delivery": {
+            "final_delivery_passed": False, "structure_passed": True,
+            "continuity_passed": False, "authorial_passed": True,
+            "finale_passed": None, "fact_continuity_passed": False,
+            "blocking": [{"layer": "continuity", "code": "fact_contradicted",
+                          "message": "事实冲突：试镜日期"}],
+        },
+        "authorial_contract_audit": {
+            "repair": {"enabled": True, "rounds": 2, "text_changed": True,
+                       "outcome": "improved", "initial_blocking": 3, "final_blocking": 1},
+            "summary": {"fact_events": 4, "fact_ledger_after": 5, "prior_fact_checks": 3,
+                        "fact_contradicted": 1, "fact_uncertain": 0, "motif_overused": 1},
+        },
+    }
+    brief = _quality_brief(quality)
+    assert brief["final_delivery_passed"] is False
+    assert brief["contract_repair"]["rounds"] == 2
+    assert brief["contract_fact_summary"]["fact_contradicted"] == 1
+    assert brief["delivery"]["fact_continuity_passed"] is False
+
+
+def test_motif_prompt_has_cap_and_volume_trace_fields(db, monkeypatch):
+    from app.generation import story_plan
+
+    project = _project(db, "prompt-volume")
+    entries = [
+        {"kind": "obsession", "text": "全卷的潮声", "scope": "volume", "scope_ref": "第一卷",
+         "evidence": ["第1章：潮声"]},
+        {"kind": "obsession", "text": "旧收音机", "scope": "book", "evidence": ["第1章：收音机"]},
+    ]
+    rev = 0
+    for item in entries:
+        out = C.add_author_entry(
+            db, project.id,
+            C.AuthorEntryCreate(kind=item["kind"], text=item["text"], scope=item["scope"],
+                                scope_ref=item.get("scope_ref"), evidence=item["evidence"],
+                                expected_revision=rev),
+        )
+        rev = out["revision"]
+    C.set_chapter_policy(
+        db, project.id, 2,
+        C.ChapterPolicyRequest(
+            chapter_role="build_up", closure_level="medium", linger_budget=0.3,
+            focus_count=1, expected_revision=rev,
+        ),
+    )
+    monkeypatch.setattr(story_plan, "active_row", lambda db_, pid: SimpleNamespace(
+        payload={"plan": {"volumes": [{"title": "第一卷 潮声", "start": 1, "end": 6}]}}
+    ))
+    block, trace = prepare_authorial_context(db, project, chapter=2, hard_channels={})
+    assert block and trace
+    assert "全卷的潮声" in block
+    assert "旧收音机" not in block
+    assert trace["current_volume"]["index"] == 1
+    assert trace["motif_cap"] == 4
+    assert "母题上限" in block and "不超过 4 次" in block
+
+
+def test_writer_prompt_injects_prior_irreversible_states_and_fact_ledger():
+    history = [{
+        "chapter": 1, "status": "reviewed",
+        "ledger_after": [{
+            "entry_id": "st_1_01", "subject": "旧船票", "action": "burned",
+            "state": "已烧毁", "chapter": 1, "evidence": "票烧成灰。",
+            "restriction_class": "unrecoverable",
+        }],
+        "fact_ledger_after": [
+            {"entry_id": "fact_1_01", "category": "time", "subject": "试镜日期",
+             "value": "明天下午", "holder": "", "speaker": "", "chapter": 1, "evidence": "明天下午试镜。"},
+            {"entry_id": "fact_1_02", "category": "custody", "subject": "旧表",
+             "value": "老周", "holder": "老周", "speaker": "", "chapter": 1, "evidence": "表由老周收着。"},
+            {"entry_id": "fact_1_03", "category": "testimony", "subject": "那晚是否在船上",
+             "value": "不在", "holder": "", "speaker": "老周", "chapter": 1, "evidence": "老周说不在。"},
+        ],
+        "focus_usage": [],
+    }]
+    selection = build_soft_selection([], {}, 2, focus_history=history)
+    assert selection["prior_irreversible_states"][0]["subject"] == "旧船票"
+    assert len(selection["prior_facts"]) == 3
+    block = render_authorial_block(2, selection)
+    assert "前序不可逆状态" in block and "旧船票" in block and "已烧毁" in block
+    assert "前序关键事实" in block and "试镜日期=明天下午" in block
+    assert "旧表 持有人=老周" in block
+    assert "老周 的说法" in block and "不在" in block
+    # 无历史时不出现这两块（旧合约提示词零变化）。
+    fresh = build_soft_selection([], {}, 2)
+    fresh_block = render_authorial_block(2, fresh)
+    assert "前序不可逆状态" not in fresh_block and "前序关键事实" not in fresh_block

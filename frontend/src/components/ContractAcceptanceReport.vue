@@ -13,8 +13,15 @@ import { computed } from "vue";
 import { AlertCircle, CircleCheck } from "@lucide/vue";
 import type {
   AuthorialContractAudit,
+  ContractEvidenceRepairSummary,
+  ContractFactEvent,
+  ContractFactLedgerEntry,
   ContractFinaleGate,
+  ContractFocusUsage,
   ContractMustNotResult,
+  ContractPriorFactCheck,
+  ContractRepairRound,
+  ContractRepairSummary,
   ContractRequiredChangeCheck,
   DeliveryBlockingItem,
   GenerationQuality,
@@ -69,6 +76,29 @@ const FINALE_STATUS: Record<string, string> = {
   failed: "未通过（failed）",
   uncertain: "无法确认（uncertain）",
 };
+const FACT_CATEGORY: Record<string, string> = {
+  time: "时间/期限",
+  number: "数字/次数/数量",
+  testimony: "口供/知情断言",
+  location: "位置",
+  custody: "持有人",
+};
+const FACT_STATUS: Record<string, string> = {
+  consistent: "一致（consistent）",
+  contradicted: "冲突（contradicted）",
+  updated: "已更新（updated）",
+  not_referenced: "未提及（not_referenced）",
+  uncertain: "无法确认（uncertain）",
+};
+const REPAIR_OUTCOME: Record<string, string> = {
+  passed: "复验通过（passed）",
+  improved: "有改善（improved）",
+  failed: "返修失败（failed）",
+  disabled: "自动返修未启用（disabled）",
+  not_attempted: "未尝试自动返修（not_attempted）",
+  audit_unavailable: "审计不可用（audit_unavailable）",
+  exception: "返修异常（exception）",
+};
 
 function layerLabel(layer: string): string {
   return LAYER_LABELS[layer] ?? layer ?? "其他";
@@ -100,6 +130,147 @@ function focusChangeLabel(value: boolean | null | undefined): string {
   if (value === false) return "仅复读（冷却 2 章）";
   return "首次使用 / 无对比";
 }
+function factCategoryLabel(category?: string | null, label?: string | null): string {
+  if (label) return label;
+  return (category && FACT_CATEGORY[category]) || category || "事实";
+}
+function factStatusLabel(status: string): string {
+  return FACT_STATUS[status] ?? status;
+}
+function repairOutcomeLabel(outcome?: string | null): string {
+  if (!outcome) return "未知";
+  return REPAIR_OUTCOME[outcome] ?? outcome;
+}
+function repairOutcomeTone(outcome?: string | null): Tone {
+  if (outcome === "passed") return "pass";
+  if (outcome === "failed" || outcome === "exception") return "fail";
+  if (outcome === "improved") return "warn";
+  return "neutral";
+}
+function repairFailed(repair: ContractRepairSummary | null | undefined): boolean {
+  return repair?.outcome === "failed" || repair?.outcome === "exception";
+}
+function scoreLabel(score?: number[] | null): string {
+  return Array.isArray(score) && score.length ? score.join(" / ") : "—";
+}
+function roundAcceptedLabel(accepted: boolean): string {
+  return accepted ? "已接受（accepted）" : "未接受（not accepted）";
+}
+function focusMentionText(row: ContractFocusUsage): string {
+  const cap = row.motif_cap ?? audit.value?.motif_cap;
+  const parts: string[] = [];
+  if (row.mention_count !== null && row.mention_count !== undefined) {
+    parts.push(`出现 ${row.mention_count} 次`);
+  }
+  if (cap !== null && cap !== undefined) parts.push(`上限 ${cap} 次`);
+  if (row.prior_mention_count !== null && row.prior_mention_count !== undefined) {
+    parts.push(`上次 ${row.prior_mention_count} 次`);
+  }
+  return parts.join(" / ");
+}
+
+const repair = computed<ContractRepairSummary | null>(
+  () => audit.value?.repair ?? delivery.value?.repair ?? null,
+);
+const repairHistory = computed<ContractRepairRound[]>(
+  () => (Array.isArray(repair.value?.history) ? repair.value.history : []),
+);
+const evidenceRepair = computed<ContractEvidenceRepairSummary | null>(
+  () => audit.value?.evidence_repair ?? null,
+);
+const evidenceRepairAttempted = computed(() => evidenceRepair.value?.attempted === true);
+const repairSectionVisible = computed(() => Boolean(repair.value) || evidenceRepairAttempted.value);
+const factEvents = computed<ContractFactEvent[]>(() => {
+  const value = audit.value?.fact_events;
+  return Array.isArray(value) ? value : [];
+});
+const priorFactChecks = computed<ContractPriorFactCheck[]>(() => {
+  const value = audit.value?.prior_fact_checks;
+  return Array.isArray(value) ? value : [];
+});
+const factLedgerAfter = computed<ContractFactLedgerEntry[]>(() => {
+  const value = audit.value?.fact_ledger_after;
+  return Array.isArray(value) ? value : [];
+});
+const focusUsage = computed<ContractFocusUsage[]>(() => {
+  const value = audit.value?.focus_usage;
+  return Array.isArray(value) ? value : [];
+});
+const hasFactData = computed(() => {
+  const a = audit.value;
+  if (!a) return false;
+  if (Array.isArray(a.fact_events) || Array.isArray(a.prior_fact_checks)
+    || Array.isArray(a.fact_ledger_after) || Array.isArray(a.prior_fact_ledger)) return true;
+  if (a.fact_continuity_passed !== undefined && a.fact_continuity_passed !== null) return true;
+  if (a.summary && [
+    "fact_events", "prior_fact_checks", "fact_ledger_after",
+    "fact_contradicted", "fact_uncertain", "motif_overused",
+  ].some(key => Object.hasOwn(a.summary ?? {}, key))) return true;
+  return false;
+});
+const factContinuityFailed = computed(() => {
+  const a = audit.value;
+  if (delivery.value?.fact_continuity_passed === false || a?.fact_continuity_passed === false) return true;
+  const contradicted = a?.summary?.fact_contradicted;
+  const uncertain = a?.summary?.fact_uncertain;
+  if ((typeof contradicted === "number" && contradicted > 0)
+    || (typeof uncertain === "number" && uncertain > 0)) return true;
+  if (priorFactChecks.value.some(row => !["consistent", "updated", "not_referenced"].includes(row.status))) return true;
+  if (factEvents.value.some(event => event.evidence_verified === false)) return true;
+  return false;
+});
+const factContinuityPassed = computed<boolean | null>(() => {
+  if (factContinuityFailed.value) return false;
+  if (audit.value?.fact_continuity_passed === true || delivery.value?.fact_continuity_passed === true) return true;
+  return null;
+});
+const factContinuityTone = computed<Tone>(() => {
+  if (factContinuityPassed.value === true) return "pass";
+  if (factContinuityPassed.value === false) return "fail";
+  return "neutral";
+});
+const factContinuityLabel = computed(() => {
+  if (factContinuityPassed.value === true) return "事实连续性：通过";
+  if (factContinuityPassed.value === false) return "事实连续性：未通过";
+  return "事实连续性：未评估";
+});
+const factSummary = computed(() => {
+  const a = audit.value;
+  const checksArray = Array.isArray(a?.prior_fact_checks);
+  const focusArray = Array.isArray(a?.focus_usage);
+  const summaryValue = (key: string): number => {
+    const value = a?.summary?.[key];
+    return typeof value === "number" ? value : 0;
+  };
+  return {
+    contradicted: checksArray
+      ? priorFactChecks.value.filter(row => row.status === "contradicted").length
+      : summaryValue("fact_contradicted"),
+    uncertain: checksArray
+      ? priorFactChecks.value.filter(row => row.status === "uncertain").length
+      : summaryValue("fact_uncertain"),
+    overused: focusArray
+      ? focusUsage.value.filter(row => row.overused === true).length
+      : summaryValue("motif_overused"),
+  };
+});
+const authorialNewFieldsFailed = computed(() => {
+  const overused = audit.value?.summary?.motif_overused;
+  if (typeof overused === "number" && overused > 0) return true;
+  return focusUsage.value.some(row => row.overused === true);
+});
+const factLedgerSummaryText = computed(() => {
+  const parts = [
+    `前序核对 ${priorFactChecks.value.length} 条`,
+    `事实事件 ${factEvents.value.length} 条`,
+    `事实账本 ${factLedgerAfter.value.length} 条`,
+  ];
+  if (factSummary.value.contradicted) parts.push(`冲突 ${factSummary.value.contradicted}`);
+  if (factSummary.value.uncertain) parts.push(`不确定 ${factSummary.value.uncertain}`);
+  if (factSummary.value.overused) parts.push(`母题超限 ${factSummary.value.overused}`);
+  return parts.join(" · ");
+});
+const factChecksPassed = computed(() => !factContinuityFailed.value && !authorialNewFieldsFailed.value);
 
 /**
  * 最终交付是否真正通过：除 final_delivery_passed 外，
@@ -109,12 +280,13 @@ const deliveryPassed = computed<boolean>(() => {
   const d = delivery.value;
   if (!d || d.final_delivery_passed !== true) return false;
   if (d.structure_passed === false) return false;
-  if (d.continuity_passed === false) return false;
+  if (d.continuity_passed === false || d.fact_continuity_passed === false) return false;
   if (d.authorial_passed === false) return false;
   if (d.finale_passed === false) return false;
   if (d.finale_required && d.finale_passed !== true) return false;
   if (d.audit_required && d.audit_status !== "reviewed") return false;
   if ((d.blocking?.length ?? 0) > 0) return false;
+  if (repairFailed(d.repair)) return false;
   const a = audit.value;
   if (a) {
     if (d.audit_required && a.status !== "reviewed") return false;
@@ -122,6 +294,7 @@ const deliveryPassed = computed<boolean>(() => {
     if (a.continuity_passed === false || a.authorial_passed === false || a.finale_passed === false) {
       return false;
     }
+    if (!factChecksPassed.value || repairFailed(a.repair)) return false;
   }
   return true;
 });
@@ -144,7 +317,9 @@ const verdictSub = computed(() => {
     if (d.audit_required && d.audit_status !== "reviewed") return "章节合同验收未完成";
     if (d.structure_passed === false) return "结构未通过";
     if (d.continuity_passed === false) return "连续性未通过";
+    if (factContinuityFailed.value) return "事实连续性未通过";
     if (d.authorial_passed === false) return "作者性未通过";
+    if (authorialNewFieldsFailed.value) return "作者性未通过（母题超限）";
     if (d.finale_required && d.finale_passed !== true) return "终章收束门未通过";
     if ((d.blocking?.length ?? 0) > 0) return `存在 ${d.blocking.length} 项阻断原因`;
     return "存在未通过的验收层";
@@ -187,8 +362,13 @@ const layers = computed(() => {
         ? { text: "未通过", tone: "fail" as Tone, state: "failed" }
         : { text: "未评估", tone: "warn" as Tone, state: "unassessed" })
     : { text: "未评估", tone: "neutral" as Tone, state: "unassessed" };
-  const continuity = tri(d ? d.continuity_passed : (a?.continuity_passed ?? null), auditRequired);
-  const authorial = tri(d ? d.authorial_passed : (a?.authorial_passed ?? null), auditRequired);
+  const continuity = factContinuityFailed.value
+    ? { text: "未通过", tone: "fail" as Tone, state: "failed" }
+    : tri(d ? d.continuity_passed : (a?.continuity_passed ?? null), auditRequired);
+  const rawAuthorial = d ? d.authorial_passed : (a?.authorial_passed ?? null);
+  const authorial = authorialNewFieldsFailed.value
+    ? { text: "未通过", tone: "fail" as Tone, state: "failed" }
+    : tri(rawAuthorial, auditRequired);
   const finaleRequired = d ? d.finale_required : Boolean(a?.finale_gate);
   const finaleValue = d
     ? d.finale_passed
@@ -363,24 +543,219 @@ const finaleGateLabel = computed(() => {
       </ul>
     </details>
 
-    <template v-if="audit">
-      <div class="audit-section audit-meta" data-testid="acceptance-audit">
-        <div class="section-head">
-          <strong>章节合同验收</strong>
+    <div v-if="audit" class="audit-section audit-meta" data-testid="acceptance-audit">
+      <div class="section-head">
+        <strong>章节合同验收</strong>
+        <span
+          class="badge"
+          :class="`tone-${auditTone}`"
+          data-testid="acceptance-audit-status"
+          :data-status="audit.status"
+        >{{ auditStatusLabel }}</span>
+      </div>
+      <p class="meta-line">
+        第 {{ audit.chapter }} 章 · {{ roleLabel(audit.chapter_role) }}
+        <span v-if="audit.closing_chapter"> · 收束章</span>
+        <span v-if="audit.attempts"> · 尝试 {{ audit.attempts }} 次</span>
+      </p>
+      <p v-if="audit.error" class="meta-line">错误：{{ audit.error }}</p>
+    </div>
+
+    <div v-if="repairSectionVisible" class="audit-section" data-testid="acceptance-repair">
+      <div class="section-head">
+        <strong>章节合同自动返修 / 证据定位修复</strong>
+      </div>
+      <div
+        v-if="repair"
+        class="extra-block repair-block"
+        data-testid="acceptance-auto-repair"
+        :data-outcome="repair.outcome"
+        :data-text-changed="repair.text_changed ? 'true' : 'false'"
+      >
+        <div class="extra-title">
+          自动返修
           <span
             class="badge"
-            :class="`tone-${auditTone}`"
-            data-testid="acceptance-audit-status"
-            :data-status="audit.status"
-          >{{ auditStatusLabel }}</span>
+            :class="`tone-${repairOutcomeTone(repair.outcome)}`"
+            data-testid="acceptance-repair-outcome"
+            :data-outcome="repair.outcome"
+          >{{ repairOutcomeLabel(repair.outcome) }}</span>
+        </div>
+        <p class="meta-line" data-testid="acceptance-repair-meta">
+          轮次：{{ repair.rounds }}<span v-if="repair.max_rounds != null">（上限 {{ repair.max_rounds }} 轮）</span>
+          · 是否改正文：{{ repair.text_changed ? "已改正文" : "未改正文" }}
+          · 阻断：{{ repair.initial_blocking ?? "?" }} → {{ repair.final_blocking ?? "?" }}
+          <span v-if="repair.initial_score?.length || repair.final_score?.length">
+            · 评分：{{ scoreLabel(repair.initial_score) }} → {{ scoreLabel(repair.final_score) }}
+          </span>
+        </p>
+        <ul v-if="repairHistory.length" class="audit-list">
+          <li
+            v-for="round in repairHistory"
+            :key="round.round"
+            class="audit-item"
+            :class="round.accepted ? 'st-satisfied' : 'st-violated'"
+            data-testid="acceptance-repair-round"
+            :data-round="round.round"
+            :data-accepted="round.accepted ? 'true' : 'false'"
+          >
+            <div class="item-head">
+              <strong>第 {{ round.round }} 轮</strong>
+              <span class="badge" :class="round.accepted ? 'st-satisfied' : 'st-violated'">{{ roundAcceptedLabel(round.accepted) }}</span>
+              <span class="faint">阻断 {{ round.before_blocking ?? "?" }} → {{ round.after_blocking ?? "?" }}</span>
+              <span v-if="round.score?.length" class="faint">候选评分 {{ scoreLabel(round.score) }}</span>
+              <span v-if="round.candidate_chars != null" class="faint">候选 {{ round.candidate_chars }} 字</span>
+            </div>
+            <p v-if="round.reason" class="reason">原因：{{ round.reason }}</p>
+          </li>
+        </ul>
+        <p v-else class="faint empty">未执行返修轮次。</p>
+      </div>
+      <div
+        v-if="evidenceRepairAttempted && evidenceRepair"
+        class="extra-block"
+        data-testid="acceptance-evidence-repair"
+        :data-applied="evidenceRepair.applied ? 'true' : 'false'"
+      >
+        <div class="extra-title">
+          证据定位修复
+          <span class="badge" :class="evidenceRepair.applied ? 'tone-pass' : 'tone-warn'">
+            {{ evidenceRepair.applied ? "已采用（applied）" : "未采用（not applied）" }}
+          </span>
         </div>
         <p class="meta-line">
-          第 {{ audit.chapter }} 章 · {{ roleLabel(audit.chapter_role) }}
-          <span v-if="audit.closing_chapter"> · 收束章</span>
-          <span v-if="audit.attempts"> · 尝试 {{ audit.attempts }} 次</span>
+          待定位问题：{{ evidenceRepair.issues_found ?? 0 }} 项
+          <span v-if="evidenceRepair.issue_refs?.length"> · 涉及条目：{{ evidenceRepair.issue_refs.join("、") }}</span>
         </p>
-        <p v-if="audit.error" class="meta-line">错误：{{ audit.error }}</p>
+        <p v-if="evidenceRepair.before_score?.length || evidenceRepair.after_score?.length" class="meta-line">
+          评分：{{ scoreLabel(evidenceRepair.before_score) }} → {{ scoreLabel(evidenceRepair.after_score) }}
+        </p>
+        <p v-if="evidenceRepair.error" class="reason">错误：{{ evidenceRepair.error }}</p>
+        <p v-if="evidenceRepair.note" class="reason">说明：{{ evidenceRepair.note }}</p>
       </div>
+    </div>
+
+    <div
+      v-if="audit && hasFactData"
+      class="audit-section"
+      data-testid="acceptance-fact-ledger-section"
+    >
+      <div class="section-head">
+        <strong>关键事实账本</strong>
+        <span
+          class="badge"
+          :class="`tone-${factContinuityTone}`"
+          data-testid="acceptance-fact-continuity"
+          :data-status="factContinuityPassed === true ? 'passed' : factContinuityPassed === false ? 'failed' : 'unassessed'"
+        >{{ factContinuityLabel }}</span>
+      </div>
+      <p class="faint">{{ factLedgerSummaryText }}</p>
+      <div
+        v-if="factContinuityFailed"
+        class="fact-continuity-alert"
+        role="alert"
+        data-testid="acceptance-fact-continuity-alert"
+      >
+        <strong>事实连续性未通过</strong>
+        <span>关键事实账本存在冲突、不确定或证据未核验，不能视为最终交付通过。</span>
+      </div>
+
+      <div class="fact-block" data-testid="acceptance-prior-fact-checks">
+        <div class="extra-title">前序关键事实核对（prior_fact_checks，{{ priorFactChecks.length }} 条）</div>
+        <p v-if="!priorFactChecks.length" class="faint empty">没有需要核对的前序关键事实。</p>
+        <ul v-else class="audit-list">
+          <li
+            v-for="row in priorFactChecks"
+            :key="row.entry_id"
+            class="audit-item"
+            :class="`st-${row.status}`"
+            data-testid="acceptance-prior-fact-check"
+            :data-status="row.status"
+            :data-entry-id="row.entry_id"
+          >
+            <div class="item-head">
+              <span class="badge fact-category">{{ factCategoryLabel(row.category, row.category_label) }}</span>
+              <strong>{{ row.subject }}</strong>
+              <span class="faint">{{ row.entry_id }}</span>
+              <span class="badge" :class="`st-${row.status}`">{{ factStatusLabel(row.status) }}</span>
+            </div>
+            <p class="item-text">
+              前章第 {{ row.prior_chapter ?? "?" }} 章：{{ row.value ?? "—" }}
+              <span v-if="row.holder"> · 持有人：{{ row.holder }}</span>
+              <span v-if="row.speaker"> · 说话人：{{ row.speaker }}</span>
+            </p>
+            <p v-if="row.prior_evidence" class="quote prior">前章证据：「{{ row.prior_evidence }}」</p>
+            <p v-if="row.evidence" class="quote">
+              本章证据：「{{ row.evidence }}」<span class="verify" :class="row.evidence_verified ? 'ok' : 'warn'">{{ row.evidence_verified ? "已核验" : "未核验" }}</span>
+            </p>
+            <p v-else class="faint">
+              {{ row.status === "not_referenced" ? "本章未提及该事实，无原文证据" : "本章未提供原文证据（未核验）" }}
+            </p>
+            <p v-if="row.reason" class="reason">原因：{{ row.reason }}</p>
+          </li>
+        </ul>
+      </div>
+
+      <div class="fact-block" data-testid="acceptance-fact-events">
+        <div class="extra-title">本章关键事实事件（fact_events，{{ factEvents.length }} 条）</div>
+        <p v-if="!factEvents.length" class="faint empty">本章未记录新的关键事实事件。</p>
+        <ul v-else class="audit-list">
+          <li
+            v-for="event in factEvents"
+            :key="event.id"
+            class="audit-item"
+            :class="event.evidence_verified ? '' : 'st-violated'"
+            data-testid="acceptance-fact-event"
+            :data-verified="event.evidence_verified ? 'true' : 'false'"
+          >
+            <div class="item-head">
+              <span class="badge fact-category">{{ factCategoryLabel(event.category) }}</span>
+              <strong>{{ event.subject }}</strong>
+              <span class="item-action">= {{ event.value }}</span>
+              <span class="faint">{{ event.id }}</span>
+              <span v-if="event.evidence_verified === false" class="badge st-violated">证据未核验</span>
+            </div>
+            <p v-if="event.holder || event.speaker" class="item-text">
+              <span v-if="event.holder">持有人：{{ event.holder }}</span>
+              <span v-if="event.holder && event.speaker"> · </span>
+              <span v-if="event.speaker">说话人：{{ event.speaker }}</span>
+            </p>
+            <p v-if="event.evidence" class="quote">
+              原文证据：「{{ event.evidence }}」<span class="verify" :class="event.evidence_verified ? 'ok' : 'warn'">{{ event.evidence_verified ? "已核验" : "未核验" }}</span>
+            </p>
+            <p v-else class="faint">未提供原文证据（未核验）</p>
+          </li>
+        </ul>
+      </div>
+
+      <details v-if="factLedgerAfter.length" class="fact-ledger-details" data-testid="acceptance-fact-ledger">
+        <summary>事实账本 fact_ledger_after（{{ factLedgerAfter.length }} 条）</summary>
+        <ul class="audit-list">
+          <li
+            v-for="entry in factLedgerAfter"
+            :key="entry.entry_id"
+            class="audit-item"
+            data-testid="acceptance-fact-ledger-entry"
+          >
+            <div class="item-head">
+              <span class="badge fact-category">{{ factCategoryLabel(entry.category) }}</span>
+              <strong>{{ entry.subject }}</strong>
+              <span class="item-action">= {{ entry.value }}</span>
+              <span class="faint">{{ entry.entry_id }} · 第 {{ entry.chapter }} 章</span>
+              <span v-if="entry.updated_by" class="badge">更新：{{ entry.updated_by }}</span>
+            </div>
+            <p v-if="entry.holder || entry.speaker" class="item-text">
+              <span v-if="entry.holder">持有人：{{ entry.holder }}</span>
+              <span v-if="entry.holder && entry.speaker"> · </span>
+              <span v-if="entry.speaker">说话人：{{ entry.speaker }}</span>
+            </p>
+            <p v-if="entry.evidence" class="quote">原文证据：「{{ entry.evidence }}」</p>
+          </li>
+        </ul>
+      </details>
+    </div>
+
+    <template v-if="audit">
 
       <div class="audit-section" data-testid="acceptance-must-not">
         <div class="section-head">
@@ -571,17 +946,23 @@ const finaleGateLabel = computed(() => {
           <div class="extra-title">焦点使用与冷却</div>
           <ul class="audit-list">
             <li
-              v-for="row in audit.focus_usage"
+              v-for="row in focusUsage"
               :key="row.entry_id"
               class="audit-item"
+              :class="row.overused ? 'is-overused' : ''"
               data-testid="acceptance-focus-usage"
+              :data-overused="row.overused ? 'true' : 'false'"
+              :data-repeat-only="row.repeat_only ? 'true' : 'false'"
             >
               <div class="item-head">
                 <strong>{{ row.entry_id }}</strong>
                 <span v-if="row.kind" class="faint">{{ row.kind }}</span>
                 <span class="badge" :class="row.used ? 'st-satisfied' : 'st-uncertain'">{{ row.used ? "已使用" : "未使用" }}</span>
                 <span class="faint">{{ focusChangeLabel(row.changed_since_last) }}</span>
+                <span v-if="row.overused" class="badge overused" data-testid="acceptance-focus-overused">母题超限（overused）</span>
+                <span v-if="row.repeat_only" class="badge repeat-only" data-testid="acceptance-focus-repeat-only">仅复读（repeat_only）</span>
               </div>
+              <p v-if="focusMentionText(row)" class="item-text focus-mention" data-testid="acceptance-focus-mentions">{{ focusMentionText(row) }}</p>
               <p v-if="row.change_note" class="item-text">{{ row.change_note }}</p>
               <p v-if="row.evidence" class="quote">
                 原文证据：「{{ row.evidence }}」<span class="verify" :class="row.evidence_verified ? 'ok' : 'warn'">{{ row.evidence_verified ? "已核验" : "未核验" }}</span>
@@ -679,6 +1060,10 @@ const finaleGateLabel = computed(() => {
 .audit-item.st-reacquired, .audit-item.st-passed { border-left-color: var(--ok, #36785f); }
 .audit-item.st-violated, .audit-item.st-failed { border-left-color: var(--danger, #b14f54); background: var(--danger-soft, #fae6e6); }
 .audit-item.st-uncertain { border-left-color: var(--warn, #9b6b2d); }
+.audit-item.st-contradicted { border-left-color: var(--danger, #b14f54); background: var(--danger-soft, #fae6e6); }
+.audit-item.st-updated { border-left-color: var(--ok, #36785f); }
+.audit-item.st-not_referenced { border-left-color: var(--border-strong, #bdc9c4); }
+.audit-item.is-overused { border-left-color: var(--danger, #b14f54); background: var(--danger-soft, #fae6e6); }
 .audit-item.st-not_applicable { border-left-color: var(--border-strong, #bdc9c4); }
 .item-head { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; font-size: var(--fs-xs, 12px); }
 .item-id, code { font-family: var(--font-mono, monospace); font-size: var(--fs-2xs, 11px); overflow-wrap: anywhere; }
@@ -701,8 +1086,17 @@ const finaleGateLabel = computed(() => {
 .badge.st-passed, .badge.tone-pass { background: var(--ok-soft, #e2f2eb); color: var(--ok, #36785f); }
 .badge.st-violated, .badge.st-failed, .badge.tone-fail { background: var(--danger-soft, #fae6e6); color: var(--danger, #b14f54); }
 .badge.st-uncertain, .badge.tone-warn { background: var(--warn-soft, #f8eedc); color: var(--warn, #9b6b2d); }
+.badge.st-contradicted { background: var(--danger-soft, #fae6e6); color: var(--danger, #b14f54); }
+.badge.st-updated { background: var(--ok-soft, #e2f2eb); color: var(--ok, #36785f); }
+.badge.st-not_referenced { background: var(--bg-sunken, #f1f2f4); color: var(--fg-muted, #667); }
 .badge.st-not_applicable, .badge.tone-neutral { background: var(--bg-sunken, #f1f2f4); color: var(--fg-muted, #667); }
 .badge.irreversible { background: var(--danger-soft, #fae6e6); color: var(--danger, #b14f54); }
+.badge.overused {
+  background: var(--danger-soft, #fae6e6); color: var(--danger, #b14f54);
+  border: 1px solid var(--danger, #b14f54); font-weight: 600;
+}
+.badge.repeat-only { background: var(--warn-soft, #f8eedc); color: var(--warn, #9b6b2d); }
+.badge.fact-category { background: var(--bg-sunken, #f1f2f4); color: var(--fg-muted, #667); }
 .blocking-section > summary { color: var(--danger, #b14f54); }
 .blocking-item { border-left-color: var(--danger, #b14f54); }
 .layer-badge { background: var(--danger-soft, #fae6e6); color: var(--danger, #b14f54); }
@@ -714,6 +1108,20 @@ const finaleGateLabel = computed(() => {
 }
 .extra-block { display: grid; gap: 4px; }
 .extra-title { font-size: var(--fs-xs, 12px); font-weight: 600; color: var(--fg-muted, #667); }
+.fact-continuity-alert {
+  padding: 7px 9px; border-radius: 6px;
+  border: 1px solid var(--danger, #b14f54);
+  background: var(--danger-soft, #fae6e6); color: var(--danger, #b14f54);
+  font-size: var(--fs-xs, 12px); line-height: 1.55; overflow-wrap: anywhere;
+}
+.fact-continuity-alert strong { display: block; font-size: var(--fs-sm, 13px); }
+.fact-block { display: grid; gap: 4px; }
+.fact-ledger-details > summary {
+  cursor: pointer; font-size: var(--fs-xs, 12px);
+  color: var(--fg-muted, #667); font-weight: 600;
+}
+.fact-ledger-details[open] > summary { margin-bottom: 4px; }
+.focus-mention { font-weight: 600; }
 .warning-list {
   margin: 0; padding-left: 18px; font-size: var(--fs-xs, 12px);
   color: var(--fg-muted, #667); line-height: 1.6; overflow-wrap: anywhere;

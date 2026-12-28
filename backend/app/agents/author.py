@@ -997,6 +997,11 @@ def _quality_brief(quality: dict) -> dict:
     runtime = quality.get("narrative_runtime") or {}
     runtime_summary = runtime.get("summary") if isinstance(runtime, dict) else {}
     delivery = quality.get("delivery") if isinstance(quality.get("delivery"), dict) else None
+    audit = quality.get("authorial_contract_audit") if isinstance(
+        quality.get("authorial_contract_audit"), dict
+    ) else None
+    repair = audit.get("repair") if audit and isinstance(audit.get("repair"), dict) else None
+    audit_summary = audit.get("summary") if audit and isinstance(audit.get("summary"), dict) else {}
     return {
         "passed": bool(gate.get("passed")),
         "final_delivery_passed": (
@@ -1009,7 +1014,7 @@ def _quality_brief(quality: dict) -> dict:
                 for key in (
                     "structure_passed", "continuity_passed", "authorial_passed",
                     "finale_required", "finale_passed", "literary_passed",
-                    "final_delivery_passed", "status",
+                    "fact_continuity_passed", "final_delivery_passed", "status",
                 )
             }
             if delivery is not None else None
@@ -1019,6 +1024,20 @@ def _quality_brief(quality: dict) -> dict:
             for item in (delivery.get("blocking") or [])[:6]
             if isinstance(item, dict)
         ] if delivery is not None else [],
+        "contract_repair": (
+            {
+                key: repair.get(key)
+                for key in ("enabled", "rounds", "text_changed", "outcome",
+                            "initial_blocking", "final_blocking")
+            }
+            if repair is not None else None
+        ),
+        "contract_fact_summary": {
+            key: audit_summary.get(key)
+            for key in ("fact_events", "fact_ledger_after", "prior_fact_checks",
+                        "fact_contradicted", "fact_uncertain", "motif_overused")
+            if key in audit_summary
+        } if audit is not None else {},
         "continuity_high": int(continuity.get("high") or 0),
         "deslop_rewrite": ((deslop.get("rewrite") or {}).get("applied")),
         "narrative_runtime_status": runtime.get("status") if isinstance(runtime, dict) else None,
