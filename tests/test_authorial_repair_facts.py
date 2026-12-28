@@ -1958,3 +1958,181 @@ def test_r18_explicit_object_handoff_conflict_requires_no_transfer_or_alternate_
             known_people=["老周", "陈伯"],
         )
     )
+
+
+# ---------------------------------------------------------------------------
+# Round 19：R18 暴露的三个旧门残余误报收窄（时间粒度、烧毁物未出现、链式转手）
+# ---------------------------------------------------------------------------
+
+
+def test_r19_time_granularity_treats_extra_departure_time_as_extension_not_change():
+    # R18 belltower ch3 型：旧事实“明天九点”，本章“九点面试，七点半去车站”。
+    assert not A._fact_changed_materially(
+        "time", {"value": "明天九点"}, {"value": "九点面试，七点半去车站"}
+    )
+    # 同一天但钟点互斥仍是改期；不同日期仍是改期；原测试的扩展/转述保持。
+    assert A._fact_changed_materially(
+        "time", {"value": "明天九点"}, {"value": "明天十点"}
+    )
+    assert A._fact_changed_materially(
+        "time", {"value": "明天下午"}, {"value": "后天"}
+    )
+    assert not A._fact_changed_materially(
+        "time", {"value": "明早七点的车"}, {"value": "明早七点的车，后天回来"}
+    )
+
+    prior = [{
+        "entry_id": "fact_1_02", "category": "time", "subject": "小满省城面试",
+        "value": "明天九点", "speaker": "小满", "chapter": 1,
+        "evidence": "我明天就去省城面试……九点。",
+    }]
+    text = "九点面试，我七点半就得去车站。"
+    raw = _raw(
+        object_events=[], dialogue_style={"naturalness": 4, "issues": []},
+        fact_events=[{
+            "category": "time", "subject": "小满省城面试", "speaker": "小满",
+            "value": "九点面试，七点半去车站", "evidence": "九点面试，我七点半就得去车站。",
+        }],
+        prior_fact_checks=[{
+            "entry_id": "fact_1_02", "status": "uncertain",
+            "evidence": "九点面试，我七点半就得去车站。",
+            "reason": "事实与前章记录不同，但验收未确认是明确更新/更正；按未通过处理",
+        }],
+    )
+    report = A.normalize_report(
+        raw, text=text, chapter=3, policy=_normal_policy(chapter=3),
+        prior_ledger=[], prior_fact_ledger=prior, prior_object_ledger=[],
+        focus_entries=[], audits=[], known_people=["小满"],
+    )
+    check = report["prior_fact_checks"][0]
+    assert check["status"] == "consistent"
+    assert report["fact_continuity_passed"] is True
+    assert not any(b["code"] == "fact_uncertain" for b in report["blocking"])
+
+
+def test_r19_state_absent_with_empty_consistent_becomes_not_referenced_but_mention_still_blocks():
+    prior = [{
+        "entry_id": "st_5_02", "subject": "上弦记录本", "category": "object",
+        "action": "burned", "state": "已投入炉膛烧透，只剩纸灰",
+        "restriction_class": "unrecoverable", "irreversible": True, "chapter": 5,
+        "evidence": "他把记录本丢进炉子。",
+    }]
+    raw = _raw(
+        object_events=[], dialogue_style={"naturalness": 4, "issues": []},
+        prior_state_checks=[{
+            "entry_id": "st_5_02", "status": "consistent", "evidence": "",
+            "reason": "上弦记录本在本章完全未出现，无相反状态。",
+        }],
+    )
+    absent_text = "小满把帆布包提起来，往肩上一甩。她走下台阶，雪在脚底下响。"
+    absent = A.normalize_report(
+        raw, text=absent_text, chapter=6, policy=_normal_policy(chapter=6),
+        prior_ledger=prior, prior_fact_ledger=[], prior_object_ledger=[],
+        focus_entries=[], audits=[], known_people=["小满", "陆守拙"],
+    )
+    check = absent["prior_state_checks"][0]
+    assert check["status"] == "not_referenced"
+    assert "absent_guard" in check["source"]
+    assert absent["continuity_passed"] is True
+    assert not any(b["code"] == "irreversible_state_uncertain" for b in absent["blocking"])
+
+    # 只要正文出现主体/核心指代，空证据 consistent 仍必须降 uncertain（不能静默放过）。
+    mentioned_text = "她把上弦记录本摊开，纸页已经发脆。"
+    mentioned = A.normalize_report(
+        raw, text=mentioned_text, chapter=6, policy=_normal_policy(chapter=6),
+        prior_ledger=prior, prior_fact_ledger=[], prior_object_ledger=[],
+        focus_entries=[], audits=[], known_people=["小满", "陆守拙"],
+    )
+    assert mentioned["prior_state_checks"][0]["status"] == "uncertain"
+    assert mentioned["continuity_passed"] is False
+    assert any(b["code"] == "irreversible_state_uncertain" for b in mentioned["blocking"])
+
+
+def test_r19_object_handed_over_chain_allowed_but_unrelated_repeat_still_blocks():
+    chain_text = "陈伯把旧表交给老周。老周把旧表交给陈屿。"
+    chain_raw = _raw(
+        object_events=[
+            {"object": "旧表", "action": "handed_over", "actor": "陈伯", "recipient": "老周",
+             "from_holder": "陈伯", "holder_after": "老周", "evidence": "陈伯把旧表交给老周。"},
+            {"object": "旧表", "action": "handed_over", "actor": "老周", "recipient": "陈屿",
+             "from_holder": "老周", "holder_after": "陈屿", "evidence": "老周把旧表交给陈屿。"},
+        ],
+        dialogue_style={"naturalness": 4, "issues": []},
+    )
+    chain = A.normalize_report(
+        chain_raw, text=chain_text, chapter=4, policy=_normal_policy(chapter=4),
+        prior_ledger=[], prior_fact_ledger=[], prior_object_ledger=[],
+        focus_entries=[], audits=[], known_people=["陈伯", "老周", "陈屿"],
+    )
+    assert not any(c["code"] == "object_repeat_action" for c in chain["object_conflicts"])
+    watch = next(e for e in chain["object_ledger_after"] if e["object"] == "旧表")
+    assert watch["holder"] == "陈屿"
+
+    repeat_text = "陈伯把旧表交给老周。陈伯又把旧表交给阿宁。"
+    repeat_raw = _raw(
+        object_events=[
+            {"object": "旧表", "action": "handed_over", "actor": "陈伯", "recipient": "老周",
+             "from_holder": "陈伯", "holder_after": "老周", "evidence": "陈伯把旧表交给老周。"},
+            {"object": "旧表", "action": "handed_over", "actor": "陈伯", "recipient": "阿宁",
+             "from_holder": "陈伯", "holder_after": "阿宁", "evidence": "陈伯又把旧表交给阿宁。"},
+        ],
+        dialogue_style={"naturalness": 4, "issues": []},
+    )
+    repeated = A.normalize_report(
+        repeat_raw, text=repeat_text, chapter=4, policy=_normal_policy(chapter=4),
+        prior_ledger=[], prior_fact_ledger=[], prior_object_ledger=[],
+        focus_entries=[], audits=[], known_people=["陈伯", "老周", "阿宁"],
+    )
+    assert any(c["code"] == "object_repeat_action" for c in repeated["object_conflicts"])
+    assert repeated["object_continuity_passed"] is False
+
+
+def test_r19_generalization_hard_negatives_cross_material_implicit_transfer_place_qualifier():
+    # 同段两种材料：显影液没拆封 + 定影液已配好，不是同一材料状态矛盾。
+    cross_material = "操作台上那瓶显影液还没拆封，定影液已经配好了。"
+    assert not any(
+        h["kind"] == "material_state_conflict"
+        for h in A._explicit_state_contradictions(cross_material, chapter=3)
+    )
+    # 真同材料仍命中。
+    same_material = "操作台上那瓶显影液还没拆封。十分钟后，他已经配好了药液，底片挂在里头。"
+    assert any(
+        h["kind"] == "material_state_conflict"
+        for h in A._explicit_state_contradictions(same_material, chapter=3)
+    )
+
+    # 隐式交接：“推到沈墨面前”后沈墨持有，不应按无转手误报。
+    prior = [{
+        "entry_id": "fact_3_01", "category": "custody", "subject": "档案室钥匙",
+        "value": "顾言", "holder": "顾言", "speaker": "", "chapter": 3,
+        "evidence": "顾言收好钥匙。",
+    }]
+    implicit = "顾言把档案室钥匙推到沈墨面前。沈墨把档案室钥匙放进抽屉。"
+    assert not any(
+        h["kind"] == "object_handoff_conflict"
+        for h in A._explicit_state_contradictions(
+            implicit, prior_fact_ledger=prior, chapter=4, known_people=["顾言", "沈墨"],
+        )
+    )
+    gap = "沈墨从抽屉里拿出档案室钥匙，掂了掂。"
+    assert any(
+        h["kind"] == "object_handoff_conflict"
+        for h in A._explicit_state_contradictions(
+            gap, prior_fact_ledger=prior, chapter=4, known_people=["顾言", "沈墨"],
+        )
+    )
+
+    # 东站 vs 西站是不同地点限定，不硬判同一末班车钟点矛盾。
+    east_west_prior = [{
+        "entry_id": "fact_3_02", "category": "testimony", "subject": "东站末班车时间",
+        "value": "老秦称东站末班车是十点十分", "speaker": "老秦", "chapter": 3,
+        "evidence": "“东站末班车十点十分。”",
+    }]
+    east_west_text = "“西站末班车九点四十。”调度员把登记簿推过来。"
+    assert not any(
+        h["kind"] == "timeline_clock_conflict"
+        for h in A._explicit_state_contradictions(
+            east_west_text, prior_fact_ledger=east_west_prior, chapter=4,
+            known_people=["老秦", "调度员"],
+        )
+    )

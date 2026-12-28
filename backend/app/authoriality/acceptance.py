@@ -965,10 +965,22 @@ def _fact_changed_materially(category: str, prior: Mapping[str, Any], event: Map
         event_tokens = _fact_value_tokens(category, event.get("value"))
         if prior_tokens and event_tokens:
             if category == "time":
-                prior_days = {t for t in prior_tokens if t in set(_DAY_ALIASES.values())}
-                event_days = {t for t in event_tokens if t in set(_DAY_ALIASES.values())}
-                if prior_days and event_days:
-                    return prior_days.isdisjoint(event_days)
+                day_values = set(_DAY_ALIASES.values())
+                prior_days = {t for t in prior_tokens if t in day_values}
+                event_days = {t for t in event_tokens if t in day_values}
+                prior_nums = prior_tokens - day_values
+                event_nums = event_tokens - day_values
+                if prior_days and event_days and prior_days.isdisjoint(event_days):
+                    return True
+                if prior_nums and event_nums:
+                    # 共享同一钟点、仅补充“七点半出发”等行程信息，不算改期；钟点互斥才算变化。
+                    return prior_nums.isdisjoint(event_nums)
+                if prior_nums or event_nums:
+                    # 一侧省略/补充钟点但无互斥冲突：按转述/细化处理，不升级为改期。
+                    return False
+                if prior_tokens <= event_tokens or event_tokens <= prior_tokens:
+                    return False
+                return True
             # 旧值 tokens 全部保留（补充说明）或新值被简化，不算实质改数/改期。
             if prior_tokens <= event_tokens or event_tokens <= prior_tokens:
                 return False
@@ -1721,6 +1733,10 @@ def _apply_object_events(
             unique_rows.append(row)
         if len(unique_rows) < 2:
             continue
+        if action == "handed_over" and _handover_rows_form_chain(unique_rows):
+            # 同一件关键物件在本章依次甲→乙→丙（如信封里的钥匙由老陈交老周、
+            # 老周又推给陈屿），属于连续转交链，不是重复交物。
+            continue
         label = OBJECT_ACTION_LABELS.get(action, action)
         quotes = [str(r.get("evidence") or "") for r in unique_rows[:3] if r.get("evidence")]
         conflicts.append({
@@ -1884,6 +1900,29 @@ def _apply_object_events(
     return ledger[:MAX_OBJECT_LEDGER], conflicts
 
 
+def _handover_rows_form_chain(rows: list[Mapping[str, Any]]) -> bool:
+    """handed_over 事件是否构成无重复、无自环的连续转交链（按事件顺序）。"""
+    if len(rows) < 2:
+        return False
+    first_from = str(rows[0].get("from_holder") or rows[0].get("actor") or "").strip()
+    if not first_from:
+        return False
+    current = first_from
+    visited = {current}
+    for row in rows:
+        from_holder = str(row.get("from_holder") or row.get("actor") or "").strip()
+        to_holder = str(
+            row.get("holder_after") or row.get("recipient") or row.get("actor") or ""
+        ).strip()
+        if not from_holder or not to_holder or from_holder != current:
+            return False
+        if to_holder == current or to_holder in visited:
+            return False
+        visited.add(to_holder)
+        current = to_holder
+    return True
+
+
 def build_object_ledger(audits: Iterable[dict[str, Any]] | None) -> list[dict[str, Any]]:
     """从历史验收重放关键物件五项状态账（优先读取已落库的 object_ledger_after）。"""
     ledger: list[dict[str, Any]] = []
@@ -2025,6 +2064,23 @@ def _prior_checks_base(
             verified = False
         elif status in ("consistent", "reacquired", "violated"):
             if not verified:
+                # 本章完全未出现该主体、模型以空证据判 consistent：按 not_referenced
+                # 处理（不能要求每章都提及旧状态；只有主体/核心指代确实出现时才阻断）。
+                if status == "consistent" and not evidence and not mentioned:
+                    status = "not_referenced"
+                    reason = (reason + "；" if reason else "") + "正文未出现该主体，按未提及处理"
+                    evidence = ""
+                    verified = False
+                    checks.append({
+                        **base,
+                        "status": status,
+                        "evidence": "",
+                        "evidence_verified": False,
+                        "reason": reason,
+                        "source": "llm+absent_guard",
+                        **({"reported_status": raw_status} if raw_status and raw_status != status else {}),
+                    })
+                    continue
                 if status == "violated":
                     reason = (reason + "；" if reason else "") + "违反证据未在正文中逐字定位，降级为 uncertain"
                 elif status == "consistent":
@@ -2508,6 +2564,19 @@ _EXPLICIT_USED_RE = re.compile(
     r"(?:已经?|早就|早已)?(?:配好|配过|配制好|已配|用过|用掉|冲洗过|已冲洗|冲好了|洗好了|浸过|泡过)"
     r"|(?:底片|胶片)[^。！？\n]{0,8}(?:挂在|晾在)"
 )
+
+
+def _explicit_material_family(name: str) -> str:
+    """把同义材料名归为同一“材料族”，避免显影液/定影液同段误判。"""
+    if "显影" in name or name in ("药水", "药液", "显影药"):
+        return "developer"
+    if "定影" in name:
+        return "fixer"
+    if "相纸" in name:
+        return "paper"
+    if "胶卷" in name or "胶片" in name:
+        return "film"
+    return name
 _EXPLICIT_NEG_PRED_RE = re.compile(
     r"(?P<neg>根本没|压根没|根本|压根|并未|不曾|没有|没|未)(?:有)?(?P<pred>[\u4e00-\u9fff]{1,10})"
 )
@@ -2541,6 +2610,10 @@ def _explicit_material_contradictions(paras: list[str]) -> list[dict[str, Any]]:
         materials = list(_EXPLICIT_MATERIAL_RE.finditer(para))
         if not materials:
             continue
+        nearest_unopened = min(
+            materials, key=lambda m: abs(m.start() - unopened.start())
+        )
+        family = _explicit_material_family(nearest_unopened.group(0))
         used = None
         for match in _EXPLICIT_USED_RE.finditer(para):
             if match.start() <= unopened.start():
@@ -2548,13 +2621,24 @@ def _explicit_material_contradictions(paras: list[str]) -> list[dict[str, Any]]:
             prefix = para[max(0, match.start() - 4): match.start()]
             if re.search(r"没|未|不", prefix):
                 continue
+            # 同段出现另一种材料（如“显影液没拆封，定影液已配好”）时，配好/用过
+            # 必须归属于未拆封的同一材料族；不能跨材料拼接成矛盾。
+            if any(
+                unopened.start() < material.start() < match.start()
+                and _explicit_material_family(material.group(0)) != family
+                for material in materials
+            ):
+                continue
+            nearest_used = min(
+                materials, key=lambda m: abs(m.start() - match.start())
+            )
+            if _explicit_material_family(nearest_used.group(0)) != family:
+                continue
             used = match
             break
         if used is None:
             continue
-        material = min(
-            materials, key=lambda m: abs(m.start() - unopened.start())
-        ).group(0)
+        material = nearest_unopened.group(0)
         claim = used.group(0)
         quote = _clip(para, 160)
         results.append({
@@ -2701,7 +2785,9 @@ _EXPLICIT_CLOCK_RE = re.compile(
     r"(?:(?P<m>半)|(?P<m2>[零〇一二两三四五六七八九十\d]{1,3})分?|钟|整)?"
 )
 _EXPLICIT_DATE_QUAL_RE = re.compile(
-    r"[零〇一二两三四五六七八九十\d]{1,2}月[零〇一二两三四五六七八九十\d]{1,3}[日号]?|南岸|北岸|东岸|西岸"
+    r"[零〇一二两三四五六七八九十\d]{1,2}月[零〇一二两三四五六七八九十\d]{1,3}[日号]?|"
+    r"东站|西站|南站|北站|东岸|西岸|南岸|北岸|东线|西线|南线|北线|"
+    r"东门|西门|南门|北门|东区|西区|南区|北区|东码头|西码头|南码头|北码头"
 )
 _EXPLICIT_EVENT_KEY_RE = re.compile(r"上船|末班|班次|船次|车次|开船|收船|发车|船")
 _EXPLICIT_NEXT_DAY_RE = re.compile(r"天刚亮|第二天|次日|隔天|翌日|过了一夜|转天")
@@ -2911,7 +2997,8 @@ _EXPLICIT_POSSESSION_RE = re.compile(
     r"掏出|摸出|拿出|取出|揣进|揣着|塞进|放进|戴到|戴在|拎着|提着|抱着|解开|打开|摊开"
 )
 _EXPLICIT_TRANSFER_RE = re.compile(
-    r"递给|交给|塞给|还给|归还|转交|送还|递到|交到|拿给|借给|托付|换给|塞进|搁在|放到"
+    r"递给|交给|塞给|还给|归还|转交|送还|递到|交到|拿给|借给|托付|换给|塞进|搁在|放到|"
+    r"推到|推给|递过去|递过来|拿过去|塞到|搁到|放在|摆在"
 )
 _EXPLICIT_NONPERSON_RE = re.compile(
     r"铺|屋|桌|抽屉|柜台|玻璃|包|箱|手|口|里|下|上|内|怀|墙|门|窗|口袋|兜|盒|架|梁|台"
@@ -3005,10 +3092,14 @@ def _explicit_handoff_contradictions(
             continue
         for para in paras:
             for clause in re.split(r"[。！？；\n]", para):
+                named_in_clause = [person for person in people if person in clause]
                 if (
-                    holder in clause
-                    and any(tok in clause for tok in tokens)
+                    any(tok in clause for tok in tokens)
                     and _EXPLICIT_TRANSFER_RE.search(clause)
+                    and (
+                        holder in clause
+                        or len(named_in_clause) >= 2
+                    )
                 ):
                     exempt = True
                     break
