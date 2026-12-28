@@ -1549,6 +1549,11 @@ def _apply_object_events(
     ledger = copy.deepcopy(prior_ledger or [])
     conflicts: list[dict[str, Any]] = []
     people = {str(name).strip() for name in (known_people or []) if str(name).strip()}
+    chapter_start_holders = {
+        _object_key(entry.get("object")): str(entry.get("holder") or "").strip()
+        for entry in ledger if entry.get("object")
+    }
+    holder_changed_here: set[str] = set()
     verified = [
         e for e in (events or [])
         if isinstance(e, Mapping) and e.get("evidence_verified") and e.get("object")
@@ -1628,8 +1633,18 @@ def _apply_object_events(
                 action in ("handed_over", "received", "returned", "found")
                 or _object_key(from_holder) != _object_key(actor)
             )
+            obj_key = _object_key(active.get("object"))
+            # 同章内已发生一次持有人迁移（如先抽到 other 改成陆守拙，又抽到小满→陆守拙），
+            # 后续事件只是同一迁移的重复描述：from_holder 等于本章起点持有人、holder_after
+            # 等于当前账本持有人时，不按持有人漂移重复阻断。
+            redundant_chain = (
+                obj_key in holder_changed_here
+                and _object_key(from_holder) == _object_key(chapter_start_holders.get(obj_key))
+                and _object_key(holder or prior_holder) == _object_key(prior_holder)
+            )
             if (
                 explicit_other_source
+                and not redundant_chain
                 and
                 _person_like(prior_holder, people)
                 and _person_like(from_holder, people)
@@ -1704,6 +1719,8 @@ def _apply_object_events(
         if not conflict_reason and not holder_conflict_reason:
             if holder:
                 active["holder"] = holder
+                if _object_key(holder) != _object_key(prior_holder):
+                    holder_changed_here.add(_object_key(active.get("object")))
             if state:
                 active["state"] = state
             if action in ("returned", "found"):

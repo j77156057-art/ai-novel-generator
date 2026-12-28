@@ -1341,6 +1341,56 @@ def test_object_holder_conflict_for_repeated_takeover_and_alias_safety():
     onward_key = next(e for e in onward["object_ledger_after"] if e["object"] == "暗房钥匙")
     assert onward_key["holder"] == "老陈"
 
+    # 同章重复抽取同一持有人迁移（other 改持有人 + handed_over 再描述一次）不误报。
+    prior_watch_small = [{
+        "object": "旧怀表", "first_seen_chapter": 1, "holder": "小满",
+        "state": "拆开练手", "last_seen_chapter": 2, "irreversible_action": "opened",
+        "evidence": "小满拆开怀表后盖。", "history": [],
+    }]
+    chain_quote_1 = "她把摆轮装回去，轻轻一拨。"
+    chain_quote_2 = "陆守拙把怀表拿起来听了听，又放回修表台。"
+    chain_text = chain_quote_1 + "\n" + chain_quote_2
+    chain_raw = _raw(
+        object_events=[
+            {"object": "旧怀表", "action": "other", "actor": "小满", "from_holder": "小满",
+             "holder_after": "陆守拙", "state_after": "摆在修表台上", "evidence": chain_quote_1},
+            {"object": "旧怀表", "action": "handed_over", "actor": "小满", "recipient": "陆守拙",
+             "from_holder": "小满", "holder_after": "陆守拙", "state_after": "陆守拙收下",
+             "evidence": chain_quote_2},
+        ],
+        dialogue_style={"naturalness": 4, "issues": []},
+    )
+    chain = A.normalize_report(
+        chain_raw, text=chain_text, chapter=3, policy=_normal_policy(),
+        prior_ledger=[], prior_fact_ledger=[], prior_object_ledger=prior_watch_small,
+        focus_entries=[], audits=[], known_people=["小满", "陆守拙", "老秦"],
+    )
+    assert chain["object_conflicts"] == []
+    chain_watch = next(e for e in chain["object_ledger_after"] if e["object"] == "旧怀表")
+    assert chain_watch["holder"] == "陆守拙"
+
+    # 跨章再交出：上一章账本已在小满处，下一章陆守拙又从抽屉取出交出 → 仍判持有人漂移。
+    prior_watch_held = [{
+        "object": "旧怀表", "first_seen_chapter": 2, "holder": "小满",
+        "state": "小满收下", "last_seen_chapter": 5, "irreversible_action": "handed_over",
+        "evidence": "陆守拙把旧怀表塞进小满手里。", "history": [],
+    }]
+    retake_quote = "陆守拙从抽屉里摸出旧怀表，递到小满手里。"
+    retake_raw = _raw(
+        object_events=[{
+            "object": "旧怀表", "action": "handed_over", "actor": "陆守拙",
+            "recipient": "小满", "from_holder": "陆守拙", "holder_after": "小满",
+            "state_after": "小满收下", "evidence": retake_quote,
+        }],
+        dialogue_style={"naturalness": 4, "issues": []},
+    )
+    retake = A.normalize_report(
+        retake_raw, text=retake_quote, chapter=6, policy=_normal_policy(),
+        prior_ledger=[], prior_fact_ledger=[], prior_object_ledger=prior_watch_held,
+        focus_entries=[], audits=[], known_people=["小满", "陆守拙", "老秦"],
+    )
+    assert any(c["code"] == "object_holder_conflict" for c in retake["object_conflicts"])
+
     assert A._object_same("旧怀表", "怀表") is True
     assert A._object_same("旧表", "旧怀表") is False
     assert A._object_same("第二卷旧胶卷", "旧胶卷") is False
