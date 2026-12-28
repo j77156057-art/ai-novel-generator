@@ -255,6 +255,12 @@ docker-compose.yml   单容器 + SQLite（可选 postgres profile）
 - **OpenDesign 接入与额度**：新密钥是中国站密钥，正确端点 `https://api.opendesign.cn/v1`（国际站 401）；已写入 Windows User 环境变量 `OPENDESIGN_API_KEY`/`OPENDESIGN_BASE_URL`（不回显/不入库/不提交）；`thinking: disabled` 可关闭 DeepSeek/HY4 reasoning。Go 额度最耐用：DeepSeek V4.1 Flash Eco 0.27×（7 天预估 266,933 请求/月 $220）> Flash 1214 0.42×（173,333/$140）> Flash 0.5×（145,600/$120）；HY4 1×（3,920/$60）约耗 Eco 3.7 倍额度；Kimi K3.1 Pro/K3.2 已停用（本次烧额度主因）。
 - 人工作为锚点包已备好（《雨夜渡口》甲/乙 + 6 题，约 20 分钟，映射隐藏）：`docs/evidence/round22-ai-review-calibration-20261229/human_anchor/anchor_packet.md`；**尚未作答/解码**。报告：`docs/evidence/round22-ai-review-calibration-20261229/ai_review_calibration_report.md`。
 
+### Round 24–26：参考书优先（2026-12-29，未发版）
+
+- **R24 受控 A/B**（`docs/evidence/round24-reference-style-ab-20261229/`）：同一模型/同一新故事，仅换参考书——《大奉打更人》vs《剑来》。输出句长 20.1 vs 29.7、语气词/千字 4.2 vs 1.6，分别跟着参考书档案走；把旧固定约束设为优先时，《剑来》句长 29.7→19.0、感叹号 0.8→0，证明固定规则会压平参考书特征。
+- **R25 三篇参考书优先成品**（`docs/evidence/round25-reference-stories-20261229/`）：系统流→大奉、都市恋爱→青梅、修仙重生→凡人，各 6 章、合计约 6.02 万字；三篇分别向各自参考书的句长/对白/语气词/感叹号密度靠拢（R23 固定提示版作为对照）。参考书只在本机做统计/短片段提示，未复制书正文入库。
+- **R26 代码落地**：`prompts.py` 在有 `style_profile` 时改用【参考书优先（文风裁决）】——参考书档案/叙事档案/风格/片段为主，通用“去 AI 腔/短应答≤4字≤1/3/无意义语气词不成段/少感叹号/少四字格/禁段尾升华”等降为参考书无相应习惯时的兜底；`build_user_prompt` 对白工艺同样分流；`engine.py` 生成/重生成两处传入 `style_profile`。**无参考书项目提示词逐字不变**（新增 4 测试覆盖）。风格门禁/节奏改写/定向返修已有部分按档案分位推导；剩余对话类全局阈值仍待继续收口。
+
 ---
 
 ## 测试与质量
