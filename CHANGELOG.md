@@ -3,6 +3,29 @@
 格式：`## 版本（YYYY-MM-DD）` + 分组条目（新增 / 变更 / 修复 / 安全）。
 版本号与根目录 `VERSION` 一致，`/healthz` 的 `version` 字段就是它。
 
+## 关键物件五项状态账、对白自然度审计与终章核心行动兑现（2026-12-28，未发版）
+
+### 新增与变更
+
+- **关键物件五项状态账 + 重复动作检测**（`authoriality/acceptance.py`、`authoriality/context.py`）：审计新增 `object_events`（≤12 条：object/action/actor/recipient/holder_after/state_after/evidence）与 `object_ledger_after` 五项字段（`first_seen_chapter / holder / state / last_seen_chapter / irreversible_action` + history）；同章同物件同动作 ≥2 条不同逐字证据 → `object_repeat_action`；跨章 `burned/destroyed/poured/consumed` 后复用、`processed` 后重复冲洗、`handed_over` 后无归还再交出、`lost` 后无找回再用 → `object_state_conflict`；证据未定位 → `object_event_evidence_invalid`；`object_continuity_passed` 纳入连续性与 `delivery`；前序物件账注入下一章 Writer 提示并向审计/返修回灌，返修提示禁止重复交物/冲洗/泼倒/烧毁或删事实绕检。
+- **对白自然度审计**（`acceptance.py`、`config.py`）：审计新增 `dialogue_style {naturalness 1–5, issues:[{type,severity,quote,reason}], summary}`，类型覆盖 `maxim`（格言/箴言/对仗道理）、`theme_spokesperson`（主题道具代言）、`voice_convergence`（声口趋同/句式回声）、`meme`（热梗/模板口号）、`over_explained`（解释过满）；引文逐字定位+去重，raw 带字段时追加确定性多人同句式回声（high），旧 raw 缺字段默认通过；默认 `authorial_dialogue_max_high_issues=0`，high 按类型映射 `dialogue_*` 阻断并纳入作者性，medium 仅记录；`dialogue_naturalness/dialogue_issues` 回灌返修，`REPAIR_SYSTEM` 要求逐条改写并区分声口。未改 `prompts.py`。
+- **终章核心行动兑现**（`acceptance.py`）：`FINALE_KEYS` 增 `core_action_fulfilled`（8 项）；审计要求核心关系/调查/见证/交接/封楼/取片/和解在末章内完成并产生结果，停在“等雨停再去/明天再拿回去/先把片子取出来/回头再说”等延期/待办即 failed/uncertain；`_finale_deferral_hints` 扫描末 3 段，模型判 passed 但命中时自动降级 uncertain；新增阻断码 `finale_core_action_fulfilled_uncertain/failed`，`finale_gate.deferral_hints` 留痕；原多动作 `ending_action` 门保留。
+- **测试**：`tests/test_authorial_repair_facts.py` 新增 4 条（物件五项/重复/状态冲突/证据无效、Writer 物件注入、对白 high 阻断+返修载荷+旧 raw 兼容、终章延期降级/干净收束）；无前端/迁移/提示词金标准改动。
+
+### 测试与验证
+
+- 定向 11 文件：**203 passed / 0 failed / 0 errors / 0 skipped，20.694s**（`gate/targeted-tests.xml`）。
+- 全量后端门禁（提交 `78634d0`，隔离 worktree）：**tests=6966 failures=0 errors=0 skipped=0，1547.372s（25m47s）**（Round14 基线 6962，+4）；XML SHA-256 `A03D32460649ABD5EA793D06317452AE41AC2BDEE46E8881B55ACBF5D13739F7`；CI `52262612543` **success**（backend + frontend）。
+- 默认链路 B 臂复测（3 故事 × seed101 × 18 章，同夹具独立采样）：最终交付 **13/18（72.2%）**（R14 12/18），作者性 15/18（R14 13/18），must_not 0 violated/0 uncertain/81（R14 2/3/87）；《雨夜》3→5、《暗房》5→5、《钟楼》4→3；calls 489→513（+4.9%）、tokens 2.21M→2.38M（+7.9%）、正文 −6.4%；整章 `ContinuityBlocked` 重试 4 次（不计入 usage）。证据：`docs/evidence/round15-objects-dialogue-finale-20261228/run/analysis/summary.md|json`。
+- **新门本轮 0 次主动命中**：70 条物件事件/0 冲突；对白 0 high/2 medium/自然度均值 4.0；末段延期 0；`core_action_fulfilled` 2/2 passed（1 章未评）。17/17 物件/对白通过仅表示已审章未报问题，不能证明 R14 盲评指出的问题已消失。
+- 盲评包：保留 R14 B vs R13 B 原包；新备 R15 B vs R14 B 严格盲评包 `review_package_r15b_vs_r14b/`（10 文件 + ZIP；9 维/6 必答；稿一/稿二 2:1 平衡；包内无来源/映射/自动指标；映射单独存 `run/analysis/blind_mapping_r15b_vs_r14b/`）。**真人盲评未进行，AI 不能替代**；未扩 3×3 或 10–12 章。
+
+### 边界与已知问题
+
+- 只重跑 B 臂且独立采样，最终交付 +1 章（《雨夜》+2、《钟楼》−1、《暗房》持平）不能归因于新机制或当作文学质量提升；calls/tokens 上升且未计入 4 次整章重试。
+- R15 ferry ch6 终章审计连续 3 次 `invalid_json`（未评、无返修，正文停在“弯腰去够缆绳”）；darkroom ch6 被旧状态账把回忆句“烧掉的那张合影底片……”误判为再次烧毁（该章其余自动层与 must_not 均通过），且末段复写中段收束动作块（最长重叠 59 字，R14 无）；belltower ch6 `core_action_fulfilled=passed` 但 `ending_action=failed`（结尾超出合同到上车/过钟楼）；ferry 旧表 ch4→ch5→ch6 重复取交未被物件账检出；延期正则会把“回头看”误判为延期（R15 B 未触发）。
+- 对白审计偏宽（17 章全 4 分、0 high、仅 2 medium），快速通读仍见疑似主题代言/箴言式句未被标 high；需用真人标注校准 high/medium 边界。详见 `docs/QA-round15-objects-dialogue-finale-2026-12-28.md` §3.4、§5。
+
 ## 终章闭环返修、母题计数校准与格言体/人机感对白治理（2026-12-28，未发版）
 
 ### 修复与变更
