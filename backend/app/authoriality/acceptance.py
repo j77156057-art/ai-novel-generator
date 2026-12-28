@@ -24,6 +24,10 @@
 - **确定性防线（Round 16）**：已烧毁/用尽物件只在回忆或否定中被提及不算冲突；
   物件五项账校验动作前持有人（from_holder）；终章末段复写前文收束动作块判失败；
   审计 JSON 容错解析/重问，新字段缺失时按历史口径标明未评估或 fail-closed。
+- **确定性防线（Round 17）**：审计 JSON 漏最外层/末尾闭合括号时只补配对括号无损解析
+  （截断在字符串/逗号/冒号中仍失败并重问），失败报告记录 `audit_json_repairs`；
+  同一表单/证件在相邻段出现“填完了/签好了”与“姓名空着/照片没贴/未签字”等显性状态
+  矛盾 → `explicit_state_contradiction` 确定性阻断并回灌返修。
 """
 from __future__ import annotations
 
@@ -2193,6 +2197,166 @@ def _finale_closure_repeat(text: str) -> dict[str, Any]:
     }
 
 
+_EXPLICIT_DOC_RE = re.compile(
+    r"报名表|申请表|登记表|同意书|通知书|合同|协议|证明|申请|证书|档案|记录|书信|信(?!封)|"
+    r"表格|表|单子|清单|文件|册|本子|纸"
+)
+_EXPLICIT_EMPTY_RE = re.compile(
+    r"(?P<f1>姓名|名字|签名|签字|照片|日期|编号|地址|电话|意见|盖章|公章|栏|项目|内容)[^，。！？；\n]{0,8}"
+    r"(?P<s1>空着|空白|没填(?!完)|未填(?!完)|没写|未写|没签|未签|没贴|未贴|没盖|未盖|缺了?)|"
+    r"(?P<s2>空着|空白|没填(?!完)|未填(?!完)|没写|未写|没签|未签|没贴|未贴|没盖|未盖)[^，。！？；\n]{0,6}"
+    r"(?P<f2>姓名|名字|签名|签字|照片|日期|编号|地址|电话|意见|盖章|公章|栏|项目|内容)"
+)
+_EXPLICIT_CLAIM_PATTERNS = (
+    ("whole", re.compile(r"(?<!没)(?<!未)(?<!还没)(?<!尚未)(?<!没有)(?:填完|写完|填好|写好)了")),
+    ("signature", re.compile(
+        r"(?<!没)(?<!未)(?<!还没)(?<!尚未)(?<!没有)(?:签名|签字)[^，。！？；\n]{0,6}"
+        r"(?:已经|都)?(?:签好|签完|签了字|签好字)(?:了)?|"
+        r"(?<!没)(?<!未)(?<!还没)(?<!尚未)(?<!没有)(?:签好|签完|签了字)了?"
+    )),
+    ("photo", re.compile(
+        r"(?<!没)(?<!未)(?<!还没)(?<!尚未)(?<!没有)照片[^，。！？；\n]{0,6}"
+        r"(?:已经|都)?(?:贴好|贴了|粘好|粘了)"
+    )),
+    ("name", re.compile(
+        r"(?<!没)(?<!未)(?<!还没)(?<!尚未)(?<!没有)(?:姓名|名字)[^，。！？；\n]{0,4}"
+        r"(?:已经|都)?(?:填好|填了|写好|写了)"
+    )),
+    ("date", re.compile(
+        r"(?<!没)(?<!未)(?<!还没)(?<!尚未)(?<!没有)日期[^，。！？；\n]{0,4}"
+        r"(?:已经|都)?(?:填好|填了|写好|写了)"
+    )),
+)
+
+
+def _explicit_field_category(field: str) -> str:
+    if field in ("姓名", "名字"):
+        return "name"
+    if field in ("签名", "签字"):
+        return "signature"
+    if field == "照片":
+        return "photo"
+    if field == "日期":
+        return "date"
+    return "other"
+
+
+def _best_explicit_document(window: str) -> str:
+    matches = [m.group(0) for m in _EXPLICIT_DOC_RE.finditer(window)]
+    if not matches:
+        return ""
+    # 优先更具体的文书名（“报名表”优于“表格/表”，“转租同意书”优于“同意书/书/纸”）
+    return max(matches, key=lambda item: (len(item), -window.find(item)))
+
+
+def _explicit_state_contradictions(text: str) -> list[dict[str, Any]]:
+    """同一表单/证件在相邻段内“填完/签好”与“姓名空着/照片没贴”等显性矛盾。
+
+    保守规则（R13–R16 72 章离线校准仅命中 R15 belltower ch6 报名表）：
+    - 文书类名词必须出现在 claim 段及其前后 1 段窗口；
+    - whole 声明（填完/写完/填好/写好）可与任一空栏/未贴/未签字段冲突；
+    - 签名声明只与空签名/签字冲突（不把“签名已签好、日期空着”误判）；
+    - “没填完的几栏补上……填完”这类先否后补写不算矛盾。
+    """
+    paras = _paragraphs(text)
+    if not paras:
+        return []
+    grouped: dict[tuple[int, str, str], dict[str, Any]] = {}
+    for index, para in enumerate(paras):
+        neg_prior = bool(
+            re.search(r"(?:没|未|还没|尚未|没有)[^。！？；\n]{0,8}(?:填完|写完|填好|写好)", para)
+        )
+        claims: list[tuple[str, str]] = []
+        for category, pattern in _EXPLICIT_CLAIM_PATTERNS:
+            if category == "whole" and neg_prior:
+                continue
+            match = pattern.search(para)
+            if match:
+                claims.append((category, match.group(0)))
+        if not claims:
+            continue
+        lo, hi = max(0, index - 1), min(len(paras), index + 2)
+        window = "\n".join(paras[lo:hi])
+        document = _best_explicit_document(window)
+        if not document:
+            continue
+        empties: list[dict[str, Any]] = []
+        for para_index in range(lo, hi):
+            for match in _EXPLICIT_EMPTY_RE.finditer(paras[para_index]):
+                field = match.group("f1") or match.group("f2")
+                state = match.group("s1") or match.group("s2")
+                empties.append({
+                    "field": field,
+                    "state": state,
+                    "category": _explicit_field_category(field),
+                    "paragraph": para_index + 1,
+                    "quote": _clip(paras[para_index], 160),
+                })
+        if not empties:
+            continue
+        for claim_category, claim in claims:
+            conflict_fields = [
+                item for item in empties
+                if claim_category == "whole" or item["category"] == claim_category
+            ]
+            if not conflict_fields:
+                continue
+            # 去重（同段同字段同状态只留一次）
+            seen_fields: set[tuple[str, str, int]] = set()
+            unique_fields: list[dict[str, Any]] = []
+            for item in conflict_fields:
+                key = (item["field"], item["state"], int(item["paragraph"]))
+                if key in seen_fields:
+                    continue
+                seen_fields.add(key)
+                unique_fields.append(item)
+            group_key = (index, claim_category, claim)
+            entry = grouped.get(group_key)
+            if entry is None:
+                empty_paras = sorted({int(item["paragraph"]) for item in unique_fields})
+                field_desc = "、".join(
+                    f"{item['field']}{item['state']}（第{item['paragraph']}段）"
+                    for item in unique_fields[:4]
+                )
+                reason = (
+                    f"同一份{document}：第 {'、'.join(str(p) for p in empty_paras)} 段写“{field_desc}”，"
+                    f"第 {index + 1} 段却声称“{claim}”，完成声明与空栏/未贴/未签状态矛盾"
+                )
+                empty_quote = "；".join(
+                    f"第{item['paragraph']}段：{item['quote']}" for item in unique_fields[:2]
+                )
+                evidence = _clip(f"第{index + 1}段：{_clip(para, 160)}；{empty_quote}", MAX_EVIDENCE_CHARS)
+                entry = {
+                    "kind": "form_completion_conflict",
+                    "code": "explicit_state_contradiction",
+                    "document": document,
+                    "claim": claim,
+                    "claim_category": claim_category,
+                    "claim_paragraph": index + 1,
+                    "claim_quote": _clip(para, 160),
+                    "empty_fields": unique_fields,
+                    "evidence": evidence,
+                    "reason": reason,
+                }
+                grouped[group_key] = entry
+            else:
+                existing = {(i["field"], i["state"], int(i["paragraph"])) for i in entry["empty_fields"]}
+                for item in unique_fields:
+                    key = (item["field"], item["state"], int(item["paragraph"]))
+                    if key not in existing:
+                        entry["empty_fields"].append(item)
+                        existing.add(key)
+                entry["reason"] = (
+                    f"同一份{document}："
+                    + "、".join(
+                        f"{item['field']}{item['state']}（第{item['paragraph']}段）"
+                        for item in entry["empty_fields"][:4]
+                    )
+                    + f"，第 {index + 1} 段却声称“{claim}”，完成声明与空栏/未贴/未签状态矛盾"
+                )
+    return list(grouped.values())[:4]
+
+
 def _normalize_finale(
     raw: Any,
     *,
@@ -2296,7 +2460,8 @@ JSON_RETRY_ADDENDUM = """
 
 【JSON 输出重试】上一次输出无法解析为单个合法 JSON 对象。本次只输出一个合法 JSON 对象：
 不要 Markdown 代码围栏、不要前后解释、不要多个对象、不要尾随逗号；字符串内的引号/换行必须正确转义；
-确保最外层 `}` 闭合。字段仍须完整；若输出长度接近上限，优先保留 must_not_results、required_change_check、
+输出后自检：每个 `{` 必须有配对的 `}`、每个 `[` 必须有配对的 `]`，最外层对象必须在结尾闭合。
+字段仍须完整；若输出长度接近上限，优先保留 must_not_results、required_change_check、
 state_events、prior_state_checks、fact_events、prior_fact_checks、object_events、dialogue_style、finale_gate。
 """
 
@@ -2328,6 +2493,42 @@ def _parse_json_candidate(candidate: str) -> dict[str, Any] | None:
     return None
 
 
+def _json_closers_for_unbalanced(text: str) -> str | None:
+    """若文本只差闭合括号（未截断在字符串中间），返回应补的闭合串；否则 None。
+
+    对应真实故障：模型输出完整字段但漏掉最外层一个 `}`（R16 ferry ch6 探针
+    raw 裂为 60 个 `{` / 59 个 `}`）；补闭合后可无损解析，不编造字段。
+    """
+    stripped = text.rstrip()
+    if not stripped or stripped.endswith((",", ":")):
+        return None
+    stack: list[str] = []
+    in_string = False
+    escaped = False
+    for char in text:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+            continue
+        if char == '"':
+            in_string = True
+        elif char in "{[":
+            stack.append(char)
+        elif char in "}]":
+            if not stack:
+                return None
+            opener = stack.pop()
+            if (opener, char) not in (("{", "}"), ("[", "]")):
+                return None
+    if in_string or not stack or len(stack) > 6:
+        return None
+    return "".join("}" if opener == "{" else "]" for opener in reversed(stack))
+
+
 def _iter_balanced_json_objects(text: str):
     for start, char in enumerate(text):
         if char != "{":
@@ -2356,30 +2557,58 @@ def _iter_balanced_json_objects(text: str):
                     break
 
 
-def _extract_json(raw: Any) -> dict[str, Any] | None:
-    """从模型输出提取审计 JSON：兼容代码围栏、前后解释、多对象、尾随逗号。"""
+def _extract_json_detailed(raw: Any) -> tuple[dict[str, Any] | None, dict[str, Any]]:
+    """从模型输出提取审计 JSON；返回 (data, meta)。兼容围栏/前后解释/多对象/尾随逗号/漏闭合括号。"""
     text = str(raw or "").lstrip("\ufeff").strip()
+    meta: dict[str, Any] = {
+        "raw_chars": len(text), "repaired": False, "method": "none", "score": 0,
+    }
     if not text:
-        return None
+        return None, meta
     best: dict[str, Any] | None = None
     best_score = -1
     best_len = -1
+    best_method = "none"
     fenced = [m.group(1).strip() for m in re.finditer(r"```(?:json)?\s*(.*?)```", text, re.S | re.I)]
     candidates = [text, *fenced]
     for candidate_text in candidates:
         direct = _parse_json_candidate(candidate_text)
-        objects = [direct] if direct is not None else []
+        objects: list[tuple[dict[str, Any], str]] = []
+        if direct is not None:
+            objects.append((direct, "direct_or_fenced"))
         objects.extend(
-            obj for obj in (
+            (obj, "balanced_scan") for obj in (
                 _parse_json_candidate(chunk) for chunk in _iter_balanced_json_objects(candidate_text)
             ) if obj is not None
         )
-        for obj in objects:
+        # 漏掉最外层/末尾闭合括号：只补配对括号，不补字段内容。
+        starts = [match.start() for match in re.finditer(r"\{", candidate_text)][:3]
+        for start in starts:
+            suffix = candidate_text[start:]
+            closers = _json_closers_for_unbalanced(suffix)
+            if not closers:
+                continue
+            repaired = _parse_json_candidate(suffix + closers)
+            if repaired is not None:
+                objects.append((repaired, "auto_close_braces"))
+        for obj, method in objects:
             score = _json_object_score(obj)
             size = len(json.dumps(obj, ensure_ascii=False))
             if score > best_score or (score == best_score and size > best_len):
-                best, best_score, best_len = obj, score, size
-    return best if best_score > 0 else None
+                best, best_score, best_len, best_method = obj, score, size, method
+    if best_score <= 0 or best is None:
+        return None, meta
+    meta.update({
+        "repaired": best_method == "auto_close_braces",
+        "method": best_method, "score": best_score,
+    })
+    return best, meta
+
+
+def _extract_json(raw: Any) -> dict[str, Any] | None:
+    """兼容旧调用方的简洁封装；详细修复信息见 `_extract_json_detailed`。"""
+    data, _meta = _extract_json_detailed(raw)
+    return data
 
 
 def _call_provider(
@@ -2594,6 +2823,7 @@ def _unavailable_report(
         "prior_object_ledger": copy.deepcopy(prior_object_ledger or []),
         "object_ledger_after": copy.deepcopy(prior_object_ledger or []),
         "object_conflicts": [],
+        "explicit_contradictions": [],
         "object_ledger_available": False,
         "object_continuity_evaluated": False,
         "focus_usage": [],
@@ -2652,6 +2882,7 @@ def normalize_report(
 ) -> dict[str, Any]:
     prior_fact_ledger = list(prior_fact_ledger or [])
     prior_object_ledger = list(prior_object_ledger or [])
+    explicit_contradictions = _explicit_state_contradictions(text)
     must_not_results, must_not_passed = _normalize_must_not(
         list(policy.get("must_not") or []), data.get("must_not_results"), text
     )
@@ -2865,6 +3096,7 @@ def normalize_report(
         state_continuity_passed
         and fact_continuity_passed
         and object_continuity_passed is not False
+        and not explicit_contradictions
     )
 
     prior_focus = _focus_prior(focus_entries, audits)
@@ -3029,6 +3261,18 @@ def normalize_report(
             "evidence": "",
             "reason": "新审计口径下物件层缺字段按未通过处理（fail-closed）",
         })
+    for contradiction in explicit_contradictions:
+        blocking.append({
+            "layer": "continuity",
+            "code": "explicit_state_contradiction",
+            "ref": f"p{contradiction.get('claim_paragraph')}:{contradiction.get('claim')}",
+            "message": f"同段/相邻段显性状态矛盾：{contradiction.get('reason')}",
+            "evidence": contradiction.get("evidence") or "",
+            "reason": contradiction.get("reason") or "",
+            "document": contradiction.get("document"),
+            "claim": contradiction.get("claim"),
+            "empty_fields": contradiction.get("empty_fields") or [],
+        })
     for row in overused_focus:
         blocking.append({
             "layer": "authorial", "code": "motif_cap_exceeded",
@@ -3133,6 +3377,7 @@ def normalize_report(
         "prior_object_ledger": copy.deepcopy(prior_object_ledger),
         "object_ledger_after": object_ledger_after,
         "object_conflicts": object_conflicts,
+        "explicit_contradictions": explicit_contradictions,
         "object_ledger_available": bool(object_events_available),
         "object_continuity_evaluated": bool(object_events_available),
         "fact_events": fact_events,
@@ -3161,6 +3406,7 @@ def normalize_report(
             "prior_checks": len(prior_checks),
             "object_events": len(object_events),
             "object_conflicts": len(object_conflicts),
+            "explicit_contradictions": len(explicit_contradictions),
             "object_ledger_after": len(object_ledger_after),
             "fact_events": len(fact_events),
             "fact_ledger_after": len(fact_ledger_after),
@@ -3405,6 +3651,7 @@ def run_audit(
     last_error = ""
     attempts = 0
     parse_lengths: list[int] = []
+    json_repairs: list[dict[str, Any]] = []
     json_failed = False
     for attempt in range(1, max(1, int(max_attempts)) + 1):
         attempts = attempt
@@ -3422,8 +3669,14 @@ def run_audit(
                 time.sleep(retry_backoff_seconds * attempt)
             continue
         parse_lengths.append(len(str(raw or "")))
-        parsed = _extract_json(raw)
+        parsed, parse_meta = _extract_json_detailed(raw)
+        json_repairs.append({"attempt": attempt, **parse_meta})
         if parsed is not None:
+            if parse_meta.get("repaired"):
+                log.warning(
+                    "章节合同验收 JSON 缺失闭合括号，已按配对括号无损修复 chapter=%s attempt=%s method=%s",
+                    chapter, attempt, parse_meta.get("method"),
+                )
             data = parsed
             break
         last_error = "invalid_json"
@@ -3450,6 +3703,7 @@ def run_audit(
         report["focus_entries"] = copy.deepcopy(selected_focus)
         report["history_chapters"] = [int(a.get("chapter") or 0) for a in audits]
         report["audit_parse_lengths"] = parse_lengths
+        report["audit_json_repairs"] = json_repairs
         return report
     try:
         report = normalize_report(
@@ -3533,6 +3787,7 @@ def run_audit(
     report["attempts"] = attempts
     report["focus_entries"] = copy.deepcopy(selected_focus)
     report["history_chapters"] = [int(a.get("chapter") or 0) for a in audits]
+    report["audit_json_repairs"] = json_repairs
     report["prompt_sha256"] = hashlib.sha256(prompt.encode("utf-8")).hexdigest()
     return report
 
@@ -3559,6 +3814,9 @@ REPAIR_SYSTEM = """你是中文小说的“章节合同定向返修编辑”。�
    - 物件持有人漂移（object_holder_conflict）：若前序账本持有人为甲，本章却由乙直接交出/取走/使用同一物件且无转交/归还过程，
      必须改回甲持有，或补写甲→乙的合法转交过程；不得把不同物件（如“第二卷旧胶卷”与“旧胶卷”）混用同一名称。
      若阻断来自“回忆/否定提及已烧毁物件”的误判，不要改动正文的回忆句；保留其作为回忆的写法即可。
+   - 同段/相邻段显性状态矛盾（explicit_state_contradiction）：同一份表单/证件/文件写“姓名空着/照片没贴/未签字”，
+     就不得让角色说“我填完了/签好了”。必须修正矛盾的一侧：删除不实的完成声明（改为“还没填完/照片没贴，先交上去”等真实状态）
+     或补写实际完成过程；不得只改标签掩盖矛盾，也不得把不同字段的合法状态混为矛盾（如“签名已签好、日期空着”本身不矛盾）。
    - 母题超限时减少重复意象/动作：找到 blocking 所指 focus entry（见 focus_entries/focus_usage），
      把该锚点在正文中的明确出现次数降到 motif_cap 以下；删除/合并重复的意象、动作、比喻与复述，
      只保留一次带来新信息或状态变化的描写；不要靠换同义词继续复读。
@@ -3654,6 +3912,18 @@ def _repair_prompt(
                 "reason": item.get("reason"),
             }
             for item in ((report.get("dialogue_style") or {}).get("issues") or [])[:8]
+            if isinstance(item, Mapping)
+        ],
+        "explicit_contradictions": [
+            {
+                "document": item.get("document"), "claim": item.get("claim"),
+                "claim_category": item.get("claim_category"),
+                "claim_paragraph": item.get("claim_paragraph"),
+                "claim_quote": item.get("claim_quote"),
+                "empty_fields": item.get("empty_fields"),
+                "reason": item.get("reason"),
+            }
+            for item in (report.get("explicit_contradictions") or [])[:4]
             if isinstance(item, Mapping)
         ],
         **({"repair_attempt_note": attempt_note} if attempt_note else {}),

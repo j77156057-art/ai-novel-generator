@@ -1470,3 +1470,88 @@ def test_finale_repeated_closure_block_is_deterministic_failure():
     )
     assert clean["finale_gate"]["closure_repeat"]["repeated"] is False
     assert clean["finale_passed"] is True
+
+
+# ---------------------------------------------------------------------------
+# Round 17：审计 JSON 漏闭合括号无损修复；同段/相邻段表单完成声明与空栏矛盾
+# ---------------------------------------------------------------------------
+
+
+def test_audit_extract_json_auto_closes_missing_root_brace_and_records_repair():
+    valid = _raw(
+        object_events=[],
+        dialogue_style={"naturalness": 4, "issues": [], "summary": ""},
+    )
+    strict = json.dumps(valid, ensure_ascii=False)
+    malformed = strict[:-1]  # 与真实 ferry ch6 探针同类：字段完整，仅漏最外层一个 }
+    data, meta = A._extract_json_detailed(malformed)
+    assert data is not None and data["must_not_results"] == []
+    assert meta["repaired"] is True and meta["method"] == "auto_close_braces"
+    assert A._extract_json(malformed) is not None
+
+    # 截断在字符串中间不能凭空补全。
+    truncated_mid_string, meta_bad = A._extract_json_detailed('{"must_not_results": ["没写完')
+    assert truncated_mid_string is None and meta_bad["repaired"] is False
+    truncated_after_comma, meta_comma = A._extract_json_detailed('{"must_not_results": [],')
+    assert truncated_after_comma is None and meta_comma["repaired"] is False
+
+    provider = ScriptedProvider(audits=[malformed])
+    report = A.run_audit(
+        provider, text="天亮了，街上还是没电。", chapter=2, policy=_normal_policy(),
+        history=[], max_attempts=2, retry_backoff_seconds=0,
+    )
+    assert report["status"] == "reviewed"
+    assert report["attempts"] == 1 and len(provider.calls) == 1
+    assert report["audit_json_repairs"][0]["repaired"] is True
+    assert report["audit_json_repairs"][0]["method"] == "auto_close_braces"
+
+
+def test_explicit_form_completion_contradiction_detected_and_carried_to_repair():
+    target_text = (
+        "小满蹲下去看。玻璃板底下压着通知、信封，还有一张折了两折的表格。她伸手抽出来，"
+        "是省城文保所的报名表，姓名那栏空着，照片也没贴。\n"
+        "“我填完了。”她说。\n"
+        "陆守拙手上停了一下，改锥尖抵在木框上。"
+    )
+    found = A._explicit_state_contradictions(target_text)
+    assert len(found) == 1
+    assert found[0]["claim"] == "填完了" and found[0]["document"] == "报名表"
+    assert {item["field"] for item in found[0]["empty_fields"]} == {"姓名", "照片"}
+
+    raw = _raw(
+        object_events=[],
+        dialogue_style={"naturalness": 4, "issues": [], "summary": ""},
+        required_change_check=None,
+    )
+    policy = _normal_policy(chapter=6)
+    report = A.normalize_report(
+        raw, text=target_text, chapter=6, policy=policy,
+        prior_ledger=[], prior_fact_ledger=[], focus_entries=[], audits=[],
+    )
+    assert report["explicit_contradictions"] and report["continuity_passed"] is False
+    blocking = [b for b in report["blocking"] if b["code"] == "explicit_state_contradiction"]
+    assert blocking and "报名表" in blocking[0]["reason"]
+    assert A.build_delivery(True, report)["final_delivery_passed"] is False
+    payload = json.loads(A._repair_prompt(
+        text=target_text, report=report, policy=policy, audits=[],
+        motif_cap=4, max_chars=1800, known_people=[],
+    ))
+    assert payload["explicit_contradictions"][0]["document"] == "报名表"
+    assert "显性状态矛盾" in A.REPAIR_SYSTEM
+
+    # 合法不同字段/先否后补写不得误报。
+    clean_sign = "转租同意书，底下老陈的签名已经签好了，日期空着。"
+    assert A._explicit_state_contradictions(clean_sign) == []
+    clean_refill = (
+        "回到铺面，报名表还压在镇纸底下。她坐下来，把没填完的几栏补上，字比刚才稳了些。"
+        "填完对着灯看了一遍，折好，塞进信封，拿浆糊封了口。"
+    )
+    assert A._explicit_state_contradictions(clean_refill) == []
+    assert A._explicit_state_contradictions("报名表姓名空着，照片没贴。\n他没把表填完，只填了前两栏。") == []
+    clean_report = A.normalize_report(
+        _raw(object_events=[], dialogue_style={"naturalness": 4, "issues": []}),
+        text=clean_refill, chapter=2, policy=_normal_policy(chapter=2),
+        prior_ledger=[], prior_fact_ledger=[], focus_entries=[], audits=[],
+    )
+    assert clean_report["explicit_contradictions"] == []
+    assert clean_report["continuity_passed"] is True
