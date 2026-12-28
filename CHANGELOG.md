@@ -3,6 +3,29 @@
 格式：`## 版本（YYYY-MM-DD）` + 分组条目（新增 / 变更 / 修复 / 安全）。
 版本号与根目录 `VERSION` 一致，`/healthz` 的 `version` 字段就是它。
 
+## 终章闭环返修、母题计数校准与格言体/人机感对白治理（2026-12-28，未发版）
+
+### 修复与变更
+
+- **母题 `overused` 确定性化**（`authoriality/acceptance.py`）：`mention_count` 已知时只按 `> motif_cap` 判定（`used=false` → false；仅计数缺失回退模型原始 `overused`），不再信任模型“4 次/上限 4 仍 overused=true”的自相矛盾标记；`normalize_report` 及内部函数默认 `motif_cap` 统一为 4；审计提示明确等于上限必须 false。
+- **终章闭环增强**：审计提示要求多动作 `ending_action` 由最后一段按顺序覆盖每个动作/对象/方向，动作后不得延伸/新增画面；`no_theme_summary` 同步把对白格言/口号式主题代言纳入；`_evidence_issues` 纳入“证据不在最后一段/未定位”的终章项，证据修复在阻断数不增时允许将无根据 passed 纠正为有证据 failed（`localized_better`）；`REPAIR_SYSTEM` 与 `_repair_prompt` 增加多动作尾段规则、`last_paragraph`、`finale_checks`、`repair_attempt_note`；当首轮终章候选未采纳（无效/未改/更差）且仍有 finale 阻断时，用当前最优稿再给一次重写最后 1–3 段的返修机会（最多 2 轮，历史记 `retry_finale`），其他阻断仍按原逻辑提前停。
+- **对话去人机感 / 去“规矩体·格言体·金句体·热梗”**（`ai_flavor_catalog.py`、`prompts.py`、`deslop_guard.py`）：针对“不烧心”式 AI 短剧模板台词（“规矩不能坏”“先把规矩立住，路才能越走越宽”“贵是贵点，但吃了不烧心”），在系统 AI 腔自查块、Writer user【对白工艺】、返修系统提示与去 AI 味改写提示中加入明确禁令：人物不用完整/对仗/可摘抄的格言、口号、人生道理总结关系或替作者宣讲价值观，不用网络热梗/流行语制造生活感；表态/劝人/辩解改为具体动作、推诿、反问、答非所问、改口或半截话；每个角色保持自己的句长、称呼与回避方式。新增 mid 提示规则 `p_dialogue_maxim`（“格言/口号式对白”，阈值 2，只提示不硬判；规则总数 39→40，可定位 36→37），同步更新 `p_dialogue_maxim` 提示句与去 AI 味提示，并更新重生成提示词金标准哈希（测试注释登记为第⑯处基线变更）。
+- **测试基线**：更新规则库总数/可定位数/豁免后候选数的旧断言（`tests/test_qa_core3_p1p2.py`、`tests/test_qa_upgrade2.py`、`backend/tests/test_qa_core3_deslop.py`，并把格言样例加入饱和语料）；新增母题确定性、终章证据修复、终章二轮返修、提示词/规则测试。
+
+### 测试与验证
+
+- 定向回归（Round14 相关 15 文件）：**237 passed，0 failed，29.261s**（`gate/targeted-tests.xml`）。规则数基线更新后本地 194 条规则/去 AI 味相关测试全过。
+- 全量后端门禁（`c22e114`，隔离 worktree，Python 3.13.14，根 `pytest.ini` 默认收集）：**tests=6962 failures=0 errors=0 skipped=0，1549.5s（25m49s）**；XML SHA-256 `E46ED5194DB88B3B2825ECBA0C2ED04F6E8197B40841006C41CD09FD233D7837`；日志/XML 在 `docs/evidence/round14-finale-dialogue-20261228/gate/`。
+- CI：`87acac1` run `52238804066` failure（9 条旧规则数基线断言），`c22e114` run `52241223281` **success**；详见 `docs/QA-round14-finale-dialogue-2026-12-28.md`。
+- 产品默认链路 B 臂复测（同 Round13 夹具：3 故事 × seed101 × B，13 entries/6 policies，`clean=False, fast_mode=False`，18/18 章；A 未重跑）：**最终交付 12/18（66.7%）**（Round13 B 11/18），终章门 **2/3**（Round13 1/3）；《钟楼停摆之前》4/6（R13 2/6）、《暗房里的潮声》5/6 持平、《雨夜渡口》3/6（R13 4/6）；`p_dialogue_maxim` 命中 1→0；调用 350→489、tokens 1.49M→2.21M。证据在 `docs/evidence/round14-finale-dialogue-20261228/`。
+
+### 边界
+
+- 两次 B 为独立生成、采样不同，且只重跑 B 臂；差异不能全归因于代码，A/clean 对照仍看 Round12/13。
+- R14 调用/tokens 较 R13 上升约 39.7%/48.1%，最终通过仅 +1 章；darkroom ch6 仍终章失败（返修 2 轮后 5 项阻断），belltower ch6 的 ending_action passed 语义覆盖可能偏宽（最后一段未完整覆盖全部子动作的确定性核对仍缺）。
+- `retry_finale` 路径仅在单测中覆盖，本次 18 章未实际触发；`p_dialogue_maxim` 命中 1→0 只是弱信号，不能证明“人机感已解决”；仍需独立/真人盲评复核。
+- 格言/热梗禁令容易与“生活化口语”冲突：仍保留“该说清的事实要说清、允许留白但不猜谜”的边界，不鼓励堆砌语气词/热梗；mid 规则不阻断，避免新误杀。
+
 ## 章节合同自动返修、证据修复、事实账本与母题上限（2026-12-28，未发版）
 
 ### 新增与变更
