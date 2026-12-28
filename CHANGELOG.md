@@ -3,6 +3,31 @@
 格式：`## 版本（YYYY-MM-DD）` + 分组条目（新增 / 变更 / 修复 / 安全）。
 版本号与根目录 `VERSION` 一致，`/healthz` 的 `version` 字段就是它。
 
+## 旧事实门降噪、显性矛盾扩展与终章余韵边界（2026-12-28，未发版）
+
+### 修复与变更
+
+- **旧事实门降噪**（`authoriality/acceptance.py`）：
+  - `evidence_in_text` 证据定位去空白时忽略引号类标点（保留汉字/数字/语序），修复 R17 ferry ch6 口供引文“后引号在句号前/后”差异导致的 `fact_event_evidence_invalid`。
+  - `not_referenced` 原因词扩展（未再提取/无原文可定位/未找到/无原文），R17 darkroom ch3 空证据原因不再阻断。
+  - 事实合并支持 custody 别名（如“旧胶卷”→“旧胶卷底片”）用已验证事件补正轻微转述失配；custody 已验证事件带转交/收置/销毁原文线索或前序转交事件 → 确定性 `updated`；location 带人物移动线索 → 确定性 `updated`（新增 `deterministic_fact_event` / `deterministic_transfer` / `deterministic_fact_update` source）。无转交/移动线索的持有/位置变化仍 `uncertain`，时间/数字/`contradicted` 不自动覆盖。
+- **显性矛盾从表单扩展至口供/材料/时间线/物件转手**（`_explicit_state_contradictions`，统一 `explicit_state_contradiction` + `kind`）：
+  - 保留 `form_completion_conflict`（表单填完 vs 空栏/未贴/未签）。
+  - 新增 `material_state_conflict`：同段同材料既“没拆封”又“已配好/用过/底片挂在里头”；先没拆封再拧开配药的合法递进不报。
+  - 新增 `testimony_reversal_conflict`：前章同说话人旧口供原文含某谓语，本章相邻段明确否定且未明示改口；问句/假设/计划变更/明示改口（“根本没”“改口/说谎”）不报；为排除“未来计划/气话改主意”误报，旧口供为明天/打算/就来/不来了等计划或本章明示“说的是/气头上/想了一夜/照常来了/只是没提/原定”等改主意语境也不报（`4609b6b`）。
+  - 新增 `timeline_countdown_conflict`（紧邻上一章“还有 N 天”，本章明确跨日却仍写 N 天）与 `timeline_clock_conflict`（同一船次/末班旧口供钟点 vs 本章新场景钟点不一致，且前章未记录新钟点、日期/方向限定一致）。
+  - 新增 `object_handoff_conflict`：前章对象/事实账本仍由甲持有，本章乙直接掏出/解开持有关键物件（表/钥匙/钟锤/信物等），且无转交/归还文本或当前对象事件合法转交；合法转交、另一块表、同持有人不报。
+- **终章 ending 越界**：`SYSTEM`/`REPAIR_SYSTEM` 由“最后一段字面覆盖、最后动作后立刻结束”校准为“最后连续 3 段内完整覆盖并完成最后动作 + 最后动作后至多一句 ≤30 字、无新人物/关键物件/信息/谜团/新场景/主题总结的余韵”；新增 `authorial_ending_afterglow_chars=30`（0–120 可调）与 `_ending_evidence_tail_chars` 确定性校验；>30 字/定位不到降级 `uncertain` 并阻断，长尾声/新场景继续失败；`no_new_*`/`no_undo_choices`/`no_theme_summary`/`no_closure_repeat` 未放宽。返修载荷带 `ending_afterglow_chars`。
+- **测试**：新增 7 个测试（短/长余韵、引号归一化+not_referenced、别名/转交/销毁/位移/不静默漂移、材料、口供含气话反例、时间线、对象转手反例）；更新 1 个旧事实测试（位置带移动线索 → updated）。前端/`prompts.py`/模型/迁移未改。
+
+### 测试与验证
+
+- 代码提交 `f224629` → `4609b6b`；定向 11 文件 **218 passed / 0 failed / 0 errors / 0 skipped，16.364s**（R17 211，+7）；全量门禁 **tests=6981 failures=0 errors=0 skipped=0，1116.809s（18m36s）**（R17 6974，+7）；CI 代码 run `52328909481` **success**。
+- **离线校准**（R13–R17 B 共 90 章，`calibrate_round18.py`）：显性矛盾命中 **9 条**——handoff 3（R13 钟楼旧怀表、R14 ferry 旧表再现、R15 ferry 旧表再现）、testimony 2（R14 暗房医院口供、R16 ferry 卫生院口供）、material 1（R14 暗房显影液未拆封 vs 已配好）、clock 1（R14 ferry 10 点多 vs 9 点半）、countdown 1（R15 钟楼跨日仍“四天后”）、form 1（R15 报名表，R17 已覆盖）；R17 旧报告 0。R17 事实失败 5 章回放 **5/5 事实门通过**；终章回放 R16 darkroom tail 0 恢复、R17 belltower tail 0 可过、R17 darkroom tail 835 仍阻断。
+- **开发期诊断误报**：首版 `f224629` 未纳入诊断试跑在 belltower ch2 将“气头上说明天去省城、第二天照常来”误报为口供反转；`4609b6b` 排除未来计划/气话改主意语境并加反例单测；最终 B 臂用 `4609b6b` 重新独立采样。
+- **默认链路 B 臂复测（R17→R18，3 故事 × seed101 × 18 章，独立采样）**：最终交付 **11/18（61.1%）**（R17 7/18，38.9%）；结构 18/18、连续性 15/18（R17 13）、事实连续性 **17/18（R17 13）**、物件 17/18（R17 18）、作者性 14/18（R17 11）、对白 18/18、审计 reviewed 18/18；终章门 **2/3**（R17 1/3；darkroom/belltower 通过、ferry 长尾声失败）；阻断码 `fact_uncertain` 6→1、`fact_event_evidence_invalid` 1→0、`motif_cap_exceeded` 4→3、`finale_ending_action_failed` 2→1、`must_not_uncertain` 1→0、`object_repeat_action` 0→1、`irreversible_state_uncertain` 0→1；新 `explicit_state_contradiction` 生产 **0**。事实账本确定性 updated 生产命中 **7 章/7 条**（R17 1；转交 5 + 位移 2）；终章余韵规则实际参与 darkroom/belltower 两章通过。残余旧门噪声：belltower ch3 时间粒度 `fact_uncertain`、ch6 烧毁记录本未出现 `irreversible_state_uncertain`、darkroom ch4 暗房钥匙链式转交被 `object_repeat_action` 判重、ferry ch6 长尾声返修 2 轮未改正文；母题超限 3 章。
+- 成本 calls 571→497（-13.0%）、tokens 2.86M→2.36M（-17.5%）、耗时 -12.2%、整章重试 9→6、返修 15 章/24 轮/9 改→11 章/20 轮/7 改、正文 36,283→31,445（-13.3%）。独立采样且文本更短，不能把 7/18→11/18 全归因于代码，也不能称文学质量改善；新显性矛盾规则生产 0 命中，仅 90 章校准/单测验证；对白审计仍偏宽（0 high）；AI 评审不能替代真人，真人盲评仍待安排。未扩 3×3 或 10–12 章。详见 `docs/QA-round18-old-fact-gate-contradictions-ending-2026-12-28.md`。
+
 ## 审计 JSON 漏闭括号无损修复与表单显性状态矛盾检测（2026-12-28，未发版）
 
 ### 修复与变更
