@@ -2522,6 +2522,13 @@ _EXPLICIT_TESTIMONY_STOP = (
     "回答", "应声", "动静", "声音", "什么", "怎么", "这个", "再提", "再问", "再说话",
     "推辞", "犹豫", "把胶卷", "班次本", "船上的东西", "气象站",
 )
+_EXPLICIT_TESTIMONY_PLAN_RE = re.compile(
+    r"明天|明早|明晚|后天|打算|准备|要去|就去|就来|不来了|回头再|下次|将来|以后"
+)
+_EXPLICIT_TESTIMONY_REVISION_RE = re.compile(
+    r"气头上|那话是|说的是|想了一夜|照常来了|还是照常|只是没提|改口|收回|"
+    r"本来打算|原定|计划变了|往后再说|说的是气话"
+)
 
 
 def _explicit_material_contradictions(paras: list[str]) -> list[dict[str, Any]]:
@@ -2607,9 +2614,14 @@ def _explicit_testimony_contradictions(
         claim_text = str(entry.get("value") or "") + "\n" + str(entry.get("evidence") or "")
         if not claim_text.strip():
             continue
+        # 未来计划/一时气话可以合法改变主意；口供反转只针对已发生事实的否认。
+        if _EXPLICIT_TESTIMONY_PLAN_RE.search(claim_text):
+            continue
         for p_index, para in enumerate(paras):
             window = "\n".join(paras[max(0, p_index - 1): p_index + 2])
             if speaker not in window:
+                continue
+            if _EXPLICIT_TESTIMONY_REVISION_RE.search(para) or _EXPLICIT_TESTIMONY_REVISION_RE.search(window):
                 continue
             clauses = [c.strip() for c in re.split(r"[。！？；\n]", para) if c.strip()]
             hit = False

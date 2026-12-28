@@ -1813,6 +1813,22 @@ def test_r18_explicit_testimony_reversal_catches_denial_but_skips_reveal_and_que
             hypothetical, prior_fact_ledger=prior, chapter=5, known_people=["老陈"],
         )
     )
+    # 未来计划/一时气话改变主意：本章明说“那话是气头上撂的/第二天照常来了”，不报口供矛盾。
+    plan_prior = [{
+        "entry_id": "fact_1_03", "category": "testimony", "subject": "小满明天去省城面试",
+        "value": "小满声称明天就去省城面试，不来了", "speaker": "小满", "chapter": 1,
+        "evidence": "“我明天就去省城面试，不来了。”",
+    }]
+    plan_text = (
+        "第二天一早，小满没去省城。她昨晚跟陆守拙说的是“明天就去省城面试，不来了”，"
+        "可那话是气头上撂的。她回去想了一夜，第二天还是照常来了，只是没提这茬。"
+    )
+    assert not any(
+        h["kind"] == "testimony_reversal_conflict"
+        for h in A._explicit_state_contradictions(
+            plan_text, prior_fact_ledger=plan_prior, chapter=2, known_people=["小满", "陆守拙"],
+        )
+    )
 
 
 def test_r18_explicit_timeline_countdown_and_clock_conflict_calibrated():
