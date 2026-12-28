@@ -1046,20 +1046,16 @@ def _prior_fact_checks_base(
         evidence = _clean_quote(row.get("evidence"))
         reason = _clip(row.get("reason"), 160)
         verified = evidence_in_text(evidence, text)
-        mentioned = subject_mentioned(subject, text) or (
-            bool(speaker) and subject_mentioned(speaker, text)
-        )
         if (
             status == "uncertain"
             and not evidence
-            and not mentioned
-            and any(word in reason for word in ("未提及", "没有提到", "未涉及", "未出现"))
+            and any(
+                word in reason
+                for word in ("未提及", "没有提到", "未涉及", "未出现", "未交代", "无法核对")
+            )
         ):
             status = "not_referenced"
         if status == "not_referenced":
-            if mentioned:
-                status = "uncertain"
-                reason = "验收称未提及，但正文出现该事实主体/说话人；需人工确认"
             evidence = ""
             verified = False
         elif status in ("consistent", "contradicted", "updated"):

@@ -314,21 +314,41 @@ def test_fact_ledger_all_consistent_or_updated_passes_and_invalid_evidence_block
     assert report_bad["fact_ledger_after"] == []
 
 
-def test_fact_not_referenced_with_mention_and_updated_without_quote_are_uncertain():
+def test_fact_not_referenced_stays_non_blocking_even_when_character_appears():
+    # 主角/说话人名字在段落里出现，不等于前序某条具体事实被提及；
+    # 多章链里不能因此把每条旧事实都判 uncertain 阻断（默认链路实测 52/53 误杀）。
     text = "老周又提起旧表，说试镜日期改到后天。"
     raw = _raw(prior_fact_checks=[
         {"entry_id": "fact_5_05", "status": "not_referenced"},
+        {"entry_id": "fact_5_02", "status": "uncertain", "evidence": "",
+         "reason": "本章未提及改记录时长，无法核对。"},
+    ])
+    report = A.normalize_report(
+        raw, text=text, chapter=6, policy=_normal_policy(),
+        prior_ledger=[], prior_fact_ledger=[PRIOR_FACTS[4], PRIOR_FACTS[1]],
+        focus_entries=[], audits=[],
+    )
+    checks = {c["entry_id"]: c for c in report["prior_fact_checks"]}
+    assert checks["fact_5_05"]["status"] == "not_referenced"
+    assert checks["fact_5_02"]["status"] == "not_referenced"
+    assert report["fact_continuity_passed"] is True
+    assert not any(b["code"].startswith("fact_") for b in report["blocking"])
+
+
+def test_fact_updated_without_quote_is_downgraded_to_uncertain_and_blocks():
+    text = "老周又提起旧表，说试镜日期改到后天。"
+    raw = _raw(prior_fact_checks=[
         {"entry_id": "fact_5_01", "status": "updated", "evidence": "不存在的证据"},
     ])
     report = A.normalize_report(
         raw, text=text, chapter=6, policy=_normal_policy(),
-        prior_ledger=[], prior_fact_ledger=[PRIOR_FACTS[4], PRIOR_FACTS[0]],
+        prior_ledger=[], prior_fact_ledger=[PRIOR_FACTS[0]],
         focus_entries=[], audits=[],
     )
     checks = {c["entry_id"]: c for c in report["prior_fact_checks"]}
-    assert checks["fact_5_05"]["status"] == "uncertain"
     assert checks["fact_5_01"]["status"] == "uncertain"
     assert report["fact_continuity_passed"] is False
+    assert any(b["code"] in ("fact_uncertain", "fact_evidence_invalid") for b in report["blocking"])
 
 
 def test_fact_materiality_tolerates_paraphrase_and_extension_but_catches_day_and_number_changes():
