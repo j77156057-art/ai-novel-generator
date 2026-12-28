@@ -3,6 +3,26 @@
 格式：`## 版本（YYYY-MM-DD）` + 分组条目（新增 / 变更 / 修复 / 安全）。
 版本号与根目录 `VERSION` 一致，`/healthz` 的 `version` 字段就是它。
 
+## 审计 JSON 漏闭括号无损修复与表单显性状态矛盾检测（2026-12-28，未发版）
+
+### 修复与变更
+
+- **审计 JSON 漏闭合括号容错**（`authoriality/acceptance.py`）：真实 provider 探针复现 R16 ferry ch6 `invalid_json` 根因为字段完整但根对象漏 1 个 `}`（8,470 字，`{` 60/`}` 59，`finish_reason=stop`；补 1 个 `}` 后 10 审计键全解析）。新增 `_json_closers_for_unbalanced` / `_extract_json_detailed`：仅在非字符串内截断、括号可配对、缺失 ≤6、末尾非逗号/冒号时只补配对括号后解析；字符串中/逗号后截断仍失败重问，不编造字段。`run_audit` 记录每轮 `audit_json_repairs`（attempt/raw_chars/repaired/method/score），`JSON_RETRY_ADDENDUM` 增括号配对自检；仍 fail-closed。
+- **表单完成声明与空栏显性矛盾**（`acceptance.py`）：`_explicit_state_contradictions` 在相邻 3 段窗口内匹配文书名词（报名表/同意书/合同/证明等，取最长最具体）、完成声明（填完/写完/填好/写好+了、签名签好、照片贴好等）与空字段（姓名/照片/签名/日期等 + 空着/没贴/未签等，限同一小句）；`whole` 声明与任一空字段冲突，`signature` 仅与空签名冲突（“签名已签好、日期空着”不报），先否后补写/否定句不报。命中 → `explicit_state_contradiction`（continuity）阻断、`continuity_passed=False`、交付失败，并带 `explicit_contradictions` 回灌返修；`REPAIR_SYSTEM` 增修正规则。R13–R16 共 72 章离线校准仅命中 R15 belltower ch6 报名表一例。
+- **测试**：新增 2 个测试函数（漏根 `}` 自动修复+attempts=1+截断不修；表单矛盾检测+阻断/交付/返修+合法状态不误报）；前端/`prompts.py`/迁移未改。
+
+### 测试与验证
+
+- 定向 11 文件：**211 passed / 0 failed / 0 errors / 0 skipped，24.687s**（`gate/targeted-tests.xml`）。
+- 全量后端门禁（`d37ace4`，隔离 worktree）：**tests=6974 failures=0 errors=0 skipped=0，1491.145s（24m51s）**（R16 6972，+2）；XML SHA-256 `E78F7211D7C6EE43110953FFC9C6909428F45E2F9EA38073D0CA1C51D632E49C`；CI `52304251451` **success**。
+- 默认链路 B 臂复测（3 故事 × seed101 × 18 章，独立采样）：最终交付 **7/18（38.9%）**（R16 8/18）；结构 18/18、连续性 13/18、物件 18/18、对白 18/18、**审计 reviewed 18/18**（R16 17/18，无 invalid_json）、终章门 1/3（ferry 通过）、core 3/3 passed；失败为 `fact_uncertain` 6、`fact_event_evidence_invalid` 1、`motif_cap_exceeded` 4、`finale_ending_action_failed` 2、`must_not_uncertain` 1。calls 525→571、tokens 2.52M→2.86M、整章失败重试 5→9 次。证据：`docs/evidence/round17-audit-json-contradiction-20261228/run/analysis/summary.md|json`。
+- **两项新检查在 R17 最终 B 均 0 触发**：18 章全部首轮严格解析（自动闭括号修复未用上）、无表单显性矛盾复现；能力由真实探针、单测与 72 章离线校准验证，生产命中仍待更大样本。ferry 终章门首次全过仍被旧事实账阻断。
+
+### 边界
+
+- 只重跑 B 臂且独立采样；最终交付 8/18→7/18，不能宣称改善；新增检查未增加阻断，失败主要来自旧事实/母题/ending 越界。成本与重试上升，主要来自既有 `ComparisonIncomplete`/`ContinuityBlocked`/429。
+- 审计 JSON 18/18 reviewed 不能全归因于自动闭括号修复（本轮未触发）；表单矛盾检测 0 误报但仅在有限 72 章/单一样式校准；真人盲评仍未进行，AI 盲评不能替代；未扩 3×3 或 10–12 章。详见 `docs/QA-round17-audit-json-contradiction-2026-12-28.md`。
+
 ## 确定性修复：状态账回忆句、审计 JSON 容错、物件持有人与结尾复写（2026-12-28，未发版）
 
 ### 修复与变更
