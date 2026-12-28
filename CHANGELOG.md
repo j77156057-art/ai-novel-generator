@@ -3,6 +3,20 @@
 格式：`## 版本（YYYY-MM-DD）` + 分组条目（新增 / 变更 / 修复 / 安全）。
 版本号与根目录 `VERSION` 一致，`/healthz` 的 `version` 字段就是它。
 
+## B 站视频观点对照与 AI 多模型双向盲评（2026-12-29，未发版）
+
+### 新增与变更
+
+- **B 站视频 BV1EVSpziE67 为什么 AI 写不好小说 × 项目现状**（`docs/evidence/round21-ai-blind-review-20261229/bilibili_video_vs_current_status.md`）：完整读取 485 段转写（无官方字幕）+ 高赞评论，逐条对照 R13–R20 的门禁/生成机制。结论：去 AI 味表层规则、事实/物件/终章一致性有工程改善；核心的均摊匠气/无作者重点、饺子醋/作者偏爱/活人感、为何感/展示体、留白/OOC 与具体意外仍未解决或未度量。R18 作者性门 14/18 是合成门，文学层恒为 `null/not_automated`；不能把 11/18 当文学质量。README 同步把去 AI 味规则数 39 修正为代码实测 40。
+- **AI 多模型匿名双向盲评**（`docs/evidence/round21-ai-blind-review-20261229/ai_blind_review_report.md`、`ai_blind_review_results.json`）：用 R20 的 R18 B vs R17 B 匿名包，DeepSeek v4.1-flash（同族，self-preference 风险）、OpenRouter free NVIDIA Nemotron 3.5 Super VL、Zhipu GLM-4-Flash × 3 故事 × 2 顺序（稿一/稿二互换）= 18 次 strict JSON 评审；引文逐字校验，多给引文与内容无效分开；3 个畸形 raw 仅做语法恢复（保留原文）。**AI 辅助，不是真人。**
+  - 结果：DeepSeek 6/6、Nemotron 4/5 选第一位置；故事级偏好 3/3、2/3 翻转；两序可比维度胜者 35/35、21/21 全部翻转；DeepSeek 6/6 至少 10 维同 winner。Zhipu 是唯一顺序较稳者（ferry 稳定 R17、darkroom 稳定 R18、belltower 不确定），但内容引文仅 55.9% 有效（71/127）、`pov_control` 5/6 缺失、17/72 条理由为示例占位、2 个响应改进建议为模板，只能算弱信号。18 次严格票数 R18 8 : R17 8 : 不确定 2 是反平衡假象（10 票来自 5 对翻转），**无 AI 共识**；长度偏差未观察到（偏好/维度选更长稿 50.0%/52.0%，p=1.0/0.685），主导是位置偏差。
+  - 与 R18 自动门禁（事实 17/18 vs 13/18、终章门 2/3 vs 1/3、最终 11/18 vs 7/18）仅 darkroom 方向重合，ferry 的 Zhipu 结论反向，belltower 平局/不确定；**不能写“AI 验证 R18 更好/更差”，也不能用 AI 盲评替代真人或接阻断**。可做批评线索/前筛；下一步应双向必跑、分维短上下文、更强非同一家族模型、合规门槛 + 少量真人锚点。
+- 研究/rubric：`docs/evidence/round21-craft-research-20261229/`（12 维 craft 标准与外部研究；R19/R20 美术/语义裁判结论见前）。
+
+### 测试与门禁
+
+- 本轮**无 tracked 代码改动**（仅新增 ignored `docs/` 证据/脚本 + README/CHANGELOG 文档）；未修改测试、未新增默认链路 B 臂、未重跑本地全量门禁；文档提交后 CI 结果见交付说明。真实库未改动，LLM 调用使用临时 DB + metering no-op。
+
 ## LLM 语义矛盾裁判原型、新 seed 留出集与人工标注/盲评材料包（2026-12-29，未发版）
 
 ### 新增与变更
