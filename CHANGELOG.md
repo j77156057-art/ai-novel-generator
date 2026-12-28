@@ -10,7 +10,7 @@
 - **自动返修闭环**（`authoriality/acceptance.py`、`generation/engine.py`）：`must_not` / `required_change` / 不可逆状态 / 事实 / 终章门 / 母题超限阻断时，把逐条阻断证据与前序账本回灌给定向返修编辑（append-only 的独立 system prompt，temperature 0.3），候选全文重新验收；按 `(阻断数, 已确认违反数, 证据未定位数)` 保留最优稿，通过立即停，最多 `AUTHORIAL_CONTRACT_REPAIR_ROUNDS`（默认 2）轮；返修调用失败重试 2 次；候选长度/收束/不变校验失败或无改善回退。同步/流式在 `_refine_draft` 后、`_assemble_quality` 前执行，返修改正文后重算全部终稿指标并重新生成摘要；重生成路径同口径；`quality.authorial_contract_audit.repair` 记录轮次/前后阻断/每轮结果。
 - **证据定位修复与审计重试**：`run_audit` 传输/JSON 重试默认 3 次（`AUTHORIAL_CONTRACT_AUDIT_ATTEMPTS`，退避）；`evidence_in_text` 仍逐段校验；发现 `must_not`/`required_change`/状态/事实/终章证据未定位或未返回时，追加一次“证据定位修复回合”（只修列出条目、逐字复制定位、找不到写 uncertain），评分更优才采用；`evidence_repair` 留痕。
 - **账本降噪**：状态事件 subject 为剧情圣经人物名、常见日常动作（递汤/端茶/让座/普通门/拔插头/断线修好）时降为 `other`；`handed_over/burned/destroyed/consumed/lost` 需命中关键物件线索或合同文本，防止鱼丸汤/工具箱/人名进入不可逆账本；`power_off/closed/opened/healed/injured` 继续语义降噪。
-- **关键事实账本**：审计新增 `fact_events`（≤10 条：`time/number/testimony/location/custody`，含 subject/value/holder/speaker/evidence）与 `prior_fact_checks`（`consistent/contradicted/updated/not_referenced/uncertain`）及 `fact_ledger_after`；无明确 `updated` 的时间/数字/位置/口供/持有人变化不静默覆盖旧账；时间按日别名、数字按中英文数字归一做保守确定性比对，custody 有已验证 `handed_over/returned/found/reacquired` 自动更新，口供交 LLM 判断；事实冲突/不确定/证据无效计入连续性阻断。
+- **关键事实账本**：审计新增 `fact_events`（≤10 条：`time/number/testimony/location/custody`，含 subject/value/holder/speaker/evidence）与 `prior_fact_checks`（`consistent/contradicted/updated/not_referenced/uncertain`）及 `fact_ledger_after`；无明确 `updated` 的时间/数字/位置/口供/持有人变化不静默覆盖旧账；时间按日别名、数字按中英文数字归一做保守确定性比对，custody 有已验证 `handed_over/returned/found/reacquired` 自动更新，口供交 LLM 判断；事实冲突/不确定/证据无效计入连续性阻断；**本章未提及 → `not_referenced` 不阻断**（`7f3b4e6` 校准：不再因事实主体/说话人（主角）在正文出现而把未提及升级为 `uncertain`；默认链路严格版 53 条 `fact_uncertain` 中 52 条为此类误杀）。
 - **Writer 前置账本注入**（`authoriality/context.py`）：`build_soft_selection(..., focus_history=...)` 取最近已审阅验收的 `ledger_after` / `fact_ledger_after`，在下一章 Writer 提示加入前序不可逆状态块与前序关键事实块（各≤12 条）；trace 记计数；无历史/账本不出现。
 - **卷权重、冷却窗口与母题上限**：`resolve_current_volume` 从当前生效全书总纲 `volumes` 解析当前卷；焦点权重 `scene 4 / chapter 3 / volume 2 / book 1`（pinned +0.75、scene_priority +0.25）；volume 条目按卷名/卷号/起止章匹配，未解析/非当前卷记 `volume_scope_not_resolved`/`volume_not_current`；书/卷焦点冷却 1 章、复读或 `overused` 冷却 2 章；最近 4 章用满 2 次窗口上限（`authorial_motif_window/window_max`）；提示词加入“焦点使用纪律/母题上限”（每焦点默认正文出现 ≤`AUTHORIAL_MOTIF_CAP`=4 次）；审计 `focus_usage` 新增 `mention_count/overused`，超限触发 `motif_cap_exceeded` 阻断、作者性失败与返修/冷却；返修提示包含 `focus_entries/focus_usage`。
 - **质量/助手/前端**：`delivery` 增加 `fact_continuity_passed`、`repair`；`author._quality_brief` 增加 `contract_repair`/`contract_fact_summary`；前端 `ContractAcceptanceReport.vue` 新增返修/证据修复、关键事实账本、母题计数与超限展示，`manuscriptReview.ts` 对事实/母题/返修失败 fail-closed（`api/types.ts` 同步）；审阅栏与助手讨论提示带事实/母题证据。
@@ -18,13 +18,13 @@
 
 ### 测试与验证
 
-- 后端新增 `tests/test_authorial_repair_facts.py`（自动返修/候选保留/平局重试、证据定位修复、审计重试、账本降噪、五类事实账本与确定性/LLM 分工、母题上限/冷却/窗口、卷权重与解析、Writer 账本注入、助手摘要）；既有测试更新（motif 提示、卷触发权重、`prior_state_checks` 夹具）。**后端全量门禁 tests=6956 failures=0 errors=0 skipped=0（1466.4s）**；定向 15 文件 218 passed；前端 `vue-tsc` 退出 0、71 文件 628 tests passed、`vite build` 成功（114 文件 / 3,130,335 bytes，dist 已删）。XML/日志/前端日志存档于 `docs/evidence/round13-repair-default-20261228/gate/`。
+- 后端新增 `tests/test_authorial_repair_facts.py`（自动返修/候选保留/平局重试、证据定位修复、审计重试、账本降噪、五类事实账本与确定性/LLM 分工、前序未提及不阻断、母题上限/冷却/窗口、卷权重与解析、Writer 账本注入、助手摘要）；既有测试更新（motif 提示、卷触发权重、`prior_state_checks` 夹具）。**后端全量门禁（最终代码 `7f3b4e6`）tests=6957 failures=0 errors=0 skipped=0（1611.6s）**；定向 15 文件 219 passed；前端 `vue-tsc` 退出 0、71 文件 628 tests passed、`vite build` 成功（114 文件 / 3,130,335 bytes，dist 已删）。XML/日志/前端日志存档于 `docs/evidence/round13-repair-default-20261228/gate/`（校准前 3d32977 门禁另存 `*-3d32977.*`）。
 - 新增 ignored 默认链路复测夹具 `docs/evidence/round13-repair-default-20261228/`（`round13_worker.py`/`round13_orchestrator.py`/`analyze_round13.py`，产品默认 `clean=False, fast_mode=False`）；默认链路 3 故事 × seed101 × A/B 小样本复测、自动汇总、匿名真人盲评包与差异/限制见 `docs/QA-repair-facts-default-2026-12-28.md`。
 
 ### 边界
 
-- 自动返修只改正文一次成稿（2 轮上限），候选未改善/无法通过时保留原稿并仍阻断；不能保证所有失败都能修复。
-- 事实账本/状态账本依赖审计模型提取；确定性规则只覆盖保守的信号（不可恢复物、数字/日别名、持有人转交），口供/长句等仍由 LLM 判断，仍可能漏报或误报。
+- 自动返修只改正文一次成稿（2 轮上限），候选未改善/无法通过时保留原稿并仍阻断；不能保证所有失败都能修复（默认链路校准后仍有母题超限、must_not/required_change、不可逆状态不确定、终章动作不确定等真实阻断）。
+- 事实账本/状态账本依赖审计模型提取；确定性规则只覆盖保守的信号（不可恢复物、数字/日别名、持有人转交），口供/长句等仍由 LLM 判断，仍可能漏报或误报；首轮默认链路曾把“前序事实本章未提及”因主角名出现而误判为 `uncertain`（52/53 条），校准后记 `not_referenced` 不阻断，但“未提及”与“悄悄变化”仍由模型判定，召回不保证。
 - 默认链路复测为小样本（3 故事 × 1 种子 × A/B），非 3×3 全网格；默认链路同时启用既有状态/连续性/自动重写层，A/B 差异不能单独归因于新验收门；真人盲评由用户完成，AI 评审不能替代。
 - Writer 提示用上一章账本（非实时重新扫描）；只注入最近一次已审阅验收的账本；无作者策略旧项目仍零调用零变化。
 
