@@ -1078,3 +1078,294 @@ def test_finale_core_action_fulfilled_blocks_deferral_even_when_llm_passed():
     core_clean = next(c for c in clean["finale_gate"]["checks"] if c["key"] == "core_action_fulfilled")
     assert core_clean["status"] == "passed"
     assert clean["finale_passed"] is True
+
+
+# ---------------------------------------------------------------------------
+# Round 16：确定性修复（回忆句误杀、JSON 容错、缺字段口径、持有人一致性、
+#             延期正则收紧、结尾收束块复写）
+# ---------------------------------------------------------------------------
+
+
+def _prior_burned_photo_audit():
+    return {
+        "chapter": 5, "status": "reviewed",
+        "ledger_after": [{
+            "entry_id": "st_5_03", "subject": "合影底片", "category": "object",
+            "action": "burned", "state": "底片被烛火烧毁，只剩灰烬被抹去",
+            "restriction_class": "unrecoverable", "irreversible": True, "chapter": 5,
+            "evidence": "陈屿把底片凑到烛火上。胶片卷起来，边缘发黑。",
+        }],
+        "focus_usage": [],
+    }
+
+
+def test_state_reference_mention_of_burned_object_is_not_conflict_but_reburn_is():
+    prior = _prior_burned_photo_audit()
+    memory_quote = "他知道父亲说的是哪卷，烧掉的那张合影底片，灰都让他抹干净了。"
+    policy = _normal_policy(chapter=6)
+    memory_raw = _raw(
+        state_events=[{
+            "subject": "合影底片", "category": "object", "action": "burned",
+            "resulting_state": "已烧毁", "evidence": memory_quote,
+        }],
+        prior_state_checks=[{
+            "entry_id": "st_5_03", "status": "violated", "evidence": memory_quote,
+            "reason": "本章又出现烧毁动作",
+        }],
+    )
+    report = A.normalize_report(
+        memory_raw, text=memory_quote, chapter=6, policy=policy,
+        prior_ledger=prior["ledger_after"], prior_fact_ledger=[],
+        focus_entries=[], audits=[prior],
+    )
+    check = report["prior_state_checks"][0]
+    assert check["status"] == "consistent"
+    assert "reference_guard" in check["source"]
+    assert report["continuity_passed"] is True
+    assert not any(b["code"] == "irreversible_state_violated" for b in report["blocking"])
+    assert report["ledger_after"][0]["action"] == "burned"
+    assert report["state_events"][0].get("reference_only") is True
+
+    reburn_quote = "老周把那张烧掉的合影底片又烧了一次。"
+    reburn_raw = _raw(
+        state_events=[{
+            "subject": "合影底片", "category": "object", "action": "burned",
+            "resulting_state": "再次烧毁", "evidence": reburn_quote,
+        }],
+        prior_state_checks=[{
+            "entry_id": "st_5_03", "status": "consistent", "evidence": reburn_quote,
+            "reason": "只是回忆",
+        }],
+    )
+    reburn = A.normalize_report(
+        reburn_raw, text=reburn_quote, chapter=6, policy=policy,
+        prior_ledger=prior["ledger_after"], prior_fact_ledger=[],
+        focus_entries=[], audits=[prior],
+    )
+    assert reburn["prior_state_checks"][0]["status"] == "violated"
+    assert reburn["continuity_passed"] is False
+    assert any(b["code"] == "irreversible_state_violated" for b in reburn["blocking"])
+    assert reburn["ledger_after"][0]["action"] == "burned"
+
+
+def test_audit_extract_json_handles_fences_trailing_commas_multiple_objects_and_retries():
+    valid = _raw(
+        object_events=[],
+        dialogue_style={"naturalness": 4, "issues": [], "summary": ""},
+    )
+    wrapped = (
+        "先检查一下 {\"note\":\"这不是审计\"}\n```json\n"
+        + json.dumps(valid, ensure_ascii=False)
+        + "\n```\n尾注 {x}"
+    )
+    parsed = A._extract_json(wrapped)
+    assert parsed is not None and parsed["must_not_results"] == []
+    trailing = A._extract_json(
+        '{"must_not_results": [], "state_events": [], "prior_state_checks": [],}'
+    )
+    assert trailing is not None and trailing["state_events"] == []
+    multi = A._extract_json(
+        '{"thought": "先想一下"}\n{"must_not_results": [], "state_events": [], "finale_gate": null}'
+    )
+    assert multi is not None and multi.get("finale_gate") is None and "must_not_results" in multi
+
+    provider = ScriptedProvider(audits=["不是 JSON", json.dumps(valid, ensure_ascii=False)])
+    report = A.run_audit(
+        provider, text="天亮了，街上还是没电。", chapter=2, policy=_normal_policy(),
+        history=[], max_attempts=2, retry_backoff_seconds=0,
+    )
+    assert report["status"] == "reviewed"
+    assert report["attempts"] == 2
+    assert len(provider.calls) == 2
+    assert "JSON 输出重试" not in provider.calls[0][0]
+    assert "JSON 输出重试" in provider.calls[1][0]
+    assert provider.calls[1][2].get("temperature") == 0.2
+
+
+def test_missing_new_schema_fields_are_unavailable_for_legacy_but_fail_closed_when_expected():
+    text = "天亮了，街上还是没电。"
+    prior = {
+        "chapter": 1, "status": "reviewed", "ledger_after": [], "object_events": [],
+        "object_ledger_after": [], "fact_ledger_after": [],
+        "dialogue_style": {
+            "available": True, "naturalness": 4, "issues": [], "high_issues": [],
+            "high_count": 0, "medium_count": 0, "passed": True,
+        },
+        "focus_usage": [],
+    }
+    expected_report = A.normalize_report(
+        _raw(), text=text, chapter=2, policy=_normal_policy(),
+        prior_ledger=[], prior_fact_ledger=[], focus_entries=[], audits=[prior],
+    )
+    codes = {b["code"] for b in expected_report["blocking"]}
+    assert "object_events_missing" in codes and "dialogue_style_missing" in codes
+    assert expected_report["object_continuity_passed"] is False
+    assert expected_report["object_ledger_available"] is False
+    assert expected_report["dialogue_quality_passed"] is False
+    assert expected_report["continuity_passed"] is False
+    assert expected_report["authorial_passed"] is False
+    assert A.build_delivery(True, expected_report)["final_delivery_passed"] is False
+
+    legacy = A.normalize_report(
+        _raw(), text=text, chapter=2, policy=_normal_policy(),
+        prior_ledger=[], prior_fact_ledger=[], focus_entries=[], audits=[],
+    )
+    assert legacy["object_continuity_passed"] is None
+    assert legacy["dialogue_quality_passed"] is None
+    assert legacy["continuity_passed"] is True
+    assert legacy["authorial_passed"] is True
+    assert not any(
+        b["code"] in ("object_events_missing", "dialogue_style_missing")
+        for b in legacy["blocking"]
+    )
+
+    partial = A.normalize_report(
+        _raw(object_events=[]), text=text, chapter=2, policy=_normal_policy(),
+        prior_ledger=[], prior_fact_ledger=[], focus_entries=[], audits=[],
+    )
+    assert partial["object_continuity_passed"] is True
+    assert partial["dialogue_quality_passed"] is False
+    assert any(b["code"] == "dialogue_style_missing" for b in partial["blocking"])
+
+    clean = A.normalize_report(
+        _raw(object_events=[], dialogue_style={"naturalness": 4, "issues": []}),
+        text=text, chapter=2, policy=_normal_policy(),
+        prior_ledger=[], prior_fact_ledger=[], focus_entries=[], audits=[],
+    )
+    assert clean["object_continuity_passed"] is True
+    assert clean["dialogue_quality_passed"] is True
+    assert clean["continuity_passed"] is True and clean["authorial_passed"] is True
+
+
+def test_object_holder_conflict_for_repeated_takeover_and_alias_safety():
+    known = ["老周", "陈伯", "阿宁", "陈屿", "阿菱"]
+    prior_watch = [{
+        "object": "旧表", "first_seen_chapter": 4, "holder": "老周",
+        "state": "老周收下", "last_seen_chapter": 5,
+        "irreversible_action": "handed_over", "evidence": "陈伯把旧表交给老周。",
+        "history": [],
+    }]
+    quote = "老周往前半步，把陈伯手边那只旧表拿了起来，揣进上衣口袋。"
+    raw = _raw(
+        object_events=[{
+            "object": "旧表", "action": "used", "actor": "老周",
+            "holder_after": "老周", "state_after": "老周拿在手里", "evidence": quote,
+        }],
+        dialogue_style={"naturalness": 4, "issues": []},
+    )
+    report = A.normalize_report(
+        raw, text=quote, chapter=6, policy=_normal_policy(),
+        prior_ledger=[], prior_fact_ledger=[], prior_object_ledger=prior_watch,
+        focus_entries=[], audits=[], known_people=known,
+    )
+    assert report["object_events"][0]["from_holder"] == "陈伯"
+    assert any(c["code"] == "object_holder_conflict" for c in report["object_conflicts"])
+    assert report["object_continuity_passed"] is False
+    assert any(b["code"] == "object_holder_conflict" for b in report["blocking"])
+    watch = next(e for e in report["object_ledger_after"] if e["object"] == "旧表")
+    assert watch["holder"] == "老周" and watch["irreversible_action"] == "handed_over"
+
+    # 合法转交：陈伯→老周 → 老周使用 → 老周→阿宁，不应误报持有人冲突。
+    valid_quote = "陈伯把旧表交给老周。"
+    valid_raw = _raw(
+        object_events=[{
+            "object": "旧表", "action": "handed_over", "actor": "陈伯",
+            "recipient": "老周", "from_holder": "陈伯", "holder_after": "老周",
+            "state_after": "老周收下", "evidence": valid_quote,
+        }],
+        dialogue_style={"naturalness": 4, "issues": []},
+    )
+    first = A.normalize_report(
+        valid_raw, text=valid_quote, chapter=4, policy=_normal_policy(),
+        prior_ledger=[], prior_fact_ledger=[], focus_entries=[], audits=[], known_people=known,
+    )
+    assert first["object_conflicts"] == []
+    use_quote = "老周从自己口袋里摸出旧表看了看。"
+    use_raw = _raw(
+        object_events=[{
+            "object": "旧表", "action": "used", "actor": "老周", "from_holder": "老周",
+            "holder_after": "老周", "state_after": "老周查看", "evidence": use_quote,
+        }],
+        dialogue_style={"naturalness": 4, "issues": []},
+    )
+    second = A.normalize_report(
+        use_raw, text=use_quote, chapter=5, policy=_normal_policy(),
+        prior_ledger=[], prior_fact_ledger=[], prior_object_ledger=first["object_ledger_after"],
+        focus_entries=[], audits=[first], known_people=known,
+    )
+    assert second["object_conflicts"] == []
+
+    assert A._object_same("旧怀表", "怀表") is True
+    assert A._object_same("旧表", "旧怀表") is False
+    assert A._object_same("第二卷旧胶卷", "旧胶卷") is False
+
+    prior_roll = [{
+        "object": "旧胶卷", "first_seen_chapter": 1, "holder": "陈屿",
+        "state": "已冲洗", "last_seen_chapter": 2, "irreversible_action": "processed",
+        "evidence": "陈屿把旧胶卷冲洗了。", "history": [],
+    }]
+    roll_quote = "阿菱把第二卷旧胶卷递给陈屿，陈屿把它放进铁皮盒。"
+    roll_raw = _raw(
+        object_events=[{
+            "object": "第二卷旧胶卷", "action": "handed_over", "actor": "阿菱",
+            "recipient": "陈屿", "holder_after": "陈屿", "state_after": "放进铁皮盒",
+            "evidence": "阿菱把第二卷旧胶卷递给陈屿",
+        }],
+        dialogue_style={"naturalness": 4, "issues": []},
+    )
+    roll = A.normalize_report(
+        roll_raw, text=roll_quote, chapter=4, policy=_normal_policy(),
+        prior_ledger=[], prior_fact_ledger=[], prior_object_ledger=prior_roll,
+        focus_entries=[], audits=[], known_people=known,
+    )
+    assert roll["object_conflicts"] == []
+    assert {e["object"] for e in roll["object_ledger_after"]} >= {"旧胶卷", "第二卷旧胶卷"}
+
+
+def test_finale_deferral_regex_ignores_look_back_and_catches_true_deferral():
+    assert A._finale_deferral_hints("她回头看了一眼老周。\n老周拎起马灯往渡口走。") == []
+    assert A._finale_deferral_hints("她回头望了望雨。\n老周拎起马灯往渡口走。") == []
+    assert A._finale_deferral_hints("明天再说吧。\n老周拎起马灯往渡口走。")
+    assert A._finale_deferral_hints("他回头再取也行。\n老周拎起马灯往渡口走。")
+    assert A._finale_deferral_hints("等雨停了，我去见陈伯。\n老周拎起马灯往渡口走。")
+
+
+def test_finale_repeated_closure_block_is_deterministic_failure():
+    policy = _policy(
+        chapter_role="finale",
+        required_change="陈屿拉下卷帘门并挂纸牌，老陈按着照片，阿菱提布包，三人往码头走。",
+        must_not=[],
+        ending_action="陈屿拉下卷帘门并挂纸牌；老陈把照片按在胸口，阿菱提起布包，三人往码头走。",
+    )
+    block = (
+        "陈屿把卷帘门拉下来，铁皮哗啦啦响了一阵，到底了，他蹲下去把锁扣上，"
+        "从兜里摸出一张硬纸牌，上面用记号笔写着“暂停营业”，拿细绳系在门把手上。"
+        "老陈把那张照片按在胸口，手掌压着。阿菱提起装蓝格子抹布的布包，三个人一前一后，往码头走去。"
+    )
+    repeated_text = "天亮了，街上还是没电。\n" + block + "\n街上静得很，远处有狗叫。\n" + block
+    repeated = A.normalize_report(
+        _passing_raw_for(repeated_text, policy), text=repeated_text, chapter=6,
+        policy=policy, prior_ledger=[], prior_fact_ledger=[], focus_entries=[], audits=[],
+    )
+    repeat_info = repeated["finale_gate"]["closure_repeat"]
+    assert repeat_info["repeated"] is True
+    assert repeat_info["longest"] >= 20
+    assert any(
+        c["key"] == "no_closure_repeat" and c["status"] == "failed"
+        for c in repeated["finale_gate"]["checks"]
+    )
+    assert any(b["code"] == "finale_no_closure_repeat_failed" for b in repeated["blocking"])
+    assert repeated["finale_passed"] is False
+    payload = json.loads(A._repair_prompt(
+        text=repeated_text, report=repeated, policy=policy, audits=[],
+        motif_cap=4, max_chars=1800, known_people=[],
+    ))
+    assert any(c.get("key") == "no_closure_repeat" for c in payload["finale_checks"])
+
+    clean_text = "天亮了，街上还是没电。\n" + block
+    clean = A.normalize_report(
+        _passing_raw_for(clean_text, policy), text=clean_text, chapter=6,
+        policy=policy, prior_ledger=[], prior_fact_ledger=[], focus_entries=[], audits=[],
+    )
+    assert clean["finale_gate"]["closure_repeat"]["repeated"] is False
+    assert clean["finale_passed"] is True
