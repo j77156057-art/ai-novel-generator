@@ -333,19 +333,19 @@ def test_evaluate_gate_blocks_on_time_violation_but_skips_old_plans():
     assert not any("dangling_ref" in item for item in old.blocking)
 
 
-# ── U-D：规则库口径（39 / 36 / 38）与新规则行为 ──────────────────────────
+# ── U-D：规则库口径（40 / 37 / 39；Round14 新增 p_dialogue_maxim）与新规则行为 ──
 
 def test_rule_book_numbers():
-    assert len(catalog.RULES) == 39
+    assert len(catalog.RULES) == 40
     non_locatable = {r.id for r in catalog.RULES
                      if r.metric in ("paragraph_cv", "clause_length_run", "hapax_ratio")}
     assert len(non_locatable) == 3
-    assert len([r for r in catalog.RULES if r.id not in non_locatable]) == 36
+    assert len([r for r in catalog.RULES if r.id not in non_locatable]) == 37
     assert "p_lyric_close" not in {r.id for r in catalog.RULES}
     assert "p_lyric_close" in {r.id for r in catalog.POSITIVE_RULES}
-    # 豁免 1 条后候选 38
+    # 豁免 1 条后候选 39
     remaining = [r for r in catalog.RULES if r.id != "p_dash"]
-    assert len(remaining) == 38
+    assert len(remaining) == 39
 
 
 def test_lyric_close_is_never_enforced():
@@ -395,7 +395,7 @@ def test_exempt_still_only_covers_rules_in_the_catalog():
     """正向指标不能被豁免（不在 RULES → 不在 GET /deslop-exemptions 的 rules 里）。"""
     assert all(rule.id != "p_lyric_close" for rule in catalog.RULES)
     report = catalog.scan("他走了。", exempt=("p_lyric_close",))
-    assert len(report["rules"]) == 39                     # 豁免不存在的规则 = 无副作用
+    assert len(report["rules"]) == 40                     # 豁免不存在的规则 = 无副作用
 
 
 # ── U-D：narrative_signals 6 指标 ────────────────────────────────────────

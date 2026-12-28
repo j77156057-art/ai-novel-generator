@@ -42,6 +42,7 @@ MEGA = "\n".join([
     "时间：三点整。他看了一眼手机：三点整。",
     "他非常生气地攥紧了拳头。",
     "“我这样做就是因为不想走。”",
+    "“规矩不能坏。”",
     "小票背面写着日期。",
     "桌上一张纸，两把刀，三枚铜钱。",
     "“你好”“再见”",
@@ -77,14 +78,14 @@ NON_LOCATABLE_METRICS = frozenset({"paragraph_cv", "clause_length_run", "hapax_r
 
 
 def test_every_locatable_rule_can_be_located_on_a_saturated_text():
-    """V1：36 条可定位规则在样例文本上都要产出非空 `locate()`。"""
+    """V1：37 条可定位规则在样例文本上都要产出非空 `locate()`（Round14 +p_dialogue_maxim）。"""
     missing = [rule.id for rule in catalog.RULES
                if rule.metric not in NON_LOCATABLE_METRICS
                and not catalog.locate(MEGA, rule.id)]
     assert missing == []
-    assert len(catalog.RULES) == 39
+    assert len(catalog.RULES) == 40
     assert len([r for r in catalog.RULES
-                if r.metric not in NON_LOCATABLE_METRICS]) == 36
+                if r.metric not in NON_LOCATABLE_METRICS]) == 37
 
 
 def test_paragraph_cv_is_never_locatable_and_says_why():
