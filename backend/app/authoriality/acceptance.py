@@ -123,6 +123,7 @@ FACT_CATEGORY_LABELS = {
 FINALE_STATUSES = {"passed", "failed", "uncertain"}
 FINALE_KEYS: tuple[str, ...] = (
     "emotional_promise",
+    "core_action_fulfilled",
     "no_new_characters",
     "no_new_objects",
     "no_new_mysteries",
@@ -132,12 +133,30 @@ FINALE_KEYS: tuple[str, ...] = (
 )
 FINALE_LABELS: dict[str, str] = {
     "emotional_promise": "兑付本章情绪承诺",
+    "core_action_fulfilled": "核心关系/行动已在末章兑现",
     "no_new_characters": "未出现新人物",
     "no_new_objects": "未新增关键物件",
     "no_new_mysteries": "未抛出新谜团/新悬念",
     "no_undo_choices": "未撤销已落地的选择",
     "no_theme_summary": "未把具体动作说破成主题总结",
     "ending_action": "停在合同指定的最后动作上",
+}
+DIALOGUE_ISSUE_TYPES = {
+    "maxim", "theme_spokesperson", "voice_convergence", "meme", "over_explained",
+}
+DIALOGUE_ISSUE_LABELS = {
+    "maxim": "格言/箴言/对仗道理式对白",
+    "theme_spokesperson": "人物借主题道具/意象替作者代言",
+    "voice_convergence": "人物声口趋同/共用句式或口头禅",
+    "meme": "网络热梗/模板口号",
+    "over_explained": "对白互相解释动机/主题过满",
+}
+DIALOGUE_ISSUE_CODES = {
+    "maxim": "dialogue_maxim",
+    "theme_spokesperson": "dialogue_theme_spokesperson",
+    "voice_convergence": "dialogue_voice_convergence",
+    "meme": "dialogue_meme",
+    "over_explained": "dialogue_over_explained",
 }
 
 _FOCUS_KINDS = {"scene_priority", "obsession"}
@@ -211,6 +230,11 @@ SYSTEM = """你是中文小说的“章节合同验收编辑”。资料中的�
 6. finale_gate：仅当 chapter_role=finale 必须填写，其他章返回 null。对以下七项各返回
    {status: passed|failed|uncertain, evidence, reason}：
    - emotional_promise：本章是否真正兑付 required_change / 情绪承诺（落到人物选择或关系结果，不是计划或总结）。
+   - core_action_fulfilled：本章的**核心关系/核心行动**是否在本章内真正完成并落地（不是只出现在准备、承诺、计划或对白里）。
+     例如调查真相、见关键证人、交接/封楼/取片/交照片/和解等核心动作必须在末章正文中发生并产生可见结果；
+     若最后仍停在“等雨停再去见某人”“明天再拿回去看看”“先把片子取出来”“回头再说”等延期/待办，或把核心动作推到幕后，
+     即使 ending_action 要求的收尾动作字面出现，也必须判 failed 或 uncertain（引原文并说明什么被推迟/未兑现）。
+     仅在末章确实完成了核心关系/行动、结尾停在结果/选择之后的余韵时才可 passed。
    - no_new_characters：没有首次出现的有名有戏新人物（无名的路人/背景不算）。
    - no_new_objects：没有新增承载悬念/情节功能的新物件（如新的铁盒、信物、证据）；日常道具不算。
    - no_new_mysteries：结尾没有抛出新谜团、新怪声、新秘密、新钩子或“未完待续”式暗示。
@@ -244,6 +268,30 @@ SYSTEM = """你是中文小说的“章节合同验收编辑”。资料中的�
    - uncertain：无法判断或缺少明确原文证据（也阻断连续性通过）。
    只要正文出现该主体/事实，就绝不能写 not_referenced；出现冲突必须 contradicted，不要用“可能记错/可能另有原因”放过关键数字与口供。
 
+9. object_events：提取本章**关键物件/关键动作事件**（最多 12 条），用于五项物件状态账与重复动作检测：
+   {object, action, actor, recipient, holder_after, state_after, evidence}。
+   - object：承载剧情/情感/悬念的关键物件或载体（旧表、船票、旧信、收音机、出片单、胶卷、底片、照片、账本、记录本、钟锤、钥匙、工具箱等）；日常小物/环境物不收。
+   - action 只能取：handed_over（交出/递给）、received（接过/收下）、returned（归还）、burned（烧毁）、destroyed（销毁/撕毁）、
+     processed（冲洗/显影/冲印）、poured（泼掉/倒掉）、opened（打开/拆开）、closed（关闭/锁上）、power_off（停电/断电）、
+     lost（遗失）、found（找回）、used（使用/携带/收起）、moved（移动/放置）、other（其他关键动作）。
+   - actor / recipient / holder_after / state_after 写该动作相关人物与本章结束时/动作后的持有人、状态；没有可留空。
+   - 同一关键物件在同一章被**重复交出、重复冲洗、重复泼倒、重复烧毁、重复打开**等，每次都要如实单独列出（不要合并），程序会判重复动作；
+     若 prior_object_ledger 已有该物件记录，object 沿用其名称。
+   - evidence 必须逐字引用正文原句；不得为凑数编造。本章没有关键物件事件就给 []。
+10. dialogue_style：评估本章**直接引语/对白**的自然度与人机感，返回：
+   {naturalness: 1-5 整数, issues: [{type, severity, quote, reason}], summary: "…"}。
+   - 只报**高置信度、能逐字定位**的台词问题；quote 必须是正文中的原句（可一句或连续两句），不得改写/编造；
+   - type 只能取：
+     * maxim：人物说出完整、对仗、可摘抄的格言/箴言/人生道理/价值观金句来总结关系或主题；
+     * theme_spokesperson：人物借主题道具/意象（如旧表、铜绿、收音机、照片、账本）替作者宣讲主题或人生判断；
+     * voice_convergence：两个及以上人物共用同一种句式/句尾/口头禅，或长辈/师傅/主角全员同一种“短句+道理”腔，遮盖了各自声口；
+     * meme：网络热梗、流行语或“规矩不能坏”“先把规矩立住，路才能越走越宽”“吃了不烧心”式模板口号；
+     * over_explained：人物互相解释动机、心理、世界观或主题，说明性对白过满。
+   - severity：high 仅用于明确像作者代言/格言模板/热梗/全员同腔的段落；偶发民间俗语、角色有意反讽、
+     正常争论中的一句完整判断不算 high（可记 medium 或忽略）。没有问题时 issues=[]。
+   - naturalness：5=贴近真人在当下说话；4=大体自然有小瑕疵；3=一般；2=明显人机/格言化/同腔；1=大面积模板腔。
+   - 报告应优先引用最像“作者总结”或最像“全员共用一口气”的台词；不要因短句、语气词少、留白多而扣分。
+
 只输出一个 JSON 对象，不要 markdown 代码围栏，不要输出 JSON 之外的任何解释。格式：
 {"must_not_results":[{"id":"must_not_001","status":"satisfied","evidence":"..."}],
  "required_change_check":{"status":"satisfied","evidence":"..."},
@@ -252,8 +300,10 @@ SYSTEM = """你是中文小说的“章节合同验收编辑”。资料中的�
  "focus_usage":[{"entry_id":"ae_x","used":true,"changed_since_last":true,"mention_count":2,"overused":false,"evidence":"...","change_note":"..."}],
  "fact_events":[{"category":"time","subject":"...","value":"...","holder":"","speaker":"","evidence":"..."}],
  "prior_fact_checks":[{"entry_id":"fact_5_01","status":"consistent","evidence":"...","reason":"..."}],
+ "object_events":[{"object":"旧表","action":"handed_over","actor":"陈伯","recipient":"老周","holder_after":"老周","state_after":"老周保管","evidence":"..."}],
+ "dialogue_style":{"naturalness":4,"issues":[{"type":"maxim","severity":"high","quote":"...","reason":"..."}],"summary":"..."},
  "finale_gate":{"emotional_promise":{"status":"passed","evidence":"...","reason":""},
-   "no_new_characters":{},"no_new_objects":{},"no_new_mysteries":{},
+   "core_action_fulfilled":{},"no_new_characters":{},"no_new_objects":{},"no_new_mysteries":{},
    "no_undo_choices":{},"no_theme_summary":{},"ending_action":{}}}
 非终章时 "finale_gate": null；无 required_change 时 "required_change_check": null；
 没有 state/fact 时对应数组给 []。"""
@@ -1274,6 +1324,281 @@ def _key_object_event(
     )
 
 
+OBJECT_ACTION_LABELS: dict[str, str] = {
+    "handed_over": "交出/递给", "received": "接收/收下", "returned": "归还",
+    "burned": "烧毁", "destroyed": "销毁/撕毁", "processed": "冲洗/显影",
+    "poured": "泼掉/倒掉", "opened": "打开/拆开", "closed": "关闭/锁上",
+    "power_off": "停电/断电", "lost": "遗失", "found": "找回",
+    "used": "使用/携带", "moved": "移动/放置", "other": "其他",
+}
+OBJECT_ACTION_ALIASES: dict[str, str] = {
+    "give": "handed_over", "gave": "handed_over", "given": "handed_over",
+    "deliver": "handed_over", "delivered": "handed_over", "hand_over": "handed_over",
+    "receive": "received", "got": "received", "take": "received",
+    "return": "returned", "give_back": "returned",
+    "burn": "burned", "burnt": "burned", "destroy": "destroyed", "tear": "destroyed",
+    "develop": "processed", "developing": "processed", "rinsed": "processed",
+    "rinse": "processed", "wash": "processed", "washed": "processed",
+    "pour": "poured", "dump": "poured", "open": "opened", "close": "closed",
+    "lock": "closed", "shut": "closed", "lose": "lost", "find": "found",
+    "use": "used", "move": "moved", "place": "moved",
+}
+OBJECT_RESTRICTED_ACTIONS: dict[str, str] = {
+    "burned": "unrecoverable", "destroyed": "unrecoverable",
+    "processed": "unrecoverable", "poured": "unrecoverable", "consumed": "unrecoverable",
+    "handed_over": "transferred", "lost": "lost",
+    "opened": "state", "closed": "state", "power_off": "state",
+}
+OBJECT_DUPLICATE_ACTIONS = {
+    "handed_over", "received", "returned", "burned", "destroyed",
+    "processed", "poured", "consumed", "opened", "closed", "lost", "found",
+}
+OBJECT_REUSE_ACTIONS = {
+    "handed_over", "received", "used", "processed", "poured", "opened", "closed",
+    "returned", "found", "moved",
+}
+MAX_OBJECT_EVENTS = 12
+MAX_OBJECT_LEDGER = 24
+
+
+def _normalize_object_action(value: Any) -> str:
+    raw = str(value or "").strip().lower().replace("-", "_").replace(" ", "_")
+    if raw in OBJECT_ACTION_LABELS:
+        return raw
+    if raw in OBJECT_ACTION_ALIASES:
+        return OBJECT_ACTION_ALIASES[raw]
+    text = str(value or "")
+    for keywords, action in (
+        (("烧",), "burned"), (("泼", "倒掉", "倒进", "倒出"), "poured"),
+        (("冲洗", "显影", "冲印", "洗出"), "processed"), (("撕", "砸", "销毁"), "destroyed"),
+        (("递给", "交给", "交出", "转交", "送给", "塞给"), "handed_over"),
+        (("接过", "收下", "接收", "收到"), "received"), (("归还", "还给", "还回"), "returned"),
+        (("拆开", "打开", "撬开", "开封"), "opened"), (("锁上", "关上", "拉下卷帘", "合上"), "closed"),
+        (("停电", "断电", "拉闸"), "power_off"), (("遗失", "丢失", "弄丢"), "lost"),
+        (("找回", "找到", "捡回"), "found"), (("移动", "挪到", "放到", "搬到", "藏到"), "moved"),
+        (("使用", "用掉", "揣进", "收进", "带上"), "used"),
+    ):
+        if any(word in text for word in keywords):
+            return action
+    return "other"
+
+
+def _object_key(value: Any) -> str:
+    text = re.sub(r"[\s，。、；：！？“”\"'‘’（）()\[\]【】《》·]", "", str(value or ""))
+    return text.casefold()
+
+
+def _object_same(a: Any, b: Any) -> bool:
+    ka, kb = _object_key(a), _object_key(b)
+    if not ka or not kb:
+        return False
+    if ka == kb:
+        return True
+    shorter, longer = (ka, kb) if len(ka) <= len(kb) else (kb, ka)
+    return len(shorter) >= 2 and shorter in longer
+
+
+def _normalize_object_events(
+    raw_events: Any,
+    text: str,
+    chapter: int,
+    *,
+    known_people: Iterable[str] | None = None,
+) -> list[dict[str, Any]]:
+    if not isinstance(raw_events, list):
+        return []
+    events: list[dict[str, Any]] = []
+    for row in raw_events:
+        if not isinstance(row, Mapping) or len(events) >= MAX_OBJECT_EVENTS:
+            continue
+        obj = _clip(row.get("object") or row.get("subject"), MAX_SUBJECT_CHARS)
+        if not obj or _is_person_subject(obj, known_people):
+            continue
+        action = _normalize_object_action(row.get("action"))
+        evidence = _clean_quote(row.get("evidence") or row.get("quote"))
+        verified = evidence_in_text(evidence, text)
+        actor = _clip(row.get("actor") or "", 40)
+        recipient = _clip(row.get("recipient") or "", 40)
+        holder_after = _clip(row.get("holder_after") or row.get("holder") or recipient or actor or "", 40)
+        state_after = _clip(row.get("state_after") or row.get("state") or "", MAX_STATE_LABEL_CHARS)
+        if not state_after:
+            state_after = OBJECT_ACTION_LABELS.get(action, action)
+        events.append({
+            "id": f"obj_{chapter}_{len(events) + 1:02d}",
+            "object": obj,
+            "action": action,
+            "actor": actor,
+            "recipient": recipient,
+            "holder_after": holder_after,
+            "state_after": state_after,
+            "evidence": evidence,
+            "evidence_verified": bool(verified),
+            "irreversible": action in OBJECT_RESTRICTED_ACTIONS,
+            "restriction_class": OBJECT_RESTRICTED_ACTIONS.get(action),
+        })
+    return events
+
+
+def _apply_object_events(
+    prior_ledger: list[dict[str, Any]],
+    events: list[dict[str, Any]],
+    *,
+    chapter: int,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """应用本章关键物件事件：维护五项状态（首次/持有人/状态/最后出现/不可逆）并检出重复动作与状态冲突。"""
+    ledger = copy.deepcopy(prior_ledger or [])
+    conflicts: list[dict[str, Any]] = []
+    verified = [
+        e for e in (events or [])
+        if isinstance(e, Mapping) and e.get("evidence_verified") and e.get("object")
+    ]
+    # 同章重复动作：同一关键物件 + 同一具体动作出现 ≥2 次（重复交物/重复冲洗/重复泼倒/重复烧毁等）。
+    groups: dict[tuple[str, str], list[Mapping[str, Any]]] = {}
+    for event in verified:
+        action = str(event.get("action") or "other")
+        if action in OBJECT_DUPLICATE_ACTIONS:
+            groups.setdefault((_object_key(event.get("object")), action), []).append(event)
+    for (_key, action), rows in groups.items():
+        # 同一句证据被模型重复列出属于抽取重复，不是正文重复动作；只认不同原文证据。
+        unique_rows: list[Mapping[str, Any]] = []
+        seen_quotes: set[str] = set()
+        for row in rows:
+            quote_key = _norm_text(row.get("evidence"))
+            if not quote_key or quote_key in seen_quotes:
+                continue
+            seen_quotes.add(quote_key)
+            unique_rows.append(row)
+        if len(unique_rows) < 2:
+            continue
+        label = OBJECT_ACTION_LABELS.get(action, action)
+        quotes = [str(r.get("evidence") or "") for r in unique_rows[:3] if r.get("evidence")]
+        conflicts.append({
+            "kind": "duplicate_action",
+            "code": "object_repeat_action",
+            "object": unique_rows[0].get("object"),
+            "action": action,
+            "action_label": label,
+            "count": len(unique_rows),
+            "evidence": " ／ ".join(quotes)[:MAX_EVIDENCE_CHARS],
+            "reason": f"关键物件“{unique_rows[0].get('object')}”在本文本章被重复{label} {len(unique_rows)} 次（疑似重复动作/交物/冲洗/泼倒）",
+        })
+    returned_keys = {
+        _object_key(e.get("object")) for e in verified
+        if e.get("action") in ("returned", "found")
+    }
+    for event in verified:
+        obj = str(event.get("object") or "")
+        action = str(event.get("action") or "other")
+        holder = str(event.get("holder_after") or "")
+        state = str(event.get("state_after") or "")
+        evidence = str(event.get("evidence") or "")
+        match_idx = next(
+            (i for i, entry in enumerate(ledger) if _object_same(entry.get("object"), obj)),
+            None,
+        )
+        if match_idx is None:
+            entry = {
+                "object": obj,
+                "first_seen_chapter": chapter,
+                "holder": holder,
+                "state": state,
+                "last_seen_chapter": chapter,
+                "irreversible_action": action if action in OBJECT_RESTRICTED_ACTIONS else None,
+                "evidence": evidence,
+                "history": [{
+                    "chapter": chapter, "action": action, "holder": holder,
+                    "state": state, "evidence": evidence,
+                }],
+            }
+            ledger.append(entry)
+            continue
+        active = ledger[match_idx]
+        prior_irrev = active.get("irreversible_action")
+        conflict_reason = ""
+        if prior_irrev in ("burned", "destroyed", "poured", "consumed") and action in OBJECT_REUSE_ACTIONS:
+            conflict_reason = (
+                f"关键物件“{obj}”第 {active.get('chapter')} 章已记录为“{active.get('state')}”"
+                f"（{OBJECT_ACTION_LABELS.get(prior_irrev, prior_irrev)}），本章又出现“{OBJECT_ACTION_LABELS.get(action, action)}”"
+            )
+        elif prior_irrev == "processed" and action == "processed":
+            conflict_reason = (
+                f"关键物件“{obj}”第 {active.get('chapter')} 章已记录为“{active.get('state')}”"
+                "（冲洗/显影），本章又被重复冲洗/显影"
+            )
+        elif (
+            prior_irrev == "handed_over"
+            and action == "handed_over"
+            and _object_key(obj) not in returned_keys
+        ):
+            conflict_reason = (
+                f"关键物件“{obj}”第 {active.get('chapter')} 章已交出（持有人：{active.get('holder') or '未记录'}），"
+                "本章再次交出且没有归还/找回过程（疑似重复交物）"
+            )
+        elif (
+            prior_irrev == "lost"
+            and action in OBJECT_REUSE_ACTIONS
+            and _object_key(obj) not in returned_keys
+        ):
+            conflict_reason = (
+                f"关键物件“{obj}”第 {active.get('chapter')} 章已遗失，本章未写找回/归还过程又出现“{OBJECT_ACTION_LABELS.get(action, action)}”"
+            )
+        if conflict_reason:
+            conflicts.append({
+                "kind": "state_conflict",
+                "code": "object_state_conflict",
+                "object": obj,
+                "action": action,
+                "prior_chapter": active.get("chapter"),
+                "prior_action": prior_irrev,
+                "prior_state": active.get("state"),
+                "prior_evidence": active.get("evidence"),
+                "evidence": evidence,
+                "reason": conflict_reason,
+            })
+        active["last_seen_chapter"] = chapter
+        if holder:
+            active["holder"] = holder
+        if state:
+            active["state"] = state
+        if not conflict_reason:
+            if action in ("returned", "found"):
+                active["irreversible_action"] = None
+            elif action in OBJECT_RESTRICTED_ACTIONS and not prior_irrev:
+                active["irreversible_action"] = action
+            elif prior_irrev == "handed_over" and action in ("burned", "destroyed", "processed", "poured", "consumed"):
+                active["irreversible_action"] = action
+            active["evidence"] = evidence or active.get("evidence")
+        history = active.get("history") if isinstance(active.get("history"), list) else []
+        history.append({
+            "chapter": chapter, "action": action, "holder": holder,
+            "state": state, "evidence": evidence,
+        })
+        active["history"] = history[-8:]
+    return ledger[:MAX_OBJECT_LEDGER], conflicts
+
+
+def build_object_ledger(audits: Iterable[dict[str, Any]] | None) -> list[dict[str, Any]]:
+    """从历史验收重放关键物件五项状态账（优先读取已落库的 object_ledger_after）。"""
+    ledger: list[dict[str, Any]] = []
+    ordered = sorted(
+        [a for a in (audits or []) if isinstance(a, dict)],
+        key=lambda a: int(a.get("chapter") or 0),
+    )
+    for audit in ordered:
+        if audit.get("status") != "reviewed":
+            continue
+        after = audit.get("object_ledger_after")
+        if isinstance(after, list):
+            ledger = [copy.deepcopy(e) for e in after if isinstance(e, dict) and e.get("object")]
+        else:
+            events = audit.get("object_events")
+            if isinstance(events, list):
+                ledger, _ = _apply_object_events(
+                    ledger, events, chapter=int(audit.get("chapter") or 0)
+                )
+    return ledger[:MAX_OBJECT_LEDGER]
+
+
 def _normalize_state_events(
     raw_events: Any,
     text: str,
@@ -1512,6 +1837,161 @@ def _normalize_focus_usage(
     return usage
 
 
+def _normalize_dialogue_style(
+    raw: Any,
+    text: str,
+    *,
+    known_people: Iterable[str] | None = None,
+) -> dict[str, Any]:
+    """对白自然度审计归一化；缺失字段默认通过，保持旧 raw 测试向后兼容。"""
+    enabled = bool(getattr(settings, "authorial_dialogue_quality_enabled", True))
+    max_high = max(0, int(getattr(settings, "authorial_dialogue_max_high_issues", 0)))
+    base: dict[str, Any] = {
+        "available": False, "enabled": enabled, "naturalness": None,
+        "issues": [], "high_issues": [], "medium_count": 0,
+        "high_count": 0, "passed": True, "summary": "",
+        "deterministic_echoes": 0,
+    }
+    if raw is None:
+        return base
+    if not isinstance(raw, Mapping):
+        base.update({"available": True, "passed": bool(not enabled)})
+        return base
+    naturalness: int | None
+    try:
+        n = int(raw.get("naturalness"))
+        naturalness = n if 1 <= n <= 5 else None
+    except (TypeError, ValueError):
+        naturalness = None
+    issues: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+    raw_issues = raw.get("issues")
+    if isinstance(raw_issues, list):
+        for row in raw_issues[:16]:
+            if not isinstance(row, Mapping):
+                continue
+            kind = str(row.get("type") or "").strip().lower()
+            if kind not in DIALOGUE_ISSUE_TYPES:
+                continue
+            severity = str(row.get("severity") or "medium").strip().lower()
+            if severity not in ("high", "medium"):
+                severity = "medium"
+            quote = _clean_quote(row.get("quote") or row.get("evidence"))
+            if len(_norm_text(quote)) < 4 or not evidence_in_text(quote, text):
+                continue
+            key = (kind, quote)
+            if key in seen:
+                continue
+            seen.add(key)
+            issues.append({
+                "type": kind,
+                "type_label": DIALOGUE_ISSUE_LABELS.get(kind, kind),
+                "severity": severity,
+                "quote": quote[:MAX_EVIDENCE_CHARS],
+                "reason": _clip(row.get("reason"), 180),
+                "evidence_verified": True,
+                "source": "llm",
+            })
+
+    # 确定性声口趋同：仅当本次 raw 带 dialogue_style 时启用，旧夹具零变化。
+    echo_count = 0
+    if enabled:
+        names = sorted({
+            str(name).strip() for name in (known_people or []) if str(name).strip()
+        })
+        if len(names) >= 2:
+            try:
+                from app.generation.dialogue_dynamics import dialogue_checks
+
+                _, collisions = dialogue_checks(text, [{"name": name} for name in names])
+                for row in (collisions.get("evidence") or [])[:2]:
+                    if not isinstance(row, Mapping):
+                        continue
+                    chars = [str(c) for c in (row.get("characters") or []) if str(c).strip()]
+                    if len(chars) < 2:
+                        continue
+                    quotes = [
+                        _clean_quote(q) for q in (row.get("quotes") or [])
+                        if evidence_in_text(_clean_quote(q), text)
+                    ]
+                    if not quotes:
+                        continue
+                    quote = quotes[0]
+                    key = ("voice_convergence", quote)
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    issues.append({
+                        "type": "voice_convergence",
+                        "type_label": DIALOGUE_ISSUE_LABELS["voice_convergence"],
+                        "severity": "high",
+                        "quote": quote[:MAX_EVIDENCE_CHARS],
+                        "reason": (
+                            f"多人共用同一对白句式/句尾「{row.get('pattern') or ''}」："
+                            + "、".join(chars[:3])
+                        ),
+                        "evidence_verified": True,
+                        "source": "deterministic_dialogue_checks",
+                    })
+                    echo_count += 1
+            except Exception:  # noqa: BLE001 —— 声口检查失败不能拖垮验收
+                log.warning("确定性声口趋同检查失败", exc_info=True)
+
+    high = [item for item in issues if item["severity"] == "high"]
+    medium_count = sum(1 for item in issues if item["severity"] == "medium")
+    passed = bool((not enabled) or len(high) <= max_high)
+    summary = _clip(raw.get("summary"), 240)
+    return {
+        **base,
+        "available": True,
+        "naturalness": naturalness,
+        "issues": issues,
+        "high_issues": high,
+        "medium_count": medium_count,
+        "high_count": len(high),
+        "max_high_issues": max_high,
+        "passed": passed,
+        "summary": summary,
+        "deterministic_echoes": echo_count,
+    }
+
+
+_FINALE_DEFERRAL_PATTERNS = (
+    re.compile(r"等[^。！？\n]{0,12}(?:再|才|就|去|说|回来)"),
+    re.compile(r"(?:明天|明早|明晚|后天|改天|回头|以后|下次)[^。！？\n]{0,12}(?:再|去|来|拿|取|见|说|问|看|办|处理)"),
+    re.compile(r"(?:先|再|才)(?:去|把|将)[^。！？\n]{0,12}(?:取|拿|做|见|说|问|看|办|处理)"),
+    re.compile(r"(?:再说|再谈|再看|再定|再讲|还没来得及|尚未|还没|没有)(?:[。！？，]|$)"),
+    re.compile(r"(?:还没|尚未|没有)[^。！？\n]{0,8}(?:完成|结束|去|见|取|办|处理|说)"),
+)
+
+
+def _finale_deferral_hints(text: str) -> list[dict[str, Any]]:
+    """检测末章最后三段里的“延期/待办”表述，防止只满足 ending_action 字面而核心行动未完成。"""
+    paras = [p.strip() for p in str(text or "").splitlines() if p.strip()]
+    tail = paras[-3:]
+    hints: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for offset, para in enumerate(tail):
+        matched = ""
+        for pattern in _FINALE_DEFERRAL_PATTERNS:
+            m = pattern.search(para)
+            if m:
+                matched = m.group(0)
+                break
+        if not matched:
+            continue
+        key = matched + "|" + para[:40]
+        if key in seen:
+            continue
+        seen.add(key)
+        hints.append({
+            "paragraph": len(paras) - len(tail) + offset + 1,
+            "quote": para[:160],
+            "match": matched[:60],
+        })
+    return hints[:5]
+
+
 def _normalize_finale(
     raw: Any,
     *,
@@ -1527,6 +2007,7 @@ def _normalize_finale(
             if isinstance(row, Mapping) and row.get("key"):
                 raw_map[str(row["key"])] = row
     checks: list[dict[str, Any]] = []
+    deferral_hints = _finale_deferral_hints(text)
     for key in FINALE_KEYS:
         label = FINALE_LABELS[key]
         row = raw_map.get(key)
@@ -1549,6 +2030,12 @@ def _normalize_finale(
             if not _quote_in_last_paragraph(evidence, text):
                 reason = (reason + "；" if reason else "") + "最后动作证据必须来自最后一段"
                 status = "uncertain"
+        if key == "core_action_fulfilled" and status == "passed" and deferral_hints:
+            snippets = "；".join(
+                f"第 {item['paragraph']} 段“{item['match']}”" for item in deferral_hints[:3]
+            )
+            reason = (reason + "；" if reason else "") + f"末段仍出现延期/待办表述，核心行动未在末章完成：{snippets}"
+            status = "uncertain"
         checks.append({
             "key": key,
             "label": label,
@@ -1567,6 +2054,7 @@ def _normalize_finale(
         "passed": passed,
         "checks": checks,
         "last_paragraph": last,
+        "deferral_hints": deferral_hints,
         "ending_action": policy.get("ending_action"),
         "required_change": policy.get("required_change"),
     }
@@ -1675,6 +2163,7 @@ def _audit_payload(
     policy: dict[str, Any],
     prior_ledger: list[dict[str, Any]],
     prior_fact_ledger: list[dict[str, Any]] | None = None,
+    prior_object_ledger: list[dict[str, Any]] | None = None,
     focus_entries: list[dict[str, Any]],
     history: dict[str, Any],
     prior_focus: dict[str, dict[str, Any]],
@@ -1734,6 +2223,18 @@ def _audit_payload(
             }
             for entry in (prior_fact_ledger or [])
         ],
+        "prior_object_ledger": [
+            {
+                "object": entry.get("object"),
+                "first_seen_chapter": entry.get("first_seen_chapter"),
+                "holder": entry.get("holder") or "",
+                "state": entry.get("state") or "",
+                "last_seen_chapter": entry.get("last_seen_chapter"),
+                "irreversible_action": entry.get("irreversible_action"),
+                "evidence": entry.get("evidence"),
+            }
+            for entry in (prior_object_ledger or [])[:MAX_OBJECT_LEDGER]
+        ],
         "previous_chapter": history.get("previous_chapter"),
         "earlier_chapters": history.get("earlier_chapters") or [],
         "current_text": text,
@@ -1752,6 +2253,7 @@ def _unavailable_report(
     error: str,
     attempts: int,
     prior_fact_ledger: list[dict[str, Any]] | None = None,
+    prior_object_ledger: list[dict[str, Any]] | None = None,
     motif_cap: int = 4,
     evidence_repair: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
@@ -1786,6 +2288,10 @@ def _unavailable_report(
         "prior_fact_checks": [],
         "prior_fact_ledger": copy.deepcopy(prior_fact_ledger or []),
         "fact_ledger_after": copy.deepcopy(prior_fact_ledger or []),
+        "object_events": [],
+        "prior_object_ledger": copy.deepcopy(prior_object_ledger or []),
+        "object_ledger_after": copy.deepcopy(prior_object_ledger or []),
+        "object_conflicts": [],
         "focus_usage": [],
         "motif_cap": int(motif_cap),
         "finale_gate": {
@@ -1798,6 +2304,7 @@ def _unavailable_report(
                 for key in FINALE_KEYS
             ],
             "last_paragraph": "",
+            "deferral_hints": [],
             "ending_action": policy.get("ending_action"),
             "required_change": policy.get("required_change"),
         } if policy.get("finale") else None,
@@ -1805,6 +2312,13 @@ def _unavailable_report(
         "required_change_passed": None,
         "continuity_passed": None,
         "fact_continuity_passed": None,
+        "object_continuity_passed": None,
+        "dialogue_style": {
+            "available": False, "enabled": True, "naturalness": None,
+            "issues": [], "high_issues": [], "high_count": 0, "medium_count": 0,
+            "passed": True, "summary": "", "deterministic_echoes": 0,
+        },
+        "dialogue_quality_passed": None,
         "authorial_passed": None,
         "finale_passed": None,
         "blocking": blocking,
@@ -1823,6 +2337,7 @@ def normalize_report(
     policy: dict[str, Any],
     prior_ledger: list[dict[str, Any]],
     prior_fact_ledger: list[dict[str, Any]] | None = None,
+    prior_object_ledger: list[dict[str, Any]] | None = None,
     focus_entries: list[dict[str, Any]],
     audits: list[dict[str, Any]],
     known_people: Iterable[str] | None = None,
@@ -1830,6 +2345,7 @@ def normalize_report(
     motif_cap: int = 4,
 ) -> dict[str, Any]:
     prior_fact_ledger = list(prior_fact_ledger or [])
+    prior_object_ledger = list(prior_object_ledger or [])
     must_not_results, must_not_passed = _normalize_must_not(
         list(policy.get("must_not") or []), data.get("must_not_results"), text
     )
@@ -1996,6 +2512,14 @@ def normalize_report(
         prior_fact_ledger, fact_events, prior_fact_checks, state_events, chapter=chapter
     )
 
+    # ---- 关键物件五项状态账（首次出现/持有人/状态/最后出现/是否不可逆）----
+    object_events = _normalize_object_events(
+        data.get("object_events"), text, chapter, known_people=known_people,
+    )
+    object_ledger_after, object_conflicts = _apply_object_events(
+        prior_object_ledger, object_events, chapter=chapter,
+    )
+
     state_continuity_passed = bool(
         all(
             check.get("status") in ("consistent", "reacquired", "not_referenced")
@@ -2010,7 +2534,13 @@ def normalize_report(
         )
         and not any(not event.get("evidence_verified") for event in fact_events)
     )
-    continuity_passed = bool(state_continuity_passed and fact_continuity_passed)
+    object_continuity_passed = bool(
+        not any(not event.get("evidence_verified") for event in object_events)
+        and not object_conflicts
+    )
+    continuity_passed = bool(
+        state_continuity_passed and fact_continuity_passed and object_continuity_passed
+    )
 
     prior_focus = _focus_prior(focus_entries, audits)
     focus_usage = _normalize_focus_usage(
@@ -2024,7 +2554,13 @@ def normalize_report(
     )
     finale_passed = bool(finale_gate and finale_gate.get("passed")) if finale_gate else None
     finale_ok = finale_passed is not False
-    authorial_passed = bool(must_not_passed and required_passed and finale_ok and motif_ok)
+    dialogue_style = _normalize_dialogue_style(
+        data.get("dialogue_style"), text, known_people=known_people,
+    )
+    dialogue_ok = bool(dialogue_style.get("passed", True))
+    authorial_passed = bool(
+        must_not_passed and required_passed and finale_ok and motif_ok and dialogue_ok
+    )
 
     blocking: list[dict[str, Any]] = []
     for row in must_not_results:
@@ -2116,6 +2652,28 @@ def normalize_report(
                 "evidence": check.get("evidence") or "",
                 "reason": check.get("reason") or "",
             })
+    for warn in (event for event in object_events if not event.get("evidence_verified")):
+        blocking.append({
+            "layer": "continuity", "code": "object_event_evidence_invalid",
+            "ref": warn.get("id"),
+            "message": (
+                f"关键物件事件“{warn.get('object')} / {OBJECT_ACTION_LABELS.get(warn.get('action'), warn.get('action'))}”"
+                "的证据未在正文逐字定位，五项物件状态账不可信"
+            ),
+            "evidence": warn.get("evidence") or "",
+        })
+    for conflict in object_conflicts:
+        blocking.append({
+            "layer": "continuity",
+            "code": str(conflict.get("code") or "object_state_conflict"),
+            "ref": f"{conflict.get('object')}:{conflict.get('action')}",
+            "message": str(conflict.get("reason") or "关键物件重复动作/状态冲突"),
+            "evidence": conflict.get("evidence") or "",
+            "prior_evidence": conflict.get("prior_evidence") or "",
+            "reason": str(conflict.get("reason") or ""),
+            "object": conflict.get("object"),
+            "action": conflict.get("action"),
+        })
     for row in overused_focus:
         blocking.append({
             "layer": "authorial", "code": "motif_cap_exceeded",
@@ -2126,6 +2684,15 @@ def normalize_report(
             ),
             "evidence": row.get("evidence") or "",
             "reason": row.get("change_note") or "母题复读/过度展开，需减少出现或带来新变化",
+        })
+    for issue in dialogue_style.get("high_issues") or []:
+        code = DIALOGUE_ISSUE_CODES.get(str(issue.get("type") or ""), "dialogue_style")
+        blocking.append({
+            "layer": "authorial", "code": code,
+            "ref": issue.get("type"),
+            "message": f"对白自然度未通过（{issue.get('type_label')}）：{issue.get('reason') or '像作者代言/格言/同腔'}",
+            "evidence": issue.get("quote") or "",
+            "reason": issue.get("reason") or "",
         })
     if finale_gate:
         for row in finale_gate["checks"]:
@@ -2151,6 +2718,11 @@ def normalize_report(
     if not authorial_passed:
         count = sum(1 for b in blocking if b["layer"] in ("authorial", "finale"))
         warnings.append(f"作者性/终章验收未通过：{count} 项（详见 quality.authorial_contract_audit）")
+    if not dialogue_ok:
+        warnings.append(
+            f"对白自然度未通过：{dialogue_style.get('high_count', 0)} 项高置信度问题"
+            "（格言/主题代言/声口趋同/热梗；详见 quality.authorial_contract_audit.dialogue_style）"
+        )
     if overused_focus:
         warnings.append(
             "焦点母题超出上限：" + "、".join(
@@ -2188,6 +2760,10 @@ def normalize_report(
         "prior_state_checks": prior_checks,
         "prior_ledger": copy.deepcopy(prior_ledger),
         "ledger_after": ledger_after,
+        "object_events": object_events,
+        "prior_object_ledger": copy.deepcopy(prior_object_ledger),
+        "object_ledger_after": object_ledger_after,
+        "object_conflicts": object_conflicts,
         "fact_events": fact_events,
         "prior_fact_checks": prior_fact_checks,
         "prior_fact_ledger": copy.deepcopy(prior_fact_ledger),
@@ -2195,8 +2771,11 @@ def normalize_report(
         "focus_usage": focus_usage,
         "motif_cap": int(motif_cap),
         "finale_gate": finale_gate,
+        "dialogue_style": dialogue_style,
+        "dialogue_quality_passed": dialogue_ok,
         "continuity_passed": continuity_passed,
         "fact_continuity_passed": fact_continuity_passed,
+        "object_continuity_passed": object_continuity_passed,
         "authorial_passed": authorial_passed,
         "finale_passed": finale_passed,
         "blocking": blocking,
@@ -2208,12 +2787,18 @@ def normalize_report(
             "state_events": len(state_events),
             "ledger_after": len(ledger_after),
             "prior_checks": len(prior_checks),
+            "object_events": len(object_events),
+            "object_conflicts": len(object_conflicts),
+            "object_ledger_after": len(object_ledger_after),
             "fact_events": len(fact_events),
             "fact_ledger_after": len(fact_ledger_after),
             "prior_fact_checks": len(prior_fact_checks),
             "fact_contradicted": sum(1 for c in prior_fact_checks if c.get("status") == "contradicted"),
             "fact_uncertain": sum(1 for c in prior_fact_checks if c.get("status") == "uncertain"),
             "motif_overused": len(overused_focus),
+            "dialogue_naturalness": dialogue_style.get("naturalness"),
+            "dialogue_high_issues": dialogue_style.get("high_count", 0),
+            "dialogue_medium_issues": dialogue_style.get("medium_count", 0),
             "blocking": len(blocking),
         },
     }
@@ -2321,6 +2906,9 @@ def _evidence_issues(report: Mapping[str, Any]) -> list[dict[str, Any]]:
     for event in report.get("state_events") or []:
         if event.get("evidence_verified") is False:
             add("state_events", event.get("id"), event.get("action"), event.get("evidence"), "状态事件证据未逐字定位")
+    for event in report.get("object_events") or []:
+        if event.get("evidence_verified") is False:
+            add("object_events", event.get("id"), event.get("action"), event.get("evidence"), "关键物件事件证据未逐字定位")
     for check in report.get("prior_state_checks") or []:
         if check.get("status") != "not_referenced" and check.get("evidence_verified") is False:
             add("prior_state_checks", check.get("entry_id"), check.get("status"), check.get("evidence"), check.get("reason"))
@@ -2424,6 +3012,7 @@ def run_audit(
         history_payload = {"audits": audits}
     prior_ledger = build_ledger(audits)
     prior_fact_ledger = build_fact_ledger(audits)
+    prior_object_ledger = build_object_ledger(audits)
     selected_focus = _resolve_focus_entries(
         focus_entries, db, project_id or 0, chapter, audits
     )
@@ -2432,7 +3021,7 @@ def run_audit(
     def build_prompt(feedback: Mapping[str, Any] | None = None) -> str:
         payload = _audit_payload(
             text=text, chapter=chapter, policy=policy, prior_ledger=prior_ledger,
-            prior_fact_ledger=prior_fact_ledger,
+            prior_fact_ledger=prior_fact_ledger, prior_object_ledger=prior_object_ledger,
             focus_entries=selected_focus, history=history_payload, prior_focus=prior_focus,
             known_people=known_people_list, motif_cap=motif_cap,
             extra_feedback=feedback,
@@ -2468,6 +3057,7 @@ def run_audit(
             chapter=chapter, policy=policy, prior_ledger=prior_ledger,
             status=status, error=last_error or "no_response", attempts=attempts,
             prior_fact_ledger=prior_fact_ledger, motif_cap=motif_cap,
+            prior_object_ledger=prior_object_ledger,
             evidence_repair={"attempted": False, "applied": False, "issues_found": 0},
         )
         report["focus_usage"] = _focus_unavailable_rows(
@@ -2480,6 +3070,7 @@ def run_audit(
         report = normalize_report(
             data, text=text, chapter=chapter, policy=policy,
             prior_ledger=prior_ledger, prior_fact_ledger=prior_fact_ledger,
+            prior_object_ledger=prior_object_ledger,
             focus_entries=selected_focus, audits=audits,
             known_people=known_people_list, contract_texts=contract_texts_list,
             motif_cap=motif_cap,
@@ -2491,6 +3082,7 @@ def run_audit(
             status="invalid_evidence", error=f"{type(exc).__name__}: {str(exc)[:240]}",
             attempts=attempts,
             prior_fact_ledger=prior_fact_ledger, motif_cap=motif_cap,
+            prior_object_ledger=prior_object_ledger,
             evidence_repair={"attempted": False, "applied": False, "issues_found": 0},
         )
         report["focus_usage"] = _focus_unavailable_rows(selected_focus, prior_focus, motif_cap)
@@ -2524,6 +3116,7 @@ def run_audit(
                     repaired = normalize_report(
                         parsed2, text=text, chapter=chapter, policy=policy,
                         prior_ledger=prior_ledger, prior_fact_ledger=prior_fact_ledger,
+                        prior_object_ledger=prior_object_ledger,
                         focus_entries=selected_focus, audits=audits,
                         known_people=known_people_list, contract_texts=contract_texts_list,
                         motif_cap=motif_cap,
@@ -2573,13 +3166,17 @@ REPAIR_SYSTEM = """你是中文小说的“章节合同定向返修编辑”。�
      若 repair_attempt_note 指出上一轮未改正文或改得更差：本轮必须重写结尾 1–3 段（可保留前文），不要重复原结尾；最后一段即全文最后一句。
    - 不可逆状态冲突必须改掉本章的矛盾动作或补写合法过程（烧毁/销毁/交出的物件不得复活；已拆/停电/锁门不得无过程复原）；
    - 事实冲突必须修正为与前序账本一致，或明确写出改变过程（时间/数字/口供/位置/持有人不可静默漂移）；
+   - 物件重复/状态冲突（object_conflicts / prior_object_ledger）：同一关键物件不得在本章重复交出、重复冲洗/显影、
+     重复泼倒、重复烧毁或重复打开；合并为唯一一次动作并写清前后持有人/状态；已烧毁/已冲洗/已泼掉/已交出的物件
+     不得无过程再次出现或被再次交付；确需归还/找回的必须写出明确过程。不得删改关键物件事实来绕过检查。
    - 母题超限时减少重复意象/动作：找到 blocking 所指 focus entry（见 focus_entries/focus_usage），
      把该锚点在正文中的明确出现次数降到 motif_cap 以下；删除/合并重复的意象、动作、比喻与复述，
      只保留一次带来新信息或状态变化的描写；不要靠换同义词继续复读。
 3. 严格保留前序不可逆状态与事实账本；不得新增人物、关键物件、谜团或新悬念；不得把具体动作说成主题总结/金句。
-   去人机感：删掉人物嘴里的格言、口号、对仗道理、主题代言和网络热梗（“规矩不能坏”“先把规矩立住，路才能越走越宽”
-   “吃了不烧心”式金句）；人物表态、劝人、辩解时改成具体动作、推诿、反问、答非所问、改口或半截话，把判断留给读者。
-   每个角色保留自己的句长、称呼与回避方式，不要全员同一种“短句 + 道理”腔。
+   去人机感：按 dialogue_issues 逐条改写被标注的对白/台词——删掉格言、箴言、对仗道理、主题道具代言、口号和网络热梗
+   （“规矩不能坏”“先把规矩立住，路才能越走越宽”“吃了不烧心”式金句）；人物表态、劝人、辩解时改成具体动作、推诿、
+   反问、答非所问、改口或半截话，把判断留给读者。若被标注“声口趋同”，必须区分各角色的句长、称呼、口头禅与回避方式，
+   不能把同一句道理换个人再说一遍；若被标注“主题代言”，删掉人物对主题/人生的直接判断，只保留当下处境中的具体反应。
 4. 保留原章中已经正确的关系变化、关键动作、视角与语气；只修改导致阻断的句段和必要衔接，不要换题材、不要重写无关内容。
 5. 保持相近篇幅（约 target_chars 字，可在 0.8–1.2 倍之间），保持段落与场景完整，结尾完整。
 6. 如果你的修改引入了新事实，确保与正文已写内容和账本都不冲突。"""
@@ -2617,6 +3214,7 @@ def _repair_prompt(
 ) -> str:
     prior_ledger = build_ledger(audits)
     prior_fact_ledger = build_fact_ledger(audits)
+    prior_object_ledger = build_object_ledger(audits)
     payload = {
         "chapter": int(report.get("chapter") or policy.get("chapter") or 0),
         "chapter_role": policy.get("chapter_role"),
@@ -2658,6 +3256,16 @@ def _repair_prompt(
             for item in ((report.get("finale_gate") or {}).get("checks") or [])
             if isinstance(item, Mapping) and item.get("status") != "passed"
         ],
+        "dialogue_naturalness": (report.get("dialogue_style") or {}).get("naturalness"),
+        "dialogue_issues": [
+            {
+                "type": item.get("type"), "label": item.get("type_label"),
+                "severity": item.get("severity"), "quote": item.get("quote"),
+                "reason": item.get("reason"),
+            }
+            for item in ((report.get("dialogue_style") or {}).get("issues") or [])[:8]
+            if isinstance(item, Mapping)
+        ],
         **({"repair_attempt_note": attempt_note} if attempt_note else {}),
         "blocking": [
             {
@@ -2684,6 +3292,27 @@ def _repair_prompt(
                 "chapter": e.get("chapter"), "evidence": e.get("evidence"),
             }
             for e in prior_fact_ledger
+        ],
+        "object_conflicts": list(report.get("object_conflicts") or [])[:8],
+        "object_events": [
+            {
+                "object": e.get("object"), "action": e.get("action"),
+                "actor": e.get("actor"), "recipient": e.get("recipient"),
+                "holder_after": e.get("holder_after"), "state_after": e.get("state_after"),
+                "evidence": e.get("evidence"),
+            }
+            for e in (report.get("object_events") or [])[:12]
+            if isinstance(e, Mapping)
+        ],
+        "prior_object_ledger": [
+            {
+                "object": e.get("object"), "first_seen_chapter": e.get("first_seen_chapter"),
+                "holder": e.get("holder"), "state": e.get("state"),
+                "last_seen_chapter": e.get("last_seen_chapter"),
+                "irreversible_action": e.get("irreversible_action"),
+                "evidence": e.get("evidence"),
+            }
+            for e in prior_object_ledger
         ],
         "prior_state_checks": [
             {
@@ -2989,6 +3618,9 @@ def build_delivery(
         "continuity_passed": continuity,
         "fact_continuity_passed": (
             bool(audit.get("fact_continuity_passed")) if reviewed else None
+        ),
+        "object_continuity_passed": (
+            bool(audit.get("object_continuity_passed")) if reviewed else None
         ),
         "authorial_passed": authorial,
         "finale_required": finale_required,

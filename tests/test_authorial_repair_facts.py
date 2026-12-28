@@ -909,3 +909,172 @@ def test_writer_prompt_injects_prior_irreversible_states_and_fact_ledger():
     fresh = build_soft_selection([], {}, 2)
     fresh_block = render_authorial_block(2, fresh)
     assert "前序不可逆状态" not in fresh_block and "前序关键事实" not in fresh_block
+
+
+# ---------------------------------------------------------------------------
+# Round 15：关键物件五项状态账 + 重复动作；对白自然度审计；终章核心行动兑现
+# ---------------------------------------------------------------------------
+
+
+def test_object_ledger_five_fields_duplicate_actions_and_state_conflict():
+    text = (
+        "天亮了。陈伯把旧表交给老周。老周把旧表收进衣兜。\n"
+        "阿宁把搪瓷杯里的剩茶泼进雨里。\n"
+        "过了一会儿，阿宁又把搪瓷杯里的剩茶泼进雨里。"
+    )
+    raw = _raw(object_events=[
+        {"object": "旧表", "action": "handed_over", "actor": "陈伯", "recipient": "老周",
+         "holder_after": "老周", "state_after": "老周收下", "evidence": "陈伯把旧表交给老周"},
+        {"object": "旧表", "action": "used", "actor": "老周", "holder_after": "老周",
+         "state_after": "随身穿戴", "evidence": "老周把旧表收进衣兜"},
+        {"object": "搪瓷杯", "action": "poured", "actor": "阿宁", "holder_after": "阿宁",
+         "state_after": "剩茶已泼", "evidence": "阿宁把搪瓷杯里的剩茶泼进雨里"},
+        {"object": "搪瓷杯", "action": "poured", "actor": "阿宁", "holder_after": "阿宁",
+         "state_after": "剩茶再次泼掉", "evidence": "阿宁又把搪瓷杯里的剩茶泼进雨里"},
+    ])
+    report = A.normalize_report(
+        raw, text=text, chapter=2, policy=_normal_policy(),
+        prior_ledger=[], prior_fact_ledger=[], focus_entries=[], audits=[],
+    )
+    ledger = {e["object"]: e for e in report["object_ledger_after"]}
+    watch = ledger["旧表"]
+    assert watch["first_seen_chapter"] == 2 and watch["last_seen_chapter"] == 2
+    assert watch["holder"] == "老周" and watch["state"] == "随身穿戴"
+    assert watch["irreversible_action"] == "handed_over"
+    assert any(c["code"] == "object_repeat_action" and c["object"] == "搪瓷杯" for c in report["object_conflicts"])
+    assert report["object_continuity_passed"] is False
+    assert report["continuity_passed"] is False
+    assert any(b["code"] == "object_repeat_action" for b in report["blocking"])
+
+    # 前一章已交出，本章无归还又再次交出 → 状态冲突。
+    text1 = "陈伯把旧表交给老周。"
+    r1 = A.normalize_report(
+        _raw(object_events=[{
+            "object": "旧表", "action": "handed_over", "actor": "陈伯",
+            "recipient": "老周", "holder_after": "老周", "state_after": "老周保管",
+            "evidence": "陈伯把旧表交给老周",
+        }]),
+        text=text1, chapter=4, policy=_normal_policy(),
+        prior_ledger=[], prior_fact_ledger=[], focus_entries=[], audits=[],
+    )
+    assert r1["object_continuity_passed"] is True and r1["object_ledger_after"]
+    r2 = A.normalize_report(
+        _raw(object_events=[{
+            "object": "旧表", "action": "handed_over", "actor": "陈伯",
+            "recipient": "老周", "holder_after": "老周", "state_after": "再次交给老周",
+            "evidence": "陈伯把旧表交给老周",
+        }]),
+        text=text1, chapter=5, policy=_normal_policy(),
+        prior_ledger=[], prior_fact_ledger=[], prior_object_ledger=r1["object_ledger_after"],
+        focus_entries=[], audits=[],
+    )
+    assert any(c["code"] == "object_state_conflict" for c in r2["object_conflicts"])
+    assert any(b["code"] == "object_state_conflict" for b in r2["blocking"])
+    assert r2["object_continuity_passed"] is False
+
+    # 事件引文不在正文 → 证据无效阻断。
+    bad = A.normalize_report(
+        _raw(object_events=[{
+            "object": "旧表", "action": "burned", "evidence": "正文里根本没有这句",
+        }]),
+        text="陈伯把旧表交给老周。", chapter=2, policy=_normal_policy(),
+        prior_ledger=[], prior_fact_ledger=[], focus_entries=[], audits=[],
+    )
+    assert any(b["code"] == "object_event_evidence_invalid" for b in bad["blocking"])
+    assert bad["object_continuity_passed"] is False
+
+
+def test_writer_prompt_injects_prior_five_field_object_ledger():
+    history = [{
+        "chapter": 4, "status": "reviewed", "focus_usage": [],
+        "object_ledger_after": [{
+            "object": "旧表", "first_seen_chapter": 4, "holder": "老周",
+            "state": "老周保管", "last_seen_chapter": 5,
+            "irreversible_action": "handed_over", "evidence": "陈伯把旧表交给老周",
+        }],
+    }]
+    selection = build_soft_selection([], {}, 6, focus_history=history)
+    assert selection["prior_objects"][0]["object"] == "旧表"
+    block = render_authorial_block(6, selection)
+    assert "前序关键物件状态" in block
+    assert "旧表" in block and "持有人=老周" in block and "首次第 4 章" in block
+    assert "不可逆动作=交出" in block
+
+
+def test_dialogue_style_high_issue_blocks_dialogue_and_repair_payload_carries_it():
+    text = "陆守拙说：“锈是它的年头，不是毛病。”\n小满说：“拆坏了算我的。”"
+    raw = _raw(dialogue_style={
+        "naturalness": 2,
+        "issues": [
+            {"type": "theme_spokesperson", "severity": "high",
+             "quote": "锈是它的年头，不是毛病", "reason": "借钟锤铜绿替作者讲传承主题"},
+            {"type": "maxim", "severity": "medium",
+             "quote": "拆坏了算我的", "reason": "略像金句但可接受"},
+            {"type": "maxim", "severity": "high",
+             "quote": "并不存在于正文的假引文", "reason": "不存在的引文"},
+        ],
+        "summary": "主题代言",
+    })
+    report = A.normalize_report(
+        raw, text=text, chapter=2, policy=_normal_policy(),
+        prior_ledger=[], prior_fact_ledger=[], focus_entries=[], audits=[],
+    )
+    assert report["dialogue_quality_passed"] is False
+    assert report["authorial_passed"] is False
+    assert report["dialogue_style"]["high_count"] == 1
+    assert report["dialogue_style"]["medium_count"] == 1
+    assert any(b["code"] == "dialogue_theme_spokesperson" for b in report["blocking"])
+    payload = json.loads(A._repair_prompt(
+        text=text, report=report, policy=_normal_policy(), audits=[],
+        motif_cap=4, max_chars=1800, known_people=["陆守拙", "小满"],
+    ))
+    assert payload["dialogue_naturalness"] == 2
+    assert payload["dialogue_issues"][0]["type"] == "theme_spokesperson"
+    assert "对白" in A.REPAIR_SYSTEM
+
+    # 旧 raw 无 dialogue_style → 向后兼容通过；引文不在正文 → 不阻断。
+    compat = A.normalize_report(
+        _raw(), text=text, chapter=2, policy=_normal_policy(),
+        prior_ledger=[], prior_fact_ledger=[], focus_entries=[], audits=[],
+    )
+    assert compat["authorial_passed"] is True
+    unverified = A.normalize_report(
+        _raw(dialogue_style={"naturalness": 2, "issues": [
+            {"type": "maxim", "severity": "high", "quote": "正文没有的句子", "reason": "x"},
+        ]}),
+        text=text, chapter=2, policy=_normal_policy(),
+        prior_ledger=[], prior_fact_ledger=[], focus_entries=[], audits=[],
+    )
+    assert unverified["dialogue_style"]["high_count"] == 0
+    assert unverified["authorial_passed"] is True
+
+
+def test_finale_core_action_fulfilled_blocks_deferral_even_when_llm_passed():
+    policy = _policy()
+    deferred_text = (
+        "天还没亮，老周把修好的收音机交给阿宁。\n"
+        "两人并肩坐在门槛上听雨，谁也没有再提明天。\n"
+        "等雨停了，我去见陈伯。\n"
+        "老周拎起马灯，往渡口那头走，阿宁跟在他身后。"
+    )
+    report = A.normalize_report(
+        _passing_raw_for(deferred_text, policy), text=deferred_text, chapter=6,
+        policy=policy, prior_ledger=[], prior_fact_ledger=[], focus_entries=[], audits=[],
+    )
+    core = next(c for c in report["finale_gate"]["checks"] if c["key"] == "core_action_fulfilled")
+    assert core["status"] == "uncertain"
+    assert "延期/待办" in core["reason"]
+    assert report["finale_passed"] is False
+    assert any(b["code"] == "finale_core_action_fulfilled_uncertain" for b in report["blocking"])
+
+    clean_text = (
+        "天还没亮，老周把修好的收音机交给阿宁。\n"
+        "两人并肩坐在门槛上听雨，谁也没有再提明天，雨声把旧铁皮顶敲得很轻。"
+    )
+    clean = A.normalize_report(
+        _passing_raw_for(clean_text, policy), text=clean_text, chapter=6,
+        policy=policy, prior_ledger=[], prior_fact_ledger=[], focus_entries=[], audits=[],
+    )
+    core_clean = next(c for c in clean["finale_gate"]["checks"] if c["key"] == "core_action_fulfilled")
+    assert core_clean["status"] == "passed"
+    assert clean["finale_passed"] is True

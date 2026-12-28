@@ -235,7 +235,7 @@ def _scope_weight(item: Mapping[str, Any], current_volume: Mapping[str, Any] | N
 def _prior_ledger_snapshot(
     audits: list[dict[str, Any]] | None,
     chapter: int,
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
     """取最近一次已审阅验收的不可逆状态/事实账本快照，供下一章 Writer 提示使用。"""
     reviewed = [
         audit for audit in (audits or [])
@@ -244,7 +244,7 @@ def _prior_ledger_snapshot(
         and 0 < int(audit.get("chapter") or 0) < int(chapter)
     ]
     if not reviewed:
-        return [], []
+        return [], [], []
     latest = max(reviewed, key=lambda audit: int(audit.get("chapter") or 0))
     states = [
         {
@@ -268,7 +268,19 @@ def _prior_ledger_snapshot(
         for entry in (latest.get("fact_ledger_after") or [])[:12]
         if isinstance(entry, Mapping) and str(entry.get("subject") or "").strip()
     ]
-    return states, facts
+    objects = [
+        {
+            "object": str(entry.get("object") or ""),
+            "holder": str(entry.get("holder") or ""),
+            "state": str(entry.get("state") or ""),
+            "first_seen_chapter": int(entry.get("first_seen_chapter") or 0),
+            "last_seen_chapter": int(entry.get("last_seen_chapter") or 0),
+            "irreversible_action": str(entry.get("irreversible_action") or ""),
+        }
+        for entry in (latest.get("object_ledger_after") or [])[:12]
+        if isinstance(entry, Mapping) and str(entry.get("object") or "").strip()
+    ]
+    return states, facts, objects
 
 
 def _hard_layer_trace(hard_channels: Mapping[str, Any] | None) -> dict[str, Any]:
@@ -528,7 +540,9 @@ def build_soft_selection(
                 if str(item.get("kind") or "") in _GATE_WAIVER_KINDS
             ],
         }
-    prior_irreversible_states, prior_facts = _prior_ledger_snapshot(focus_history, chapter)
+    prior_irreversible_states, prior_facts, prior_objects = _prior_ledger_snapshot(
+        focus_history, chapter
+    )
     return {
         "effective": effective,
         "soft_layer": soft_layer,
@@ -552,6 +566,7 @@ def build_soft_selection(
         ],
         "prior_irreversible_states": prior_irreversible_states,
         "prior_facts": prior_facts,
+        "prior_objects": prior_objects,
         "current_volume": dict(current_volume) if current_volume else None,
         "motif_cap": int(getattr(settings, "authorial_motif_cap", 4)),
         "motif_window": window,
@@ -667,6 +682,22 @@ def render_authorial_block(
             else:
                 text = f"{subject}={entry.get('value')}"
             lines.append(f"- [{label}] {text}（第 {entry.get('chapter')} 章）")
+
+    prior_objects = list(selection.get("prior_objects") or [])
+    if prior_objects:
+        lines += [
+            "",
+            "【前序关键物件状态（五项账：首次出现/持有人/当前状态/最后出现/不可逆；不得无过程改持有人或重复交出/冲洗）】",
+        ]
+        for entry in prior_objects:
+            action = str(entry.get("irreversible_action") or "")
+            action_label = _ACTION_LABELS.get(action, action) if action else "无"
+            lines.append(
+                f"- {entry.get('object')}：持有人={entry.get('holder') or '未记录'}；"
+                f"状态={entry.get('state') or '未记录'}；"
+                f"首次第 {entry.get('first_seen_chapter') or '?'} 章、最后第 {entry.get('last_seen_chapter') or '?'} 章；"
+                f"不可逆动作={action_label}"
+            )
 
     scene_items = [
         item for item in soft
@@ -843,6 +874,8 @@ def prepare_authorial_context(
         )
     if selection.get("prior_facts"):
         trace["prior_facts"] = len(selection.get("prior_facts") or [])
+    if selection.get("prior_objects"):
+        trace["prior_objects"] = len(selection.get("prior_objects") or [])
     return block, trace
 
 

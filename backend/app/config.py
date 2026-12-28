@@ -675,6 +675,11 @@ class Settings(BaseSettings):
     #: 同一书级/卷级焦点在最近 N 章最多被选入几次（超过则该章省略，窗口上限）。
     authorial_motif_window: int = Field(default=4, ge=2, le=12)
     authorial_motif_window_max: int = Field(default=2, ge=1, le=6)
+    #: Round 15：对白自然度/人机感审计（格言、主题代言、声口趋同、热梗、过满解释）。
+    #: 只对启用章节合同的 B 类生成生效；旧 raw 审计缺字段时默认通过（向后兼容）。
+    authorial_dialogue_quality_enabled: bool = True
+    #: 允许的 high 级对白问题数；默认 0（发现 1 条高置信度格言/主题代言即阻断并触发返修）。
+    authorial_dialogue_max_high_issues: int = Field(default=0, ge=0, le=5)
     #: 去 AI 味定向改写（2026-12）：`report` 只记录标记句；`rewrite` 命中后
     #: 只改被标记的句子（删除优先），失败保留原稿。只有命中规则数达到
     #: `deslop_min_hits` 才触发，避免每章都多烧一次模型调用。
