@@ -9298,6 +9298,7 @@ def _prepare_generation(
         work_type=getattr(project, "work_type", "serial"),
         short_part=short_part,
         is_final=is_final,
+        style_profile=_style_profile(db, project),
     )
     # 可选的写前联网研究只提供外部摘要，不能覆盖本地剧情事实。
     # 同步与流式生成都从这里取结果，保持两条路径口径一致。
@@ -12296,6 +12297,7 @@ def _build_generation_prompts(
         # 重生成同样禁止复述更早章节；写后检测在 regenerate_segment_stream
         # 里另跑（局部补丁跳过）。
         replay_guard_block=replay_guard_block,
+        style_profile=_style_profile(db, project),
     )
     return system, user, max_chars
 
