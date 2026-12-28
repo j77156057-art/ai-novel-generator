@@ -247,6 +247,14 @@ docker-compose.yml   单容器 + SQLite（可选 postgres profile）
 - **B 站视频 BV1EVSpziE67 逐条对照**（本地证据 `docs/evidence/round21-ai-blind-review-20261229/bilibili_video_vs_current_status.md`）：完整读取 485 段机器转写 + 高赞评论，对照 R13–R20。结论：去 AI 味表层规则、事实/物件/终章一致性有工程改善，但视频核心的“均摊匠气/无作者重点”“饺子醋/作者偏爱/活人感”“为何感/刻意展示设定”“每 2000 字展示体”“留白不足/OOC 与具体意外”仍**未解决或未度量**；不能把 R18 自动交付 11/18（R17 7/18）当作文学质量证明。
 - **AI 多模型双向盲评**（本地证据 `docs/evidence/round21-ai-blind-review-20261229/ai_blind_review_report.md`）：用 R20 匿名包（R18 B vs R17 B, seed101）跑 DeepSeek v4.1-flash（与生成同族）、OpenRouter free NVIDIA Nemotron 3.5 Super VL、Zhipu GLM-4-Flash × 3 故事 × 2 顺序（稿一/稿二互换）= 18 次。**不是真人评审。** 结果：DeepSeek 6/6 选第一位置、Nemotron 4/5；两者故事级偏好 3/3、2/3 翻转，可比维度胜者 35/35、21/21 全部翻转；Zhipu 是唯一顺序较稳者（ferry 稳定 R17、darkroom 稳定 R18、belltower 不确定），但内容引文仅 55.9% 有效、`pov_control` 5/6 缺失且多模板占位，只能算弱信号。18 次严格票数 R18 8 : R17 8 : 不确定 2 是反平衡假象，**没有 AI 共识**；长度偏差未观察到（选更长稿 50%，p=1.0）。结论：**AI 盲评不能直接替代真人判文学胜负，只能提供批评线索/前筛；双向顺序、短逐字引文、更强且非同族模型、合规校验与少量真人锚点缺一不可。** 本轮无 tracked 代码改动、未新增默认链路 B 臂。
 
+### Round 22a：AI 评审校准 v2（单稿锚定 + 分维短上下文；2026-12-29，未发版）
+
+- **单稿锚定 1–5 分**（每次只看一稿，无稿一/稿二位置）：便宜档 4 模型 × 3 故事 × 2 版本 × 2 重复 = 48 次全部完成——DeepSeek V4.1 Flash Eco（OpenDesign 中国站 0.27×）、DeepSeek V4.1 Flash 1214（0.42×）、HY4 Flash（1×）、Zhipu GLM-4-Flash。Eco/1214/HY4 引文有效率 93.8%/91.0%/96.5%、重测完全一致 95.8%/98.6%/86.1%、±1 分内 100%；Zhipu 引文 76.4%、分数严重膨胀（均值 4.46/5、70 个 5 分、0 个 1–2 分），仅作弱参照。
+- **结果**：没有一致结论——ferry 上 Eco/1214 偏 R17、HY4/Zhipu 不稳定；darkroom 3/4 偏 R18 但 DeepSeek 差值仅 +0.04（基本持平）、Zhipu +0.36 且分数膨胀；belltower Eco/1214 tie、HY4 偏 R17、Zhipu 偏 R18；286 个故事×维度比较中 225 个（78.7%）tie，R17 更高 37、R18 更高 24。**单稿设计消除了成对位置偏差，但未给出“R18 文学更好/更差”的可靠结论**；仍需 1 名真人锚点校准绝对分尺度。
+- **分维短上下文成对对照**（ferry，2 维 × 4 模型 × 双向 = 16 次）：**8/8 模型×维度对全部翻转**；6 对总选第一位置、2 对（Zhipu）总选第二位置。缩短上下文/拆维度没有消除位置偏差；**成对 AI 盲评暂不再投入**。
+- **OpenDesign 接入与额度**：新密钥是中国站密钥，正确端点 `https://api.opendesign.cn/v1`（国际站 401）；已写入 Windows User 环境变量 `OPENDESIGN_API_KEY`/`OPENDESIGN_BASE_URL`（不回显/不入库/不提交）；`thinking: disabled` 可关闭 DeepSeek/HY4 reasoning。Go 额度最耐用：DeepSeek V4.1 Flash Eco 0.27×（7 天预估 266,933 请求/月 $220）> Flash 1214 0.42×（173,333/$140）> Flash 0.5×（145,600/$120）；HY4 1×（3,920/$60）约耗 Eco 3.7 倍额度；Kimi K3.1 Pro/K3.2 已停用（本次烧额度主因）。
+- 人工作为锚点包已备好（《雨夜渡口》甲/乙 + 6 题，约 20 分钟，映射隐藏）：`docs/evidence/round22-ai-review-calibration-20261229/human_anchor/anchor_packet.md`；**尚未作答/解码**。报告：`docs/evidence/round22-ai-review-calibration-20261229/ai_review_calibration_report.md`。
+
 ---
 
 ## 测试与质量

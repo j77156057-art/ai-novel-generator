@@ -3,6 +3,21 @@
 格式：`## 版本（YYYY-MM-DD）` + 分组条目（新增 / 变更 / 修复 / 安全）。
 版本号与根目录 `VERSION` 一致，`/healthz` 的 `version` 字段就是它。
 
+## AI 评审校准 v2：单稿锚定与分维短上下文（2026-12-29，未发版）
+
+### 新增与变更
+
+- **单稿锚定评分校准**（`docs/evidence/round22-ai-review-calibration-20261229/ai_review_calibration_report.md`）：每次只看一稿，按 12 维 1–5 锚点评分 + 逐字引文校验；便宜档 4 模型 × 3 故事 × 2 版本 × 2 重复 = 48 次全部完成。DeepSeek V4.1 Flash Eco（OpenDesign 中国站 0.27×）、DeepSeek V4.1 Flash 1214（0.42×）、HY4 Flash（1×）、Zhipu GLM-4-Flash。Eco/1214/HY4 引文有效率 93.8%/91.0%/96.5%，重测完全一致 95.8%/98.6%/86.1%，±1 内 100%；Zhipu 引文 76.4%、均值 4.46/5、70 个 5 分/0 个 1–2 分，仅作弱参照。
+  - 结果：**没有一致结论**——ferry Eco/1214 偏 R17、HY4/Zhipu 不稳定；darkroom 3/4 偏 R18 但 DeepSeek 仅 +0.04（基本持平）、Zhipu +0.36 且膨胀；belltower Eco/1214 tie、HY4 偏 R17、Zhipu 偏 R18；286 个故事×维度比较 225 个 tie（78.7%），R17 更高 37、R18 更高 24。单稿消除了成对位置偏差，但没有证明 R18 文学更好/更差；仍需 1 名真人锚点。
+- **分维短上下文成对对照**（ferry，2 维 × 4 模型 × 双向 = 16 次）：**8/8 模型×维度对全部翻转**；6 对总选第一位置、2 对（Zhipu）总选第二位置。缩短上下文/拆维度没有消除位置偏差；成对 AI 盲评暂不再投入。
+- **OpenDesign 中国站接入**：用户新 `sk-amr-…` 密钥为中国站密钥，正确端点 `https://api.opendesign.cn/v1`（国际站 `amr-link.open-design.ai/v1` 返回 401）；已把 `OPENDESIGN_API_KEY` 与 `OPENDESIGN_BASE_URL` 写入 Windows User 环境变量（不回显、不入库、不提交）。`thinking: {"type":"disabled"}` 可关闭 DeepSeek/HY4 reasoning。
+- **OpenDesign Go 额度检索**（`opendesign_go_quota_research.md`）：Go 官方月最高 $220 / 7 天 $55 / 5 小时 $18；最耐用 DeepSeek V4.1 Flash Eco 0.27×（7 天预估 266,933 请求、月 $220）> Flash 1214 0.42×（173,333/$140）> Flash 0.5×（145,600/$120）；HY4 1×（3,920/$60）约耗 Eco 3.7 倍额度；Kimi K3.1 Pro/K3.2 已停用（本次烧额度主因）。
+- **人工作为锚点包**：`human_anchor/anchor_packet.md`（《雨夜渡口》甲/乙 + 6 题，约 20 分钟，映射隐藏）；尚未作答/解码。
+
+### 测试与门禁
+
+- 本轮无 tracked 代码改动；仅 ignored `docs/evidence/` 脚本/结果 + README/CHANGELOG 文档。未修改测试、未新增默认链路 B 臂、未重跑本地全量门禁；文档提交 CI 见交付说明。LLM 调用使用临时 DB + metering no-op；真实库未改动。
+
 ## B 站视频观点对照与 AI 多模型双向盲评（2026-12-29，未发版）
 
 ### 新增与变更
