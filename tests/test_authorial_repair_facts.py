@@ -1421,6 +1421,11 @@ def test_object_holder_conflict_for_repeated_takeover_and_alias_safety():
 def test_finale_deferral_regex_ignores_look_back_and_catches_true_deferral():
     assert A._finale_deferral_hints("她回头看了一眼老周。\n老周拎起马灯往渡口走。") == []
     assert A._finale_deferral_hints("她回头望了望雨。\n老周拎起马灯往渡口走。") == []
+    assert A._finale_deferral_hints("电线还在头顶呜呜地响，街上一个人也没有。") == []
+    assert A._finale_deferral_hints("他什么也没有说。\n老周拎起马灯往渡口走。") == []
+    assert A._finale_deferral_hints("话还没说完，他就走了。\n老周拎起马灯往渡口走。") == []
+    assert A._finale_deferral_hints("明天去报到，周末回来。") == []
+    assert A._finale_deferral_hints("等人们都走了，他才关灯。") == []
     assert A._finale_deferral_hints("明天再说吧。\n老周拎起马灯往渡口走。")
     assert A._finale_deferral_hints("他回头再取也行。\n老周拎起马灯往渡口走。")
     assert A._finale_deferral_hints("等雨停了，我去见陈伯。\n老周拎起马灯往渡口走。")
