@@ -3,6 +3,29 @@
 格式：`## 版本（YYYY-MM-DD）` + 分组条目（新增 / 变更 / 修复 / 安全）。
 版本号与根目录 `VERSION` 一致，`/healthz` 的 `version` 字段就是它。
 
+## 确定性修复：状态账回忆句、审计 JSON 容错、物件持有人与结尾复写（2026-12-28，未发版）
+
+### 修复与变更
+
+- **状态账回忆/否定提及保护**（`authoriality/acceptance.py`）：`_state_reference_only` 识别“前序不可恢复物件 + 回忆/否定提示（烧掉的/已经烧/烧成灰/灰烬/抹干净/记得/想起…）+ 无新破坏动作提示”；`_apply_state_events` 对同类破坏动作的回忆句标记 `reference_only` 并跳过冲突；`_prior_checks_base` 将此类原始 violated 降为 consistent（`llm+reference_guard`）。真实“又烧/复用/找回”仍阻断；审计提示同步要求回忆/否定句判 consistent。
+- **审计 JSON 容错、重问与缺字段口径**：`_extract_json` 支持直接 JSON、代码围栏、前后解释、多对象、尾随逗号（平衡花括号扫描 + 审计键打分，无审计键视为无效）；`run_audit` 在 `invalid_json` 后改用 `SYSTEM + JSON_RETRY_ADDENDUM`、temperature 0.2、max_tokens 12288 重问，记录 raw 长度/头尾与 `audit_parse_lengths`。报告新增 `object_ledger_available / object_continuity_evaluated / dialogue_style_evaluated`；旧 raw 缺 `object_events/dialogue_style` 仅标未评估，新口径/历史已有相应字段时 fail-closed（`object_events_missing` / `dialogue_style_missing`）；`delivery.object_continuity_passed` 未评估为 None 并增 `object_continuity_evaluated`。
+- **物件持有人与别名**：`object_events` 新增 `from_holder`（仅从别人处取得/交付时填对方；`handed_over` 默认 actor；`_infer_from_holder` 对“陈伯手边/阿宁手里”等保守推断）；`_apply_object_events` 对交出/接收/使用/处理/烧毁/泼倒/消耗做持有人漂移检测 → `object_holder_conflict`（使用类仅当 from_holder 明确为他人；合法转交/自用不误报；同章重复抽取同一迁移用章首持有人集合豁免；冲突不更新持有人/状态）；重复交物仅在交出方不是现持有人时判 `object_state_conflict`。`_object_same` 只接受前后缀省略并排除“第二/另一/不同/新”差异，`旧表≠旧怀表`、`第二卷旧胶卷≠旧胶卷`；返修提示/载荷带 `from_holder`。
+- **延期正则与结尾收束块复写**：延期模式删除泛“回头”和裸“没有/还没/尚未”匹配，收紧为明确待办语义（等…去/说/回来、明天…再说/拿回去、回头再说/再取、先/再…取出来/拿回去、还没完成/去/取/办…）；仍抓 R13 ferry“明天雨停了…拿回去看看”、R14 darkroom“先把片子取出来”，不误报“回头看”“街上一个人也没有。”。新增 `_finale_closure_repeat`（末段与前文任一段最长连续重叠 ≥20 字）；`_normalize_finale` 追加第 9 项确定性检查 `no_closure_repeat`（`FINALE_KEYS` 仍 8 项），复写 → `finale_no_closure_repeat_failed`、`finale_passed=False`，`finale_gate.closure_repeat` 留痕；审计/返修提示增加不得复写收束块规则。
+- **测试**：`tests/test_authorial_repair_facts.py` 新增 6 个测试函数（回忆句 vs 真再烧、JSON 解析/重问、缺字段未评估 vs fail-closed、持有人/别名/合法转交/同章重复/跨章再交出、延期正反例、结尾复写与返修载荷）；无前端/`prompts.py`/迁移改动。
+
+### 测试与验证
+
+- 定向 11 文件：**209 passed / 0 failed / 0 errors / 0 skipped，21.099s**（`gate/targeted-tests.xml`）。
+- 全量后端门禁（提交 `b33863f`，隔离 worktree）：**tests=6972 failures=0 errors=0 skipped=0，1551.834s（25m52s）**（Round15 基线 6966，+6）；XML SHA-256 `888C914793F477AE41485B93BEE85E1DDFE15F0D93A98CE9D9FC20649AF2DC42`；CI `52287527279` **success**（backend + frontend）。
+- 默认链路 B 臂复测（3 故事 × seed101 × 18 章，同夹具独立采样）：最终交付 **8/18（44.4%）**（R15 13/18）；结构 17/18、连续性 12/18、事实 14/18、物件 16/17 已审、作者性 12/18、对白 17/17 已审（0 high/3 medium/均值 3.94）、must_not 1 violated/1 uncertain/81；《雨夜》4/6、《暗房》3/6、《钟楼》1/6；calls 513→525、tokens 2.38M→2.52M、正文 +5.2%；整章重试 5 次（不计入 usage）。证据：`docs/evidence/round16-deterministic-fixes-20261228/run/analysis/summary.md|json`。
+- **新门最终 B 样本 0 次主动命中**：61 条物件事件/0 冲突；无复写失败、无延期提示、无缺字段、无对白 high；17/17 已审章均返回并使用新字段。失败均来自既有门/结构 + 1 章终章审计 `invalid_json`（ferry ch6 连续两轮 invalid_json；增强解析/重问未解决）。
+
+### 边界
+
+- 只重跑 B 臂且独立采样；最终交付 13/18→8/18 不能归因于新规则（最终样本无任何新增阻断码），也不能当作改进证据；R16 是确定性防线与测试收口，默认链路审计噪声（事实/状态/must_not 不确定）与 JSON 稳定性仍待解决。
+- 开发期中断试跑曾实际触发持有人冲突（含真实重复取交与合法转交/自用/同章重复抽取三类误报），据此收窄规则；最终样本 0 触发，精确率/召回率未验证。`no_closure_repeat` 在 R15 darkroom ch6 的 59 字复写、延期正则在历史/R16 的正反例仅有单测/离线回放证据。
+- 对白审计仍偏宽（0 high、3 medium、均值 3.94），未校准；真人盲评未进行，AI 不能替代；未扩 3×3 或 10–12 章。详见 `docs/QA-round16-deterministic-fixes-2026-12-28.md` §3.4–§4。
+
 ## 关键物件五项状态账、对白自然度审计与终章核心行动兑现（2026-12-28，未发版）
 
 ### 新增与变更
