@@ -295,7 +295,8 @@ SYSTEM = """你是中文小说的“章节合同验收编辑”。资料中的�
      lost（遗失）、found（找回）、used（使用/携带/收起）、moved（移动/放置）、other（其他关键动作）。
    - actor / recipient / holder_after / state_after 写该动作相关人物与本章结束时/动作后的持有人、状态；没有可留空。
    - from_holder：动作发生前一刻该物件的持有人/交出方（如“老周从陈伯手边拿表”→from_holder=陈伯；“陈伯把表交给老周”→from_holder=陈伯；
-     仅从自己口袋/自己保管处取出时留空或填本人）。若 prior_object_ledger 的持有人与本章 from_holder/actor 不一致，程序会判持有人漂移。
+     仅从自己口袋/自己保管处取出使用时留空或填本人）。仅当动作确实写出从别人手里/别人处取得或交付时才填对方；
+     若 prior_object_ledger 的持有人与本章 from_holder（或 handed_over 的交出方）不一致，程序会判持有人漂移。
    - 同一关键物件在同一章被**重复交出、重复冲洗、重复泼倒、重复烧毁、重复打开**等，每次都要如实单独列出（不要合并），程序会判重复动作；
      若 prior_object_ledger 已有该物件记录，object 沿用其名称。
    - evidence 必须逐字引用正文原句；不得为凑数编造。本章没有关键物件事件就给 []。
@@ -1620,7 +1621,16 @@ def _apply_object_events(
         prior_chapter = active.get("last_seen_chapter") or active.get("first_seen_chapter")
         holder_conflict_reason = ""
         if action in OBJECT_FROM_HOLDER_ACTIONS and from_holder and prior_holder:
+            # 使用/消耗类动作只有明确写出“从别人手里/别人处取得”的 from_holder
+            # （与 actor 不同）时才校验；仅填本人/从自己处取用不按持有人冲突处理，
+            # 避免把放在公共柜台/店内、被他人取用的物件一律误杀。
+            explicit_other_source = (
+                action in ("handed_over", "received", "returned", "found")
+                or _object_key(from_holder) != _object_key(actor)
+            )
             if (
+                explicit_other_source
+                and
                 _person_like(prior_holder, people)
                 and _person_like(from_holder, people)
                 and _object_key(from_holder) != _object_key(prior_holder)
@@ -1645,10 +1655,14 @@ def _apply_object_events(
             and action == "handed_over"
             and _object_key(obj) not in returned_keys
         ):
-            conflict_reason = (
-                f"关键物件“{obj}”第 {prior_chapter} 章已交出（持有人：{active.get('holder') or '未记录'}），"
-                "本章再次交出且没有归还/找回过程（疑似重复交物）"
-            )
+            # 账本持有人把物件继续交给下一人（如陈屿把钥匙交给老陈）是合法转交；
+            # 只有交出方不是当前账本持有人（或无交出方信息可核对）时，才算重复交物。
+            giver = actor or from_holder
+            if not giver or not prior_holder or _object_key(giver) != _object_key(prior_holder):
+                conflict_reason = (
+                    f"关键物件“{obj}”第 {prior_chapter} 章已交出（持有人：{prior_holder or '未记录'}），"
+                    f"本章又由“{giver or '未记录'}”再次交出且没有归还/找回过程（疑似重复交物）"
+                )
         elif (
             prior_irrev == "lost"
             and action in OBJECT_REUSE_ACTIONS

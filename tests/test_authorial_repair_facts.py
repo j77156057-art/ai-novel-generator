@@ -1265,6 +1265,28 @@ def test_object_holder_conflict_for_repeated_takeover_and_alias_safety():
     watch = next(e for e in report["object_ledger_after"] if e["object"] == "旧表")
     assert watch["holder"] == "老周" and watch["irreversible_action"] == "handed_over"
 
+    # 放在柜台/公共处被他人取用、from_holder 只填本人：不按持有人漂移误杀。
+    self_quote = "阿宁把取片单从内兜里掏出来看了一眼，又塞回去。"
+    prior_slip = [{
+        "object": "取片单", "first_seen_chapter": 1, "holder": "陈屿",
+        "state": "陈屿收进侧兜", "last_seen_chapter": 3, "irreversible_action": None,
+        "evidence": "陈屿把取片单折起来，塞进自己工装裤的侧兜里。", "history": [],
+    }]
+    self_raw = _raw(
+        object_events=[{
+            "object": "取片单", "action": "used", "actor": "阿宁", "from_holder": "阿宁",
+            "holder_after": "阿宁", "state_after": "阿宁放回内兜", "evidence": self_quote,
+        }],
+        dialogue_style={"naturalness": 4, "issues": []},
+    )
+    self_use = A.normalize_report(
+        self_raw, text=self_quote, chapter=4, policy=_normal_policy(),
+        prior_ledger=[], prior_fact_ledger=[], prior_object_ledger=prior_slip,
+        focus_entries=[], audits=[], known_people=["陈屿", "阿宁", "陈伯"],
+    )
+    assert self_use["object_conflicts"] == []
+    assert self_use["object_ledger_after"][0]["holder"] == "阿宁"
+
     # 合法转交：陈伯→老周 → 老周使用 → 老周→阿宁，不应误报持有人冲突。
     valid_quote = "陈伯把旧表交给老周。"
     valid_raw = _raw(
@@ -1294,6 +1316,30 @@ def test_object_holder_conflict_for_repeated_takeover_and_alias_safety():
         focus_entries=[], audits=[first], known_people=known,
     )
     assert second["object_conflicts"] == []
+
+    # 账本现持有人继续把物件转交给下一人：合法转交，不是重复交物。
+    prior_key = [{
+        "object": "暗房钥匙", "first_seen_chapter": 4, "holder": "陈屿",
+        "state": "陈屿收下", "last_seen_chapter": 4, "irreversible_action": "handed_over",
+        "evidence": "老陈把暗房钥匙交给陈屿。", "history": [],
+    }]
+    onward_quote = "陈屿把暗房钥匙交给老陈，老陈攥住后搁回抽屉。"
+    onward_raw = _raw(
+        object_events=[{
+            "object": "暗房钥匙", "action": "handed_over", "actor": "陈屿",
+            "recipient": "老陈", "from_holder": "陈屿", "holder_after": "老陈",
+            "state_after": "老陈搁回抽屉", "evidence": onward_quote,
+        }],
+        dialogue_style={"naturalness": 4, "issues": []},
+    )
+    onward = A.normalize_report(
+        onward_raw, text=onward_quote, chapter=5, policy=_normal_policy(),
+        prior_ledger=[], prior_fact_ledger=[], prior_object_ledger=prior_key,
+        focus_entries=[], audits=[], known_people=["陈屿", "老陈", "阿菱"],
+    )
+    assert onward["object_conflicts"] == []
+    onward_key = next(e for e in onward["object_ledger_after"] if e["object"] == "暗房钥匙")
+    assert onward_key["holder"] == "老陈"
 
     assert A._object_same("旧怀表", "怀表") is True
     assert A._object_same("旧表", "旧怀表") is False
