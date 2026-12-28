@@ -251,18 +251,20 @@ def test_fact_ledger_detects_time_number_testimony_location_drift_and_custody_tr
         known_people=["老周", "阿宁"],
     )
     checks = {c["entry_id"]: c for c in report["prior_fact_checks"]}
-    # 时间/数字/位置在无明确 updated 时不能静默改账；即使 LLM 写 consistent 也降为 uncertain。
+    # 时间/数字在无明确 updated 时不能静默改账；即使 LLM 写 consistent 也降为 uncertain。
+    # Round 18：位置事件带已验证的人物移动原文（“老周去了码头”）时允许确定性 updated。
     assert checks["fact_5_01"]["status"] == "uncertain"
     assert checks["fact_5_02"]["status"] == "updated"
     assert checks["fact_5_03"]["status"] == "contradicted"
-    assert checks["fact_5_04"]["status"] == "uncertain"
+    assert checks["fact_5_04"]["status"] == "updated"
+    assert checks["fact_5_04"]["source"] == "deterministic_fact_update"
     # 交出物有明确 handed_over 证据 + 新持有人 → 自动 updated。
     assert checks["fact_5_05"]["status"] == "updated"
     ledger = {row["entry_id"]: row for row in report["fact_ledger_after"]}
     assert ledger["fact_5_01"]["value"] == "明天下午"  # 未确认更新，保留旧账
     assert ledger["fact_5_02"]["value"] == "30分钟"
     assert ledger["fact_5_03"]["value"] == "不在"
-    assert ledger["fact_5_04"]["value"] == "船屋"
+    assert ledger["fact_5_04"]["value"] == "码头"
     assert ledger["fact_5_05"]["holder"] == "阿宁"
     assert report["fact_continuity_passed"] is False
     assert report["continuity_passed"] is False
@@ -1555,3 +1557,388 @@ def test_explicit_form_completion_contradiction_detected_and_carried_to_repair()
     )
     assert clean_report["explicit_contradictions"] == []
     assert clean_report["continuity_passed"] is True
+
+
+# ---------------------------------------------------------------------------
+# Round 18：旧事实门降噪、显性矛盾扩展（材料/口供/时间线/转手）、终章余韵边界
+# ---------------------------------------------------------------------------
+
+
+def test_r18_ending_allows_short_afterglow_but_blocks_long_epilogue():
+    action = (
+        "小满把怀表揣进棉袄内兜，背起装着铜钟锤的帆布包走下台阶，朝街口公交站走去。"
+        "陆守拙站在修表铺门口，把“陆记修表”的旧木牌挂正，退后半步看了看。"
+    )
+    policy = _policy(chapter_role="finale", required_change=action, ending_action=action, must_not=[])
+    base_para = action
+    short_text = base_para + "\n车门开了，她抬脚上去。"
+    long_tail = "船离了岸，码头的灯一盏盏往后退，陈屿坐在舱边，问她取片单上写的谁的名字，她说是我妈。"
+    long_text = base_para + "\n" + long_tail
+
+    def _raw_finale(text: str, ending_evidence: str) -> dict:
+        last = A.last_paragraph(text)
+        checks = {
+            key: {
+                "status": "passed",
+                "evidence": ending_evidence if key == "ending_action" else last,
+                "reason": "",
+            }
+            for key in A.FINALE_KEYS
+        }
+        return _raw(
+            must_not_results=[],
+            required_change_check={"status": "satisfied", "evidence": ending_evidence},
+            finale_gate=checks,
+        )
+
+    short_tail = A._ending_evidence_tail_chars(base_para, short_text)
+    assert short_tail is not None and short_tail <= 30
+    short_rep = A.normalize_report(
+        _raw_finale(short_text, base_para), text=short_text, chapter=6, policy=policy,
+        prior_ledger=[], prior_fact_ledger=[], focus_entries=[], audits=[],
+    )
+    short_ending = next(c for c in short_rep["finale_gate"]["checks"] if c["key"] == "ending_action")
+    assert short_ending["status"] == "passed"
+    assert short_rep["finale_passed"] is True
+
+    long_tail_chars = A._ending_evidence_tail_chars(base_para, long_text)
+    assert long_tail_chars is not None and long_tail_chars > 30
+    long_rep = A.normalize_report(
+        _raw_finale(long_text, base_para), text=long_text, chapter=6, policy=policy,
+        prior_ledger=[], prior_fact_ledger=[], focus_entries=[], audits=[],
+    )
+    long_ending = next(c for c in long_rep["finale_gate"]["checks"] if c["key"] == "ending_action")
+    assert long_ending["status"] == "uncertain"
+    assert "最后一段" in long_ending["reason"] and "上限 30" in long_ending["reason"]
+    assert long_rep["finale_passed"] is False
+    assert any(b["code"] == "finale_ending_action_uncertain" for b in long_rep["blocking"])
+
+
+def test_r18_fact_evidence_quote_normalization_and_reason_not_referenced():
+    quote_text = (
+        "“那晚我出来看的时候，船是没开灯，可船绳是解开的。我以为是风刮的，就重新系上了。”\n"
+        "老周把信封放进帆布袋。"
+    )
+    # 模型把句号放在后引号外/引文末尾缺后引号：实质引文一致，不应误判 fact_event_evidence_invalid。
+    evidence = "“那晚我出来看的时候，船是没开灯，可船绳是解开的。我以为是风刮的，就重新系上了。"
+    assert A.evidence_in_text(evidence, quote_text)
+    assert A.evidence_in_text("那晚我出来看的时候，船是没开灯", quote_text)
+    assert not A.evidence_in_text("“那晚我出来看的时候，船是开了灯的", quote_text)
+
+    prior = [{
+        "entry_id": "fact_1_02", "category": "time", "subject": "取片单日期",
+        "value": "九月十四", "holder": "", "speaker": "", "chapter": 1,
+        "evidence": "取片单上压着九月十四。",
+    }]
+    raw = _raw(
+        object_events=[],
+        dialogue_style={"naturalness": 4, "issues": [], "summary": ""},
+        fact_events=[{
+            "category": "testimony", "subject": "十年前那晚渡口", "speaker": "陈伯",
+            "value": "陈伯称那晚船没开灯、船绳解开后重新系上", "evidence": evidence,
+        }],
+        prior_fact_checks=[{
+            "entry_id": "fact_1_02", "status": "uncertain", "evidence": "",
+            "reason": "本章未再提取片单日期，无原文可定位。",
+        }],
+    )
+    report = A.normalize_report(
+        raw, text=quote_text, chapter=2, policy=_normal_policy(chapter=2),
+        prior_ledger=[], prior_fact_ledger=prior, prior_object_ledger=[],
+        focus_entries=[], audits=[], known_people=["老周", "陈伯"],
+    )
+    assert all(e["evidence_verified"] for e in report["fact_events"])
+    assert not any(b["code"] == "fact_event_evidence_invalid" for b in report["blocking"])
+    assert report["prior_fact_checks"][0]["status"] == "not_referenced"
+    assert report["fact_continuity_passed"] is True
+
+
+def test_r18_fact_alias_transfer_destruction_location_updates_but_no_silent_drift():
+    text = (
+        "陈屿把底片夹进晾片夹。\n"
+        "老周把存根搁进布袋。\n"
+        "阿宁跟上，往渡口方向走。\n"
+        "烧到一半他松了手，灰烬落在搪瓷盘里。\n"
+        "旧信封在阿宁手里。"
+    )
+    prior = [
+        {"entry_id": "fact_1_01", "category": "custody", "subject": "旧胶卷", "value": "陈屿",
+         "holder": "陈屿", "speaker": "", "chapter": 1, "evidence": "陈屿把底片夹进晾片夹。"},
+        {"entry_id": "fact_1_02", "category": "custody", "subject": "出诊记录存根", "value": "老周",
+         "holder": "老周", "speaker": "", "chapter": 2, "evidence": "存根夹在班次本里。"},
+        {"entry_id": "fact_1_03", "category": "location", "subject": "阿宁", "value": "船棚内桌边矮凳上",
+         "holder": "", "speaker": "", "chapter": 4, "evidence": "人又退回来，在桌边那把矮凳上坐下了。"},
+        {"entry_id": "fact_1_04", "category": "custody", "subject": "合影底片", "value": "陈屿",
+         "holder": "陈屿", "speaker": "", "chapter": 1, "evidence": "合影底片在抽屉里。"},
+        {"entry_id": "fact_1_05", "category": "custody", "subject": "旧信封", "value": "老周",
+         "holder": "老周", "speaker": "", "chapter": 1, "evidence": "信封收进抽屉。"},
+    ]
+    raw = _raw(
+        object_events=[],
+        dialogue_style={"naturalness": 4, "issues": [], "summary": ""},
+        fact_events=[
+            {"category": "custody", "subject": "旧胶卷底片", "value": "陈屿", "holder": "陈屿",
+             "speaker": "", "evidence": "陈屿把底片夹进晾片夹。"},
+            {"category": "custody", "subject": "出诊记录存根", "value": "阿宁", "holder": "阿宁",
+             "speaker": "", "evidence": "老周把存根搁进布袋。"},
+            {"category": "location", "subject": "阿宁", "value": "往渡口方向走", "holder": "",
+             "speaker": "", "evidence": "阿宁跟上，往渡口方向走。"},
+            {"category": "custody", "subject": "合影底片", "value": "已烧毁", "holder": "已烧毁",
+             "speaker": "", "evidence": "烧到一半他松了手，灰烬落在搪瓷盘里。"},
+            {"category": "custody", "subject": "旧信封", "value": "阿宁", "holder": "阿宁",
+             "speaker": "", "evidence": "旧信封在阿宁手里。"},
+        ],
+        prior_fact_checks=[
+            {"entry_id": "fact_1_01", "status": "consistent",
+             "evidence": "陈屿把旧胶卷夹进晾片夹。", "reason": ""},
+            {"entry_id": "fact_1_02", "status": "uncertain",
+             "evidence": "老周把存根搁进布袋。", "reason": "事实与前章记录不同，但验收未确认是明确更新/更正；按未通过处理"},
+            {"entry_id": "fact_1_03", "status": "consistent",
+             "evidence": "阿宁跟上，往渡口方向走。", "reason": ""},
+            {"entry_id": "fact_1_04", "status": "uncertain",
+             "evidence": "烧到一半他松了手，灰烬落在搪瓷盘里。", "reason": "事实与前章记录不同，但验收未确认是明确更新/更正；按未通过处理"},
+            {"entry_id": "fact_1_05", "status": "consistent",
+             "evidence": "旧信封在阿宁手里。", "reason": ""},
+        ],
+    )
+    report = A.normalize_report(
+        raw, text=text, chapter=5, policy=_normal_policy(chapter=5),
+        prior_ledger=[], prior_fact_ledger=prior, prior_object_ledger=[],
+        focus_entries=[], audits=[], known_people=["陈屿", "老周", "阿宁"],
+    )
+    checks = {c["entry_id"]: c for c in report["prior_fact_checks"]}
+    assert checks["fact_1_01"]["status"] == "consistent"
+    assert checks["fact_1_01"]["source"] == "deterministic_fact_event"
+    assert checks["fact_1_02"]["status"] == "updated"
+    assert checks["fact_1_02"]["source"] == "deterministic_transfer"
+    assert checks["fact_1_03"]["status"] == "updated"
+    assert checks["fact_1_03"]["source"] == "deterministic_fact_update"
+    assert checks["fact_1_04"]["status"] == "updated"
+    assert checks["fact_1_04"]["source"] == "deterministic_transfer"
+    # 无转交/收置/销毁线索的持有人变化仍保留 uncertain，不静默放过。
+    assert checks["fact_1_05"]["status"] == "uncertain"
+    assert any(
+        b["code"] == "fact_uncertain" and b.get("ref") == "fact_1_05"
+        for b in report["blocking"]
+    )
+    ledger = {row["entry_id"]: row for row in report["fact_ledger_after"]}
+    assert ledger["fact_1_01"]["holder"] == "陈屿"
+    assert ledger["fact_1_02"]["holder"] == "阿宁"
+    assert ledger["fact_1_03"]["value"] == "往渡口方向走"
+    assert ledger["fact_1_04"]["holder"] == "已烧毁"
+    assert ledger["fact_1_05"]["holder"] == "老周"
+    assert report["fact_continuity_passed"] is False
+
+
+def test_r18_explicit_material_state_conflict_detected_and_clean_progression_allowed():
+    bad = (
+        "陈屿站在柜台后面，手边是那瓶没拆封的显影液，标签上的日期是七年前的。"
+        "他其实已经配好了，底片就挂在里头，红灯底下晾着。"
+    )
+    hits = A._explicit_state_contradictions(bad, chapter=3)
+    assert len(hits) == 1
+    assert hits[0]["kind"] == "material_state_conflict"
+    assert hits[0]["document"] == "显影液" and hits[0]["claim"] == "已经配好"
+
+    clean = (
+        "暗房抽屉里那瓶显影液没拆封，标签上的日期是七年前的。他拧开盖子闻了一下，"
+        "把药水倒进量杯，先开灯配药。"
+    )
+    assert not any(
+        item.get("kind") == "material_state_conflict"
+        for item in A._explicit_state_contradictions(clean, chapter=2)
+    )
+    policy = _normal_policy(chapter=3)
+    report = A.normalize_report(
+        _raw(object_events=[], dialogue_style={"naturalness": 4, "issues": []}),
+        text=bad, chapter=3, policy=policy, prior_ledger=[], prior_fact_ledger=[],
+        prior_object_ledger=[], focus_entries=[], audits=[], known_people=["陈屿", "老陈"],
+    )
+    assert report["explicit_contradictions"][0]["kind"] == "material_state_conflict"
+    assert report["continuity_passed"] is False
+    assert A.build_delivery(True, report)["final_delivery_passed"] is False
+    payload = json.loads(A._repair_prompt(
+        text=bad, report=report, policy=policy, audits=[],
+        motif_cap=4, max_chars=1800, known_people=["陈屿", "老陈"],
+    ))
+    assert payload["explicit_contradictions"][0]["kind"] == "material_state_conflict"
+    assert "material_state_conflict" in A.REPAIR_SYSTEM
+
+
+def test_r18_explicit_testimony_reversal_catches_denial_but_skips_reveal_and_questions():
+    prior = [{
+        "entry_id": "fact_1_03", "category": "testimony",
+        "subject": "七年前那晚母亲离开时老陈所在位置",
+        "value": "老陈在暗房给渔队赶照片，没去送", "speaker": "老陈", "chapter": 1,
+        "evidence": "“后来你妈走了。”老陈说，“我弄完那批照片，去医院，晚了。”",
+    }]
+    text = (
+        "老陈往前迈了一步，鞋底踩在水渍上。\n"
+        "“那天晚上，”他开口，声音哑得厉害，“我没去医院。你妈让我去，我说照片赶完就去。"
+        "其实照片早赶完了，我坐在暗房里没动。”"
+    )
+    hits = A._explicit_state_contradictions(
+        text, prior_fact_ledger=prior, chapter=5, known_people=["老陈", "陈屿"],
+    )
+    assert [h["kind"] for h in hits] == ["testimony_reversal_conflict"]
+    assert hits[0]["claim"] == "去医院" and hits[0]["prior_evidence"]
+
+    # “根本没值夜班”属明示改口/承认先前说法不实，不报；问句/假设/为什么也不报。
+    reveal_prior = [{
+        "entry_id": "fact_1_04", "category": "testimony", "subject": "九月十四值夜班",
+        "value": "阿宁称自己值夜班，记录上写着", "speaker": "阿宁", "chapter": 1,
+        "evidence": "那天晚上我值夜班，记录上写着呢。",
+    }]
+    reveal_text = (
+        "阿宁站起来。\n"
+        "“那天晚上我根本没值夜班。我去了渡口，看见她上了船，陈伯替我签的字。”"
+    )
+    assert not any(
+        h["kind"] == "testimony_reversal_conflict"
+        for h in A._explicit_state_contradictions(
+            reveal_text, prior_fact_ledger=reveal_prior, chapter=5, known_people=["阿宁", "陈伯"],
+        )
+    )
+    question_text = "陈屿看着阿菱。\n“你当年为什么没把胶卷送来？”"
+    assert not any(
+        h["kind"] == "testimony_reversal_conflict"
+        for h in A._explicit_state_contradictions(
+            question_text, prior_fact_ledger=prior, chapter=1, known_people=["陈屿", "阿菱"],
+        )
+    )
+    hypothetical = "老陈坐在灯下。\n“如果我没去医院，你妈会不会多等一会儿？”"
+    assert not any(
+        h["kind"] == "testimony_reversal_conflict"
+        for h in A._explicit_state_contradictions(
+            hypothetical, prior_fact_ledger=prior, chapter=5, known_people=["老陈"],
+        )
+    )
+
+
+def test_r18_explicit_timeline_countdown_and_clock_conflict_calibrated():
+    countdown_prior = [{
+        "entry_id": "fact_1_02", "category": "time", "subject": "省城报名截止",
+        "value": "还有四天", "speaker": "小满", "chapter": 1,
+        "evidence": "报名截止还有四天，我材料还没交。",
+    }]
+    text = (
+        "天刚亮透，小满就踩着雪过来了。\n"
+        "“报了。四天截止，我材料还没交齐。”\n"
+        "“报名截止是四天后，材料还差一份街道的证明。”"
+    )
+    hits = A._explicit_state_contradictions(
+        text, prior_fact_ledger=countdown_prior, chapter=2, known_people=["小满"],
+    )
+    assert [h["kind"] for h in hits] == ["timeline_countdown_conflict"]
+    assert hits[0]["document"] == "省城报名截止"
+
+    # 无跨日标记，或倒计时已正确递减/改期，不报。
+    same_day = "小满把报名表收好。\n“报名截止是四天后，材料还差证明。”"
+    assert not any(
+        h["kind"] == "timeline_countdown_conflict"
+        for h in A._explicit_state_contradictions(
+            same_day, prior_fact_ledger=countdown_prior, chapter=2, known_people=["小满"],
+        )
+    )
+    next_day_ok = "天刚亮透，小满就踩着雪过来了。\n“报名截止还有三天，材料还差证明。”"
+    assert not any(
+        h["kind"] == "timeline_countdown_conflict"
+        for h in A._explicit_state_contradictions(
+            next_day_ok, prior_fact_ledger=countdown_prior, chapter=2, known_people=["小满"],
+        )
+    )
+    # 跨章不紧邻（前章不是上一章）也不报。
+    assert not any(
+        h["kind"] == "timeline_countdown_conflict"
+        for h in A._explicit_state_contradictions(
+            text, prior_fact_ledger=countdown_prior, chapter=3, known_people=["小满"],
+        )
+    )
+
+    clock_prior = [{
+        "entry_id": "fact_3_02", "category": "testimony", "subject": "姐姐上船那晚",
+        "value": "阿宁称那晚她在渡口候船棚，看见姐姐一个人上了船，时间十点过了不到十点半",
+        "speaker": "阿宁", "chapter": 3,
+        "evidence": "“十点过了，不到十点半。”",
+    }]
+    clock_text = "“他给了我这个。”老周指了指表，“我姐的。她说那晚她上了船，九点半那班。”"
+    clock_hits = A._explicit_state_contradictions(
+        clock_text, prior_fact_ledger=clock_prior, chapter=4, known_people=["老周", "阿宁"],
+    )
+    assert [h["kind"] for h in clock_hits] == ["timeline_clock_conflict"]
+    assert clock_hits[0]["claim"] == "09:30"
+    # 前章账本已记录新钟点（分歧已发生）不重复追责。
+    clock_prior_latest = clock_prior + [{
+        "entry_id": "fact_4_01", "category": "testimony", "subject": "姐姐上船那晚",
+        "value": "陈伯称姐姐那晚问末班船，说九点半", "speaker": "陈伯", "chapter": 4,
+        "evidence": "“我说九点半。她说赶得上。”",
+    }]
+    assert not any(
+        h["kind"] == "timeline_clock_conflict"
+        for h in A._explicit_state_contradictions(
+            clock_text, prior_fact_ledger=clock_prior_latest, chapter=5,
+            known_people=["老周", "阿宁", "陈伯"],
+        )
+    )
+    # 不同地点/日期限定（南岸 vs 九月十四）不硬判为同一事件。
+    other_prior = [{
+        "entry_id": "fact_3_05", "category": "testimony", "subject": "南岸末班船",
+        "value": "陈伯称姐姐曾问南岸末班船几点收，他答九点二十", "speaker": "陈伯", "chapter": 3,
+        "evidence": "“有一回她问我，南岸那边的船，末班几点收。我说九点二十。”",
+    }]
+    other_text = "“九月十四……末班，九点四十收的船。”陈伯把簿子摊在摊板上。"
+    assert not any(
+        h["kind"] == "timeline_clock_conflict"
+        for h in A._explicit_state_contradictions(
+            other_text, prior_fact_ledger=other_prior, chapter=4, known_people=["陈伯"],
+        )
+    )
+
+
+def test_r18_explicit_object_handoff_conflict_requires_no_transfer_or_alternate_item():
+    prior = [{
+        "entry_id": "fact_4_04", "category": "custody", "subject": "姐姐的旧表",
+        "value": "老周", "holder": "老周", "speaker": "", "chapter": 4,
+        "evidence": "老周把表接过来。",
+    }]
+    gap = "陈伯把布包往桌上一放，解开，里头是只旧表，表带磨得发亮。"
+    hits = A._explicit_state_contradictions(
+        gap, prior_fact_ledger=prior, chapter=5, known_people=["老周", "陈伯", "阿宁"],
+    )
+    assert [h["kind"] for h in hits] == ["object_handoff_conflict"]
+    assert hits[0]["document"] == "姐姐的旧表"
+    assert hits[0]["prior_holder"] == "老周" and hits[0]["claim"] == "陈伯持有"
+
+    transferred = "老周把旧表递给陈伯，陈伯把布包往桌上一放，解开，里头是只旧表。"
+    assert not any(
+        h["kind"] == "object_handoff_conflict"
+        for h in A._explicit_state_contradictions(
+            transferred, prior_fact_ledger=prior, chapter=5, known_people=["老周", "陈伯"],
+        )
+    )
+    alternate = "陈伯把布包往桌上一放，解开，里头是另一块旧表。"
+    assert not any(
+        h["kind"] == "object_handoff_conflict"
+        for h in A._explicit_state_contradictions(
+            alternate, prior_fact_ledger=prior, chapter=5, known_people=["老周", "陈伯"],
+        )
+    )
+    same_holder = "老周把布包往桌上一放，解开，里头是只旧表。"
+    assert not any(
+        h["kind"] == "object_handoff_conflict"
+        for h in A._explicit_state_contradictions(
+            same_holder, prior_fact_ledger=prior, chapter=5, known_people=["老周", "陈伯"],
+        )
+    )
+    prior_obj = [{"object": "旧表", "holder": "老周", "last_seen_chapter": 4}]
+    events = [{
+        "object": "旧表", "action": "handed_over", "actor": "老周", "recipient": "陈伯",
+        "from_holder": "老周", "holder_after": "陈伯", "evidence": "老周把旧表递给陈伯。",
+    }]
+    assert not any(
+        h["kind"] == "object_handoff_conflict"
+        for h in A._explicit_state_contradictions(
+            gap, prior_object_ledger=prior_obj, object_events=events, chapter=5,
+            known_people=["老周", "陈伯"],
+        )
+    )

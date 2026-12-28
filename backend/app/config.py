@@ -670,6 +670,10 @@ class Settings(BaseSettings):
     authorial_contract_audit_attempts: int = Field(default=3, ge=1, le=5)
     #: 审计返回的 evidence 在正文中定位不到时，追加一次“证据定位修复”重问（不改正文）。
     authorial_contract_evidence_repair_enabled: bool = True
+    #: Round 18：终章最后动作完成后允许的极短收束余韵（去掉空白/引号后的字符数）。
+    #: 30 字以内（如“车门开了，她抬脚上去。”）且不引入新事件/新人物/新谜团才可由审计判 passed；
+    #: 更长的后续场景、对话或主题总结仍须 failed/uncertain。
+    authorial_ending_afterglow_chars: int = Field(default=30, ge=0, le=120)
     #: 每个被选焦点锚点在本章正文中的出现上限（审计算 mention_count；超出标记 overused）。
     authorial_motif_cap: int = Field(default=4, ge=1, le=12)
     #: 同一书级/卷级焦点在最近 N 章最多被选入几次（超过则该章省略，窗口上限）。

@@ -264,12 +264,14 @@ SYSTEM = """你是中文小说的“章节合同验收编辑”。资料中的�
    - no_theme_summary：没有把具体动作重新解释成主题总结、金句、人生道理或抒情点题（例如“就是修不好一句话”“怕你一个人守着渡口”）；如有，引原句。
      对白里的格言/口号/对仗道理（如“规矩不能坏”“先把规矩立住，路才能越走越宽”式主题代言）也按主题说破处理，引原句。
    - ending_action：结尾停在 ending_action 指定的最后动作上；未提供 ending_action 时，以 required_change 的兑现动作/结果收尾。
-     若 ending_action / required_change 包含多个连续动作，**最后一段必须按合同顺序完整覆盖每个动作、对象与方向**（可补最小动作细节，但不得漏项）；
-     evidence 必须逐字引自最后一段且覆盖这些动作。若动作只出现在倒数第二段而最后一段继续延伸（如“往渡口去”“车过两站”），或最后一段在动作后
-     又写新画面/声响/物件/总结，必须判 failed 或 uncertain，不得判 passed。合同有 ending_action 时最后一段之后不得再有新事件、新物件、新声响或总结。
-     若最后一段只是把前文已完成的收束动作块再复写一遍（如中段已拉卷帘门/挂纸牌/出发，末段又重写），不得判 passed，应判 failed 并指出复写段落。
+     合同动作可在本章后段依次完成，但**最后连续 3 段内必须按顺序完整覆盖 ending_action 的每个动作、对象与方向，且最后一个指定动作必须在最后连续 3 段内完成并可见**（如最后一段/倒数第二段/倒数第三段）；
+     最后动作完成后至多允许一句不超过 30 字、不引入新人物/关键物件/新信息/新谜团/新场景/主题总结的收束余韵
+     （如“车门开了，她抬脚上去。”）。evidence 必须逐字引自最后连续 3 段并覆盖结尾已完成/可见的合同动作。
+     若最后动作后继续新场景、新对话、新事件、后续行程或主题总结，或最后动作后超过 30 字续写（如“船离岸/取片单对话/海面”“车过两站/报站/点题”），
+     必须判 failed 或 uncertain，不得判 passed。若最后一段只是把前文已完成的收束动作块再复写一遍
+     （如中段已拉卷帘门/挂纸牌/出发，末段又重写），不得判 passed，应判 failed 并指出复写段落。
    负向项（no_new_* / no_undo_choices / no_theme_summary）即使 passed 也要给 evidence：引用最后一段原文证明结尾实际内容。
-   failed 必须引违规原文；ending_action 的 evidence 必须来自最后一段。
+   failed 必须引违规原文；ending_action 的 evidence 必须来自最后连续动作段，且证据末句距全文结尾不超过 30 字。
 7. fact_events：提取本章新确立/变化、会对后文有约束力的关键事实，按类别，最多 10 条：
    {category: time|number|testimony|location|custody, subject, value, holder, speaker, evidence}。
    - time：日期/星期/期限/倒计时/时段（subject=事件/期限，value=具体时间或期限，如“试镜=明天下午”“封楼=三天后”）。
@@ -349,6 +351,20 @@ def _norm_text(text: str) -> str:
     return re.sub(r"\s+", "", str(text or "")).casefold()
 
 
+_EVIDENCE_QUOTE_CHARS = "“”‘’「」『』\"'"
+_EVIDENCE_QUOTE_TRANS = {ord(ch): None for ch in _EVIDENCE_QUOTE_CHARS}
+
+
+def _evidence_norm(text: str) -> str:
+    """证据定位归一化：去空白、统一大小写、忽略引号类标点。
+
+    正文把句号放在后引号外而审计引文把句号放在后引号内，或引文省略/补全引号时，
+    实质内容完全相同；引号不携带事实信息，不应把真实引文误判为“未逐字定位”。
+    不改动汉字、数字、标点（除引号外）或语序。
+    """
+    return re.sub(r"\s+", "", str(text or "")).casefold().translate(_EVIDENCE_QUOTE_TRANS)
+
+
 def _strip_wrapping_quotes(value: Any) -> str:
     text = str(value or "").strip()
     pairs = (("「", "」"), ("『", "』"), ("“", "”"), ('"', '"'), ("'", "'"), ("‘", "’"))
@@ -368,17 +384,42 @@ def evidence_in_text(evidence: Any, text: str) -> bool:
     raw = _strip_wrapping_quotes(evidence)
     if not raw:
         return False
-    haystack = _norm_text(text)
+    haystack = _evidence_norm(text)
     if not haystack:
         return False
-    segments = [seg for seg in re.split(r"(?:…|\.{3,}|⋯)+", raw) if _norm_text(seg)]
+    segments = [seg for seg in re.split(r"(?:…|\.{3,}|⋯)+", raw) if _evidence_norm(seg)]
     if not segments:
         return False
-    normalized = [_norm_text(_strip_wrapping_quotes(seg)) for seg in segments]
+    normalized = [_evidence_norm(_strip_wrapping_quotes(seg)) for seg in segments]
     normalized = [seg for seg in normalized if seg]
     if not normalized or len("".join(normalized)) < 2:
         return False
     return all(seg in haystack for seg in normalized)
+
+
+def _ending_evidence_tail_chars(evidence: Any, text: str) -> int | None:
+    """审计证据末段之后还剩多少字（去空白/引号）。定位不到返回 None。
+
+    用于终章 ending_action 的“最后动作 + 极短余韵”边界：证据必须落在结尾，
+    最后动作完成后至多允许设定上限内的余韵（默认 30 字）；长尾声/新场景仍越界。
+    """
+    raw = _strip_wrapping_quotes(evidence)
+    if not raw:
+        return None
+    segments = [
+        _evidence_norm(_strip_wrapping_quotes(seg))
+        for seg in re.split(r"(?:…|\.{3,}|⋯)+", raw)
+    ]
+    segments = [seg for seg in segments if seg]
+    if not segments:
+        return None
+    haystack = _evidence_norm(text)
+    if not haystack:
+        return None
+    pos = haystack.rfind(segments[-1])
+    if pos < 0:
+        return None
+    return max(0, len(haystack) - (pos + len(segments[-1])))
 
 
 def _paragraphs(text: str) -> list[str]:
@@ -947,6 +988,105 @@ def _fact_changed_materially(category: str, prior: Mapping[str, Any], event: Map
     return False
 
 
+_CUSTODY_CHANGE_CUES = re.compile(
+    r"交给|递给|塞给|还给|归还|放进|放入|塞进|装进|搁进|收进|揣进|揣回|接过|收下|"
+    r"夹进|夹到|递到|转移|烧掉|烧毁|烧了|烧到|灰烬|销毁|撕掉|扔掉|丢进|倒了|倒在"
+)
+_LOCATION_MOVE_CUES = re.compile(
+    r"走|去|往|到|离开|起身|出了|回|进|上|下|来|抵|站|坐|跟|挪|退|迈|跑|赶|过"
+)
+
+
+def _fact_subject_alias_match(category: str, subject_a: Any, subject_b: Any) -> bool:
+    """同一事实主体的别名/简称匹配（仅 custody 这类物件名做保守包含匹配）。"""
+    ka = _subject_key(subject_a)
+    kb = _subject_key(subject_b)
+    if not ka or not kb:
+        return False
+    if ka == kb:
+        return True
+    if category != "custody":
+        return False
+    if min(len(ka), len(kb)) < 2:
+        return False
+    return ka in kb or kb in ka
+
+
+def _match_prior_fact_entry(
+    prior_entries: Iterable[Mapping[str, Any]],
+    event: Mapping[str, Any],
+    *,
+    exclude_ids: set[str] | None = None,
+) -> Mapping[str, Any] | None:
+    """在旧事实账本中找当前事件对应的条目：优先精确键，其次 custody 别名。"""
+    excluded = exclude_ids or set()
+    category = str(event.get("category") or "")
+    subject = event.get("subject")
+    speaker = str(event.get("speaker") or "")
+    candidates = [
+        entry for entry in prior_entries
+        if str(entry.get("entry_id") or "") not in excluded
+    ]
+    exact_key = _fact_key(category, str(subject or ""), speaker)
+    for entry in candidates:
+        key = _fact_key(
+            str(entry.get("category") or ""),
+            str(entry.get("subject") or ""),
+            str(entry.get("speaker") or ""),
+        )
+        if key == exact_key:
+            return entry
+    if category != "custody":
+        return None
+    matches = [
+        entry for entry in candidates
+        if str(entry.get("category") or "") == "custody"
+        and _fact_subject_alias_match(category, entry.get("subject"), subject)
+    ]
+    if not matches:
+        return None
+    return max(matches, key=lambda e: (int(e.get("chapter") or 0), len(str(e.get("subject") or ""))))
+
+
+def _cue_without_negation(pattern: re.Pattern[str], evidence: str) -> bool:
+    for match in pattern.finditer(evidence):
+        prefix = evidence[max(0, match.start() - 3): match.start()]
+        if not re.search(r"没|未|不|别|无", prefix):
+            return True
+    return False
+
+
+def _fact_update_reason(
+    category: str,
+    prior: Mapping[str, Any],
+    event: Mapping[str, Any],
+    state_events: Iterable[Mapping[str, Any]],
+    check: Mapping[str, Any] | None,
+) -> str:
+    """已验证事件是否足以把“疑似变化”升级为明确 updated（保守、有原文线索）。"""
+    if not _fact_changed_materially(category, prior, event):
+        return ""
+    evidence = str(event.get("evidence") or "")
+    if category == "custody":
+        transfer_ok = any(
+            ev.get("evidence_verified")
+            and ev.get("action") in ("handed_over", "returned", "found", "reacquired")
+            and _fact_subject_alias_match("custody", ev.get("subject"), prior.get("subject"))
+            for ev in state_events
+        )
+        if transfer_ok or _cue_without_negation(_CUSTODY_CHANGE_CUES, evidence):
+            return "正文明确写出物件转交/收置/销毁过程，持有人更新"
+    if category == "location" and _cue_without_negation(_LOCATION_MOVE_CUES, evidence):
+        return "正文写出人物移动过程，位置更新"
+    if (
+        check
+        and check.get("status") == "updated"
+        and check.get("evidence_verified")
+    ):
+        return "验收确认发生变化并给出原文证据"
+    return ""
+
+
 def _normalize_fact_events(raw_events: Any, text: str, chapter: int) -> list[dict[str, Any]]:
     if not isinstance(raw_events, list):
         return []
@@ -997,79 +1137,77 @@ def _apply_fact_events(
     *,
     chapter: int,
 ) -> list[dict[str, Any]]:
-    """应用已验证事实事件；未确认更新的值差异不覆盖旧账（保留证据等待返修）。"""
+    """应用已验证事实事件；未确认更新的值差异不覆盖旧账（保留证据等待返修）。
+
+    Round 18：custody 支持物件别名（如“旧胶卷”→“旧胶卷底片”）；已验证事件若带
+    明确转交/收置/销毁或人物移动原文线索，可确定性升级为 updated（不放过静默漂移）。
+    """
     ledger = copy.deepcopy(prior_ledger)
-    by_key: dict[tuple[str, str, str], dict[str, Any]] = {}
-    for entry in ledger:
-        by_key[_fact_key(str(entry.get("category") or ""), str(entry.get("subject") or ""),
-                         str(entry.get("speaker") or ""))] = entry
     checks = {
         str(check.get("entry_id")): check
         for check in prior_checks if isinstance(check, dict) and check.get("entry_id")
     }
-    transfers = [
-        event for event in state_events
-        if event.get("evidence_verified")
-        and event.get("action") in ("handed_over", "returned", "found", "reacquired")
-    ]
-    latest: dict[tuple[str, str, str], dict[str, Any]] = {}
+    processed_ids: set[str] = set()
+    new_events: dict[tuple[str, str, str], dict[str, Any]] = {}
     for event in fact_events:
         if not event.get("evidence_verified"):
             continue
-        key = _fact_key(event.get("category") or "", event.get("subject") or "",
-                        event.get("speaker") or "")
-        latest[key] = event
-    for key, event in latest.items():
-        prior = by_key.get(key)
+        prior = _match_prior_fact_entry(ledger, event, exclude_ids=processed_ids)
         if prior is None:
-            entry_id = str(event.get("id") or f"fact_{chapter}_{len(ledger) + 1:02d}")
-            base_id = entry_id
-            suffix = 1
-            used_ids = {str(item.get("entry_id")) for item in ledger}
-            while entry_id in used_ids:
-                suffix += 1
-                entry_id = f"{base_id}_{suffix}"
-            ledger.append({
-                "entry_id": entry_id,
-                "category": event["category"],
-                "subject": event["subject"],
-                "value": event["value"],
-                "holder": event.get("holder") or "",
-                "speaker": event.get("speaker") or "",
-                "chapter": chapter,
-                "evidence": event.get("evidence") or "",
-            })
+            new_events[_fact_key(
+                str(event.get("category") or ""), str(event.get("subject") or ""),
+                str(event.get("speaker") or ""),
+            )] = event
             continue
-        changed = _fact_changed_materially(key[0], prior, event)
-        if not changed:
+        prior_id = str(prior.get("entry_id") or "")
+        if prior_id:
+            processed_ids.add(prior_id)
+        category = str(prior.get("category") or event.get("category") or "")
+        if not _fact_changed_materially(category, prior, event):
             continue
-        check = checks.get(str(prior.get("entry_id")))
-        transfer_ok = (
-            key[0] == "custody"
-            and any(
-                bool(_subject_key(ev.get("subject")))
-                and bool(_subject_key(prior.get("subject")))
-                and (
-                    _subject_key(ev.get("subject")) == _subject_key(prior.get("subject"))
-                    or _subject_key(prior.get("subject")) in _subject_key(ev.get("subject"))
-                    or _subject_key(ev.get("subject")) in _subject_key(prior.get("subject"))
-                )
-                for ev in transfers
-            )
-        )
-        if (check and check.get("status") == "updated") or (
-            transfer_ok and not (check and check.get("status") == "contradicted")
-        ):
+        check = checks.get(prior_id)
+        update_reason = _fact_update_reason(category, prior, event, state_events, check)
+        if update_reason and not (check and check.get("status") == "contradicted"):
             prior.update({
                 "value": event["value"],
                 "holder": event.get("holder") or prior.get("holder") or "",
                 "speaker": event.get("speaker") or prior.get("speaker") or "",
                 "chapter": chapter,
                 "evidence": event.get("evidence") or prior.get("evidence") or "",
-                "updated_by": "deterministic_transfer" if transfer_ok and not (
-                    check and check.get("status") == "updated"
-                ) else "llm_updated",
+                "updated_by": "llm_updated" if update_reason.startswith("验收确认") else "deterministic",
             })
+    for event in new_events.values():
+        key = _fact_key(event["category"], event["subject"], event.get("speaker") or "")
+        existing = next(
+            (
+                entry for entry in ledger
+                if _fact_key(
+                    str(entry.get("category") or ""),
+                    str(entry.get("subject") or ""),
+                    str(entry.get("speaker") or ""),
+                ) == key
+            ),
+            None,
+        )
+        if existing is not None:
+            continue
+        entry_id = str(event.get("id") or f"fact_{chapter}_{len(ledger) + 1:02d}")
+        base_id = entry_id
+        suffix = 1
+        used_ids = {str(item.get("entry_id")) for item in ledger}
+        while entry_id in used_ids:
+            suffix += 1
+            entry_id = f"{base_id}_{suffix}"
+        ledger.append({
+            "entry_id": entry_id,
+            "category": event["category"],
+            "subject": event["subject"],
+            "value": event["value"],
+            "holder": event.get("holder") or "",
+            "speaker": event.get("speaker") or "",
+            "chapter": chapter,
+            "evidence": event.get("evidence") or "",
+        })
     if len(ledger) > MAX_FACT_LEDGER:
         # 保留最早仍有效的少量事实 + 最近更新的事实，避免提示词无限膨胀。
         ledger.sort(key=lambda item: (int(item.get("chapter") or 0), str(item.get("entry_id") or "")))
@@ -1153,7 +1291,10 @@ def _prior_fact_checks_base(
             and not evidence
             and any(
                 word in reason
-                for word in ("未提及", "没有提到", "未涉及", "未出现", "未交代", "无法核对")
+                for word in (
+                    "未提及", "没有提到", "未涉及", "未出现", "未交代", "无法核对",
+                    "未再提取", "未再提", "无原文可定位", "未找到", "无原文",
+                )
             )
         ):
             status = "not_referenced"
@@ -2249,7 +2390,7 @@ def _best_explicit_document(window: str) -> str:
     return max(matches, key=lambda item: (len(item), -window.find(item)))
 
 
-def _explicit_state_contradictions(text: str) -> list[dict[str, Any]]:
+def _explicit_form_contradictions(text: str) -> list[dict[str, Any]]:
     """同一表单/证件在相邻段内“填完/签好”与“姓名空着/照片没贴”等显性矛盾。
 
     保守规则（R13–R16 72 章离线校准仅命中 R15 belltower ch6 报名表）：
@@ -2357,6 +2498,625 @@ def _explicit_state_contradictions(text: str) -> list[dict[str, Any]]:
     return list(grouped.values())[:4]
 
 
+_EXPLICIT_MATERIAL_RE = re.compile(
+    r"显影液|显影药水|药水|定影液|药液|显影药|定影药|相纸|胶卷"
+)
+_EXPLICIT_UNOPENED_RE = re.compile(
+    r"(?:没|未|还没|尚未)(?:拆封|开封|打开|开过|启用)|原封未动"
+)
+_EXPLICIT_USED_RE = re.compile(
+    r"(?:已经?|早就|早已)?(?:配好|配过|配制好|已配|用过|用掉|冲洗过|已冲洗|冲好了|洗好了|浸过|泡过)"
+    r"|(?:底片|胶片)[^。！？\n]{0,8}(?:挂在|晾在)"
+)
+_EXPLICIT_NEG_PRED_RE = re.compile(
+    r"(?P<neg>根本没|压根没|根本|压根|并未|不曾|没有|没|未)(?:有)?(?P<pred>[\u4e00-\u9fff]{1,10})"
+)
+_EXPLICIT_TESTIMONY_EXCLUDE_RE = re.compile(
+    r"[？?]|如果|要是|假如|难道|是不是|万一|为什么|为何|怎么|干嘛|本来|原定|后来|结果|"
+    r"取消|推迟|去成|赶上|改主意|根本没|压根没|其实我没|我骗|说谎|说了谎|改口|更正|"
+    r"收回|之前说|先前说|原先说|先前我|本来我|有一搭没一搭|没准|没错|没事|没关系|"
+    r"[吗呢]$"
+)
+_EXPLICIT_TESTIMONY_STOP = (
+    "说话", "回头", "抬头", "低头", "出声", "开口", "看见", "看到", "知道", "明白",
+    "回答", "应声", "动静", "声音", "什么", "怎么", "这个", "再提", "再问", "再说话",
+    "推辞", "犹豫", "把胶卷", "班次本", "船上的东西", "气象站",
+)
+
+
+def _explicit_material_contradictions(paras: list[str]) -> list[dict[str, Any]]:
+    """同一材料“没拆封”却已经配好/用过（同段内显性状态冲突）。"""
+    results: list[dict[str, Any]] = []
+    for index, para in enumerate(paras, 1):
+        unopened = _EXPLICIT_UNOPENED_RE.search(para)
+        if not unopened:
+            continue
+        materials = list(_EXPLICIT_MATERIAL_RE.finditer(para))
+        if not materials:
+            continue
+        used = None
+        for match in _EXPLICIT_USED_RE.finditer(para):
+            if match.start() <= unopened.start():
+                continue
+            prefix = para[max(0, match.start() - 4): match.start()]
+            if re.search(r"没|未|不", prefix):
+                continue
+            used = match
+            break
+        if used is None:
+            continue
+        material = min(
+            materials, key=lambda m: abs(m.start() - unopened.start())
+        ).group(0)
+        claim = used.group(0)
+        quote = _clip(para, 160)
+        results.append({
+            "kind": "material_state_conflict",
+            "code": "explicit_state_contradiction",
+            "document": material,
+            "claim": claim,
+            "claim_category": "material",
+            "claim_paragraph": index,
+            "claim_quote": quote,
+            "evidence": _clip(para, MAX_EVIDENCE_CHARS),
+            "reason": (
+                f"同一材料“{material}”在同一段既写“{unopened.group(0)}”（第{index}段），"
+                f"又写“{claim}”，未拆封与已配制/使用状态矛盾"
+            ),
+        })
+    return results[:2]
+
+
+def _longest_common_substring(a: str, b: str) -> str:
+    if not a or not b:
+        return ""
+    if len(a) > len(b):
+        a, b = b, a
+    best = ""
+    previous = [0] * (len(b) + 1)
+    for i, ch_a in enumerate(a, 1):
+        current = [0] * (len(b) + 1)
+        for j, ch_b in enumerate(b, 1):
+            if ch_a == ch_b:
+                current[j] = previous[j - 1] + 1
+                if current[j] > len(best):
+                    best = a[i - current[j]: i]
+        previous = current
+    return best
+
+
+def _explicit_testimony_contradictions(
+    paras: list[str],
+    prior_fact_ledger: Iterable[Mapping[str, Any]],
+) -> list[dict[str, Any]]:
+    """同一说话人旧口供（优先 value/evidence 原文）与本章明确否定句的显性反转。
+
+    保守条件：否定谓语（≥3 字）必须作为正向前缀出现在旧口供原文中；说话人在相邻段窗口；
+    问句、假设、计划变更、已明示改口/认错/说谎的句子不报。R13–R17 校准命中 R14 暗房
+    ch5（老陈“去医院”vs“我没去医院”）与 R16 雨夜 ch5（阿宁值班改口）；R15 雨夜
+    ch5 明示“根本没值夜班”的改口不报。
+    """
+    results: list[dict[str, Any]] = []
+    seen: set[tuple[str, int, str]] = set()
+    for entry in prior_fact_ledger or []:
+        if not isinstance(entry, Mapping) or entry.get("category") != "testimony":
+            continue
+        speaker = str(entry.get("speaker") or "").strip()
+        if not speaker:
+            continue
+        claim_text = str(entry.get("value") or "") + "\n" + str(entry.get("evidence") or "")
+        if not claim_text.strip():
+            continue
+        for p_index, para in enumerate(paras):
+            window = "\n".join(paras[max(0, p_index - 1): p_index + 2])
+            if speaker not in window:
+                continue
+            clauses = [c.strip() for c in re.split(r"[。！？；\n]", para) if c.strip()]
+            hit = False
+            for clause in clauses:
+                if _EXPLICIT_TESTIMONY_EXCLUDE_RE.search(clause):
+                    continue
+                for match in _EXPLICIT_NEG_PRED_RE.finditer(clause):
+                    predicate = match.group("pred")
+                    if len(predicate) < 2:
+                        continue
+                    common = ""
+                    for length in range(min(len(predicate), 8), 2, -1):
+                        candidate = predicate[:length]
+                        pos = claim_text.find(candidate)
+                        while pos != -1:
+                            prefix = claim_text[max(0, pos - 4): pos]
+                            if not re.search(r"没|未|无|不曾|并未|没有", prefix):
+                                common = candidate
+                                break
+                            pos = claim_text.find(candidate, pos + 1)
+                        if common:
+                            break
+                    if len(common) < 3:
+                        continue
+                    if common in _EXPLICIT_TESTIMONY_STOP or any(
+                        stop in common for stop in _EXPLICIT_TESTIMONY_STOP
+                    ):
+                        continue
+                    key = (str(entry.get("entry_id") or ""), p_index, common)
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    prior_quote = _clip(
+                        str(entry.get("evidence") or entry.get("value") or ""), 120
+                    )
+                    results.append({
+                        "kind": "testimony_reversal_conflict",
+                        "code": "explicit_state_contradiction",
+                        "document": str(entry.get("subject") or "口供"),
+                        "claim": common,
+                        "claim_category": "testimony",
+                        "claim_paragraph": p_index + 1,
+                        "claim_quote": _clip(clause, 160),
+                        "evidence": _clip(
+                            f"第{p_index + 1}段：{_clip(clause, 120)}；"
+                            f"第{entry.get('chapter')}章旧口供：{prior_quote}",
+                            MAX_EVIDENCE_CHARS,
+                        ),
+                        "prior_evidence": prior_quote,
+                        "reason": (
+                            f"第{entry.get('chapter')}章{speaker}的口供含“{common}”，"
+                            f"本章第{p_index + 1}段却明确说“{_clip(clause, 60)}”，"
+                            "口供前后相反且未明示改口/更正"
+                        ),
+                    })
+                    hit = True
+                    break
+                if hit:
+                    break
+            if hit:
+                break
+        if len(results) >= 3:
+            break
+    return results[:3]
+
+
+_CN_DIGITS = {"零": 0, "〇": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4,
+              "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10}
+_EXPLICIT_COUNTDOWN_RES = (
+    (re.compile(r"(?:还有|还剩|剩)\s*([一二两三四五六七八九十\d]+)\s*天"), "还有{}天"),
+    (re.compile(r"([一二两三四五六七八九十\d]+)\s*天后"), "{}天后"),
+    (re.compile(r"([一二两三四五六七八九十\d]+)\s*天(?:截止|期限|后截止)"), "{}天截止"),
+)
+_EXPLICIT_CLOCK_RE = re.compile(
+    r"(?P<ctx>凌晨|清晨|早上|上午|中午|下午|傍晚|晚上|夜里|半夜|当天|那晚|那天|明早|今早|昨晚)?"
+    r"(?P<h>[零〇一二两三四五六七八九十\d]{1,3})点"
+    r"(?:(?P<m>半)|(?P<m2>[零〇一二两三四五六七八九十\d]{1,3})分?|钟|整)?"
+)
+_EXPLICIT_DATE_QUAL_RE = re.compile(
+    r"[零〇一二两三四五六七八九十\d]{1,2}月[零〇一二两三四五六七八九十\d]{1,3}[日号]?|南岸|北岸|东岸|西岸"
+)
+_EXPLICIT_EVENT_KEY_RE = re.compile(r"上船|末班|班次|船次|车次|开船|收船|发车|船")
+_EXPLICIT_NEXT_DAY_RE = re.compile(r"天刚亮|第二天|次日|隔天|翌日|过了一夜|转天")
+
+
+def _cn_small_int(text: str) -> int | None:
+    if text.isdigit():
+        return int(text)
+    total, current = 0, 0
+    for ch in text:
+        if ch in _CN_DIGITS:
+            current = _CN_DIGITS[ch]
+        elif ch == "十":
+            total += (current or 1) * 10
+            current = 0
+        elif ch == "百":
+            total += (current or 1) * 100
+            current = 0
+        else:
+            return None
+    total += current
+    return total if total else None
+
+
+def _explicit_countdowns(text: str) -> dict[int, str]:
+    found: dict[int, str] = {}
+    for pattern, template in _EXPLICIT_COUNTDOWN_RES:
+        for match in pattern.finditer(text):
+            value = _cn_small_int(match.group(1))
+            if value is not None:
+                found.setdefault(value, template.format(match.group(1)))
+    return found
+
+
+def _explicit_clock_minutes(text: str) -> set[int]:
+    found: set[int] = set()
+    for match in _EXPLICIT_CLOCK_RE.finditer(text):
+        hour = _cn_small_int(match.group("h"))
+        minute = (
+            30 if match.group("m") == "半"
+            else _cn_small_int(match.group("m2")) if match.group("m2")
+            else 0
+        )
+        if hour is None or minute is None or not (0 <= hour <= 23 and 0 <= minute < 60):
+            continue
+        prefix = text[max(0, match.start() - 3): match.start()]
+        context = match.group("ctx") or ""
+        suffix = text[match.end(): match.end() + 2]
+        if (
+            hour == 1 and minute == 0 and not context
+            and not re.match(r"[半钟整过]", suffix)
+            and not re.search(r"凌晨|早上|上午|中午|下午|傍晚|晚上|夜里|半夜|到|至|差|快|刚", prefix)
+        ):
+            continue
+        if hour == 1 and minute == 0 and re.match(r"[一点也都儿]", text[match.end(): match.end() + 1]):
+            continue
+        found.add(hour * 60 + minute)
+    return found
+
+
+def _format_clock_set(minutes: Iterable[int]) -> str:
+    parts = []
+    for value in sorted(minutes):
+        parts.append(f"{value // 60:02d}:{value % 60:02d}")
+    return "、".join(parts)
+
+
+def _explicit_timeline_contradictions(
+    text: str,
+    paras: list[str],
+    *,
+    chapter: int,
+    prior_fact_ledger: Iterable[Mapping[str, Any]],
+) -> list[dict[str, Any]]:
+    """时间线显性矛盾：倒计时跨日不递减 + 同一事件钟点在不同口供间漂移（无改口）。"""
+    results: list[dict[str, Any]] = []
+    entries = [
+        e for e in (prior_fact_ledger or [])
+        if isinstance(e, Mapping) and e.get("category") in ("time", "testimony")
+    ]
+    # 1) 倒计时：紧邻上一章记为 N 天，本章开头明确“第二天/天刚亮”，却仍写 N 天。
+    countdowns = _explicit_countdowns(text)
+    if countdowns and _EXPLICIT_NEXT_DAY_RE.search(text[:260]):
+        for entry in entries:
+            if entry.get("category") != "time" or int(entry.get("chapter") or 0) != chapter - 1:
+                continue
+            prior_cd = _explicit_countdowns(
+                str(entry.get("value") or "") + "\n" + str(entry.get("evidence") or "")
+            )
+            common_days = set(prior_cd) & set(countdowns)
+            if not common_days:
+                continue
+            subject = str(entry.get("subject") or "")
+            subject_clean = re.sub(
+                r"省城|期限|时间|倒计时|钟楼|小满|去省城|招考", "", subject
+            )
+            if len(subject_clean) < 2:
+                subject_clean = subject
+            tokens = [
+                subject_clean[i:i + 2] for i in range(max(0, len(subject_clean) - 1))
+                if len(subject_clean[i:i + 2]) == 2
+            ]
+            for p_index, para in enumerate(paras, 1):
+                if not any(tok in para for tok in tokens):
+                    continue
+                # 只接受与旧账相同天数的段落
+                para_cd = _explicit_countdowns(para)
+                if not (set(para_cd) & common_days):
+                    continue
+                day = sorted(common_days)[0]
+                previous_text = _clip(
+                    str(entry.get("evidence") or entry.get("value") or ""), 120
+                )
+                quote = _clip(para, 160)
+                results.append({
+                    "kind": "timeline_countdown_conflict",
+                    "code": "explicit_state_contradiction",
+                    "document": subject or "期限",
+                    "claim": countdowns[day],
+                    "claim_category": "timeline",
+                    "claim_paragraph": p_index,
+                    "claim_quote": quote,
+                    "evidence": _clip(
+                        f"第{p_index}段：{quote}；第{entry.get('chapter')}章旧账：{previous_text}",
+                        MAX_EVIDENCE_CHARS,
+                    ),
+                    "prior_evidence": previous_text,
+                    "reason": (
+                        f"第{entry.get('chapter')}章记“{subject}”为“{countdowns[day]}”，"
+                        f"本章开头已明确进入次日/隔日，第{p_index}段却仍写“{_clip(para, 60)}”，"
+                        "倒计时未随时间递减且无改期说明"
+                    ),
+                })
+                break
+            if results:
+                break
+    # 2) 钟点漂移：同一事件旧口供给出 10 点多，本章新场景却统一成 9 点半；已在本章前
+    #    更新过钟点的后续章节不重复报。仅用于船次/末班等强时间约束场景。
+    if len(results) < 2:
+        times_by_subject: dict[str, set[int]] = {}
+        for entry in entries:
+            if entry.get("category") != "testimony":
+                continue
+            subject_key = str(entry.get("subject") or "")
+            minutes = _explicit_clock_minutes(
+                str(entry.get("value") or "") + "\n" + str(entry.get("evidence") or "")
+            )
+            if minutes:
+                times_by_subject.setdefault(subject_key, set()).update(minutes)
+        for entry in entries:
+            if entry.get("category") != "testimony":
+                continue
+            subject = str(entry.get("subject") or "")
+            value = str(entry.get("value") or "")
+            evidence = str(entry.get("evidence") or "")
+            if not _EXPLICIT_EVENT_KEY_RE.search(subject + value):
+                continue
+            prior_times = _explicit_clock_minutes(value + "\n" + evidence)
+            if not prior_times:
+                continue
+            known_times = times_by_subject.get(subject, set())
+            for p_index, para in enumerate(paras):
+                current_times = _explicit_clock_minutes(para)
+                if not current_times or current_times & prior_times:
+                    continue
+                window = "\n".join(paras[max(0, p_index - 1): p_index + 2])
+                window_times = _explicit_clock_minutes(window)
+                if window_times & prior_times:
+                    continue
+                if not _EXPLICIT_EVENT_KEY_RE.search(window):
+                    continue
+                prior_qual = set(_EXPLICIT_DATE_QUAL_RE.findall(subject + value + evidence))
+                window_qual = set(_EXPLICIT_DATE_QUAL_RE.findall(window))
+                if prior_qual != window_qual:
+                    continue
+                if current_times & known_times:
+                    # 前章账本已经记录了同样的新钟点：分歧在前章已出现，不重复追责。
+                    continue
+                quote = _clip(window, 160)
+                prior_quote = _clip(evidence or value, 120)
+                results.append({
+                    "kind": "timeline_clock_conflict",
+                    "code": "explicit_state_contradiction",
+                    "document": subject or "船次",
+                    "claim": _format_clock_set(current_times),
+                    "claim_category": "timeline",
+                    "claim_paragraph": p_index + 1,
+                    "claim_quote": quote,
+                    "evidence": _clip(
+                        f"第{p_index + 1}段：{quote}；第{entry.get('chapter')}章旧口供：{prior_quote}",
+                        MAX_EVIDENCE_CHARS,
+                    ),
+                    "prior_evidence": prior_quote,
+                    "reason": (
+                        f"第{entry.get('chapter')}章{entry.get('speaker') or ''}对“{subject}”给出的时间"
+                        f"（{_format_clock_set(prior_times)}）与本章新场景的钟点"
+                        f"（{_format_clock_set(current_times)}）不一致，且未写明记错/改口"
+                    ),
+                })
+                break
+            if len(results) >= 2:
+                break
+    return results[:2]
+
+
+_EXPLICIT_POSSESSION_RE = re.compile(
+    r"掏出|摸出|拿出|取出|揣进|揣着|塞进|放进|戴到|戴在|拎着|提着|抱着|解开|打开|摊开"
+)
+_EXPLICIT_TRANSFER_RE = re.compile(
+    r"递给|交给|塞给|还给|归还|转交|送还|递到|交到|拿给|借给|托付|换给|塞进|搁在|放到"
+)
+_EXPLICIT_NONPERSON_RE = re.compile(
+    r"铺|屋|桌|抽屉|柜台|玻璃|包|箱|手|口|里|下|上|内|怀|墙|门|窗|口袋|兜|盒|架|梁|台"
+)
+_EXPLICIT_KEY_OBJECT_RE = re.compile(r"表|钥匙|钟锤|铜锤|信物|印章")
+
+
+def _explicit_object_tokens(obj: Any) -> list[str]:
+    key = _subject_key(obj)
+    tokens = {key} if key else set()
+    core = re.sub(
+        r"^(?:那张|那只|那封|那台|那本|那把|那个|姐姐的|钟楼的|旧|老|破|新)+", "", key
+    )
+    if len(core) >= 2:
+        tokens.add(core)
+    if "的" in key:
+        tail = key.rsplit("的", 1)[-1]
+        if len(tail) >= 2:
+            tokens.add(tail)
+    return sorted(tokens, key=len, reverse=True)
+
+
+def _explicit_handoff_contradictions(
+    paras: list[str],
+    *,
+    chapter: int,
+    prior_fact_ledger: Iterable[Mapping[str, Any]],
+    prior_object_ledger: Iterable[Mapping[str, Any]],
+    object_events: Iterable[Mapping[str, Any]],
+    known_people: Iterable[str] | None,
+) -> list[dict[str, Any]]:
+    """物件转手：前章账本仍由甲持有/交付，本章乙直接掏出/打开持有且无转交过程。"""
+    prior_facts = [e for e in (prior_fact_ledger or []) if isinstance(e, Mapping)]
+    prior_objects = [e for e in (prior_object_ledger or []) if isinstance(e, Mapping)]
+    current_objects = [e for e in (object_events or []) if isinstance(e, Mapping)]
+    holdings: dict[str, dict[str, Any]] = {}
+    for entry in prior_objects:
+        obj = str(entry.get("object") or "")
+        holder = str(entry.get("holder") or "")
+        if not obj or not holder or _EXPLICIT_NONPERSON_RE.search(holder):
+            continue
+        if not _EXPLICIT_KEY_OBJECT_RE.search(obj):
+            continue
+        holdings.setdefault(obj, {
+            "holder": holder,
+            "chapter": entry.get("last_seen_chapter") or entry.get("chapter"),
+        })
+    for entry in prior_facts:
+        if entry.get("category") != "custody" or int(entry.get("chapter") or 0) != chapter - 1:
+            continue
+        obj = str(entry.get("subject") or "")
+        holder = str(entry.get("holder") or "")
+        if not obj or not holder or _EXPLICIT_NONPERSON_RE.search(holder):
+            continue
+        if not _EXPLICIT_KEY_OBJECT_RE.search(obj):
+            continue
+        holdings.setdefault(obj, {"holder": holder, "chapter": entry.get("chapter")})
+    people: set[str] = {
+        str(name).strip() for name in (known_people or [])
+        if 2 <= len(str(name).strip()) <= 4 and not _EXPLICIT_NONPERSON_RE.search(str(name))
+    }
+    for collection in (prior_objects, prior_facts, current_objects):
+        for entry in collection:
+            for key in ("holder", "speaker", "actor", "recipient", "from_holder", "holder_after"):
+                value = str(entry.get(key) or "").strip()
+                if 2 <= len(value) <= 4 and not _EXPLICIT_NONPERSON_RE.search(value):
+                    people.add(value)
+    results: list[dict[str, Any]] = []
+    for obj, info in holdings.items():
+        holder = str(info.get("holder") or "")
+        holder_chapter = info.get("chapter")
+        tokens = _explicit_object_tokens(obj)
+        # 前章/本章 object_events 已明确写出合法转交/归还 → 豁免。
+        exempt = False
+        for event in current_objects:
+            event_obj = event.get("object")
+            if not any(
+                tok in _explicit_object_tokens(event_obj) or tok == _subject_key(event_obj)
+                for tok in tokens
+            ):
+                continue
+            from_holder = str(event.get("from_holder") or "")
+            holder_after = str(event.get("holder_after") or "")
+            action = str(event.get("action") or "")
+            if holder_after and holder_after != holder and (
+                from_holder == holder or action in ("handed_over", "returned", "reacquired", "found")
+            ):
+                exempt = True
+                break
+        if exempt:
+            continue
+        for para in paras:
+            for clause in re.split(r"[。！？；\n]", para):
+                if (
+                    holder in clause
+                    and any(tok in clause for tok in tokens)
+                    and _EXPLICIT_TRANSFER_RE.search(clause)
+                ):
+                    exempt = True
+                    break
+            if exempt:
+                break
+        if exempt:
+            continue
+        for p_index, para in enumerate(paras, 1):
+            sentences = [x.strip() for x in re.split(r"(?<=[。！？])", para) if x.strip()]
+            hit = False
+            for s_index, sentence in enumerate(sentences):
+                mentions = [(sentence.find(person), person) for person in people if person in sentence]
+                if not mentions:
+                    continue
+                _, possessor = min(mentions)
+                if possessor == holder:
+                    continue
+                verb = _EXPLICIT_POSSESSION_RE.search(sentence)
+                if not verb:
+                    continue
+                scope = sentence
+                if (
+                    not any(tok in sentence for tok in tokens)
+                    and s_index + 1 < len(sentences)
+                    and re.match(r"^(?:里头|里面|包着|是|里面是|里头是)", sentences[s_index + 1])
+                ):
+                    scope = sentence + " " + sentences[s_index + 1]
+                hit_tokens = [tok for tok in tokens if tok in scope]
+                if not hit_tokens:
+                    continue
+                first_obj = min(scope.find(tok) for tok in hit_tokens)
+                if first_obj < verb.start() and not _EXPLICIT_POSSESSION_RE.search(scope[first_obj:]):
+                    continue
+                after = scope[verb.start():]
+                if holder in scope:
+                    continue
+                if re.search(
+                    r"(?:没|未|不曾)[^。！？\n]{0,4}"
+                    r"(?:掏出|摸出|拿出|取出|揣进|揣着|塞进|放进|戴到|戴在|拎着|提着|抱着|解开|打开|摊开)",
+                    scope,
+                ):
+                    continue
+                if re.search(r"另一|第二|自己那块|自己的那块|新买|新表|那块表|那块怀表|别的表", scope):
+                    continue
+                if any(person in after for person in people - {holder, possessor}):
+                    continue
+                quote = _clip(scope, 160)
+                results.append({
+                    "kind": "object_handoff_conflict",
+                    "code": "explicit_state_contradiction",
+                    "document": obj,
+                    "claim": f"{possessor}持有",
+                    "claim_category": "handoff",
+                    "claim_paragraph": p_index,
+                    "claim_quote": quote,
+                    "prior_holder": holder,
+                    "prior_chapter": holder_chapter,
+                    "evidence": _clip(
+                        f"第{p_index}段：{quote}；第{holder_chapter}章账本：{obj}由{holder}持有",
+                        MAX_EVIDENCE_CHARS,
+                    ),
+                    "reason": (
+                        f"第{holder_chapter}章“{obj}”由{holder}持有/交付，本章第{p_index}段却写"
+                        f"{possessor}直接持有/取出（“{_clip(sentence, 60)}”），未写{holder}→{possessor}"
+                        "的转交、归还或另一件同物区分"
+                    ),
+                })
+                hit = True
+                break
+            if hit:
+                break
+        if len(results) >= 2:
+            break
+    return results[:2]
+
+
+def _explicit_state_contradictions(
+    text: str,
+    *,
+    prior_fact_ledger: Iterable[Mapping[str, Any]] | None = None,
+    prior_object_ledger: Iterable[Mapping[str, Any]] | None = None,
+    object_events: Iterable[Mapping[str, Any]] | None = None,
+    known_people: Iterable[str] | None = None,
+    chapter: int | None = None,
+) -> list[dict[str, Any]]:
+    """显性状态矛盾：表单/材料/口供/时间线/物件转手（Round 18 扩展，保守校准）。"""
+    paras = _paragraphs(text)
+    if not paras:
+        return []
+    results = _explicit_form_contradictions(text)
+    results.extend(_explicit_material_contradictions(paras))
+    results.extend(_explicit_testimony_contradictions(paras, prior_fact_ledger or []))
+    chapter_no = int(chapter or 0)
+    if chapter_no:
+        results.extend(_explicit_timeline_contradictions(
+            text, paras, chapter=chapter_no, prior_fact_ledger=prior_fact_ledger or []
+        ))
+        results.extend(_explicit_handoff_contradictions(
+            paras, chapter=chapter_no,
+            prior_fact_ledger=prior_fact_ledger or [],
+            prior_object_ledger=prior_object_ledger or [],
+            object_events=object_events or [],
+            known_people=known_people,
+        ))
+    # 去重并按严重度（表单/材料/口供/时间线/转手）稳定排序
+    seen: set[tuple[str, str, int]] = set()
+    unique: list[dict[str, Any]] = []
+    for item in results:
+        key = (
+            str(item.get("kind") or ""),
+            str(item.get("claim") or ""),
+            int(item.get("claim_paragraph") or 0),
+        )
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(item)
+    return unique[:6]
+
+
 def _normalize_finale(
     raw: Any,
     *,
@@ -2393,8 +3153,14 @@ def _normalize_finale(
             reason = (reason + "；" if reason else "") + "证据未在正文中逐字定位，降级为 uncertain"
             status = "uncertain"
         if key == "ending_action" and status == "passed" and policy.get("ending_action"):
-            if not _quote_in_last_paragraph(evidence, text):
-                reason = (reason + "；" if reason else "") + "最后动作证据必须来自最后一段"
+            max_tail = int(getattr(settings, "authorial_ending_afterglow_chars", 30))
+            tail_chars = _ending_evidence_tail_chars(evidence, text)
+            if tail_chars is None or tail_chars > max_tail:
+                shown = "定位不到" if tail_chars is None else f"{tail_chars} 字"
+                reason = (
+                    (reason + "；" if reason else "")
+                    + f"最后动作证据未落在最后一段，且其后仍有 {shown}续写（上限 {max_tail} 字余韵）"
+                )
                 status = "uncertain"
         if key == "core_action_fulfilled" and status == "passed" and deferral_hints:
             snippets = "；".join(
@@ -2882,7 +3648,6 @@ def normalize_report(
 ) -> dict[str, Any]:
     prior_fact_ledger = list(prior_fact_ledger or [])
     prior_object_ledger = list(prior_object_ledger or [])
-    explicit_contradictions = _explicit_state_contradictions(text)
     must_not_results, must_not_passed = _normalize_must_not(
         list(policy.get("must_not") or []), data.get("must_not_results"), text
     )
@@ -2951,90 +3716,90 @@ def normalize_report(
         prior_fact_ledger, data.get("prior_fact_checks"), text
     )
     fact_by_entry = {str(check.get("entry_id")): check for check in prior_fact_checks}
-    prior_fact_by_key = {
-        _fact_key(str(entry.get("category") or ""), str(entry.get("subject") or ""),
-                  str(entry.get("speaker") or "")): entry
-        for entry in prior_fact_ledger
-    }
-    latest_fact: dict[tuple[str, str, str], dict[str, Any]] = {}
+    def _base_fact_check(prior: Mapping[str, Any], event: Mapping[str, Any], status: str) -> dict[str, Any]:
+        prior_id = str(prior.get("entry_id") or "")
+        return {
+            "entry_id": prior_id,
+            "category": prior.get("category"),
+            "category_label": FACT_CATEGORY_LABELS.get(str(prior.get("category") or ""), ""),
+            "subject": prior.get("subject"),
+            "value": prior.get("value"),
+            "holder": prior.get("holder") or "",
+            "speaker": prior.get("speaker") or "",
+            "prior_chapter": prior.get("chapter"),
+            "prior_evidence": prior.get("evidence"),
+            "status": status,
+            "evidence": event.get("evidence") or "",
+            "evidence_verified": bool(event.get("evidence_verified")),
+            "reason": "",
+            "source": "deterministic",
+        }
+
+    processed_fact_ids: set[str] = set()
     for event in fact_events:
-        if event.get("evidence_verified"):
-            latest_fact[_fact_key(event["category"], event["subject"], event.get("speaker") or "")] = event
-    verified_transfers = [
-        event for event in state_events
-        if event.get("evidence_verified")
-        and event.get("action") in ("handed_over", "returned", "found", "reacquired")
-    ]
-    for key, event in latest_fact.items():
-        prior = prior_fact_by_key.get(key)
+        if not event.get("evidence_verified"):
+            continue
+        prior = _match_prior_fact_entry(prior_fact_ledger, event, exclude_ids=processed_fact_ids)
         if prior is None:
             continue
-        if not _fact_changed_materially(key[0], prior, event):
-            continue
         prior_id = str(prior.get("entry_id") or "")
+        if prior_id:
+            processed_fact_ids.add(prior_id)
+        category = str(prior.get("category") or event.get("category") or "")
         check = fact_by_entry.get(prior_id)
-        transfer_ok = bool(
-            key[0] == "custody"
-            and any(
-                _subject_key(ev.get("subject"))
-                and (
-                    _subject_key(ev.get("subject")) == _subject_key(prior.get("subject"))
-                    or _subject_key(ev.get("subject")) in _subject_key(prior.get("subject"))
-                    or _subject_key(prior.get("subject")) in _subject_key(ev.get("subject"))
-                )
-                for ev in verified_transfers
-            )
-        )
-        if transfer_ok:
+        if not _fact_changed_materially(category, prior, event):
+            # 同一事实的别名/简称延续（如“旧胶卷”→“旧胶卷底片”）：用已验证事件证据
+            # 补正因轻微转述失配而降级的 uncertain，不改变旧值。
+            if check is not None and check.get("status") in ("uncertain", "not_referenced"):
+                check.update({
+                    "status": "consistent",
+                    "evidence": event.get("evidence") or check.get("evidence") or "",
+                    "evidence_verified": True,
+                    "reason": (
+                        f"本章事实事件“{event.get('subject')}”与旧记录“{prior.get('subject')}”"
+                        "为同一事实的别名/同义延续，证据已由原文定位"
+                    ),
+                    "source": "deterministic_fact_event",
+                })
+                if check.get("reported_status") in ("uncertain", "not_referenced"):
+                    check.pop("reported_status", None)
+            continue
+        update_reason = _fact_update_reason(category, prior, event, state_events, check)
+        if update_reason and not (check and check.get("status") == "contradicted"):
             if check is None:
-                check = {
-                    "entry_id": prior_id,
-                    "category": prior.get("category"),
-                    "category_label": FACT_CATEGORY_LABELS.get(str(prior.get("category") or ""), ""),
-                    "subject": prior.get("subject"),
-                    "value": prior.get("value"),
-                    "holder": prior.get("holder") or "",
-                    "speaker": prior.get("speaker") or "",
-                    "prior_chapter": prior.get("chapter"),
-                    "prior_evidence": prior.get("evidence"),
-                    "status": "updated",
-                    "evidence": event.get("evidence") or "",
-                    "evidence_verified": bool(event.get("evidence_verified")),
-                    "reason": "正文明确写出物件转交/归还过程，持有人更新",
-                    "source": "deterministic_transfer",
-                }
+                check = _base_fact_check(prior, event, "updated")
+                check["reason"] = update_reason
+                check["source"] = (
+                    "llm_updated" if update_reason.startswith("验收确认")
+                    else "deterministic_transfer"
+                    if any(word in update_reason for word in ("转交", "收置", "销毁"))
+                    else "deterministic_fact_update"
+                )
                 prior_fact_checks.append(check)
                 fact_by_entry[prior_id] = check
-            elif check.get("status") not in ("updated", "contradicted"):
-                check["status"] = "updated"
-                check["evidence"] = event.get("evidence") or check.get("evidence") or ""
-                check["evidence_verified"] = bool(
-                    check.get("evidence_verified") or event.get("evidence_verified")
-                )
-                check["reason"] = "正文明确写出物件转交/归还过程，持有人更新"
-                check["source"] = "deterministic_transfer"
+            else:
+                check.update({
+                    "status": "updated",
+                    "evidence": event.get("evidence") or check.get("evidence") or "",
+                    "evidence_verified": True,
+                    "reason": update_reason,
+                    "source": (
+                        "llm_updated" if update_reason.startswith("验收确认")
+                        else "deterministic_transfer"
+                        if any(word in update_reason for word in ("转交", "收置", "销毁"))
+                        else "deterministic_fact_update"
+                    ),
+                })
+                if check.get("reported_status") in ("consistent", "uncertain"):
+                    check.pop("reported_status", None)
             continue
         if check is not None and check.get("status") in ("updated", "contradicted", "uncertain"):
             continue
         reason = "事实与前章记录不同，但验收未确认是明确更新/更正；按未通过处理"
         if check is None:
-            check = {
-                "entry_id": prior_id,
-                "category": prior.get("category"),
-                "category_label": FACT_CATEGORY_LABELS.get(str(prior.get("category") or ""), ""),
-                "subject": prior.get("subject"),
-                "value": prior.get("value"),
-                "holder": prior.get("holder") or "",
-                "speaker": prior.get("speaker") or "",
-                "prior_chapter": prior.get("chapter"),
-                "prior_evidence": prior.get("evidence"),
-                "status": "uncertain",
-                "evidence": event.get("evidence") or "",
-                "evidence_verified": bool(event.get("evidence_verified")),
-                "reason": reason,
-                "source": "deterministic",
-                "reported_status": "consistent",
-            }
+            check = _base_fact_check(prior, event, "uncertain")
+            check["reason"] = reason
+            check["reported_status"] = "consistent"
             prior_fact_checks.append(check)
             fact_by_entry[prior_id] = check
         else:
@@ -3067,6 +3832,14 @@ def normalize_report(
     )
     object_ledger_after, object_conflicts = _apply_object_events(
         prior_object_ledger, object_events, chapter=chapter, known_people=known_people,
+    )
+    explicit_contradictions = _explicit_state_contradictions(
+        text,
+        prior_fact_ledger=prior_fact_ledger,
+        prior_object_ledger=prior_object_ledger,
+        object_events=object_events,
+        known_people=known_people,
+        chapter=chapter,
     )
 
     state_continuity_passed = bool(
@@ -3266,11 +4039,12 @@ def normalize_report(
             "layer": "continuity",
             "code": "explicit_state_contradiction",
             "ref": f"p{contradiction.get('claim_paragraph')}:{contradiction.get('claim')}",
-            "message": f"同段/相邻段显性状态矛盾：{contradiction.get('reason')}",
+            "message": f"显性状态矛盾：{contradiction.get('reason')}",
             "evidence": contradiction.get("evidence") or "",
             "reason": contradiction.get("reason") or "",
             "document": contradiction.get("document"),
             "claim": contradiction.get("claim"),
+            "kind": contradiction.get("kind"),
             "empty_fields": contradiction.get("empty_fields") or [],
         })
     for row in overused_focus:
@@ -3799,13 +4573,15 @@ REPAIR_SYSTEM = """你是中文小说的“章节合同定向返修编辑”。�
 1. 只输出修订后的完整中文正文本身；不要输出解释、修改说明、markdown 代码围栏、标题或 JSON。
 2. 逐条修复 blocking 中列出的问题：
    - 违反 must_not 的句子必须改写或删掉；required_change 未兑付时必须真正写出动作/结果；
-   - 终章（chapter_role=finale 或出现 finale/finale_ending_action 阻断）：先完成 required_change 与 ending_action 的全部动作，再停笔。
-     最后一段必须按合同顺序**完整覆盖 ending_action 的每个动作、对象与方向**（可用最小幅度同义改写，但不得漏项）；
-     最后一个动作写完后立刻结束全文，之后不得再追加任何句子、画面延伸、新物件、新声响、新疑问或主题总结
-     （例如不能在“交收音机/听雨”后再写“往渡口去”“车过两站”“海面上没有别的船”）。
+    - 终章（chapter_role=finale 或出现 finale/finale_ending_action 阻断）：先完成 required_change 与 ending_action 的全部动作，再停笔。
+     最后连续 3 段内必须按顺序完成并呈现 ending_action 的全部动作、对象与方向（可用最小幅度同义改写，但不得漏项）；
+     最后一个动作写完后至多保留一句不超过 30 字、不引入新人物/关键物件/信息/谜团/新场景/主题总结的余韵
+     （如“车门开了，她抬脚上去。”），随后立刻结束全文；超过 30 字或继续写新场景/新对话/后续行程/新画面/主题总结
+     （如船离岸、取片单对话、海面、车过两站、报站、点题）都不允许。
      不得靠复写前文已经完成的收束动作块来凑 ending_action：若同一动作块已在中段出现，删除末段复写并让首次完成处成为结尾，
      或重写末段使同一收束动作只在全文出现一次、同时覆盖合同动作；不得在正文中段与末段重复拉卷帘门/挂纸牌/出发。
-     若 repair_attempt_note 指出上一轮未改正文或改得更差：本轮必须重写结尾 1–3 段（可保留前文），不要重复原结尾；最后一段即全文最后一句。
+     若 repair_attempt_note 指出上一轮未改正文或改得更差：本轮必须重写结尾 1–3 段（可保留前文），不要重复原结尾；
+     让最后动作完成处（可加 ≤30 字一句余韵）成为全文结尾。
    - 不可逆状态冲突必须改掉本章的矛盾动作或补写合法过程（烧毁/销毁/交出的物件不得复活；已拆/停电/锁门不得无过程复原）；
    - 事实冲突必须修正为与前序账本一致，或明确写出改变过程（时间/数字/口供/位置/持有人不可静默漂移）；
    - 物件重复/状态冲突（object_conflicts / prior_object_ledger）：同一关键物件不得在本章重复交出、重复冲洗/显影、
@@ -3814,9 +4590,16 @@ REPAIR_SYSTEM = """你是中文小说的“章节合同定向返修编辑”。�
    - 物件持有人漂移（object_holder_conflict）：若前序账本持有人为甲，本章却由乙直接交出/取走/使用同一物件且无转交/归还过程，
      必须改回甲持有，或补写甲→乙的合法转交过程；不得把不同物件（如“第二卷旧胶卷”与“旧胶卷”）混用同一名称。
      若阻断来自“回忆/否定提及已烧毁物件”的误判，不要改动正文的回忆句；保留其作为回忆的写法即可。
-   - 同段/相邻段显性状态矛盾（explicit_state_contradiction）：同一份表单/证件/文件写“姓名空着/照片没贴/未签字”，
-     就不得让角色说“我填完了/签好了”。必须修正矛盾的一侧：删除不实的完成声明（改为“还没填完/照片没贴，先交上去”等真实状态）
-     或补写实际完成过程；不得只改标签掩盖矛盾，也不得把不同字段的合法状态混为矛盾（如“签名已签好、日期空着”本身不矛盾）。
+   - 显性状态矛盾（explicit_state_contradiction，按 kind 修复）：
+     * form_completion_conflict：同一份表单/证件写“姓名空着/照片没贴/未签字”，就不得让角色说“我填完了/签好了”。
+       删除不实完成声明或补写实际完成过程；不得把不同字段合法状态混为矛盾（如“签名已签好、日期空着”不矛盾）。
+     * material_state_conflict：同一材料不能既“没拆封”又“已经配好/用过”；改为一致状态，或补写拆封/配制过程并让“没拆封”说法失效。
+     * testimony_reversal_conflict：同一人物前章旧口供含某行为，本章却直接否认且无改口说明；必须补写明确改口/承认先前说谎/
+       记错，或让口供与旧账一致。不得靠悄悄改掉关键事实绕过。
+     * timeline_countdown_conflict / timeline_clock_conflict：倒计时跨日未递减，或同一船次/末班钟点前后漂移；
+       改为一致时间，或写明改期/记错/改口。
+     * object_handoff_conflict：前章账本仍由甲持有/交付，本章乙直接掏出/打开持有；补写甲→乙的合法转交/归还过程，
+       或区分为另一件同物；不得让关键物件无过程换手。
    - 母题超限时减少重复意象/动作：找到 blocking 所指 focus entry（见 focus_entries/focus_usage），
      把该锚点在正文中的明确出现次数降到 motif_cap 以下；删除/合并重复的意象、动作、比喻与复述，
      只保留一次带来新信息或状态变化的描写；不要靠换同义词继续复读。
@@ -3868,6 +4651,7 @@ def _repair_prompt(
         "chapter_role": policy.get("chapter_role"),
         "required_change": policy.get("required_change"),
         "ending_action": policy.get("ending_action"),
+        "ending_afterglow_chars": int(getattr(settings, "authorial_ending_afterglow_chars", 30)),
         "must_not": [
             {"id": f"must_not_{i:03d}", "text": item}
             for i, item in enumerate(policy.get("must_not") or [], 1)
@@ -3916,11 +4700,16 @@ def _repair_prompt(
         ],
         "explicit_contradictions": [
             {
+                "kind": item.get("kind"),
                 "document": item.get("document"), "claim": item.get("claim"),
                 "claim_category": item.get("claim_category"),
                 "claim_paragraph": item.get("claim_paragraph"),
                 "claim_quote": item.get("claim_quote"),
                 "empty_fields": item.get("empty_fields"),
+                "evidence": item.get("evidence"),
+                "prior_evidence": item.get("prior_evidence"),
+                "prior_holder": item.get("prior_holder"),
+                "prior_chapter": item.get("prior_chapter"),
                 "reason": item.get("reason"),
             }
             for item in (report.get("explicit_contradictions") or [])[:4]
