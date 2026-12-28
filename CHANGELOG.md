@@ -3,6 +3,19 @@
 格式：`## 版本（YYYY-MM-DD）` + 分组条目（新增 / 变更 / 修复 / 安全）。
 版本号与根目录 `VERSION` 一致，`/healthz` 的 `version` 字段就是它。
 
+## LLM 语义矛盾裁判原型、新 seed 留出集与人工标注/盲评材料包（2026-12-29，未发版）
+
+### 新增与变更
+
+- **带逐字证据核对的 LLM 语义矛盾裁判原型**（`backend/app/authoriality/semantic_judge.py`，advisory，默认验收链路未调用）：两轮生成+严格复核；current_quote/prior_quote 必须逐字回查（跨章缺/过短拒绝；同章材料/表单允许另一端在正文）；供应商/JSON/复核失败 fail-closed `uncertain`；模型声称 contradiction 无候选降 uncertain；不写库、不改正文、不自动阻断/通过。新增 `tests/test_semantic_judge.py` 4 测试。
+- **新模型评估**（Zhipu `glm-4-flash-250414`；更强 `glm-4.6`/`glm-4.5-air` 余额不足 429 code 1113、MiniMax 402、SiliconFlow 无 key）：合成 41 例（作者自动标签）TP17/FP18/FN1/TN5，precision 48.6%、recall 94.4%、FPR 78.3%；困难改写 6/6（确定性规则 0/6），核心 35 例 TP11/FP18/FN1/TN12；确定性 ∪ 语义覆盖正例 18/18 但 18 FP 全来自语义裁判。**结论：高召回候选队列/人工前筛，不可自动阻断/通过。**
+- **新 seed 留出集**：Round12 seed202+303 B 臂 36 章（旧合同/旧提示，未用于 R13–R19 规则设计）；seed202 18 章 AI 预标（非人工标签）：reviewed 17/invalid_json 1、contradiction 5/uncertain 13、5 条通过逐字证据候选、12 条被拒；作者复查 5/5 疑似误报；留出 36 章同章确定性规则 0 命中。**无人工标签、无真人盲评。**
+- **人工/盲评材料包**：`heldout_human_annotation/`（36 章文本+空白 36 行标注表+指南；AI 预标隔离于 `ai_prelabels_do_not_show_before_first_pass/`）；`blind_review_r18b_vs_r17b/`+zip（9 文件匿名盲评包，无映射/AI 评分；映射单独保存）；`HUMAN_REVIEW_COORDINATOR.md`。真人标注/盲评尚未执行。
+
+### 测试与门禁
+
+- 代码提交 `e067f0a`；定向 12 文件 **226 passed / 0 failed / 0 errors / 0 skipped，15.956s**（R19 222，+4）；全量门禁 **tests=6989 failures=0 errors=0 skipped=0，1032.254s（17m12s）**（R19 6985，+4）；CI 代码 run `52355923017` **success**。文档提交/最终 CI 见交付说明。语义裁判原型为 advisory，默认验收链路未调用；未扩网格/未生成新 B 臂，真人标注/盲评待负责人安排。
+
 ## 独立域验证与旧门残余误报收窄（2026-12-29，未发版）
 
 ### 修复与变更
