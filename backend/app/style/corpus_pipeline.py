@@ -193,7 +193,10 @@ def run_corpus_pipeline(
         and state.get("status") == "done"
     ):
         return {**state, "status": "skipped", "reason": "already_done"}
-    if not force and state.get("status") in BUSY_STATUSES:
+    # 手动 /process 会先把状态写 queued 再入队；queued 是「已受理、等本任务
+    # 开始」，不是「已有别的任务在跑」。真正的并发在入口用 running 拦住。
+    # 旧逻辑把 queued 也当 BUSY 返回 skipped，导致手动重跑/回填永远卡 queued。
+    if not force and state.get("status") == "running":
         return {**state, "status": "skipped", "reason": "already_running"}
 
     if provider is None:
@@ -392,3 +395,49 @@ def run_corpus_pipeline(
                 failed_at=datetime.now(timezone.utc).isoformat(),
             )
         raise
+
+
+def corpus_engine_ready(db: Session, project) -> bool:
+    """新蒸馏引擎是否已产出可供生成使用的书级规则卡。
+
+    就绪判据：项目引用的至少一本书已跑完 `corpus_pipeline`，且该书有
+    active 的 `project_id=0` 规则卡（`ind_`/`scene_`/`beat_`/`dim_`）。
+    只看 pipeline_json.status=done 不够：单步失败也会标 done；只看「有卡」
+    也可能拿到旧版本卡，所以两者同时满足。旧 `style_narrative` 仍是优先
+    兼容路径（见 generation.engine._require_distill_ready）。
+    """
+    from app.models import RawNovel, StyleRuleCard
+
+    ids: list[int] = []
+    for value in (getattr(project, "reference_novel_ids", None) or []):
+        try:
+            ids.append(int(value))
+        except (TypeError, ValueError):
+            continue
+    if not ids:
+        return False
+    ready_books: set[int] = set()
+    for nid in ids:
+        novel = db.get(RawNovel, nid)
+        if novel is None:
+            continue
+        state = novel.pipeline_json if isinstance(novel.pipeline_json, dict) else {}
+        if str(state.get("status") or "") in ("done", "skipped"):
+            ready_books.add(nid)
+    if not ready_books:
+        return False
+    cards = db.scalars(
+        select(StyleRuleCard).where(
+            StyleRuleCard.project_id == 0,
+            StyleRuleCard.status == "active",
+        )
+    ).all()
+    for card in cards:
+        source = card.source if isinstance(card.source, dict) else {}
+        try:
+            nid = int(source.get("novel_id") or 0)
+        except (TypeError, ValueError):
+            continue
+        if nid in ready_books:
+            return True
+    return False

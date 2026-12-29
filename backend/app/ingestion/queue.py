@@ -7,23 +7,85 @@
 from __future__ import annotations
 
 import logging
+from datetime import datetime, timezone
 
 from fastapi import BackgroundTasks
 
 logger = logging.getLogger(__name__)
 
 
-def process_in_background(novel_id: int, options: dict | None = None) -> None:
+def _record_pipeline_usage(
+    novel_id: int, started_at: datetime, source: str,
+) -> None:
+    """把本次流水线的 LLM 用量/耗时落到 `pipeline_json`（独立短会话）。"""
     from app.db import SessionLocal
-    from app.style.corpus_pipeline import run_corpus_pipeline
+    from app.models import LlmUsageEvent, RawNovel
+    from sqlalchemy import select
 
     db = SessionLocal()
     try:
-        run_corpus_pipeline(db, int(novel_id), **(options or {}))
+        rows = db.scalars(
+            select(LlmUsageEvent).where(LlmUsageEvent.source == source)
+        ).all()
+
+        def _naive(value):
+            if value is None:
+                return None
+            return value.replace(tzinfo=None) if getattr(value, "tzinfo", None) else value
+
+        start = _naive(started_at)
+        rows = [r for r in rows if (_naive(r.created_at) or start) >= start]
+        prompt = sum(int(r.prompt_tokens or 0) for r in rows)
+        completion = sum(int(r.completion_tokens or 0) for r in rows)
+        total = sum(int(r.total_tokens or 0) for r in rows)
+        cost = sum(float(r.cost_cny or 0.0) for r in rows)
+        usage = {
+            "calls": len(rows),
+            "prompt_tokens": prompt,
+            "completion_tokens": completion,
+            "total_tokens": total,
+            "cost_cny": round(cost, 6),
+            "by_role": {
+                role: sum(1 for r in rows if str(r.role or "") == role)
+                for role in sorted({str(r.role or "") for r in rows})
+            },
+            "models": sorted({str(r.model or "") for r in rows if r.model}),
+        }
+        elapsed = round(
+            (datetime.now(timezone.utc) - started_at).total_seconds(), 2
+        )
+        novel = db.get(RawNovel, int(novel_id))
+        if novel is not None:
+            state = dict(novel.pipeline_json or {})
+            if usage["calls"] or not isinstance(state.get("usage"), dict):
+                state["usage"] = usage
+            state["last_run_elapsed_sec"] = elapsed
+            novel.pipeline_json = state
+            db.commit()
+    finally:
+        db.close()
+
+
+def process_in_background(novel_id: int, options: dict | None = None) -> None:
+    from app.db import SessionLocal
+    from app.llm.metering import usage_scope
+    from app.style.corpus_pipeline import run_corpus_pipeline
+
+    started = datetime.now(timezone.utc)
+    source = f"corpus_pipeline:{int(novel_id)}"
+    db = SessionLocal()
+    try:
+        # 归因到书：source 带 novel_id；后台线程没有请求级 project_id。
+        with usage_scope(source=source):
+            run_corpus_pipeline(db, int(novel_id), **(options or {}))
     except Exception:  # noqa: BLE001 - 后台失败写 pipeline_json，不能拖垮进程
         logger.exception("语料自动蒸馏失败 novel=%s", novel_id)
     finally:
         db.close()
+        try:
+            _record_pipeline_usage(int(novel_id), started, source)
+        except Exception:  # noqa: BLE001 - 计量失败不拖垮已完成的流水线
+            logger.exception("语料蒸馏用量记录失败 novel=%s", novel_id)
 
 
 def queue_corpus_pipeline(

@@ -2273,10 +2273,19 @@ def _require_distill_ready(db, project) -> None:
             return
     except Exception:  # noqa: BLE001 —— 新档案判定失败退回旧预检错误
         pass
+    # 新蒸馏引擎（corpus_pipeline）：书级规则卡 + pipeline done 也可放行。
+    try:
+        from app.style.corpus_pipeline import corpus_engine_ready
+
+        if corpus_engine_ready(db, project):
+            return
+    except Exception:  # noqa: BLE001 —— 判定失败退回旧预检错误
+        pass
     raise ValueError(
-        f"项目尚未提炼文风档案或镜头档案（当前档位：{cfg.name}）。请先调用 "
-        f"POST /api/projects/{project.id}/distill（旧叙事档案）或传 "
-        "kind=narrative_lens 跑新全本分析后再生成——"
+        f"项目尚未提炼文风档案、镜头档案或蒸馏引擎规则卡（当前档位：{cfg.name}）。"
+        "请先上传参考语料等待自动蒸馏完成，或调用 "
+        f"POST /api/projects/{project.id}/distill（旧叙事档案 / kind=narrative_lens）"
+        "后再生成——"
         "直接生成会同步触发分钟级提炼，请求必然超时。"
     )
 

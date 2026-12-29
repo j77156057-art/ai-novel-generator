@@ -11,9 +11,9 @@ from sqlalchemy.pool import StaticPool
 
 from app.db import Base
 from app.ingestion.store import ingest_text
-from app.models import NovelChunk, RawNovel
+from app.models import NovelChunk, Project, RawNovel, StyleRuleCard
 from app.style.corpus_pipeline import (
-    corpus_fingerprint, pipeline_status, run_corpus_pipeline,
+    corpus_engine_ready, corpus_fingerprint, pipeline_status, run_corpus_pipeline,
 )
 from app.style.scene_types import load_scene_types
 
@@ -136,3 +136,49 @@ def test_pipeline_status_and_fingerprint(db):
     assert status["status"] == "not_started"
     fingerprint = corpus_fingerprint(db, novel)
     assert len(fingerprint) == 32
+
+
+def test_queued_state_is_runnable_not_skipped(db):
+    """手动 /process 先把状态写 queued；后台任务必须继续跑，不能返回 skipped。"""
+    novel = _seed_novel(db)
+    novel.pipeline_json = {
+        **(novel.pipeline_json or {}),
+        "status": "queued",
+        "fingerprint": corpus_fingerprint(db, novel),
+    }
+    db.commit()
+    provider = _FakeProvider()
+    result = run_corpus_pipeline(
+        db, novel.id, provider,
+        run_dimensions=False, run_rules=False,
+        fill_scene_types=False, fill_dimensions=False, fill_beats=False,
+    )
+    assert result["status"] == "done", result
+    assert provider.calls == 1
+    assert novel.pipeline_json["status"] == "done"
+
+
+def test_corpus_engine_ready_requires_done_and_active_book_card(db):
+    novel = _seed_novel(db)
+    novel.pipeline_json = {"status": "done"}
+    db.commit()
+    project = Project(title="引擎就绪", reference_novel_ids=[novel.id])
+    db.add(project)
+    db.commit()
+    assert corpus_engine_ready(db, project) is False
+
+    db.add(StyleRuleCard(
+        project_id=0, card_id="ind_test_ready", dim="对白风格",
+        text="对话动作先行", scope={}, source={"novel_id": novel.id},
+        status="weak",
+    ))
+    db.commit()
+    assert corpus_engine_ready(db, project) is False
+
+    db.add(StyleRuleCard(
+        project_id=0, card_id="ind_test_ready2", dim="对白风格",
+        text="用短句打断对话", scope={}, source={"novel_id": novel.id},
+        status="active",
+    ))
+    db.commit()
+    assert corpus_engine_ready(db, project) is True

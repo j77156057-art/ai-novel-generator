@@ -31,7 +31,9 @@ from fastapi import BackgroundTasks, HTTPException  # noqa: E402
 from app.db import Base, SessionLocal, engine  # noqa: E402
 from app.generation.engine import _style_source_ids  # noqa: E402
 from app.generation.prompts import _narrative_block  # noqa: E402
-from app.models import AssistantWizardSession, NovelChunk, Project, RawNovel  # noqa: E402
+from app.models import (  # noqa: E402
+    AssistantWizardSession, NovelChunk, Project, RawNovel, StyleRuleCard,
+)
 from app.routers.assistant_wizard import _commit  # noqa: E402
 
 
@@ -370,3 +372,26 @@ def test_precheck_rejects_empty_or_stale_lens_archive(db, monkeypatch):
     db.refresh(project)
     with pytest.raises(ValueError, match="尚未提炼"):
         _require_distill_ready(db, project)
+
+
+def test_precheck_accepts_corpus_engine_ready_without_old_narrative(
+    db, monkeypatch,
+):
+    """新蒸馏引擎产出书级规则卡 + pipeline done 时，同样可放行生成预检。"""
+    from app.generation.engine import _require_distill_ready  # noqa: PLC0415
+    import app.style.narrative as narrative_mod  # noqa: PLC0415
+
+    monkeypatch.setattr(narrative_mod, "reusable_narrative", lambda *a, **k: None)
+    novel = _novel(db, "蒸馏引擎参考书", 2)
+    novel.pipeline_json = {"status": "done"}
+    db.commit()
+    project = _project(db, refs=[novel.id])
+    db.add(StyleRuleCard(
+        project_id=0, card_id="ind_precheck_ready", dim="对白风格",
+        text="用短句打断对话", scope={},
+        source={"novel_id": novel.id}, status="active",
+    ))
+    db.commit()
+    db.refresh(project)
+
+    _require_distill_ready(db, project)  # 不抛即通过
