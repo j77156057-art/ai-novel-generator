@@ -3,6 +3,20 @@
 格式：`## 版本（YYYY-MM-DD）` + 分组条目（新增 / 变更 / 修复 / 安全）。
 版本号与根目录 `VERSION` 一致，`/healthz` 的 `version` 字段就是它。
 
+## 冻结快照 A/B、硬门禁复测与连续性误报诊断（2026-12-29，未发版）
+
+### 修复与诊断
+
+- **连续性失败留痕**（`ba30d9b`）：`ContinuityBlocked` 保留 `candidate_text`/`diagnostics`（不进 422 `to_dict`）；时间冲突证据改为钟点所在句并附 `prev_evidence`/`prev_paragraph`；plot 冲突附双方原文/段号/offset。
+- **时间误报修复**：`continuity_guard._in_clause_plan` 识别假设/估算/约定/聊天约时间，扩展引号内未来计划词；R1 剑来 guard 失败候选（`07:00→06:30` 等 3 条 high）复检 high=0。
+- **跨章日期推进提示**：`plot_fulfillment.COMPARE/DEFEND` 明确前章“今天”与本章次日“今天都过了”可同时成立；r3 大奉 guard 同格复跑通过。
+- **冻结快照 A/B**（`docs/evidence/round34-frozen-ab-hardgate-20261229/`）：R33 快照重建后逐条一致；r1/r2 各 16 章、r3 4 章。guard 17/17 落库章节过 gate；plain 15 个落库章节 10/15 过 gate（3 次段数 57/45/45、2 次极短纯对白、1 次对白占比 14.1%）。
+- **当前代码 guard 组合** 8/8 落库、8/8 过 gate；r2 plain 8/8 落库、6/8 过 gate；非单次随机 A/B，仍不切默认。R34 36 章共 4,133,447 tokens / 1,177 次调用；生成 ~115k tokens/章，远高于蒸馏。
+
+### 测试与门禁
+
+- 定向 16 文件 **270 passed**（18.193s）；全量门禁 **tests=7014 failures=0 errors=0 skipped=0，1493.946s（24m54s）**（R33 7010，+4；`gate/full-gate.xml`，SHA-256 `326AE67BF029B50DF5AC2651EAF2BD6693D80BCA8F0BD3CB8ADB5A5675E6B94C`）；代码提交 `ba30d9b`，CI `52530406176` **success**；文档提交/最终 CI 见交付说明。
+
 ## 检索维度配额 + 2 书 × 2 故事 × 2 章/臂 A/B（2026-12-29，未发版）
 
 ### 新增与变更
