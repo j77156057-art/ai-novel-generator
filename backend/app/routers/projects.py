@@ -43,6 +43,7 @@ from app.models import (
     StyleDistill,
     StyleRuleCard,
     StyleSceneType,
+    StyleVoiceCard,
 )
 from app.schemas import (
     ProjectCreate,
@@ -946,6 +947,10 @@ def style_engine_status(
             StyleSceneType.novel_id == nid,
             StyleSceneType.status == "active",
         ).scalar() or 0
+        voices = db.query(func.count(StyleVoiceCard.id)).filter(
+            StyleVoiceCard.novel_id == nid,
+            StyleVoiceCard.status == "active",
+        ).scalar() or 0
         novels.append({
             "novel_id": nid,
             "title": novel.title,
@@ -955,6 +960,7 @@ def style_engine_status(
             "cards": len(book_cards),
             "cards_active": sum(1 for c in book_cards if c.status == "active"),
             "scene_types": int(scenes),
+            "voice_cards": int(voices),
             "usage": state.get("usage"),
             "finished_at": state.get("finished_at"),
         })

@@ -93,7 +93,24 @@ def test_status_reports_ready_book(client, db):
     assert book["chapters"] == 3
     assert book["cards_active"] >= 1
     assert book["scene_types"] == 1
+    assert book["voice_cards"] == 0
     assert book["error"] is None
+
+
+def test_status_reports_voice_cards(client, db):
+    """L2 声纹：状态接口透出该书 active 声纹卡数。"""
+    from app.models import StyleVoiceCard
+
+    project = _project(db, status="done", card=True)
+    db.add(StyleVoiceCard(
+        novel_id=int(project.reference_novel_ids[0]), card_id="vc_test_1",
+        name="阿明",
+        status="active", lines=[], habits="",
+    ))
+    db.commit()
+    resp = client.get(f"/api/projects/{project.id}/style-engine/status")
+    assert resp.status_code == 200
+    assert resp.json()["novels"][0]["voice_cards"] == 1
 
 
 def test_status_reports_failed_pipeline(client, db):

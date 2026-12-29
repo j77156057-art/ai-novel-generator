@@ -111,6 +111,7 @@ def test_corpus_pipeline_generates_scene_types_and_skips(db):
         db, novel.id, provider,
         run_dimensions=False, run_rules=False,
         fill_scene_types=False, fill_dimensions=False, fill_beats=False,
+        run_voice_cards=False,
     )
     assert result["status"] == "done"
     assert result["story_map"]["chapters"] == 8
@@ -124,6 +125,7 @@ def test_corpus_pipeline_generates_scene_types_and_skips(db):
         db, novel.id, provider,
         run_dimensions=False, run_rules=False,
         fill_scene_types=False, fill_dimensions=False, fill_beats=False,
+        run_voice_cards=False,
     )
     assert again["status"] == "skipped"
     assert again["reason"] == "already_done"
@@ -152,6 +154,7 @@ def test_queued_state_is_runnable_not_skipped(db):
         db, novel.id, provider,
         run_dimensions=False, run_rules=False,
         fill_scene_types=False, fill_dimensions=False, fill_beats=False,
+        run_voice_cards=False,
     )
     assert result["status"] == "done", result
     assert provider.calls == 1
@@ -182,3 +185,44 @@ def test_corpus_engine_ready_requires_done_and_active_book_card(db):
     ))
     db.commit()
     assert corpus_engine_ready(db, project) is True
+
+
+def test_pipeline_builds_voice_cards_on_done(db, monkeypatch):
+    """L2 声纹：pipeline 完成前自动建人物声纹卡（2026-12-30 补）。"""
+    novel = _seed_novel(db)
+    calls: list[dict] = []
+
+    def fake_build(db_session, novel_id, *, force=False, provider=None):
+        calls.append({"novel_id": novel_id, "force": force})
+        return {"novel_id": novel_id, "cards": 2, "built": True}
+
+    monkeypatch.setattr(
+        "app.style.voice_cards.build_voice_cards_for_novel", fake_build,
+    )
+    result = run_corpus_pipeline(
+        db, novel.id, _FakeProvider(),
+        run_dimensions=False, run_rules=False,
+        fill_scene_types=False, fill_dimensions=False, fill_beats=False,
+    )
+    assert result["status"] == "done"
+    assert result["voice_cards"]["cards"] == 2
+    assert calls == [{"novel_id": novel.id, "force": False}]
+
+
+def test_voice_card_failure_does_not_block_pipeline(db, monkeypatch):
+    """声纹卡失败只留痕，不把整条 pipeline 判失败。"""
+    novel = _seed_novel(db)
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("voice boom")
+
+    monkeypatch.setattr(
+        "app.style.voice_cards.build_voice_cards_for_novel", boom,
+    )
+    result = run_corpus_pipeline(
+        db, novel.id, _FakeProvider(),
+        run_dimensions=False, run_rules=False,
+        fill_scene_types=False, fill_dimensions=False, fill_beats=False,
+    )
+    assert result["status"] == "done"
+    assert "voice boom" in result["voice_cards"]["error"]

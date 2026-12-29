@@ -177,6 +177,7 @@ def run_corpus_pipeline(
     auto_split: bool = True,
     max_splits: int = 2,
     max_chapters: int = 20,
+    run_voice_cards: bool = True,
 ) -> dict:
     """跑一本语料的自动蒸馏流水线（同步；调用方负责放到后台线程）。"""
     novel = db.get(RawNovel, novel_id)
@@ -376,6 +377,24 @@ def run_corpus_pipeline(
             logger.warning("低频场景类型淘汰失败 novel=%s: %s", novel_id, exc)
             pruned = [{"error": f"{type(exc).__name__}: {str(exc)[:200]}"}]
         _save_state(db, novel, scene_prune=pruned)
+
+        # —— 8. 人物声纹卡（L2 声纹，2026-12-30 补）——
+        # 旧引擎的人声纹由 `style_narrative.characters` 提供；新引擎此前只有
+        # 规则卡与场景类型，缺少「人物怎么说话」。`StyleVoiceCard` 是独立可复用的
+        # 书级产物（台词样本/口头禅/句长），生成时经 `_voice_card_block` 注入，
+        # 与写法卡独立。失败不阻断主产物。
+        voice_cards: dict = {}
+        if run_voice_cards:
+            try:
+                from app.style.voice_cards import build_voice_cards_for_novel
+
+                voice_cards = build_voice_cards_for_novel(
+                    db, novel_id, force=force, provider=provider,
+                )
+            except Exception as exc:  # noqa: BLE001 - 声纹卡是增强，不阻断主产物
+                logger.warning("人物声纹卡失败 novel=%s: %s", novel_id, exc)
+                voice_cards = {"error": f"{type(exc).__name__}: {str(exc)[:200]}"}
+            _save_state(db, novel, voice_cards=voice_cards)
 
         return _save_state(
             db, novel,
