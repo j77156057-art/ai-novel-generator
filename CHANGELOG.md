@@ -3,6 +3,19 @@
 格式：`## 版本（YYYY-MM-DD）` + 分组条目（新增 / 变更 / 修复 / 安全）。
 版本号与根目录 `VERSION` 一致，`/healthz` 的 `version` 字段就是它。
 
+## 检索维度配额 + 2 书 × 2 故事 × 2 章/臂 A/B（2026-12-29，未发版）
+
+### 新增与变更
+
+- **规则卡检索维度配额**（`backend/app/style/rule_cards.py`）：`_MIN_DIM_QUOTA` 对白风格 2、人物描写 1、节奏控制 1；BM25 后从末尾替换超配额非 manual 卡；+1 测试。
+- **guardrail 明示硬门禁**（`backend/app/style/guardrails.py`）：`render_guardrails_block` 追加“自然段至少 ceil(段数.min) 段；对白字占比 ≥ X%”（57.75→58 段、21.88%→≥21.9%）；生成/重生成都在 gate limits 之后调用。此修复在 A/B 之后加入，未参与本轮 A/B。
+- **A/B**（`docs/evidence/round33-ab-2books-2stories-20261229/`）：大奉、剑来各 300 章重新跑新引擎（大奉 264.7s/67 次/326,792 tokens/70 卡 28 active；剑来 306.25s/70 次/352,031 tokens/70 卡 21 active；0 残句）；2 书×2 故事×2 章×2 臂。plain：8/8 落库、7/8 style_gate pass、0 high 连续性、对白 28.4–41.9%；guard：6/8 落库（2 个 ch2 high 连续性）、保存中 4/6 pass、对白 28.4–42.7%。每格 n=1、引擎产物跨次随机大，不能判定 guardrail 因果。
+- **gate 边界**：段数 57/45 都恰差 0.75 段，prompt 原无段数下限；时间 `04:20→01:01`、plot 冲突证据截断，需保存失败候选正文复核。
+
+### 测试与门禁
+
+- 定向 15 文件 **197 passed**（15.220s）；全量门禁 **tests=7010 failures=0 errors=0 skipped=0，1365.103s（22m45s）**（`gate/full-gate.xml`，SHA-256 `21FAC91C8AB38410356D4959D1964FAA2BD214777122621DD8BD27DAF8505F29`）；代码提交 `4c0b269`，CI `52516173551` **success**；文档提交/最终 CI 见交付说明。
+
 ## 修复后引擎重跑 + Phase 1 guardrails A/B（2026-12-29，未发版）
 
 ### 新增与修复
