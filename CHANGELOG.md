@@ -3,6 +3,22 @@
 格式：`## 版本（YYYY-MM-DD）` + 分组条目（新增 / 变更 / 修复 / 安全）。
 版本号与根目录 `VERSION` 一致，`/healthz` 的 `version` 字段就是它。
 
+## 极短纯对白硬门禁：提示、确定性并段与最终段数兜底（2026-12-30，未发版）
+
+### 修复
+
+- **硬门禁进提示**（`backend/app/style/guardrails.py`）：guardrail 的「本章硬门禁」行补「极短纯对白段（整段只有 ≤4 字引语）占比 ≤ X%，不得连续 N 段、六段内不得出现 3 次」；数值取运行时 `gate_limits`，`authorial_waiver` 时不写。
+- **确定性并段**（`backend/app/generation/engine.py`）：`_merge_generated_dialogue` 不再因 `policy` 存在就整体跳过；硬超限（`force_ratio`/`require_zero`）时并段，但强制 `allow_dialogue_merge=False`，不把两段纯对白拼成一段。
+- **拆段后再并**：`split_dialogue_turns` 可能把多人挤一段拆成新的极短段，落库前再并一次，并把两轮结果写进 `quality.merge_final`。
+- **最终段数幂等兜底**：`ensure_min_paragraphs` 之后仍有模型改写会并段删段（R37 实测 46→45），在 `plot_fulfillment.finish` 前幂等再补；已达标 `already_met`，零额外调用。
+
+### 验证
+
+- 新增 `backend/tests/test_ultra_dialogue_merge.py`（4 条）+ `test_style_guardrails.py`（2 条）；定向 21 文件 **399 passed**（31.591s）。
+- 离线模拟 2 失败章：7.8%→4.08%、11.9%→3.7%，gate ✓，`prev_dlg/next_dlg=0`。
+- 端到端复跑：大奉×修仙 guard 2/2（merged=3）、剑来×修仙 guard 2/2、回归格 2/2（ch1 44→46 补段）。
+- 全量门禁 **tests=7031 failures=0 errors=0 skipped=0，1567.214s（26m07s）**（R36 7025，+6；`gate/full-gate.xml`，SHA-256 `85BF819EAE5CDCCA6E4432ADFBD9AF77BF346174ECDE0E8A9317C3F537497162`）；代码提交 `079a6d5`，CI `52563559071` **success**；文档提交/最终 CI 见交付说明。
+
 ## 最终提交 2 次重复 A/B + 段数取整/审校可观测性/事实前置（2026-12-29，未发版）
 
 ### 新增与修复
