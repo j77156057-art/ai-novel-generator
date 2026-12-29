@@ -354,6 +354,7 @@ def test_comparison_format_retry_and_incomplete_guard(run, recover, monkeypatch)
     with pytest.raises(pf.ComparisonIncomplete) as exc:
         pf.enforce(db, project, report, DRAFT, 2, "第2章")
     assert exc.value.to_dict()["high"] == 0 and exc.value.to_dict()["retryable"]
+    assert exc.value.candidate_text == DRAFT
 
 
 @pytest.mark.parametrize("case", [
@@ -432,6 +433,15 @@ def test_conflict_recovery_and_commit_boundary(run, case, monkeypatch):
     with pytest.raises(pf.ContinuityBlocked) as exc:
         engine._commit_segment(db, project, result, "不能进入摘要链", quality=quality, chapter_range="第2章")
     assert exc.value.to_dict()["conflicts"][0]["canon"] == "第1章"
+    assert exc.value.candidate_text == result
+    if case == "block":
+        with pytest.raises(pf.ContinuityBlocked) as direct:
+            pf.enforce(db, project, quality["plot_fulfillment"], result, 2, "第2章")
+        assert direct.value.candidate_text == result
+        assert direct.value.diagnostics["plot_fulfillment"]["recovery"]
+        detail = direct.value.diagnostics["continuity_detail"]
+        assert detail["current_quote"] == "昨夜没打电话"
+        assert detail["prior_quote"] == "方陶打通了电话"
     assert db.query(Generation).count() == 1 and not project.summary
 
 

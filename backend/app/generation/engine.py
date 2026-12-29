@@ -3072,7 +3072,7 @@ def _apply_continuity_guard(
     if info["enforced"] and info["final_high"] > 0:
         raise ContinuityBlocked(
             segment_no=segment_no, label=label, check=check,
-            rewrite=info.get("rewrite"))
+            rewrite=info.get("rewrite"), candidate_text=text)
     return text, info
 
 
@@ -4170,7 +4170,7 @@ def _commit_segment(db, project: Project, text: str, summary: str,
     if guard.get("enforced") and int(continuity.get("high") or 0) > 0:
         raise ContinuityBlocked(
             segment_no=segment_no, label=label, check=continuity,
-            rewrite=guard.get("rewrite"))
+            rewrite=guard.get("rewrite"), candidate_text=text)
     gen = Generation(
         project_id=project.id,
         segment_no=segment_no,

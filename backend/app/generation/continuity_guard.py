@@ -555,6 +555,7 @@ def _in_quoted_question(para: str, pos: int) -> bool:
 _QUOTE_FUTURE_RE = re.compile(
     r"准时|待会|等会儿|一会儿|回头|稍后|晚点|改天|下次|明天|后天|明早|今晚|明晚|"
     r"到时|不见不散|这就(?:到|来|去)|马上(?:到|来|去)|"
+    r"就行|就好|过来|歇会儿|干完|搬完|老地方|迟到|约[好的]?|"
     r"(?:我|咱们|我们|你)[^。！？\n]{0,10}(?:到|来|见|去|出发|碰头|集合)(?!了)"
 )
 
@@ -571,6 +572,54 @@ def _in_quoted_future_plan(para: str, pos: int) -> bool:
     for match in _QUOTE_SPAN_RE.finditer(para):
         if match.start() <= pos < match.end():
             return bool(_QUOTE_FUTURE_RE.search(match.group(0)))
+    return False
+
+
+#: 假设/计划/估算语境。命中这些词的分句（或紧邻的前一分句）里的钟点，
+#: 是人物盘算、约定或估计，不是叙事当前时间。
+#: R34 真机（剑来×都市系统 ch2）：候选里「干完差不多六点半」「要是干到七点半」
+#: 被判成 07:00→06:30、07:30→07:00 的章内倒退，整章被误拦。
+_PLAN_MARKERS_RE = re.compile(
+    r"要是|如果|假如|假设|万一|倘若|若是|"
+    r"差不多|大约|大概|估计|约莫|(?:[点時时]|[:：]\d{2})\s*左右|"
+    r"能赶上|赶得上|赶不上|赶过去|赶回|赶在|来得及|来不及|"
+    r"准时|迟到|约的|约了|约好|约定|老地方|待会|等会|稍后|改天|下次|"
+    r"就行|就好|歇会儿|"
+    r"盘算|琢磨|寻思|"
+    r"(?:我|咱们|我们|你)[^，。！？\n]{0,10}(?:到|来|见|去|出发|碰头|集合)(?!了)"
+)
+_CLAUSE_RE = re.compile(r"[^，,。！？!?；;\n]+")
+_TIME_ONLY_RE = re.compile(
+    r"^[\s“”\"'「」『』]*"
+    r"(?:(?:[0-9零〇一二两三四五六七八九十]{1,3}\s*[点時时]"
+    r"(?:[0-9零〇一二两三四五六七八九十]{1,3}\s*分?|半|整)?)"
+    r"|[0-9]{1,2}[:：][0-5]\d)"
+    r"[\s”\"'」』]*$"
+)
+
+
+def _in_clause_plan(para: str, start: int, end: int) -> bool:
+    """钟点是否处在假设/计划/估算分句（或紧跟这类分句）里。"""
+    clauses = list(_CLAUSE_RE.finditer(para or ""))
+    idx = next((i for i, m in enumerate(clauses) if m.start() <= start < m.end()), None)
+    if idx is None:
+        return False
+    clause = clauses[idx].group(0)
+    if _PLAN_MARKERS_RE.search(clause):
+        return True
+    if idx > 0:
+        prev = clauses[idx - 1]
+        sep = (para or "")[prev.end():clauses[idx].start()]
+        # 只在同一句内继承：句号/问号/换行后的上一句不是当前分句的语境。
+        if not re.search(r"[。！？!?；;\n]", sep) and _PLAN_MARKERS_RE.search(prev.group(0)):
+            return True
+    # 段首独立成句的钟点（「七点半。陈小北心里咯噔一下，苏晴约的七点……」）
+    # 若紧接着就是约定/假设，则是人物心里的时间，不是已发生的当前时间。
+    if idx == 0 and not (para or "")[:clauses[0].start()].strip() \
+            and _TIME_ONLY_RE.match(clause.strip()):
+        after = (para or "")[clauses[0].end():clauses[0].end() + 120]
+        if _PLAN_MARKERS_RE.search(after):
+            return True
     return False
 
 
@@ -610,10 +659,15 @@ def _clock_claims(para: str, index: int, chapter: int) -> list[dict]:
         # 时必须排除，否则会被读成先发生 10:00、再叙述 08:33 的章内倒退。
         if para[match.end():match.end() + 2].startswith(("前", "之前")):
             reference = True
+        if _in_clause_plan(para, match.start(), match.end()):
+            reference = True
         out.append({
             "kind": "clock", "chapter": chapter, "paragraph": index,
             "minutes": minutes, "raw": match.group(0).strip(),
-            "day": day, "reference": reference, "evidence": para[:160],
+            "day": day, "reference": reference,
+            # 取钟点所在句/窗口，不能只截段首：长段落里钟点常在后半段，
+            # R33 的 04:20→01:01 失败证据因此看不到 01:01（无法复核真伪）。
+            "evidence": _sentence_around(para, match.start()),
         })
     for match in _HHMM_RE.finditer(para):
         minutes = int(match.group("h")) * 60 + int(match.group("m"))
@@ -629,10 +683,13 @@ def _clock_claims(para: str, index: int, chapter: int) -> list[dict]:
             reference = True
         if para[match.end():match.end() + 2].startswith(("前", "之前")):
             reference = True
+        if _in_clause_plan(para, match.start(), match.end()):
+            reference = True
         out.append({
             "kind": "clock", "chapter": chapter, "paragraph": index,
             "minutes": minutes, "raw": match.group(0),
-            "day": day, "reference": reference, "evidence": para[:160],
+            "day": day, "reference": reference,
+            "evidence": _sentence_around(para, match.start()),
         })
     for sent in _sentences(para):
         if re.search(r"03[:：]00|三点", sent) and re.search(
@@ -1327,11 +1384,15 @@ def check_continuity(text: str, ledger: dict, *, chapter: int | None = None,
             context = cur.get("evidence") or ""
             if flashback.search(context):
                 continue
-            result["conflicts"].append(_conflict(
+            conflict = _conflict(
                 "clock", "high", "章内时间倒退",
                 f"{prev['minutes'] // 60:02d}:{prev['minutes'] % 60:02d}",
                 f"{cur['minutes'] // 60:02d}:{cur['minutes'] % 60:02d}",
-                context, cur.get("paragraph")))
+                context, cur.get("paragraph"))
+            # 同时保留前一个锚点所在句，复核时不必只靠截断后的当前段。
+            conflict["prev_evidence"] = prev.get("evidence") or ""
+            conflict["prev_paragraph"] = prev.get("paragraph")
+            result["conflicts"].append(conflict)
 
     # 截止时间：已到截止仍说「还有时间」，或出发 + 车程 > 截止
     travels = [c for c in claims if c["kind"] == "travel"]
@@ -1484,11 +1545,16 @@ class ContinuityBlocked(RuntimeError):
     """
 
     def __init__(self, *, segment_no: int, label: str, check: dict,
-                 rewrite: dict | None = None):
+                 rewrite: dict | None = None, candidate_text: str | None = None,
+                 diagnostics: dict | None = None):
         self.segment_no = int(segment_no)
         self.label = label or f"段{segment_no}"
         self.check = check or {}
         self.rewrite = rewrite
+        # 失败候选正文/完整诊断只挂异常对象，供实验脚本与日志留痕；
+        # 不进 to_dict()（422 响应不返回整章正文，避免泄漏与体积膨胀）。
+        self.candidate_text = candidate_text
+        self.diagnostics = diagnostics or {}
         high = int(self.check.get("high") or 0)
         details: list[str] = []
         for conflict in self.check.get("conflicts") or []:
@@ -1510,7 +1576,7 @@ class ContinuityBlocked(RuntimeError):
         conflicts = [
             {key: conflict.get(key) for key in (
                 "kind", "severity", "subject", "canon", "got",
-                "evidence", "paragraph")}
+                "evidence", "paragraph", "prev_evidence", "prev_paragraph")}
             for conflict in (self.check.get("conflicts") or [])[:8]
         ]
         return {

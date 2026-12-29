@@ -2,6 +2,7 @@
 """连续性守卫：人物关系 / 金额 / 物件 / 截止时间的跨章冲突检测。"""
 from __future__ import annotations
 
+import json
 import pathlib
 import sys
 
@@ -556,3 +557,61 @@ def test_day_marker_survives_blank_paragraphs_and_still_flags_same_day():
     check = check_continuity(text, ledger, chapter=2)
     clocks = [c for c in check["conflicts"] if c["subject"] == "章内时间倒退"]
     assert [(c["canon"], c["got"]) for c in clocks] == [("10:00", "01:45")]
+
+
+def test_clock_conflict_evidence_keeps_both_anchors_when_time_is_late_in_paragraph():
+    """长段落后半段的钟点必须进入证据，且保留前一个时间锚点（R33 复核缺口）。"""
+    ledger = _ledger("陈默在修车行算账。")
+    prefix = "他沿着长街慢慢走，路灯一盏一盏往后退，脑子里反复盘算着店里的账。" * 4
+    text = "\n".join([
+        "下午两点，陈默在店里算账。",
+        prefix + "01:01，陈默推门进来。",
+    ])
+    check = check_continuity(text, ledger, chapter=2)
+    clocks = [c for c in check["conflicts"] if c["subject"] == "章内时间倒退"]
+    assert clocks, check["conflicts"]
+    conflict = clocks[0]
+    assert "01:01" in conflict["evidence"]
+    assert "下午两点" in conflict["prev_evidence"]
+    assert conflict["paragraph"] == 2
+    assert conflict["prev_paragraph"] == 1
+
+
+def test_continuity_blocked_keeps_candidate_for_diagnostics_but_not_api_payload():
+    _, _, check = _key_conflict_case()
+    exc = ContinuityBlocked(
+        segment_no=2, label="第2章", check=check,
+        candidate_text="这是失败候选正文，不应进入 422。",
+        diagnostics={"plot_fulfillment": {"status": "reported"}},
+    )
+    assert exc.candidate_text == "这是失败候选正文，不应进入 422。"
+    assert exc.diagnostics["plot_fulfillment"]["status"] == "reported"
+    payload = json.dumps(exc.to_dict(), ensure_ascii=False)
+    assert "失败候选正文" not in payload
+
+
+def test_plan_hypothetical_and_chat_appointment_times_are_reference():
+    """R34 真机误报：盘算/假设/约定里的钟点不是章内当前时间。"""
+    ledger = _ledger("凌晨四点四十，陈默到了公司。")
+    text = "\n".join([
+        "凌晨四点四十，陈默到了公司。",
+        "苏晴：我管你去死。老地方，七点，迟到一分钟我点最贵的菜。",
+        "他脑子里开始盘算：搬一车瓷砖二百，干完差不多六点半，紧赶慢赶能赶上七点，要是活儿多，能不能多搬一车？",
+        "“七点半，你干完这车歇会儿，七点半过来就行。”",
+        "七点半。陈默心里咯噔一下，苏晴约的七点，他要是干到七点半，那顿饭就彻底泡汤了。"
+        "他掏出手机看了一眼，五点五十，搬完这车差不多六点半，赶过去正好七点，但要是接了晚上那趟，就得放苏晴鸽子。",
+    ])
+    check = check_continuity(text, ledger, chapter=2)
+    assert "章内时间倒退" not in [c["subject"] for c in check["conflicts"]], check["conflicts"]
+
+
+def test_actual_time_after_plan_clause_still_counts():
+    """不能把计划句之后的真实当前时间一并放过。"""
+    ledger = _ledger("下午两点，陈默到了公司。")
+    text = "\n".join([
+        "下午两点，陈默到了公司。",
+        "他盘算着七点去吃饭，掏出手机看了一眼，五点五十。",
+    ])
+    check = check_continuity(text, ledger, chapter=2)
+    clocks = [c for c in check["conflicts"] if c["subject"] == "章内时间倒退"]
+    assert [(c["canon"], c["got"]) for c in clocks] == [("14:00", "05:50")]
