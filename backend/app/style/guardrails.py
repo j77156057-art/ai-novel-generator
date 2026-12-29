@@ -31,18 +31,36 @@ _CACHE: dict[tuple, dict] = {}
 
 
 def _load_chapters(db: Session, ids: list[int]) -> list[tuple[int, int, str]]:
-    rows = db.execute(
-        select(NovelChunk.novel_id, NovelChunk.chapter_no, NovelChunk.text)
+    # 只取章号索引（允许的聚合/索引形状），再从每本已抽样的章号读文本——避免
+    # 无界 `SELECT text` 整本读；重生成路径有“禁止整本加载语料”的 SQL 门禁。
+    pairs = db.execute(
+        select(NovelChunk.novel_id, NovelChunk.chapter_no)
         .where(NovelChunk.novel_id.in_(ids), NovelChunk.chapter_no.isnot(None))
-        .order_by(NovelChunk.novel_id, NovelChunk.chapter_no, NovelChunk.idx, NovelChunk.id)
+        .distinct()
+        .order_by(NovelChunk.novel_id, NovelChunk.chapter_no)
     ).all()
-    grouped: dict[tuple[int, int], list[str]] = {}
-    for nid, cno, text in rows:
-        grouped.setdefault((int(nid), int(cno)), []).append(text or "")
-    chapters = [(nid, cno, "\n".join(parts).strip()) for (nid, cno), parts in grouped.items()]
-    if len(chapters) > MAX_CHAPTERS:
-        step = len(chapters) / MAX_CHAPTERS
-        chapters = [chapters[int(i * step)] for i in range(MAX_CHAPTERS)]
+    keys = sorted({(int(nid), int(cno)) for nid, cno in pairs})
+    if len(keys) > MAX_CHAPTERS:
+        step = len(keys) / MAX_CHAPTERS
+        keys = [keys[int(i * step)] for i in range(MAX_CHAPTERS)]
+    picked: dict[int, list[int]] = {}
+    for nid, cno in keys:
+        picked.setdefault(nid, []).append(cno)
+    chapters: list[tuple[int, int, str]] = []
+    for nid in sorted(picked):
+        rows = db.execute(
+            select(NovelChunk.chapter_no, NovelChunk.text)
+            .where(
+                NovelChunk.novel_id == nid,
+                NovelChunk.chapter_no.in_(picked[nid]),
+            )
+            .order_by(NovelChunk.chapter_no, NovelChunk.idx, NovelChunk.id)
+        ).all()
+        parts: dict[int, list[str]] = {}
+        for cno, text in rows:
+            parts.setdefault(int(cno), []).append(text or "")
+        for cno in picked[nid]:
+            chapters.append((nid, cno, "\n".join(parts.get(cno, [])).strip()))
     return chapters
 
 

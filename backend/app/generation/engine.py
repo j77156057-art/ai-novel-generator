@@ -363,6 +363,8 @@ _COMPLETION_PROMPT_TAIL = 800
 _RHYTHM_MIN_CHAPTERS = 10
 _RHYTHM_MIN_PURE_PARAS = 30
 _RHYTHM_SAMPLE_CHUNKS = 200
+#: 章长/纯对白统计最多取多少章（按章号索引等距抽样）；避免重生成路径整本读语料。
+_RHYTHM_SAMPLE_CHAPTERS = 120
 #: 章长短于这个字符数的视为残章/标题块，不参与分位（否则 P10 会被拉到几十字）。
 _RHYTHM_MIN_CHAPTER_CHARS = 200
 _RHYTHM_CACHE: dict[tuple, dict] = {}
@@ -410,8 +412,8 @@ def _archive_rhythm(db, project: Project) -> dict:
        [min_ratio + 0.03, 0.98]。有效章 <10 或 P50=0 → 退回 0.85 / 0.95。
 
     章长口径 = 该章全部 `novel_chunks.text` 的字符数（含空白，只用于比值）；
-    <200 字符的残章剔除。纯对白段按 id 等距抽最多 200 个切块算，避免首次
-    生成扫全书。结果按（项目、参考书、切块数）缓存。
+    <200 字符的残章剔除。只按章号索引等距抽最多 120 章（不整本读），同时用于
+    章长分位与纯对白段统计。结果按（项目、参考书、切块数）缓存。
     """
     fallback = {
         "ultra_dialogue_max": ULTRA_SHORT_DIALOGUE_MAX_HANZI,
@@ -431,36 +433,42 @@ def _archive_rhythm(db, project: Project) -> dict:
         if cached is not None:
             return cached
 
-        rows = db.execute(
-            select(
-                NovelChunk.novel_id,
-                NovelChunk.chapter_no,
-                func.sum(func.length(NovelChunk.text)),
-            )
+        pairs = db.execute(
+            select(NovelChunk.novel_id, NovelChunk.chapter_no)
             .where(NovelChunk.novel_id.in_(ids), NovelChunk.chapter_no.isnot(None))
-            .group_by(NovelChunk.novel_id, NovelChunk.chapter_no)
+            .distinct()
+            .order_by(NovelChunk.novel_id, NovelChunk.chapter_no)
         ).all()
-        lens = sorted(
-            int(chars) for _nid, _ch, chars in rows
-            if chars and int(chars) >= _RHYTHM_MIN_CHAPTER_CHARS
-        )
-
-        chunk_ids = list(db.scalars(
-            select(NovelChunk.id)
-            .where(NovelChunk.novel_id.in_(ids))
-            .order_by(NovelChunk.id)
-        ))
-        step = max(1, len(chunk_ids) // _RHYTHM_SAMPLE_CHUNKS)
-        sample = chunk_ids[::step][:_RHYTHM_SAMPLE_CHUNKS]
+        keys = sorted({(int(nid), int(cno)) for nid, cno in pairs})
+        if len(keys) > _RHYTHM_SAMPLE_CHAPTERS:
+            step = len(keys) / _RHYTHM_SAMPLE_CHAPTERS
+            keys = [keys[int(i * step)] for i in range(_RHYTHM_SAMPLE_CHAPTERS)]
+        by_book: dict[int, list[int]] = {}
+        for nid, cno in keys:
+            by_book.setdefault(nid, []).append(cno)
+        lens: list[int] = []
         pure: list[int] = []
-        if sample:
-            for text in db.scalars(
-                select(NovelChunk.text).where(NovelChunk.id.in_(sample))
-            ):
-                for para in stylometry.paragraphs(text or ""):
+        for nid in sorted(by_book):
+            rows = db.execute(
+                select(NovelChunk.chapter_no, NovelChunk.text)
+                .where(
+                    NovelChunk.novel_id == nid,
+                    NovelChunk.chapter_no.in_(by_book[nid]),
+                )
+                .order_by(NovelChunk.chapter_no, NovelChunk.idx, NovelChunk.id)
+            ).all()
+            parts: dict[int, list[str]] = {}
+            for cno, text in rows:
+                parts.setdefault(int(cno), []).append(text or "")
+            for cno in by_book[nid]:
+                text = "\n".join(parts.get(cno, []))
+                if len(text) >= _RHYTHM_MIN_CHAPTER_CHARS:
+                    lens.append(len(text))
+                for para in stylometry.paragraphs(text):
                     n = stylometry._pure_dialogue_paragraph(para)
                     if n is not None:
                         pure.append(int(n))
+        lens.sort()
 
         rhythm = dict(fallback)
         rhythm["source"] = "archive"
