@@ -6545,3 +6545,41 @@ export interface AuthorialShadowReport {
   metrics: AuthorialShadowMetric[];
   disclaimer: string;
 }
+
+// ---------------------------------------------------------------------------
+// 参考书分析（新蒸馏引擎，2026-12-30 起默认路径）
+// ---------------------------------------------------------------------------
+
+/** 一本参考书的分析状态（GET /projects/{id}/style-engine/status 的单项）。 */
+export interface StyleEngineBook {
+  novel_id: number;
+  title: string;
+  /** 章数（按 chunk 的最大章号）。 */
+  chapters: number;
+  /** not_started | queued | running | cleaned | done | failed（后端原样透出）。 */
+  status: string;
+  error: string | null;
+  /** 该书归纳出的规则卡总数 / 其中 active。 */
+  cards: number;
+  cards_active: number;
+  /** 该书 active 场景类型数。 */
+  scene_types: number;
+  usage: Record<string, unknown> | null;
+  finished_at: string | null;
+}
+
+/** 项目参考书分析总状态。 */
+export interface StyleEngineStatus {
+  project_id: number;
+  novel_ids: number[];
+  /** 生成预检看的就绪标记：至少一本书分析完成且有 active 卡。 */
+  engine_ready: boolean;
+  novels: StyleEngineBook[];
+}
+
+/** POST /projects/{id}/style-engine/run 的回执。 */
+export interface StyleEngineRunResponse {
+  status: string;
+  novel_ids: number[];
+  force: boolean;
+}

@@ -36,9 +36,13 @@ from app.models import (
     AuthorRun,
     DistillRun,
     Generation,
+    NovelChunk,
     OutlineRun,
     Project,
+    RawNovel,
     StyleDistill,
+    StyleRuleCard,
+    StyleSceneType,
 )
 from app.schemas import (
     ProjectCreate,
@@ -77,6 +81,7 @@ class DistillStartRequest(StrictRequest):
 
 
 class StyleDistillApplyRequest(StrictRequest):
+
     """`POST /api/projects/{id}/style-distills/apply` 的请求体。
 
     把文风档案库里某条已提炼档案**应用到本项目**。继承 `StrictRequest`：拼错字段名会被
@@ -85,6 +90,19 @@ class StyleDistillApplyRequest(StrictRequest):
 
     #: 要应用的蒸馏库条目 id（来自 `GET /api/projects/style-distills` 列表）。
     distill_id: int
+
+
+class StyleEngineRunRequest(StrictRequest):
+    """`POST /api/projects/{id}/style-engine/run` 的请求体。
+
+    2026-12-30 切默认（Phase 2）：参考书分析不再有「提炼档位」，只剩
+    「对哪本书跑 / 是否强制重跑」。`novel_id` 不传 = 项目引用的全部参考书。
+    """
+
+    #: 只跑某一本（必须已在项目 reference_novel_ids 里）；不传 = 全部。
+    novel_id: int | None = None
+    #: True = 忽略指纹缓存强制重跑（已 done 的书默认跳过）。
+    force: bool = False
 
 
 class PlanExtensionRequest(StrictRequest):
@@ -880,6 +898,110 @@ def reject_dimension_candidate(
         return decide_candidate(db, candidate_id, "reject")
     except DimensionDiscoveryError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+
+
+# ====================================================================
+# 参考书分析（新蒸馏引擎，Phase 2 默认路径）
+# ====================================================================
+
+
+@router.get("/{project_id}/style-engine/status")
+def style_engine_status(
+    project_id: int,
+    db: Session = Depends(get_db),
+) -> dict:
+    """项目参考书的新引擎分析状态：每本书的 pipeline 状态 / 卡数 / 场景类型。
+
+    2026-12-30 切默认（Phase 2）：生成依赖 `corpus_pipeline` 产物；前端据此显示
+    「分析中 / 已就绪 / 需重试」，不再暴露旧叙事蒸馏的「提炼档位」。
+    """
+    from app.style.corpus_pipeline import corpus_engine_ready, pipeline_status
+    from app.style.rule_cards import BOOK_CARD_PROJECT_ID
+
+    project = db.get(Project, project_id)
+    if project is None:
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
+    ids: list[int] = []
+    for raw in (project.reference_novel_ids or []):
+        try:
+            ids.append(int(raw))
+        except (TypeError, ValueError):
+            continue
+    cards = db.query(StyleRuleCard).filter(
+        StyleRuleCard.project_id == BOOK_CARD_PROJECT_ID).all()
+    novels = []
+    for nid in ids:
+        novel = db.get(RawNovel, nid)
+        if novel is None:
+            continue
+        state = pipeline_status(db, nid)
+        book_cards = [
+            c for c in cards
+            if isinstance(c.source, dict)
+            and int(c.source.get("novel_id") or 0) == nid
+        ]
+        chapters = db.query(func.max(NovelChunk.chapter_no)).filter(
+            NovelChunk.novel_id == nid).scalar() or 0
+        scenes = db.query(func.count(StyleSceneType.id)).filter(
+            StyleSceneType.novel_id == nid,
+            StyleSceneType.status == "active",
+        ).scalar() or 0
+        novels.append({
+            "novel_id": nid,
+            "title": novel.title,
+            "chapters": int(chapters),
+            "status": state.get("status"),
+            "error": state.get("error"),
+            "cards": len(book_cards),
+            "cards_active": sum(1 for c in book_cards if c.status == "active"),
+            "scene_types": int(scenes),
+            "usage": state.get("usage"),
+            "finished_at": state.get("finished_at"),
+        })
+    return {
+        "project_id": project.id,
+        "novel_ids": ids,
+        "engine_ready": corpus_engine_ready(db, project),
+        "novels": novels,
+    }
+
+
+@router.post("/{project_id}/style-engine/run")
+def style_engine_run(
+    project_id: int,
+    body: StyleEngineRunRequest,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+) -> dict:
+    """触发（或重新触发）参考书的新引擎分析：入队 `corpus_pipeline`，立即返回。
+
+    不传 `novel_id` 就对项目引用的全部参考书入队；`force=False` 时已 done 的书
+    会在后台按指纹跳过（不重复烧模型）。
+    """
+    from app.ingestion.queue import queue_corpus_pipeline
+
+    project = db.get(Project, project_id)
+    if project is None:
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
+    ids: list[int] = []
+    for raw in (project.reference_novel_ids or []):
+        try:
+            ids.append(int(raw))
+        except (TypeError, ValueError):
+            continue
+    if body.novel_id is not None:
+        if int(body.novel_id) not in ids:
+            raise HTTPException(
+                status_code=400,
+                detail="这本书不在项目的参考语料里，请先在项目设置里加进去",
+            )
+        ids = [int(body.novel_id)]
+    if not ids:
+        raise HTTPException(
+            status_code=400, detail="项目还没选参考语料，先去「语料库」选一本")
+    for nid in ids:
+        queue_corpus_pipeline(background_tasks, nid, {"force": bool(body.force)})
+    return {"status": "queued", "novel_ids": ids, "force": bool(body.force)}
 
 
 # ====================================================================

@@ -74,6 +74,8 @@ import type {
   LensArchiveResponse,
   LlmConfig,
   NarrativeTier,
+  StyleEngineBook,
+  StyleEngineStatus,
   NovelOut,
   PlotBible,
   ProjectOut,
@@ -2627,6 +2629,82 @@ const effectiveTier = computed(
 );
 
 // ====================================================================
+// 参考书分析（新蒸馏引擎，2026-12-30 起默认路径）
+// ====================================================================
+// 旧「提炼档位」不再默认展示：参考书入库时已自动跑 corpus_pipeline
+// （规则卡 + 场景类型 + story_map），生成预检也认它。这里有两条路径——
+// 1) 默认：查看/触发参考书分析（本区块）；
+// 2) 高级：需要旧文风档案（594 规则 / L2 声纹）时才展开旧提炼。
+const engineStatus = ref<StyleEngineStatus | null>(null);
+const engineLoading = ref(false);
+const engineRunning = ref(false);
+const engineErr = ref<string | null>(null);
+const engineMsg = ref<string | null>(null);
+
+async function loadEngineStatus(): Promise<void> {
+  engineLoading.value = true;
+  try {
+    engineStatus.value = await api.styleEngineStatus(projectId);
+    engineErr.value = null;
+  } catch (err) {
+    engineStatus.value = null;
+    engineErr.value = err instanceof Error ? err.message : String(err);
+  } finally {
+    engineLoading.value = false;
+  }
+}
+
+/** 状态 → 人话（后端原样透出，前端只做展示）。 */
+function engineBookLabel(book: StyleEngineBook): string {
+  const status = String(book.status || "");
+  if (status === "done") return "已就绪";
+  if (status === "running" || status === "queued" || status === "cleaned") return "分析中";
+  if (status === "failed") return "失败";
+  return "未开始";
+}
+
+function engineBookTag(book: StyleEngineBook): string {
+  const status = String(book.status || "");
+  if (status === "done") return "ok";
+  if (status === "failed") return "err";
+  if (status === "running" || status === "queued" || status === "cleaned") return "warn";
+  return "info";
+}
+
+/**
+ * 保存参考语料并触发分析。
+ *
+ * 与旧 `startDistillAndStay` 的区别：不提交蒸馏档位、不创建 DistillRun，
+ * 只入队 corpus_pipeline；进度由 `GET style-engine/status` 轮询。
+ */
+async function startEngineAnalysis(force = false): Promise<void> {
+  if (engineRunning.value) return;
+  engineRunning.value = true;
+  engineErr.value = null;
+  engineMsg.value = null;
+  try {
+    await saveRefs();
+    if (!selectedRefs.value.length) {
+      engineMsg.value = "未选参考语料：本次为自由生成，不发起分析。";
+      return;
+    }
+    const r = await api.runStyleEngine(projectId, null, force);
+    engineMsg.value =
+      `已提交参考书分析（${r.novel_ids.length} 本），后台运行中；` +
+      "跑完才能生成，可在本区块查看状态。";
+    await loadEngineStatus();
+    // 后台分析通常 2–20 分钟，轻量轮询几次即可；失败不打扰（下次刷新会读真状态）。
+    for (const delay of [5000, 15000, 30000]) {
+      setTimeout(() => void loadEngineStatus(), delay);
+    }
+  } catch (err) {
+    engineErr.value = err instanceof Error ? err.message : String(err);
+  } finally {
+    engineRunning.value = false;
+  }
+}
+
+// ====================================================================
 // 文风蒸馏后台任务（可观测进度）
 // ====================================================================
 //
@@ -5121,7 +5199,7 @@ async function initialize() {
   loadError.value = null;
   try {
     void feedbackStore.load();
-    await Promise.all([loadProject(), loadNovels(), loadTiers()]);
+    await Promise.all([loadProject(), loadNovels(), loadTiers(), loadEngineStatus()]);
     if (!project.value) return;
     kgSourceOptions.value = buildSourceOptions();
     await loadGenerations();
@@ -5599,12 +5677,12 @@ onUnmounted(() => {
       </button>
     </div>
     <div class="row" style="margin-top: var(--gap)">
-      <button class="btn primary" :disabled="distillSubmitting" @click="startDistillAndStay">
-        {{ distillSubmitting ? "正在提交…" : "保存并开始提炼" }}
+      <button class="btn primary" :disabled="engineRunning" @click="startEngineAnalysis(false)">
+        {{ engineRunning ? "正在提交…" : "保存并开始分析参考书" }}
       </button>
       <!-- 语义明确：跳过 = **不发起**蒸馏，直接自由生成。文案写明，不只是换了个跳转。 -->
       <button class="btn" :disabled="distillSubmitting" @click="skipRefs">
-        跳过（自由生成，不提炼）
+        跳过（自由生成，不分析）
       </button>
       <button class="btn ghost" @click="goStep(2)">
         下一步 →<span v-if="distillActive">（提炼后台继续）</span>
@@ -5672,9 +5750,51 @@ onUnmounted(() => {
       :project-id="projectId"
       :initial-chapter="readingSegment?.segment_no || 1" />
 
-    <!-- ============ 蒸馏档位（与选语料同一步落库） ============ -->
+    <!-- ============ 参考书分析（新蒸馏引擎，默认路径） ============ -->
     <div class="tier-block">
       <div class="card-title" style="font-size: var(--fs-md)">
+        参考书分析<span class="hint">规则卡 / 场景类型 · 入库时自动跑</span>
+      </div>
+      <p class="muted" style="font-size: var(--fs-sm); margin-bottom: var(--gap)">
+        生成默认使用这份分析结果（规则卡、场景类型、故事底图）。分析通常在语料入库时
+        自动开始；状态是「分析中」时先别写正文——生成预检要等它完成。
+      </p>
+      <div v-if="engineLoading" class="faint">正在读取分析状态…</div>
+      <div v-else-if="engineErr" class="notice err distill-inline">{{ engineErr }}</div>
+      <div v-else-if="!engineStatus || !engineStatus.novels.length" class="empty">
+        还没选参考语料；选中后会自动开始分析。
+      </div>
+      <template v-else>
+        <ul class="lib-list">
+          <li v-for="b in engineStatus.novels" :key="b.novel_id" class="lib-item">
+            <div class="lib-meta">
+              <strong>{{ b.title }}</strong>
+              <span class="tag" :class="engineBookTag(b)">{{ engineBookLabel(b) }}</span>
+              <span class="faint">{{ b.chapters }} 章</span>
+              <span v-if="b.status === 'done'" class="faint">
+                {{ b.cards_active }} 张卡 · {{ b.scene_types }} 类场景
+              </span>
+              <span v-else-if="b.error" class="faint">{{ b.error }}</span>
+            </div>
+          </li>
+        </ul>
+        <div class="row" style="margin-top: var(--gap); gap: 12px; align-items: center">
+          <button class="btn" :disabled="engineRunning" @click="startEngineAnalysis(false)">
+            {{ engineStatus.engine_ready ? "重新分析" : "开始分析" }}
+          </button>
+          <span v-if="engineStatus.engine_ready" class="tag ok">生成已就绪</span>
+          <button class="btn ghost" @click="loadEngineStatus">刷新状态</button>
+        </div>
+        <p v-if="engineMsg" class="notice info distill-inline">{{ engineMsg }}</p>
+      </template>
+    </div>
+
+    <!-- ============ 旧版文风提炼（高级，默认折叠） ============ -->
+    <details class="tier-block legacy-distill">
+      <summary style="cursor: pointer; font-size: var(--fs-sm)">
+        旧版文风提炼（高级 · 仅在需要旧文风档案 / L2 人物声纹时展开）
+      </summary>
+      <div class="card-title" style="font-size: var(--fs-md); margin-top: var(--gap)">
         提炼档位<span class="hint">完整档最准，但最贵</span>
       </div>
       <p class="muted" style="font-size: var(--fs-sm); margin-bottom: var(--gap)">
@@ -5734,7 +5854,15 @@ onUnmounted(() => {
       <p v-if="forceRedistill" class="notice warn distill-inline">
         已开启强制重算：本次会真正重新调用模型提炼，耗时与费用按所选档位正常发生。
       </p>
-    </div>
+      <div class="row" style="margin-top: var(--gap); gap: 12px; align-items: center">
+        <button class="btn" :disabled="distillSubmitting" @click="startDistillAndStay">
+          {{ distillSubmitting ? "正在提交…" : "旧版：保存并开始提炼" }}
+        </button>
+        <span class="faint" style="font-size: var(--fs-xs)">
+          会写旧 style_narrative；需要 L2 人物/声纹时才用。
+        </span>
+      </div>
+    </details>
 
     <!-- ============ 镜头档案（并行产物，不替换文风档案） ============ -->
     <div class="tier-block">

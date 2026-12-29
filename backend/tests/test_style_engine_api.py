@@ -1,0 +1,158 @@
+"""参考书分析（新引擎）项目级 API：状态 / 触发。
+
+2026-12-30 切默认（Phase 2）：前端不再展示旧蒸馏「提炼档位」，改为读这两个端点。
+"""
+from __future__ import annotations
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from app.db import Base, get_db
+from app.main import app
+from app.models import NovelChunk, Project, RawNovel, StyleRuleCard, StyleSceneType
+
+
+@pytest.fixture()
+def db():
+    engine = create_engine(
+        "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool,
+    )
+    Base.metadata.create_all(engine)
+    session = sessionmaker(bind=engine)()
+    try:
+        yield session
+    finally:
+        session.close()
+
+
+@pytest.fixture()
+def client(db):
+    app.dependency_overrides[get_db] = lambda: db
+    try:
+        yield TestClient(app)
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+
+
+def _project(db, *, status="done", card=True, chunks=3) -> Project:
+    novel = RawNovel(
+        title="参考书", status="ready", content_hash="hash-api",
+        pipeline_json={"status": status, "scene_types": {"names": ["街巷"]}},
+    )
+    db.add(novel)
+    db.flush()
+    for i in range(chunks):
+        db.add(NovelChunk(novel_id=novel.id, chapter_no=i + 1, idx=0, text="正文" * 100))
+    if card:
+        db.add(StyleRuleCard(
+            project_id=0, card_id="ind_api", dim="对白风格",
+            text="对白短句打断，说话前先给动作。",
+            source={"kind": "induced", "novel_id": novel.id}, status="active",
+        ))
+        db.add(StyleSceneType(
+            novel_id=novel.id, type_id="t1", name="街巷", definition="街巷闲谈",
+            status="active",
+        ))
+    project = Project(
+        title="测试项目", reference_novel_ids=[novel.id], active_novel_id=novel.id,
+    )
+    db.add(project)
+    db.commit()
+    db.refresh(project)
+    return project
+
+
+def test_status_404_for_missing_project(client):
+    resp = client.get("/api/projects/999/style-engine/status")
+    assert resp.status_code == 404
+
+
+def test_status_without_reference_novels(client, db):
+    project = Project(title="空项目", reference_novel_ids=[])
+    db.add(project)
+    db.commit()
+    resp = client.get(f"/api/projects/{project.id}/style-engine/status")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["engine_ready"] is False
+    assert body["novels"] == []
+
+
+def test_status_reports_ready_book(client, db):
+    project = _project(db, status="done", card=True)
+    resp = client.get(f"/api/projects/{project.id}/style-engine/status")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["engine_ready"] is True
+    assert len(body["novels"]) == 1
+    book = body["novels"][0]
+    assert book["status"] == "done"
+    assert book["chapters"] == 3
+    assert book["cards_active"] >= 1
+    assert book["scene_types"] == 1
+    assert book["error"] is None
+
+
+def test_status_reports_failed_pipeline(client, db):
+    project = _project(db, status="failed", card=False)
+    resp = client.get(f"/api/projects/{project.id}/style-engine/status")
+    body = resp.json()
+    assert body["engine_ready"] is False
+    assert body["novels"][0]["status"] == "failed"
+
+
+def test_run_400_without_reference_novels(client, db):
+    project = Project(title="空项目", reference_novel_ids=[])
+    db.add(project)
+    db.commit()
+    resp = client.post(f"/api/projects/{project.id}/style-engine/run", json={})
+    assert resp.status_code == 400
+    assert "参考语料" in resp.json()["detail"]
+
+
+def test_run_400_for_book_not_in_project(client, db):
+    project = _project(db)
+    other = RawNovel(title="别的书", status="ready")
+    db.add(other)
+    db.commit()
+    resp = client.post(
+        f"/api/projects/{project.id}/style-engine/run",
+        json={"novel_id": other.id},
+    )
+    assert resp.status_code == 400
+
+
+def test_run_queues_all_reference_novels(client, db, monkeypatch):
+    project = _project(db)
+    calls: list[tuple] = []
+    monkeypatch.setattr(
+        "app.ingestion.queue.queue_corpus_pipeline",
+        lambda bg, nid, opts: calls.append((nid, opts)),
+    )
+    resp = client.post(f"/api/projects/{project.id}/style-engine/run", json={})
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["status"] == "queued"
+    assert body["novel_ids"] == [int(project.reference_novel_ids[0])]
+    assert len(calls) == 1
+    assert calls[0][1]["force"] is False
+
+
+def test_run_single_novel_with_force(client, db, monkeypatch):
+    project = _project(db)
+    calls: list[tuple] = []
+    monkeypatch.setattr(
+        "app.ingestion.queue.queue_corpus_pipeline",
+        lambda bg, nid, opts: calls.append((nid, opts)),
+    )
+    nid = int(project.reference_novel_ids[0])
+    resp = client.post(
+        f"/api/projects/{project.id}/style-engine/run",
+        json={"novel_id": nid, "force": True},
+    )
+    assert resp.status_code == 200
+    assert resp.json()["force"] is True
+    assert calls == [(nid, {"force": True})]

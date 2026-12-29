@@ -6,6 +6,8 @@ import type {
   EnsembleOffer,
   ChapterState,
   PlanChoice,
+  StyleEngineRunResponse,
+  StyleEngineStatus,
   ActionProposalCreateRequest,
   ActionProposalListResponse,
   ActionProposalOut,
@@ -866,6 +868,26 @@ export const api = {
    */
   listNarrativeTiers: () =>
     request<NarrativeTiersResponse>("/projects/narrative-tiers"),
+
+  /**
+   * 参考书分析（新蒸馏引擎）状态：每本书的 pipeline 状态 / 卡数 / 场景类型。
+   *
+   * 2026-12-30 切默认（Phase 2）：工作台不再展示旧「提炼档位」，默认读这个端点
+   * 显示「未开始 / 分析中 / 已就绪 / 失败」。
+   */
+  styleEngineStatus: (projectId: number) =>
+    request<StyleEngineStatus>(`/projects/${projectId}/style-engine/status`),
+
+  /**
+   * 触发（或重新触发）参考书分析。不传 novelId = 项目引用的全部参考书。
+   *
+   * `force=false` 时已分析完成的书会在后台按指纹跳过，不重复烧模型。
+   */
+  runStyleEngine: (projectId: number, novelId?: number | null, force = false) =>
+    request<StyleEngineRunResponse>(
+      `/projects/${projectId}/style-engine/run`,
+      jsonInit("POST", { novel_id: novelId ?? null, force }),
+    ),
 
   // ---------- 文风蒸馏（后台任务 + 进度条） ----------
 
