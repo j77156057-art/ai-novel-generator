@@ -1521,6 +1521,7 @@ def build_system_prompt(
     method_pack_block: str = "",
     lens_block: str = "",
     prose_contract_block: str = "",
+    guardrails_block: str = "",
     work_type: str = WORK_TYPE_SERIAL,
     short_part: tuple[int, int] | None = None,
     is_final: bool = False,
@@ -1755,6 +1756,7 @@ def build_system_prompt(
         f"【风格】{_style_block(style_dims)}\n"
         "（以上维度是倾向参考，不要直接翻译成类型套路或标签化文风。）\n"
         f"{_profile_block(style_profile, compact=bool(prose_contract_block))}\n"
+        f"{_inline_block(guardrails_block)}"
         f"{_narrative_block(style_narrative, style_source_ids, opening=is_opening, mode=narrative_mode, timeline=narrative_timeline, entity_names=narrative_entity_names, used_rules=narrative_used_rules)}"
         f"{_inline_block(prose_contract_block)}"
         f"{_inline_block(lens_block)}"

@@ -4974,6 +4974,17 @@ def _prose_contract_block(project: Project) -> str:
         return ""
 
 
+def _guardrails_prompt_block(db, project: Project) -> str:
+    """新蒸馏引擎项目的确定性补充基线；旧档项目返回空串（不重复约束）。"""
+    try:
+        from app.style.guardrails import guardrail_prompt_block
+
+        return guardrail_prompt_block(db, project)
+    except Exception as exc:  # noqa: BLE001 —— 基线是增强，不阻断生成
+        logging.getLogger(__name__).warning("参考书补充基线渲染失败: %s", exc)
+        return ""
+
+
 def _prior_opening_texts(db, project: Project, limit: int = 2) -> list[str]:
     """取最近 N 章正文，用于判断章首是否连续都用时间词。"""
     try:
@@ -9155,6 +9166,7 @@ def _prepare_generation(
         narrative_mode=narrative_mode,
         narrative_timeline=narrative_timeline,
         lens_block=_lens_prompt_block(project, lens_used),
+        guardrails_block=_guardrails_prompt_block(db, project),
         prose_contract_block=_prose_contract_block(project),
         catalog_skeleton=None if is_short else _catalog_skeleton(db, project),
         max_chars=max_chars,
@@ -12179,6 +12191,7 @@ def _build_generation_prompts(
         narrative_mode="continuation",
         narrative_timeline=_narrative_timeline(db, project),
         lens_block=_lens_prompt_block(project, lens_used),
+        guardrails_block=_guardrails_prompt_block(db, project),
         prose_contract_block=_prose_contract_block(project),
         catalog_skeleton=None if short else _catalog_skeleton(db, project),
         max_chars=max_chars,
