@@ -13,6 +13,8 @@
 """
 from __future__ import annotations
 
+import re
+
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -136,7 +138,71 @@ def build_reference_profile(
     profile["clean"] = bool(clean)
     profile["corpus_health"] = health
     profile["source_chars"] = sum(len(c) for c in cleaned)
+    # 蒸馏不只给统计数字：附带 2 段原书片段（开场 + 对白/叙述各一），
+    # 让 Writer 能真正“体会语感”，而不是只照着句长/对白占比凑数字。
+    # 片段只进提示词，不改变统计特征；原有 profile 没有该键时兼容。
+    profile["style_excerpts"] = _pick_style_excerpts(cleaned)
     return profile
+
+
+def _clean_style_excerpt(text: str) -> str:
+    text = text.replace("\ufeff", "")
+    lines: list[str] = []
+    for line in text.splitlines():
+        s = line.strip()
+        if not s:
+            continue
+        if re.match(r"^[-—\s]+$", s):
+            continue
+        if re.match(r"^(《[^》]+》|第[0-9零一二三四五六七八九十百千万]+[卷章])", s):
+            continue
+        lines.append(s)
+    return "\n".join(lines).strip()
+
+
+def _pick_style_excerpts(
+    texts: list[str], *, max_per_book: int = 2, max_chars: int = 700, max_total: int = 4,
+) -> list[dict]:
+    """从清洗后的参考语料里确定性地取短片段（只用于语感，不改统计）。"""
+    out: list[dict] = []
+    for text in texts:
+        paras = [p.strip() for p in re.split(r"\n+", text) if p.strip()]
+        chunks: list[str] = []
+        buf: list[str] = []
+        size = 0
+        for p in paras:
+            buf.append(p)
+            size += len(p)
+            if size >= 800:
+                chunk = "\n".join(buf).strip()
+                if 400 <= len(chunk) <= 2200:
+                    chunks.append(chunk)
+                buf, size = [], 0
+        if not chunks:
+            continue
+
+        def _dialogue_ratio(chunk: str) -> float:
+            chars = len(re.sub(r"\s+", "", chunk)) or 1
+            q = re.findall(r"“[^”]{1,500}”", chunk)
+            return sum(len(x) - 2 for x in q) / chars
+
+        opening = _clean_style_excerpt(text[: max_chars * 2])[:max_chars].strip()
+        dial_pool = [c for c in chunks if 0.2 <= _dialogue_ratio(c) <= 0.85]
+        dialogue = max(dial_pool or chunks, key=_dialogue_ratio)
+        narration_pool = [c for c in chunks if _dialogue_ratio(c) <= 0.2]
+        narrative = min(narration_pool or chunks, key=_dialogue_ratio)
+        picks: list[tuple[str, str]] = []
+        if opening:
+            picks.append(("开场", opening))
+        for kind, chunk in (("对白", dialogue), ("叙述", narrative)):
+            if chunk and chunk not in [p[1] for p in picks]:
+                picks.append((kind, _clean_style_excerpt(chunk)[:max_chars].strip()))
+        for kind, chunk in picks[:max_per_book]:
+            if chunk:
+                out.append({"kind": kind, "text": chunk})
+        if len(out) >= max_total:
+            break
+    return out[:max_total]
 
 
 def profile_fingerprint(source_ids: list[int], unit_chars: int) -> dict:

@@ -161,8 +161,20 @@ def _profile_block(style_profile: dict | None, *, compact: bool = False) -> str:
             or "用词粒度" in line
         ]
         body = "\n".join(keep)
-        if not body:
-            return ""
+    excerpts = style_profile.get("style_excerpts") or []
+    if isinstance(excerpts, list) and excerpts:
+        limit = 2 if compact else 4
+        lines = ["【参考书片段（只体会语感，不要照抄人物、地名、情节）】"]
+        for ex in excerpts[:limit]:
+            if not isinstance(ex, dict):
+                continue
+            text = str(ex.get("text") or "").strip()
+            if text:
+                lines.append(f"- {ex.get('kind') or '片段'}：{text[:700]}")
+        if len(lines) > 1:
+            body = (body + "\n" if body else "") + "\n".join(lines)
+    if not body:
+        return ""
     health = style_profile.get("corpus_health") or {}
     cleaned = style_profile.get("clean")
     flagged = [
@@ -1736,7 +1748,9 @@ def build_system_prompt(
         f"{foreshadow_section}"
         f"{_inline_block(era_constraint)}"
         f"{_inline_block(power_constraint)}"
-        f"{_inline_block(tone_block)}"
+        # 参考书优先时，题材预设的基调/笑点法（如“笑点长在叙述里，不靠对白”）
+        # 不再作为硬约束压过参考书；无参考书时保持旧行为。
+        f"{_inline_block(None if style_profile else tone_block)}"
         f"{_inline_block(world_items_block)}"
         f"【风格】{_style_block(style_dims)}\n"
         "（以上维度是倾向参考，不要直接翻译成类型套路或标签化文风。）\n"
@@ -1746,7 +1760,7 @@ def build_system_prompt(
         f"{_inline_block(lens_block)}"
         f"{_author_habit_section(author_habit_block)}"
         f"{_dungeon_block(plot_bible, chapter)}"
-        f"{_method_pack_block(method_pack_block)}"
+        f"{_method_pack_block('' if style_profile else method_pack_block)}"
         f"{_character_profile_block(style_narrative, profile=narrative_mode, character_names=sorted(appeared_names) if appeared_names else None)}"
         f"{_override_section(_OVERRIDE_STYLE_HEADER, style_suffix)}"
         f"{_style_rules_block(style_profile, ellipsis_rule, exclaim_rule)}"
