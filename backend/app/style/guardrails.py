@@ -175,12 +175,37 @@ def render_guardrails_block(metrics: dict[str, Any], *, gate_limits: dict | None
     limits = gate_limits if isinstance(gate_limits, dict) else {}
     para_min = (limits.get("段数") or {}).get("min") if isinstance(limits.get("段数"), dict) else None
     dlg_min = (limits.get("对白字占比") or {}).get("min") if isinstance(limits.get("对白字占比"), dict) else None
+    # 极短纯对白是最后一个没进提示的硬判罚项：R35/R36 复跑里唯一剩下的 gate 失败
+    # 全是它（10.5% / 8.9% / 8.1%）。`scene_prose.diagnose` 的硬口径是
+    # ①连续极短对白段数 > limits["dialogue"]（大奉=2，即连续 3 段）
+    # ②short_count≥4 且占比 > max，且（六段内三次 或 占比 ≥2×max）。
+    # 提示此前只写了行文块里的「避免连续超过 2 段」，既没给占比上限也没给 cluster 规则。
+    ultra = limits.get("极短纯对白段占比")
+    ultra_max = None
+    ultra_run = None
+    if isinstance(ultra, dict):
+        policy = ultra.get("policy") if isinstance(ultra.get("policy"), dict) else {}
+        # 作者已豁免本章时只记录、不硬判；提示里也不再写硬门禁。
+        if not policy.get("authorial_waiver"):
+            ultra_max = ultra.get("max")
+            run_limit = (policy.get("limits") or {}).get("dialogue")
+            if isinstance(run_limit, (int, float)):
+                ultra_run = int(run_limit) + 1
     try:
         hard = []
         if para_min is not None:
             hard.append(f"自然段至少 {math.ceil(float(para_min))} 段")
         if dlg_min is not None:
             hard.append(f"对白字占比 ≥ {float(dlg_min) * 100:.1f}%")
+        if ultra_max is not None:
+            rule = (
+                "极短纯对白段（整段只有一个 ≤4 字引语，如“好。”“嗯？”）"
+                f"占比 ≤ {float(ultra_max) * 100:.1f}%（按最终段数折算）"
+            )
+            if ultra_run is not None:
+                rule += f"，不得连续 {ultra_run} 段及以上"
+            rule += "、六个自然段内不得出现 3 次及以上"
+            hard.append(rule)
         if hard:
             text += "\n- 本章硬门禁（写完自查）：" + "；".join(hard) + "。"
     except (TypeError, ValueError):

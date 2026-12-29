@@ -5048,13 +5048,33 @@ def _semantic_metaphor_guard(
 
 
 def _merge_generated_dialogue(text: str, **kwargs):
-    # 未知说话人时自动拼段可能改变归属。场景模式只由带证据的修订处理。
-    if active_gate_limits().get(scene_prose.DIALOGUE, {}).get("policy"):
+    """确定性并段入口：极短纯对白硬门禁的唯一非模型兜底。
+
+    2026-12-19（`55e3fd9`）按场景校准后，只要判罚带带 `policy` 就直接跳过并段，
+    理由是「未知说话人自动拼段可能改变归属」。代价是：新引擎的极短纯对白硬门禁
+    再也没有确定性兜底，只能靠模型重写；而重写轮的 `struct_reject`（候选不得比
+    原文短）会把「删接话」的整轮候选丢掉（R37 实测 `discarded_chars=-1` 即丢）。
+
+    现在的口径：
+    - **没有硬超限**（无 `force_ratio`/`require_zero`）：仍不并段，保持原防御；
+    - **硬超限**：必须并段，否则硬判罚无法确定性达标。此时禁止「两段纯对白互并」
+      （`allow_dialogue_merge=False`），只并入叙述段，保住说话人归属；
+      并段目标由 `merge_ultra_short_dialogue` 按占比上限控制，达标即停。
+    """
+    limits = active_gate_limits().get(scene_prose.DIALOGUE, {})
+    policy = limits.get("policy")
+    force = kwargs.get("force_ratio")
+    require_zero = kwargs.get("require_zero")
+    if policy and not (force or require_zero):
+        # 未知说话人时自动拼段可能改变归属。场景模式只由带证据的修订处理。
         paras = stylometry.paragraphs(text)
         return "\n".join(paras), {
             "merged": 0, "rule": "preserve_speaker_turns",
             "before_paras": len(paras), "after_paras": len(paras),
         }
+    if policy:
+        # 硬超限：并段，但不把两个不同说话人的纯对白拼成一段。
+        kwargs["allow_dialogue_merge"] = False
     return merge_ultra_short_dialogue(text, **kwargs)
 
 
@@ -9637,6 +9657,22 @@ def _refine_draft(
     # 读者要反复判断谁在说话。只按引语边界拆段，不改一个字。
     text, turn_split = split_dialogue_turns(text)
 
+    # 拆段按引语边界切分，可能把「多人挤一段」拆成新的极短纯对白段；
+    # 落库前再并一次（只并极短段、按占比上限达标即停，不影响拆段目标）。
+    text, merge_after_split = _merge_generated_dialogue(
+        text, names=list(appeared_names or []), spc_cap=merge_cap,
+        allow_dialogue_merge=allow_dialogue_merge,
+        require_zero=_ultra_short_gate_requires_zero(),
+        force_ratio=_ultra_short_gate_max_ratio(),
+    )
+    if merge_after_split.get("merged"):
+        merge_after_split["first_pass"] = {
+            "merged": (merge_final or {}).get("merged", 0),
+            "ratio_before": (merge_final or {}).get("ratio_before"),
+            "after_paras": (merge_final or {}).get("after_paras"),
+        }
+        merge_final = merge_after_split
+
     # 段数下限兜底：只差一两段时按句末切分，不为一个排版指标再调模型。
     min_paras = (
         (gate_limits_meta.get("chapter_limits") or {}).get("段数") or {}
@@ -9776,6 +9812,15 @@ def _refine_draft(
         final_check = _run_continuity_check(db, project, text, _chapter_ordinal(chapter_range))
         if continuity_info and final_check is not None:
             continuity_info = {**continuity_info, "check": final_check, "final_high": final_check.get("high", 0)}
+
+    # 最终体例兜底（幂等）：上面的去 AI 味 / 复述 / 剧情返修 / 证据复核都可能并段或
+    # 删段，把 `ensure_min_paragraphs` 刚补到下限的段数又吃掉（R37 实测补到 46、
+    # 落库前又变成 45，闸门按 45.75 判失败）。已达标时本函数直接返回
+    # `already_met`（零成本、不调模型）；只有真跌破下限才切段（只加换行，不改字）。
+    if min_paras and gate_limits_meta.get("apply_paragraph_floor", True):
+        text, paragraph_floor_final = ensure_min_paragraphs(text, min_paras)
+        if paragraph_floor_final.get("applied"):
+            paragraph_info = paragraph_floor_final
 
     if handoff and not fast_mode:
         summary = plot_fulfillment.finish(db, project, provider, text, summary, handoff, ctx)

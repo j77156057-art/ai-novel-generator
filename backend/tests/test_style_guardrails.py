@@ -73,6 +73,32 @@ def test_guardrail_metrics_are_deterministic_and_missing_anchor_only():
         )
         assert "自然段至少 58 段" in with_limits
         assert "对白字占比 ≥ 21.9%" in with_limits
+        # 极短纯对白：判罚口径（占比上限 + 连续段数 + 六段内三次）必须进提示，
+        # 否则模型只看到行文块的「避免连续超过 2 段」，不知道占比也会硬判。
+        ultra = render_guardrails_block(got, gate_limits={
+            "段数": {"min": 57.75},
+            "对白字占比": {"min": 0.2188},
+            "极短纯对白段占比": {
+                "max": 0.0441,
+                "policy": {"limits": {"dialogue": 2, "ratio": 0.0441}},
+            },
+        })
+        assert "极短纯对白段（整段只有一个 ≤4 字引语" in ultra
+        assert "占比 ≤ 4.4%" in ultra
+        assert "不得连续 3 段及以上" in ultra
+        assert "六个自然段内不得出现 3 次及以上" in ultra
+        # 作者已豁免本章：只记录、不硬判，提示里不再写硬门禁。
+        waived = render_guardrails_block(got, gate_limits={
+            "段数": {"min": 57.75},
+            "极短纯对白段占比": {
+                "max": 0.12,
+                "policy": {
+                    "limits": {"dialogue": 5, "ratio": 0.12},
+                    "authorial_waiver": {"mode": "shadow_only"},
+                },
+            },
+        })
+        assert "极短纯对白段（整段" not in waived
         # 旧档项目不注入（避免与旧 prose_contract/叙事档案重复）
         assert guardrail_prompt_block(db, SimpleNamespace(
             reference_novel_ids=[novel.id], style_narrative={"rules": {}}
@@ -95,3 +121,30 @@ def test_build_system_prompt_injects_guardrails_block_when_given():
     # 空块不改变原有提示
     plain = build_system_prompt("测试", {}, None, work_type="serial", max_chars=3000)
     assert "【参考书补充基线" not in plain
+
+
+def test_guardrail_prompt_block_injects_ultra_short_dialogue_rule(monkeypatch):
+    """真实注入路径（active_gate_limits）也要带上极短纯对白硬门禁。"""
+    import app.style.guardrails as guardrails
+
+    db = _db()
+    clear_guardrail_cache()
+    try:
+        novel = _seed(db)
+        project = SimpleNamespace(reference_novel_ids=[novel.id])
+        monkeypatch.setattr(
+            "app.style.consistency.active_gate_limits",
+            lambda: {
+                "段数": {"min": 57.75},
+                "极短纯对白段占比": {
+                    "max": 0.0441,
+                    "policy": {"limits": {"dialogue": 2, "ratio": 0.0441}},
+                },
+            },
+        )
+        block = guardrails.guardrail_prompt_block(db, project)
+        assert "极短纯对白段" in block
+        assert "不得连续 3 段及以上" in block
+    finally:
+        clear_guardrail_cache()
+        db.close()
