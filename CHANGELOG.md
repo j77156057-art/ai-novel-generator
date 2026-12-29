@@ -3,7 +3,20 @@
 格式：`## 版本（YYYY-MM-DD）` + 分组条目（新增 / 变更 / 修复 / 安全）。
 版本号与根目录 `VERSION` 一致，`/healthz` 的 `version` 字段就是它。
 
-## 真实叙事蒸馏 E2E、ch2 阈值来源与连续性时间门（2026-12-29，未发版）
+## 新全本分析（narrative_lens）E2E 与预检接线（2026-12-29，未发版）
+
+### 新增与修复
+
+- **新管线接入生成预检**（`backend/app/style/lens_jobs.py`、`generation/engine.py`）：新增 `lens_profile_ready(project)`——镜头档案指纹匹配且模式卡/active 镜头非空即可；`_require_distill_ready()` 先复用旧 `style_narrative`，未命中时接受新全本档案，不再强迫先跑旧 narrative。+2 测试（单独新档案通过；空/来源不匹配仍拒）。
+- **新全本 E2E**（`docs/evidence/round29-fullbook-lens-e2e-20261229/`）：`kind="narrative_lens"` full 档扫描参考书 300 章（1,596,968 字），**130.91s / 23 次调用 / 87,184 tokens**，20 张模式卡 + 5 候选镜头（0 active / 5 rejected），无旧 `style_narrative`。ch1 3,538 字 / 对白 36.5% / 句长 22.7 / 0 重写；ch2 2,700 字 / 对白 42.8% / 句长 23.7 / 2 轮（参考书派生：极短对白 4.4%、段数 57.75），最终 `style_gate` passed、无 continuity 冲突。
+- **时间门：引号内未来约定**（`continuity_guard.py`）：首次 ch2 的“两点，我准时到”（引号内未来约定）被当成当前 02:00，误报 14:00→02:00；新增 `_in_quoted_future_plan()`（准时/待会/明天/“我到/你来/两点见”等）按参考时间排除，`三点到了` 当前陈述仍参与；+1 测试，`test_continuity_guard.py` 39 passed。
+- **新发现（下一轮）**：`render_lens_block` 在 active 镜头=0 时仍写“至少用下面 2 个镜头自检”但无镜头条目；5/5 候选镜头被门禁拒；旧 `_style_narrative` 仍打缺旧档 WARN（不阻断）；ch2 极短对白 rewrite 轮与最终 hard 口径不一致。
+
+### 测试与门禁
+
+- 定向 11 文件 **192 passed**（11.823s）；全量门禁 **tests=7003 failures=0 errors=0 skipped=0，1361.189s（22m41s）**（R28 7000，+3；`gate/full-gate.xml`，SHA-256 `DB16FE4D1CBBBDAE09C54290D01386D36251011CD0E58C59ACC518CE2CA9BDC7`）。代码提交 `d515ddc`、`abba51d`，CI run `52472542550` **success**（backend + frontend）；文档提交/最终 CI 见交付说明。
+
+## 真实叙事蒸馏 E2E、ch2 阈值来源与连续性时间门（旧 narrative；2026-12-29，未发版；已由 Round 29 取代）
 
 ### 修复与变更
 
