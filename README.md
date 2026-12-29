@@ -276,12 +276,18 @@ docker-compose.yml   单容器 + SQLite（可选 postgres profile）
 - **连续性时间门**（`backend/app/generation/continuity_guard.py`）：修复“第二天/次日凌晨”被误报“章内时间倒退（14:00→01:45）”；按段推 effective day，跨天跳过、同日/当天凌晨仍报。新增 4 测试；`test_continuity_guard.py` 38 passed，定向 8 文件 152 passed。R28 ch2 无 high 时间冲突（有 1 条 medium 章界地点），成功落库。提交 `c9e884a`。
 - **完整叙事的文风副作用**：R28 ch1 句长 27.3 / 对白 31.6% / 感叹 0.0 / 语气词 1.7，对比 R27 无叙事档案的 22.7 / 41.6% / 0.3 / 3.2（非受控 A/B）。机制：完整叙事激活【语感硬指标】，`prose_contract.extract_targets` 从第一块取对白 17.7%（合同 14–22%，与硬下限 21.88% 仅剩 0.12pp 交集），`compact=True` 又隐藏 profile 的“句长 19.7 / 对白 24%”，只留 30.6/30.4 锚。另：反向禁忌“参考作者从不使用”与语料不符（“随即”前 300 章用 5 次、“然而”62 次），ch1 因此被重写。列为下一轮修复。
 
-### Round 29：新全本分析（narrative_lens）E2E 与预检接线（2026-12-29，未发版）
+### Round 29：镜头档案实验（narrative_lens，非蒸馏引擎）E2E 与预检接线（2026-12-29，未发版）
 
 - **改走新管线**：当前代码里新全本分析为 `kind="narrative_lens"`（`app/eval/` 自适应管线：全本信号扫描 + 高信号章模式卡/镜头 + 成对验证 + 门禁），不再跑旧 `kind="narrative"` 594 条规则。full 档扫描本轮参考书 300 章（1,596,968 字；不是全书 5.1M），**130.91s / 23 次调用 / 73,701+13,483 tokens**，产出 **20 张模式卡 + 5 个候选镜头**；5 个镜头均被门禁拒绝（active=0），prompt 只注入 8 张模式卡。
 - **接入预检**：旧 `_require_distill_ready` 只认 `style_narrative`，新镜头档案单独跑完会被挡。新增 `lens_profile_ready()`（指纹匹配 + 模式卡/active 镜头），预检旧档案优先、其次新档案；+2 测试。
 - **E2E**（无 `style_narrative`，仅 `style_profile` + 新镜头档案）：ch1 3,538 字 / 对白 36.5% / 句长 22.7 / 感叹 0.0 / 语气词 4.0，**0 重写**；ch2 2,700 字 / 对白 42.8% / 句长 23.7 / 感叹 0.0 / 语气词 4.4，**2 轮重写**（参考书派生：极短对白 4.4%、段数 57.75），最终 `style_gate` passed、无 continuity 冲突、成功落库。新管线让 ch1 回到 R27 的短句水平，不再像旧 R28 被 594 规则 + prose contract 拉到 27.3 字。
 - **时间门二次修复**：首次 ch2 的引号内未来约定“两点，我准时到”被当成当前 02:00，触发 14:00→02:00 误报；新增 `_in_quoted_future_plan()` 排除未来约定，`三点到了` 当前陈述仍参与；`test_continuity_guard.py` 39 passed，同库重跑 ch2 成功。另发现 `render_lens_block` 在 0 active 镜头时仍写“至少用下面 2 个镜头自检”（实际只有模式卡），列下一轮。
+
+### Round 30：蒸馏引擎 Phase 0 与 300 章真实 pilot（2026-12-29，未发版）
+
+- **Phase 0 代码（`2094da5`）**：修 `POST /api/novels/{id}/process` 的 `queued` 卡死（`queued` 可执行、仅 `running` 跳过）；`process_in_background` 用 `usage_scope(source=corpus_pipeline:<nid>)` 并把 calls/tokens/耗时写回 `pipeline_json`；生成预检接受新引擎（pipeline done + active 书级规则卡）；新增 3 测试。
+- **真实 pilot**（大奉前 300 章，`deepseek-v4.1-flash-1214`）：`corpus_pipeline` **300.81s / 72 次调用 / 374,086 tokens**，产出 **71 张规则卡（44 active）+ 16 场景类型 + 45 条归纳规则**；无旧 narrative/lens，两章 E2E 均通过：ch1 3,723 字/对白 27.7%/句长 24.8/0 重写；ch2 2,684 字/对白 44.6%/句长 21.9/1 重写（改善）。system 3,843–3,876 字符（旧 R28 10,337）。另见 `docs/QA-round30-corpus-engine-pilot-2026-12-29.md`。
+- **待修**：部分新卡文案被清洗成病句（`场景切换用或独立成行`、`不要停在式总结句上`）；active 仅 11 维；场景类型嵌套过细；旧 `_style_narrative` WARN 噪声；项目1 ch2 的 `plot_continuity` 阻断需复核；金额成本需配置单价。旧蒸馏代码仍未删，迁移按 `docs/research/distillation-migration-plan-2026-12-29.md` 分阶段推进。
 
 ---
 

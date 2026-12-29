@@ -3,7 +3,21 @@
 格式：`## 版本（YYYY-MM-DD）` + 分组条目（新增 / 变更 / 修复 / 安全）。
 版本号与根目录 `VERSION` 一致，`/healthz` 的 `version` 字段就是它。
 
-## 新全本分析（narrative_lens）E2E 与预检接线（2026-12-29，未发版）
+## 蒸馏引擎 Phase 0 与 300 章真实 pilot（2026-12-29，未发版）
+
+### 修复与变更
+
+- **手动重跑卡死**（`backend/app/style/corpus_pipeline.py`）：`/novels/{id}/process` 先把状态写 `queued`，后台曾把 `queued` 当忙碌返回 skipped；现仅 `running` 判忙，`queued` 继续执行。
+- **引擎用量/耗时计量**（`backend/app/ingestion/queue.py`）：生产入口 `process_in_background` 包 `usage_scope(source=corpus_pipeline:<nid>)`；跑完从 `llm_usage_events` 汇总 calls/prompt/completion/total/cost/模型/角色与 `last_run_elapsed_sec` 写回 `pipeline_json`。本轮 pilot：72 次调用、345,345 prompt + 28,741 completion、300.81s。
+- **生成预检接入新引擎**（`generation/engine.py`、`corpus_pipeline.corpus_engine_ready`）：pipeline done/skipped + active 书级规则卡即可放行；旧 narrative / lens 仍兼容。新增 3 测试。
+- **300 章 pilot**（`docs/evidence/round30-corpus-engine-pilot-20261229/`）：71 张规则卡（44 active）、16 场景类型、45 条归纳规则（20 passed）；无旧 narrative/lens 生成两章通过：ch1 3,723 字/对白 27.7%/句长 24.8/0 重写；ch2 2,684 字/对白 44.6%/句长 21.9/1 重写（改善）；system 3,843–3,876 字符（旧 R28 10,337）。旧 R28 对照：316.66s/30 章/594 规则。
+- **发现问题**：部分 active 卡文案清洗成病句（`场景切换用或独立成行`、`不要停在式总结句上`）；active 仅覆盖 11 维；场景类型嵌套过细；旧 `_style_narrative` WARN 噪声；另一项目 ch2 两次 `plot_continuity` 阻断；`cost_cny=0` 因未配置单价。
+
+### 测试与门禁
+
+- 定向 12 文件 **198 passed**（13.221s）；全量门禁 **tests=7006 failures=0 errors=0 skipped=0，1355.458s（22m35s）**（R29 7003，+3；`gate/full-gate.xml`，SHA-256 `D85035F54C9B62C7C6024EB24102806F43333FDB27F8445E747A84754FCFECFB`）；代码提交 `2094da5`，CI run `52484052946` **success**（backend + frontend）；文档提交/最终 CI 见交付说明。
+
+## 镜头档案实验（narrative_lens，非蒸馏引擎）E2E 与预检接线（2026-12-29，未发版）
 
 ### 新增与修复
 
