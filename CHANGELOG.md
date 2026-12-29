@@ -11,7 +11,7 @@
 - **时间误报修复**：`continuity_guard._in_clause_plan` 识别假设/估算/约定/聊天约时间，扩展引号内未来计划词；R1 剑来 guard 失败候选（`07:00→06:30` 等 3 条 high）复检 high=0。
 - **跨章日期推进提示**：`plot_fulfillment.COMPARE/DEFEND` 明确前章“今天”与本章次日“今天都过了”可同时成立；r3 大奉 guard 同格复跑通过。
 - **冻结快照 A/B**（`docs/evidence/round34-frozen-ab-hardgate-20261229/`）：R33 快照重建后逐条一致；r1/r2 各 16 章、r3 4 章。guard 17/17 落库章节过 gate；plain 15 个落库章节 10/15 过 gate（3 次段数 57/45/45、2 次极短纯对白、1 次对白占比 14.1%）。
-- **当前代码 guard 组合** 8/8 落库、8/8 过 gate；r2 plain 8/8 落库、6/8 过 gate；非单次随机 A/B，仍不切默认。R34 36 章共 4,133,447 tokens / 1,177 次调用；生成 ~115k tokens/章，远高于蒸馏。
+- **当前代码 guard 组合** 8/8 落库、8/8 过 gate；r2 plain 8/8 落库、6/8 过 gate；非单次随机 A/B，仍不切默认。R34 36 章共 4,133,447 tokens / 1,177 次调用；生成 ~115k tokens/章，远高于蒸馏；`cost_cny` 全为 0.0（本次未计价，不能当免费）。
 
 ### 测试与门禁
 
