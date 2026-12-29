@@ -690,6 +690,13 @@ class Settings(BaseSettings):
     deslop_enabled: bool = True
     deslop_mode: str = "rewrite"  # report | rewrite
     deslop_min_hits: int = 3
+    #: 整章重写的触发面（2026-12-30 用户口径）：`style_gate` 门禁失败与
+    #: AI 腔/规则库命中**默认只记录**，不再触发整章重写。实测整章重写会把
+    #: 「本来读着不像 AI」的稿子改平、改出 AI 味；结构项（段数/极短纯对白/
+    #: 对白占比）已有确定性后处理兜底（补段、并段、定向补对白），不需要为
+    #: 排版指标重写整章。需要恢复旧行为时设为 True。
+    rewrite_on_style_gate: bool = False
+    rewrite_on_ai_flavor: bool = False
     #: 「看着/盯着/看了一眼」全章硬上限；超过就强制触发定向改写。
     deslop_gaze_max: int = 6
     #: 检出即重写的最多轮数（Q1 定稿 3，可配 1–5）。第 3 轮仍不收敛通常说明

@@ -237,7 +237,7 @@ def test_bookkeeping_failure_does_not_break_stream(db_session, monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-def test_rewrite_failure_does_not_crash_generation(db_session):
+def test_rewrite_failure_does_not_crash_generation(db_session, monkeypatch):
     """重写失败（模型抛错）时生成必须照常完成，不得二次抛异常。
 
     本次修流式簿记时顺带发现的**既有潜伏 bug**：engine.py 两处用了
@@ -269,6 +269,11 @@ def test_rewrite_failure_does_not_crash_generation(db_session):
             yield self.text
 
     proj = _make_project(db_session)
+    # 该用例钉的是「AI 腔触发重写 / 重写失败留痕」；2026-12-30 起默认只记录，
+    # 这里显式恢复旧行为，避免把「默认不重写」误测成「重写失败没留痕」。
+    from app.config import settings as app_settings
+
+    monkeypatch.setattr(app_settings, "rewrite_on_ai_flavor", True)
     # 不得抛异常（修复前这里会抛 NameError: name 'logging' is not defined）
     result = generate_next_segment(db_session, proj, provider=BoomOnRewriteProvider())
 

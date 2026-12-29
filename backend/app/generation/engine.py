@@ -267,6 +267,22 @@ def _chapter_length_cap_enabled() -> bool:
     return False if value is None else bool(value)
 
 
+def _rewrite_on_style_gate() -> bool:
+    """门禁失败是否触发整章重写（默认否，2026-12-30 用户口径）。
+
+    整章重写实测会把「本来读着不像 AI」的稿子改平、改出 AI 味；结构项
+    （段数/极短纯对白/对白占比）已有确定性兜底，不需要为排版指标重修整章。
+    """
+    value = getattr(settings, "rewrite_on_style_gate", None)
+    return False if value is None else bool(value)
+
+
+def _rewrite_on_ai_flavor() -> bool:
+    """AI 腔 / 规则库命中是否触发整章重写（默认否，同上）。"""
+    value = getattr(settings, "rewrite_on_ai_flavor", None)
+    return False if value is None else bool(value)
+
+
 #: 流式初稿留痕的字段集（顺序固定，缺一项就写 null）。
 _DRAFT_STREAM_FIELDS = (
     "model",
@@ -5462,6 +5478,7 @@ def _humor_rewrite_reason(project: Project, text: str) -> str | None:
 def _should_rewrite(
     text: str, forbidden: dict | None,
     *, reference_texts: list[str] | None = None,
+    include_ai_flavor: bool = True,
 ) -> tuple[bool, list[str]]:
     """判断是否需要重写。命中 AI 腔模式或反向禁忌时返回 True。
 
@@ -5471,24 +5488,27 @@ def _should_rewrite(
     否则学一本爱用「仿佛」的书时，生成侧会一直被自己的判据打回去。
     """
     reasons = []
-    flavor = _detect_ai_flavor(text)
-    hits, _suppressed = _reference_flavor_suppressed(
-        dict(flavor["hits"]), text, reference_texts)
-    total = sum(hits.values())
-    if total >= 5:
-        top = sorted(hits.items(), key=lambda x: -x[1])[:3]
-        reasons.append(f"AI 腔模式命中 {total} 次（{'、'.join(f'{k}×{v}' for k, v in top)}）")
-    else:
-        # 总数没到 5，但同一个比喻/套话词反复用：一样是 AI 味，单独触发。
-        repeated = sorted(
-            ((k, v) for k, v in hits.items() if v >= _FLAVOR_REPEAT_TRIGGER),
-            key=lambda kv: (-kv[1], kv[0]),
-        )[:3]
-        if repeated:
-            reasons.append(
-                "同一 AI 腔用词重复："
-                + "、".join(f"{k}×{v}" for k, v in repeated)
-            )
+    # `include_ai_flavor=False`：AI 腔/规则库只记录（`ai_flavor_catalog` 报告照旧），
+    # 不再因为启发式判定把整章拉去重写（那会把本来自然的稿子改平）。
+    if include_ai_flavor:
+        flavor = _detect_ai_flavor(text)
+        hits, _suppressed = _reference_flavor_suppressed(
+            dict(flavor["hits"]), text, reference_texts)
+        total = sum(hits.values())
+        if total >= 5:
+            top = sorted(hits.items(), key=lambda x: -x[1])[:3]
+            reasons.append(f"AI 腔模式命中 {total} 次（{'、'.join(f'{k}×{v}' for k, v in top)}）")
+        else:
+            # 总数没到 5，但同一个比喻/套话词反复用：一样是 AI 味，单独触发。
+            repeated = sorted(
+                ((k, v) for k, v in hits.items() if v >= _FLAVOR_REPEAT_TRIGGER),
+                key=lambda kv: (-kv[1], kv[0]),
+            )[:3]
+            if repeated:
+                reasons.append(
+                    "同一 AI 腔用词重复："
+                    + "、".join(f"{k}×{v}" for k, v in repeated)
+                )
     if forbidden:
         for dim, items in forbidden.items():
             for item in items:
@@ -7431,10 +7451,17 @@ def _rewrite_rounds(
     # 参考样本只读一次，两轮重写共用：既给 32 个固定模式做冲突豁免，
     # 也给 AI 腔规则库（腔调/写法/排序）做参考基线。
     catalog_refs = _catalog_reference_texts(db, project)
+    # 2026-12-30 用户口径：AI 腔/规则库命中默认只记录（`ai_flavor_catalog` 报告
+    # 照旧），不把整章拉去重写——整章重写会把本来自然的稿子改平、改出 AI 味。
+    on_ai_flavor = _rewrite_on_ai_flavor()
     need, reasons = _should_rewrite(
-        text, forbidden, reference_texts=catalog_refs)
-    catalog_reasons = _catalog_rewrite_reasons(
-        text, catalog_refs, exempt=_flavor_exemptions(project))
+        text, forbidden, reference_texts=catalog_refs,
+        include_ai_flavor=on_ai_flavor)
+    catalog_reasons = (
+        _catalog_rewrite_reasons(
+            text, catalog_refs, exempt=_flavor_exemptions(project))
+        if on_ai_flavor else []
+    )
     if catalog_reasons:
         need = True
         reasons = reasons + catalog_reasons
@@ -7442,7 +7469,7 @@ def _rewrite_rounds(
     if not style_only:
         # 硬指标与一致性层只在整章自动重写时参与；带用户指令的受限重写让位给
         # 用户已定的篇幅/结构方向，否则会把「压短」的稿子按闸门拉回去。
-        if not gate["passed"]:
+        if not gate["passed"] and _rewrite_on_style_gate():
             need = True
             reasons = reasons + gate["reasons"]
         coh = _coherence_reasons(db, project, text, chapter_range)
@@ -7597,16 +7624,20 @@ def _rewrite_rounds(
         info_last = info
         gate = generation_gate(text, max_chars, gate_limits=gate_limits)
         need, reasons = _should_rewrite(
-            text, forbidden, reference_texts=catalog_refs)
-        catalog_reasons = _catalog_rewrite_reasons(
-            text, catalog_refs, exempt=_flavor_exemptions(project))
+            text, forbidden, reference_texts=catalog_refs,
+            include_ai_flavor=on_ai_flavor)
+        catalog_reasons = (
+            _catalog_rewrite_reasons(
+                text, catalog_refs, exempt=_flavor_exemptions(project))
+            if on_ai_flavor else []
+        )
         if catalog_reasons:
             need = True
             reasons = reasons + catalog_reasons
         coh = []
         if not style_only:
             # 与入口同一口径：受限重写不把硬指标/一致性层算进「还差不差」。
-            if not gate["passed"]:
+            if not gate["passed"] and _rewrite_on_style_gate():
                 need = True
                 reasons = reasons + gate["reasons"]
             coh = _coherence_reasons(db, project, text, chapter_range)
@@ -12834,10 +12865,16 @@ def regenerate_segment_stream(
     rewrite_rounds: list[dict] = []
     length_path: dict = {}
     _catalog_refs = _catalog_reference_texts(db, project)
+    # 2026-12-30 用户口径：AI 腔/规则库命中默认只记录，不整章重写。
+    _on_ai_flavor = _rewrite_on_ai_flavor()
     _style_need, _reasons = _should_rewrite(
-        text, _regen_forbidden, reference_texts=_catalog_refs)
-    _catalog_reasons = _catalog_rewrite_reasons(
-        text, _catalog_refs, exempt=_flavor_exemptions(project))
+        text, _regen_forbidden, reference_texts=_catalog_refs,
+        include_ai_flavor=_on_ai_flavor)
+    _catalog_reasons = (
+        _catalog_rewrite_reasons(
+            text, _catalog_refs, exempt=_flavor_exemptions(project))
+        if _on_ai_flavor else []
+    )
     if _catalog_reasons:
         _style_need = True
         _reasons = _reasons + _catalog_reasons
@@ -12864,8 +12901,10 @@ def regenerate_segment_stream(
     if not local_patch:
         # 带指令时硬指标不过也走 full（preserve_note 保留用户要求的内容方向），
         # 否则只修表达；无指令时表达/硬指标任一不过都走 full。
+        # 门禁失败默认不再触发整章重写（结构项走确定性兜底）。
+        _gate_ok = bool(_regen_gate["passed"]) or not _rewrite_on_style_gate()
         _rewrite_mode = _regen_rewrite_mode(
-            _instruction, _style_need, _regen_gate["passed"]
+            _instruction, _style_need, _gate_ok
         )
 
     _rewrite_applied = False
@@ -12923,9 +12962,13 @@ def regenerate_segment_stream(
             }
         # 重写后复检：还剩什么如实告警，不再二次重写（与续写「无改善即停」同口径）。
         _style_need, _reasons = _should_rewrite(
-            text, _regen_forbidden, reference_texts=_catalog_refs)
-        _catalog_reasons = _catalog_rewrite_reasons(
-            text, _catalog_refs, exempt=_flavor_exemptions(project))
+            text, _regen_forbidden, reference_texts=_catalog_refs,
+            include_ai_flavor=_on_ai_flavor)
+        _catalog_reasons = (
+            _catalog_rewrite_reasons(
+                text, _catalog_refs, exempt=_flavor_exemptions(project))
+            if _on_ai_flavor else []
+        )
         if _catalog_reasons:
             _style_need = True
             _reasons = _reasons + _catalog_reasons

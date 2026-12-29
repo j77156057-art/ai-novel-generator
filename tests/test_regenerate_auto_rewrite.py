@@ -7,6 +7,9 @@
     遵从用户指令；候选明显拉长（>8%）或大段删减（<92%，压缩指令为 <85%）
     整轮丢弃，避免把用户已定的篇幅改回去。
   - 没有表达层问题时不产生任何额外 LLM 调用。
+  - **2026-12-30 用户口径**：AI 腔命中默认只记录（`ai_flavor_catalog` 报告照旧），
+    不再触发整章重写——实测整章重写会把本来自然的稿子改平、改出 AI 味。
+    旧行为用 `settings.rewrite_on_ai_flavor=True` 显式恢复并单独钉住。
   - 自动改写后仍未达标：告警同时带 `rewritten_chars`，前端能说清「改过但还差什么」。
   - 候选被拒/无改善时不谎报改写：`rewritten_chars` 为 null，正文一字不动。
 """
@@ -26,6 +29,7 @@ import app.generation.engine as engine_mod  # noqa: E402
 from app.db import Base, SessionLocal, engine  # noqa: E402
 from app.generation.engine import regenerate_segment_stream  # noqa: E402
 from app.models import Generation, Project  # noqa: E402
+from app.config import settings  # noqa: E402
 
 #: 11 个字符（含标点），命中「像是」×3（单模式阈值直接触发）。
 FLAVOR_TEXT = "像是" * 3 + "夜风很凉。"
@@ -97,8 +101,11 @@ def _project(db) -> Project:
     return proj
 
 
-def _isolate(monkeypatch) -> None:
+def _isolate(monkeypatch, *, legacy_ai_rewrite: bool = True) -> None:
     """隔离档案/语料/图谱写回与硬指标闸门，只验自动重写调度本身。"""
+    # 这些历史用例钉的是「AI 腔触发整章重写」的旧行为；2026-12-30 起默认关闭，
+    # 所以这里显式打开。新默认行为由下面的 `test_default_ai_flavor_reports_only` 钉住。
+    monkeypatch.setattr(settings, "rewrite_on_ai_flavor", legacy_ai_rewrite)
     monkeypatch.setattr(engine_mod, "_require_distill_ready", lambda db, p: None)
     monkeypatch.setattr(engine_mod, "_style_narrative", lambda db, p: None)
     monkeypatch.setattr(engine_mod, "_catalog_reference_texts", lambda db, p: [])
@@ -224,3 +231,20 @@ def test_auto_rewrite_still_failing_reports_both(db, monkeypatch):
     assert info.get("alert") is True
     assert info.get("rewritten_chars") == len(STILL_FLAVORED)
     assert _stored(db, proj).text == STILL_FLAVORED
+
+
+def test_default_ai_flavor_reports_only_without_rewriting(db, monkeypatch):
+    """2026-12-30 用户口径：AI 腔默认只记录，不整章重写（避免越改越平）。"""
+    _isolate(monkeypatch, legacy_ai_rewrite=False)
+    proj = _project(db)
+    prov = _Provider(FLAVOR_TEXT, CLEAN_TEXT)
+
+    done = _run(db, proj, prov)
+
+    # 只抽了一次稿：没有第二个 stream 调用 = 没有整章重写。
+    assert prov.stream_calls == 1
+    assert done.get("rewrite_info") is None
+    # 正文保留原稿，但 AI 腔报告仍落库（记录 ≠ 重写）。
+    assert _stored(db, proj).text == FLAVOR_TEXT
+    quality = _stored(db, proj).quality_json or {}
+    assert "ai_flavor_catalog" in quality or "ai_flavor" in quality
