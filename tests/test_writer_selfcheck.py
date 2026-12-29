@@ -149,6 +149,12 @@ def _make_project(db, novel_id: int, tier: str) -> Project:
 
 def _stub_distill_chain(monkeypatch, stub):
     """蒸馏链路换成 JSON stub、Writer 链路换成正文 stub（两者返回物不同，必须分开）。"""
+    # 本文件全部用例以「AI 腔触发整章重写」为前提（T1 验重写提示带证据、T3 验熔断）。
+    # 2026-12-30 起默认只记录不重写，这里显式恢复旧行为，避免把「默认不重写」误测成
+    # 「重写提示缺证据」。
+    from app.config import settings as app_settings
+
+    monkeypatch.setattr(app_settings, "rewrite_on_ai_flavor", True)
     monkeypatch.setattr(llm_mod, "get_distiller_provider", lambda: DistillStubProvider())
     monkeypatch.setattr(llm_provider_mod, "get_llm_provider", lambda: stub)
 

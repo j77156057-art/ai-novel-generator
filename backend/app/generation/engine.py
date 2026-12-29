@@ -13018,20 +13018,32 @@ def regenerate_segment_stream(
             summary = provider.summarize(text)
 
     # 最终告警：表达层 + 硬指标（与改动前同口径，只会少不会多）。
-    _need_rewrite = _style_need
+    # 告警与「是否整章重写」解耦：2026-12-30 起默认不重写，但检测到的问题
+    # 仍必须告知用户（否则前端只能看到「一切正常」）。
+    _alert_need, _alert_reasons = _should_rewrite(
+        text, _regen_forbidden, reference_texts=_catalog_refs,
+        include_ai_flavor=True)
+    _alert_catalog = _catalog_rewrite_reasons(
+        text, _catalog_refs, exempt=_flavor_exemptions(project))
+    if _alert_catalog:
+        _alert_need = True
+        _alert_reasons = _alert_reasons + _alert_catalog
     if not _regen_gate["passed"]:
-        _need_rewrite = True
-        _reasons = _reasons + _regen_gate["reasons"]
-    if _need_rewrite:
+        _alert_need = True
+        _alert_reasons = _alert_reasons + _regen_gate["reasons"]
+    if _alert_need:
         rewrite_info = {
             "alert": True,
-            "reasons": _reasons,
+            "reasons": _alert_reasons,
             "style_gate": _regen_gate,
             "original_chars": _scan_original_chars,
             # 没有自动改写时必须是 null：前端据此区分「告警但没改」与「改过但仍未达标」。
             "rewritten_chars": len(text) if _rewrite_applied else None,
             "rounds": rewrite_rounds,
             "mode": _rewrite_mode,
+            # 只记录不重写的全局开关状态（前端/日志据此解释 rounds 为空）。
+            "rewrite_disabled": not (
+                _rewrite_on_style_gate() or _rewrite_on_ai_flavor()),
         }
 
     # 去 AI 味（upgrade3 / E）：重生成与首稿 `_refine_draft` 同源——放在复述/回忆

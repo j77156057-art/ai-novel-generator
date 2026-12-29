@@ -243,7 +243,12 @@ def test_default_ai_flavor_reports_only_without_rewriting(db, monkeypatch):
 
     # 只抽了一次稿：没有第二个 stream 调用 = 没有整章重写。
     assert prov.stream_calls == 1
-    assert done.get("rewrite_info") is None
+    # 但必须仍有告警：检测到 AI 腔 → alert=True、rewritten_chars=None、rounds=[]。
+    info = done.get("rewrite_info") or {}
+    assert info.get("alert") is True
+    assert info.get("rewritten_chars") is None
+    assert info.get("rounds") == []
+    assert info.get("rewrite_disabled") is True
     # 正文保留原稿，但 AI 腔报告仍落库（记录 ≠ 重写）。
     assert _stored(db, proj).text == FLAVOR_TEXT
     quality = _stored(db, proj).quality_json or {}
