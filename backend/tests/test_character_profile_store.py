@@ -1,6 +1,11 @@
 """新引擎人物写作档案（L2）：书级存储 + 按项目人物同名注入。
+
+覆盖 2026-12-30 实测的模型输出形态：**直出六字段、没有 `claims` 数组**，
+且被 ```json 代码块包裹（旧严格路径会把这种输出全部丢弃）。
 """
 from __future__ import annotations
+
+import json
 
 import pytest
 from sqlalchemy import create_engine
@@ -16,9 +21,38 @@ from app.models import (
     StyleVoiceCard,
 )
 from app.style.character_profile_store import (
+    PROFILE_EVIDENCE_STATUS,
     build_character_profiles_for_novel,
     render_character_profiles_block,
 )
+
+RAW_PROFILE = {
+    "name": "阿明",
+    "身份": "店里的伙计",
+    "说话方式": "自称「我」，短句，爱用「得嘞」",
+    "行为倾向": ["被东家催时→先应一声再去干", "遇上生人→先递烟再说话"],
+    "性格底线": ["不坑熟人", "不在人前示弱"],
+    "关系网": {
+        "东家": {"称呼": "东家", "态度": "敬，不敢多话",
+                  "位阶": "东家压他", "来历": "雇佣",
+                  "互动史": ["东家救过他"], "边界": ["不敢顶嘴"],
+                  "解读差": "我看作恩情，东家看作本分"},
+    },
+    "关键经历": ["第1章：被东家救过"],
+}
+
+
+class FakeProvider:
+    """返回 ```json 包裹、无 claims 的模型输出（实测形态）。"""
+
+    def __init__(self, payload=None) -> None:
+        self.payload = payload if payload is not None else RAW_PROFILE
+        self.calls: list[tuple[str, str]] = []
+
+    def chat(self, system: str, user: str) -> str:
+        self.calls.append((system, user))
+        body = json.dumps(self.payload, ensure_ascii=False, indent=2)
+        return f"```json\n{body}\n```"
 
 
 @pytest.fixture()
@@ -41,7 +75,9 @@ def _seed(db, *, name="阿明", chunks=2) -> RawNovel:
     for i in range(chunks):
         db.add(NovelChunk(
             novel_id=novel.id, chapter_no=i + 1, idx=0,
-            text=f"第{i + 1}章：{name}把碗往桌上一搁，说了句得嘞。",
+            # `_find_character_chapters` 要求角色在单章出现 ≥2 次才会入选。
+            text=(f"第{i + 1}章：{name}把碗往桌上一搁，说了句得嘞。"
+                  f"东家看了他一眼，{name}没吭声。"),
         ))
     db.add(StyleVoiceCard(
         novel_id=novel.id, card_id="vc_cp", name=name, status="active",
@@ -52,61 +88,54 @@ def _seed(db, *, name="阿明", chunks=2) -> RawNovel:
     return novel
 
 
-def _profile(name="阿明") -> dict:
-    return {
-        "name": name,
-        "evidence_status": "located_extracts_not_semantic_proof",
-        "身份": "店里的伙计",
-        "说话方式": "短句，爱用「得嘞」",
-        "行为倾向": ["先动手再解释"],
-        "性格底线": ["不坑熟人"],
-        "关系网": {},
-        "关键经历": ["被东家救过"],
-        "evidence_quotes": [],
-        "evidence_summary": {},
-    }
-
-
-def test_build_profiles_stores_and_is_idempotent(db, monkeypatch):
+def test_build_profiles_keeps_model_fields_without_claims(db):
+    """实测形态：无 claims 也要存下六字段（旧严格路径会全空）。"""
     novel = _seed(db)
-    calls: list = []
-
-    def fake_extract(provider, chapters, names, *, novel_id, novel_title="",
-                     max_characters=6, audit=None):
-        calls.append({"novel_id": novel_id, "names": names})
-        return [_profile(names[0])]
-
-    monkeypatch.setattr(
-        "app.style.narrative._extract_character_profiles", fake_extract,
-    )
-    first = build_character_profiles_for_novel(db, novel.id, provider=object())
-    assert first["profiles"] == 1
-    assert calls and calls[0]["names"] == ["阿明"]
+    provider = FakeProvider()
+    first = build_character_profiles_for_novel(db, novel.id, provider=provider)
+    assert first["profiles"] == 1 and first["built"] is True
+    assert len(provider.calls) == 1
     row = db.query(StyleCharacterProfile).one()
     assert row.name == "阿明"
-    assert row.profile["行为倾向"] == ["先动手再解释"]
+    assert row.profile["行为倾向"] == ["被东家催时→先应一声再去干",
+                                       "遇上生人→先递烟再说话"]
+    assert row.profile["性格底线"] == ["不坑熟人", "不在人前示弱"]
+    assert row.profile["关系网"]["东家"]["称呼"] == "东家"
+    assert row.profile["evidence_status"] == PROFILE_EVIDENCE_STATUS
+    assert row.source["kind"] == "model_direct_fields_no_claims"
 
-    again = build_character_profiles_for_novel(db, novel.id, provider=object())
+
+def test_build_profiles_is_idempotent(db):
+    novel = _seed(db)
+    provider = FakeProvider()
+    build_character_profiles_for_novel(db, novel.id, provider=provider)
+    again = build_character_profiles_for_novel(db, novel.id, provider=provider)
     assert again["profiles"] == 1 and again["built"] is False
-    assert len(calls) == 1
+    assert len(provider.calls) == 1
+
+
+def test_build_profiles_skips_empty_model_output(db):
+    """模型只回空字段时不落空壳（避免「有档案但没内容」）。"""
+    novel = _seed(db)
+    empty = {"name": "阿明", "身份": "", "说话方式": "",
+             "行为倾向": [], "性格底线": [], "关系网": {}, "关键经历": []}
+    out = build_character_profiles_for_novel(db, novel.id, provider=FakeProvider(empty))
+    assert out["profiles"] == 0
+    assert db.query(StyleCharacterProfile).count() == 0
 
 
 def test_build_profiles_without_voice_cards_returns_reason(db):
     novel = RawNovel(title="无声纹", status="ready")
     db.add(novel)
     db.commit()
-    out = build_character_profiles_for_novel(db, novel.id, provider=object())
+    out = build_character_profiles_for_novel(db, novel.id, provider=FakeProvider())
     assert out["profiles"] == 0
     assert out["reason"] == "no_voice_cards"
 
 
 def test_render_injects_only_same_name_project_characters(db):
     novel = _seed(db)
-    db.add(StyleCharacterProfile(
-        novel_id=novel.id, card_id="cp_1", name="阿明",
-        profile=_profile(), status="active",
-    ))
-    db.commit()
+    build_character_profiles_for_novel(db, novel.id, provider=FakeProvider())
     project = Project(
         title="同名人项目", reference_novel_ids=[novel.id],
         plot_bible={"characters": [{"name": "阿明", "role": "伙计"}]},
@@ -116,16 +145,15 @@ def test_render_injects_only_same_name_project_characters(db):
     block = render_character_profiles_block(db, project)
     assert "参考书人物写作档案" in block
     assert "阿明" in block
-    assert "先动手再解释" in block
+    assert "模型归纳" in block
+    assert "被东家催时" in block
+    assert "不坑熟人" in block
+    assert "东家" in block
 
 
 def test_render_empty_when_no_name_match(db):
     novel = _seed(db)
-    db.add(StyleCharacterProfile(
-        novel_id=novel.id, card_id="cp_1", name="阿明",
-        profile=_profile(), status="active",
-    ))
-    db.commit()
+    build_character_profiles_for_novel(db, novel.id, provider=FakeProvider())
     project = Project(
         title="不同名项目", reference_novel_ids=[novel.id],
         plot_bible={"characters": [{"name": "张三"}]},

@@ -4878,6 +4878,24 @@ def _style_narrative(db, project: Project) -> dict | None:
     只读返回即可——不算 corpus_content_hash（全量加载语料+sha256）、
     不写文风档案库。落库是提炼提交路径（POST /distill）的职责。
     """
+    # 新引擎项目（`corpus_pipeline` 已就绪）**不查旧 `style_distills` 库**。
+    #
+    # 2026-12-30 实测（Round45 E2E，项目 54）：项目自身没有 `style_narrative`
+    # 字段，但 `_degraded_narrative` 会按「参考书来源覆盖」从旧库捞一份历史档，
+    # 于是 prompt 里混进旧路径块（【文风档案：从参考语料实测】【文体基线】
+    # 【文笔量化审计】【已采纳的新写作维度】），新流程实际是混合路径。
+    # 新引擎已有自己的规则卡 / guardrails / 基线块，这里直接返回 None：
+    # 既避免旧块污染，也省掉 `project_narrative_safe` 内部的全量语料 hash。
+    if not getattr(project, "style_narrative", None):
+        try:
+            from app.style.corpus_pipeline import corpus_engine_ready
+
+            if corpus_engine_ready(db, project):
+                return None
+        except Exception as exc:  # noqa: BLE001 —— 判据失败退回旧路径，不阻断生成
+            logging.getLogger(__name__).debug(
+                "新引擎就绪判据失败，按旧路径处理: %s", exc)
+
     from app.style.narrative import (
         attach_adopted_dimension_guidance,
         attach_rule_weights,
