@@ -552,6 +552,28 @@ def _in_quoted_question(para: str, pos: int) -> bool:
     return False
 
 
+_QUOTE_FUTURE_RE = re.compile(
+    r"准时|待会|等会儿|一会儿|回头|稍后|晚点|改天|下次|明天|后天|明早|今晚|明晚|"
+    r"到时|不见不散|这就(?:到|来|去)|马上(?:到|来|去)|"
+    r"(?:我|咱们|我们|你)[^。！？\n]{0,10}(?:到|来|见|去|出发|碰头|集合)(?!了)"
+)
+
+
+def _in_quoted_future_plan(para: str, pos: int) -> bool:
+    """`pos` 处的钟点是否落在「引号内的未来计划/约定」里。
+
+    真机（Round 29 第 2 章）：下午两点已到公司，后文人物说
+    「两点，我准时到」是另约的时间；被当成叙事当前 02:00，触发
+    14:00→02:00 的 chapter-internal regression，整章无法落库。
+    只排除明确计划/未来标记（准时/待会/明天/我到/你来…）；
+    引号内的「三点到了」仍算当前时间（见 test_quoted_statement_clock_still_counts）。
+    """
+    for match in _QUOTE_SPAN_RE.finditer(para):
+        if match.start() <= pos < match.end():
+            return bool(_QUOTE_FUTURE_RE.search(match.group(0)))
+    return False
+
+
 def _clock_claims(para: str, index: int, chapter: int) -> list[dict]:
     out: list[dict] = []
     day = None
@@ -577,6 +599,8 @@ def _clock_claims(para: str, index: int, chapter: int) -> list[dict]:
         reference = _is_reference_time(para)
         if _in_quoted_question(para, match.start()):
             reference = True
+        if _in_quoted_future_plan(para, match.start()):
+            reference = True
         if _is_date_qualified_time(para):
             reference = True
         sent = next((s for s in _sentences(para) if match.group(0) in s), para)
@@ -595,6 +619,8 @@ def _clock_claims(para: str, index: int, chapter: int) -> list[dict]:
         minutes = int(match.group("h")) * 60 + int(match.group("m"))
         reference = _is_reference_time(para)
         if _in_quoted_question(para, match.start()):
+            reference = True
+        if _in_quoted_future_plan(para, match.start()):
             reference = True
         if _is_date_qualified_time(para):
             reference = True

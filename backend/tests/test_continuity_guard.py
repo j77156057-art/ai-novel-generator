@@ -218,6 +218,27 @@ def test_quoted_statement_clock_still_counts():
     assert "章内时间倒退" in [c["subject"] for c in check["conflicts"]]
 
 
+def test_quoted_future_appointment_clock_is_reference_not_current():
+    """Round 29：下午两点已到公司，人物后来说「两点，我准时到」是约定，
+    不能被当成叙事当前 02:00 而报 14:00→02:00 的章内倒退。"""
+    ledger = _ledger("下午两点，陈默到了公司。")
+    text = "\n".join([
+        "下午两点，陈默到了公司。",
+        "陈小北看了她一眼，又看了王胖子一眼，把包带子紧了紧："
+        "“两点，我准时到。”",
+    ])
+    check = check_continuity(text, ledger, chapter=2)
+    assert "章内时间倒退" not in [c["subject"] for c in check["conflicts"]]
+
+    # 其它未来约定同样不参与；引号内陈述「三点到了」仍参与（上一条测试）。
+    text2 = "\n".join([
+        "下午两点，陈默到了公司。",
+        "陈默道：“我三点到。”",
+    ])
+    check2 = check_continuity(text2, ledger, chapter=2)
+    assert "章内时间倒退" not in [c["subject"] for c in check2["conflicts"]]
+
+
 def test_ledger_block_renders_money_stages():
     ledger = build_ledger(
         [{"chapter": 2, "text": "周大勇道：“手术费还差两万三。”"}],
