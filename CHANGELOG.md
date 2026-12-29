@@ -3,6 +3,19 @@
 格式：`## 版本（YYYY-MM-DD）` + 分组条目（新增 / 变更 / 修复 / 安全）。
 版本号与根目录 `VERSION` 一致，`/healthz` 的 `version` 字段就是它。
 
+## 参考书片段蒸馏与端到端验证（2026-12-29，未发版）
+
+### 新增与变更
+
+- **蒸馏档案附带参考片段**（`backend/app/style/pipeline.py`）：`build_reference_profile` 新增 `style_excerpts`（清洗后语料确定性取开场 + 对白/叙述短片段，≤4 段×700 字）；`_profile_block` 渲染【参考书片段（只体会语感，不照抄人物/地名/情节）】；旧 profile 无该键时兼容，不 bump schema（旧项目需重蒸才有片段）。
+- **参考书优先时降级题材基调/方法块**（`backend/app/generation/prompts.py`）：有 `style_profile` 时不再注入 `tone_block` / `method_pack_block`（如“笑点主要长在叙述里，不靠堆对白”）；无参考书时行为逐字不变。
+- **端到端验证**（`docs/evidence/round27-reference-e2e-20261229/`）：隔离项目 + 参考书《大奉打更人》前 300 真实章 + 产品默认 `generate_next_segment`。初始 107 个 3000 字切块 <120 章阈值，门禁回退全局 archive（560 章），ch2 因对白 0.154<0.174 被重写；换真实 300 章后参考门禁生效（p25 0.2188）；加片段 + 降级 tone/method 后 ch1：句长 30.8→22.7（参考 19.7）、对白 27.8%→41.6%、感叹 0→0.3/千字、无重写。仍非精确复刻；本次旁路叙事蒸馏（`style_narrative` 空），真实项目需先 POST /distill。
+- 新增 3 个测试（片段确定性/渲染/降级 tone/method）；`tests/test_reference_first_prompt.py` 共 7 个。剩余：完整叙事蒸馏、更多默认 craft 块审计、连续性门时间判定、`style_excerpts` 脱敏/开关。
+
+### 测试与门禁
+
+- 定向 10 文件 **135 passed**（12.072s，含新测试）；全量门禁 **tests=6996 failures=0 errors=0 skipped=0，1364.176s（22m44s）**（R26 6993，+3）；代码提交 `f5870fe`，CI run `52456385121` **success**（backend + frontend）。文档提交/最终 CI 见交付说明。
+
 ## 参考书优先提示层级（2026-12-29，未发版）
 
 ### 新增与变更

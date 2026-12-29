@@ -261,6 +261,13 @@ docker-compose.yml   单容器 + SQLite（可选 postgres profile）
 - **R25 三篇参考书优先成品**（`docs/evidence/round25-reference-stories-20261229/`）：系统流→大奉、都市恋爱→青梅、修仙重生→凡人，各 6 章、合计约 6.02 万字；三篇分别向各自参考书的句长/对白/语气词/感叹号密度靠拢（R23 固定提示版作为对照）。参考书只在本机做统计/短片段提示，未复制书正文入库。
 - **R26 代码落地**：`prompts.py` 在有 `style_profile` 时改用【参考书优先（文风裁决）】——参考书档案/叙事档案/风格/片段为主，通用“去 AI 腔/短应答≤4字≤1/3/无意义语气词不成段/少感叹号/少四字格/禁段尾升华”等降为参考书无相应习惯时的兜底；`build_user_prompt` 对白工艺同样分流；`engine.py` 生成/重生成两处传入 `style_profile`。**无参考书项目提示词逐字不变**（新增 4 测试覆盖）。风格门禁/节奏改写/定向返修已有部分按档案分位推导；剩余对话类全局阈值仍待继续收口。
 
+### Round 27：参考书优先端到端验证与剩余冲突收口（2026-12-29，未发版）
+
+- **蒸馏档案附带参考片段**：`build_reference_profile` 新增 `style_excerpts`（清洗后语料确定性取开场 + 对白/叙述短片段，≤4 段×700 字），`_profile_block` 渲染【参考书片段（只体会语感，不照抄）】；旧 profile 无该键时兼容。
+- **降级题材基调/方法块**：有 `style_profile` 时 `build_system_prompt` 不再注入 `tone_block`/`method_pack_block`（如“笑点主要长在叙述里，不靠堆对白”）；无参考书时行为不变。
+- **端到端验证**（`docs/evidence/round27-reference-e2e-20261229/`）：隔离项目 + 参考书《大奉打更人》前 300 真实章 + 产品默认 `generate_next_segment`。初始 107 个切块 <120 导致门禁回退全局 archive（560 章），ch2 因对白 0.154<0.174 被重写；换 300 真实章后参考门禁生效（p25 0.2188）；加片段 + 降级 tone/method 后 ch1：句长 30.8→22.7（参考 19.7）、对白 27.8%→41.6%、感叹 0→0.3/千字、无重写。仍非精确复刻，且本次旁路叙事蒸馏（`style_narrative` 空）。
+- 新增 3 个测试（片段确定性/渲染/降级 tone/method）；`tests/test_reference_first_prompt.py` 共 7 个。剩余：完整叙事蒸馏、更多默认 craft 块审计、连续性门时间判定、`style_excerpts` 脱敏/开关。
+
 ---
 
 ## 测试与质量
