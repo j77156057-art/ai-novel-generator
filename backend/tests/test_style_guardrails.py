@@ -68,11 +68,17 @@ def test_guardrail_metrics_are_deterministic_and_missing_anchor_only():
         assert "参考书补充基线" in block
         assert "笑点密度" in block
         assert "不是硬配额" in block
+        with_limits = render_guardrails_block(
+            got, gate_limits={"段数": {"min": 57.75}, "对白字占比": {"min": 0.2188}},
+        )
+        assert "自然段至少 58 段" in with_limits
+        assert "对白字占比 ≥ 21.9%" in with_limits
         # 旧档项目不注入（避免与旧 prose_contract/叙事档案重复）
         assert guardrail_prompt_block(db, SimpleNamespace(
             reference_novel_ids=[novel.id], style_narrative={"rules": {}}
         )) == ""
-        assert guardrail_prompt_block(db, project) == block
+        # 实际注入块可能带 active gate 的硬门禁行（如自然段下限）；统计部分保持。
+        assert guardrail_prompt_block(db, project).startswith(block)
     finally:
         clear_guardrail_cache()
         db.close()

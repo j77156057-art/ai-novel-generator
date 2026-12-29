@@ -219,3 +219,31 @@ def test_clean_rule_removes_reference_names_and_dangling_words():
     cleaned = _clean_rule("用“外婆的擀面杖”式比喻", {"外婆"})
     assert "外婆" not in cleaned
     assert cleaned == "用“……”式比喻"
+
+
+def test_retrieve_cards_enforces_min_dimension_quota(db):
+    """纯 BM25 把对白卡挤出去时，top-k 仍至少保留 2 张对白风格卡。"""
+    project = _project(db, [10])
+    cards = []
+    for i in range(6):
+        cards.append(StyleRuleCard(
+            project_id=BOOK_CARD_PROJECT_ID, card_id=f"ind_person_{i}",
+            dim="人物描写手法",
+            text=f"人物出场先给一个具体动作，再补身份细节（{i}）",
+            source={"kind": "induced", "novel_id": 10}, status="active",
+        ))
+    for i in range(2):
+        cards.append(StyleRuleCard(
+            project_id=BOOK_CARD_PROJECT_ID, card_id=f"ind_dialogue_{i}",
+            dim="对白风格",
+            text=f"对白用短句打断，说话前先写一个动作（{i}）",
+            source={"kind": "induced", "novel_id": 10}, status="active",
+        ))
+    db.add_all(cards)
+    db.commit()
+
+    got = retrieve_cards(db, project.id, "人物出场动作描写", k=5, max_per_dim=3)
+    dims = [card.dim for card in got]
+    assert len(got) <= 5
+    assert dims.count("对白风格") >= 2, dims
+    assert dims.count("人物描写手法") >= 1, dims

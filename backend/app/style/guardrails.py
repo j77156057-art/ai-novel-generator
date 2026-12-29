@@ -14,6 +14,7 @@
 """
 from __future__ import annotations
 
+import math
 import re
 from typing import Any
 
@@ -144,7 +145,7 @@ def collect_guardrail_metrics(db: Session, project) -> dict[str, Any]:
     return dict(result)
 
 
-def render_guardrails_block(metrics: dict[str, Any]) -> str:
+def render_guardrails_block(metrics: dict[str, Any], *, gate_limits: dict | None = None) -> str:
     """渲染成短提示块；没数据返回空串。"""
     data = metrics.get("metrics") if isinstance(metrics, dict) else None
     if not isinstance(data, dict):
@@ -160,7 +161,7 @@ def render_guardrails_block(metrics: dict[str, Any]) -> str:
         ellipsis = float(data.get("ellipsis_per_k") or 0.0)
     except (TypeError, ValueError):
         return ""
-    return (
+    text = (
         "【参考书补充基线（确定性统计，只作校准，不是硬配额）】\n"
         f"- 笑点密度 {humor:.2f}/千字（叙述承载约 {share:.0f}%），"
         f"纯对白段占比约 {pure:.1f}%\n"
@@ -168,13 +169,38 @@ def render_guardrails_block(metrics: dict[str, Any]) -> str:
         f"问号 {question:.1f} · 省略号 {ellipsis:.1f} · 情绪直陈 {emotion:.2f}/千字\n"
         "- 以上只描述参考书实测；与当前场景/章节意图冲突时以场景为准，不要为凑数字硬改。"
     )
+    # 段数下限是整数段落判定，但 gate 值是 57.75/45.75 这类小数；提示里此前
+    # 没有它，模型写 57/45 就会差 0.75 段失败（R32/R33 实测）。把「向上取整」
+    # 后的硬门禁写进 guardrail，避免 prompt 与 gate 脱节。
+    limits = gate_limits if isinstance(gate_limits, dict) else {}
+    para_min = (limits.get("段数") or {}).get("min") if isinstance(limits.get("段数"), dict) else None
+    dlg_min = (limits.get("对白字占比") or {}).get("min") if isinstance(limits.get("对白字占比"), dict) else None
+    try:
+        hard = []
+        if para_min is not None:
+            hard.append(f"自然段至少 {math.ceil(float(para_min))} 段")
+        if dlg_min is not None:
+            hard.append(f"对白字占比 ≥ {float(dlg_min) * 100:.1f}%")
+        if hard:
+            text += "\n- 本章硬门禁（写完自查）：" + "；".join(hard) + "。"
+    except (TypeError, ValueError):
+        pass
+    return text
 
 
 def guardrail_prompt_block(db: Session, project) -> str:
     """仅新引擎项目（无旧 style_narrative）使用；有旧档案返回空串。"""
     if getattr(project, "style_narrative", None):
         return ""
-    return render_guardrails_block(collect_guardrail_metrics(db, project))
+    try:
+        from app.style.consistency import active_gate_limits
+
+        limits = active_gate_limits()
+    except Exception:  # noqa: BLE001 —— 门禁带不可读时只给统计基线
+        limits = None
+    return render_guardrails_block(
+        collect_guardrail_metrics(db, project), gate_limits=limits
+    )
 
 
 def clear_guardrail_cache() -> None:

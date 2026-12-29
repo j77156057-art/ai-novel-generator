@@ -55,6 +55,14 @@ _DIM_SCENES: dict[str, tuple[str, ...]] = {
     "节奏控制": ("走路",),
 }
 
+#: 检索多样性最低配额：防止纯 BM25 把某一维（尤其对白）全部挤出 top-k。
+#: k 足够时至少保留这些；若某维没有 active 卡则跳过。不改总名额与每维上限。
+_MIN_DIM_QUOTA: dict[str, int] = {
+    "对白风格": 2,
+    "人物描写手法": 1,
+    "节奏控制": 1,
+}
+
 
 #: 纯评价词：出现越多越像「正确的废话」，不是可执行写法。
 _EVAL_WORDS = (
@@ -308,6 +316,31 @@ def retrieve_cards(
         per_dim[card.dim] = per_dim.get(card.dim, 0) + 1
         if len(picked) >= k + len(manual):
             break
+
+    def _dim_count(dim: str) -> int:
+        return sum(1 for item in picked if item.dim == dim)
+
+    # 维度最低配额：从末尾挑「超过该维配额」的非手工卡替换，不动 manual。
+    for dim, minimum in _MIN_DIM_QUOTA.items():
+        missing = minimum - _dim_count(dim)
+        if missing <= 0:
+            continue
+        candidates = [
+            card for _, card in ranked
+            if card.dim == dim and card not in picked
+        ]
+        for candidate in candidates[:missing]:
+            replace_at = None
+            for idx in range(len(picked) - 1, len(manual) - 1, -1):
+                current = picked[idx]
+                if current.dim == dim:
+                    continue
+                if _dim_count(current.dim) > _MIN_DIM_QUOTA.get(current.dim, 0):
+                    replace_at = idx
+                    break
+            if replace_at is None:
+                break
+            picked[replace_at] = candidate
     return picked
 
 
