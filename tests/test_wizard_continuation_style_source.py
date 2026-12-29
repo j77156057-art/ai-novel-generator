@@ -317,3 +317,56 @@ def test_precheck_and_retrieval_share_one_criterion(db, monkeypatch):
         narrative_mod, "reusable_narrative", lambda *a, **k: _archive([5])
     )
     _require_distill_ready(db, project)  # 不抛 → 预检读的就是这个 helper
+
+
+def _lens_archive(project: Project, *, patterns: bool = True) -> dict:
+    from app.style.lens_jobs import lens_fingerprint  # noqa: PLC0415
+
+    return {
+        "version": 1,
+        "fingerprint": lens_fingerprint(project),
+        "patterns": ([{"name": "错位认知", "function": "先误认再纠正"}]
+                     if patterns else []),
+        "lenses": [],
+    }
+
+
+def test_precheck_accepts_new_full_book_lens_archive_without_old_narrative(
+    db, monkeypatch,
+):
+    """新全本分析（镜头/模式卡）单独就绪时，不该再被旧 narrative 预检拦住。"""
+    from app.generation.engine import _require_distill_ready  # noqa: PLC0415
+    import app.style.narrative as narrative_mod  # noqa: PLC0415
+
+    monkeypatch.setattr(narrative_mod, "reusable_narrative", lambda *a, **k: None)
+    project = _project(db, refs=[5])
+    assert project.style_narrative is None
+    project.narrative_lenses = _lens_archive(project)
+    db.commit()
+    db.refresh(project)
+
+    _require_distill_ready(db, project)  # 不抛即通过
+
+
+def test_precheck_rejects_empty_or_stale_lens_archive(db, monkeypatch):
+    from app.generation.engine import _require_distill_ready  # noqa: PLC0415
+    import app.style.narrative as narrative_mod  # noqa: PLC0415
+
+    monkeypatch.setattr(narrative_mod, "reusable_narrative", lambda *a, **k: None)
+    project = _project(db, refs=[5])
+    project.narrative_lenses = _lens_archive(project, patterns=False)
+    db.commit()
+    db.refresh(project)
+    with pytest.raises(ValueError, match="尚未提炼"):
+        _require_distill_ready(db, project)
+
+    project.narrative_lenses = {
+        "version": 1,
+        "fingerprint": {"version": 1, "source_ids": [6]},
+        "patterns": [{"name": "错位认知", "function": "先误认再纠正"}],
+        "lenses": [],
+    }
+    db.commit()
+    db.refresh(project)
+    with pytest.raises(ValueError, match="尚未提炼"):
+        _require_distill_ready(db, project)

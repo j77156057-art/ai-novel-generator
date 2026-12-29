@@ -68,6 +68,31 @@ def lens_profile_matches(project: Project) -> bool:
     )
 
 
+def lens_profile_ready(project: Project) -> bool:
+    """新全本分析产物是否足以让生成预检放行。
+
+    旧叙事蒸馏要跑很多片，新管线（`kind=narrative_lens`）只产模式卡 + 镜头；
+    只要指纹匹配且确有可渲染内容（至少一张模式卡或一个 active 镜头），
+    就不该再被 `_require_distill_ready` 用旧档的判据拦住。
+    """
+    if not lens_profile_matches(project):
+        return False
+    payload = getattr(project, "narrative_lenses", None)
+    if not isinstance(payload, dict):
+        return False
+    if any(
+        isinstance(item, dict) and str(item.get("name") or "").strip()
+        for item in (payload.get("patterns") or [])
+    ):
+        return True
+    return any(
+        isinstance(item, dict)
+        and item.get("status", "active") == "active"
+        and str(item.get("name") or "").strip()
+        for item in (payload.get("lenses") or [])
+    )
+
+
 def _limits(tier: str) -> dict[str, int]:
     return TIER_LIMITS.get(tier or "full", TIER_LIMITS["full"])
 

@@ -2264,9 +2264,19 @@ def _require_distill_ready(db, project) -> None:
     cfg = resolve_tier(getattr(project, "narrative_tier", None))
     if reusable_narrative(db, project, ids, cfg) is not None:
         return  # 项目缓存（含来源超集）或文风档案库命中；生成链路会直接复用
+    # 新全本管线（kind=narrative_lens）：模式卡 + 镜头档案也是就绪产物，
+    # 不再要求必须先跑旧 narrative 蒸馏（旧档案仍可用时优先走上面）。
+    try:
+        from app.style.lens_jobs import lens_profile_ready
+
+        if lens_profile_ready(project):
+            return
+    except Exception:  # noqa: BLE001 —— 新档案判定失败退回旧预检错误
+        pass
     raise ValueError(
-        f"项目尚未提炼文风档案（当前档位：{cfg.name}）。请先调用 "
-        f"POST /api/projects/{project.id}/distill 完成提炼后再生成——"
+        f"项目尚未提炼文风档案或镜头档案（当前档位：{cfg.name}）。请先调用 "
+        f"POST /api/projects/{project.id}/distill（旧叙事档案）或传 "
+        "kind=narrative_lens 跑新全本分析后再生成——"
         "直接生成会同步触发分钟级提炼，请求必然超时。"
     )
 
