@@ -3,6 +3,19 @@
 格式：`## 版本（YYYY-MM-DD）` + 分组条目（新增 / 变更 / 修复 / 安全）。
 版本号与根目录 `VERSION` 一致，`/healthz` 的 `version` 字段就是它。
 
+## 修复后引擎重跑 + Phase 1 guardrails A/B（2026-12-29，未发版）
+
+### 新增与修复
+
+- **确定性 guardrails**（`backend/app/style/guardrails.py` 新）：从参考书确定性计算笑点/叙述承载/纯对白/短句/感叹/问号/省略/情绪基线；仅无旧 `style_narrative` 的新引擎项目注入【参考书补充基线（只作校准，不是硬配额）】；不复制旧硬配额合同。`build_system_prompt` 加 `guardrails_block`，生成/重生成两处接线；+3 测试。
+- **重跑验证**（`docs/evidence/round32-engine-guardrail-ab-20261229/`）：300 章、280.72s/70 次调用/367,575 tokens；68 卡（37 active）/17 场景/45 归纳规则（20 passed）；active 12 维；卡文案无残句；旧档 WARN 0 次；两章落库、无 high 连续性冲突。
+- **A/B（同批卡片，每臂 n=1）**：无 guardrail ch1 对白 11.6%、style_gate false；ch2 对白 32.2%、false（段数 57<57.75）。有 guardrail ch1 对白 21.6%、false（差 0.28pp）；ch2 对白 49.7%、true、0 冲突。方向看似改善但随机性大，质量对齐未达成；两臂 top-8 仅 1 张对白卡，下一步加检索维度配额。
+- **有界读取修复**（`ee0c23c`）：重生成路径的 `guardrails`/`_archive_rhythm` 无界 `novel_chunks` 文本读取改为按章号索引抽样（≤300/≤120 章），SQL 守卫测试恢复；`b599aab` 的 CI 因此曾失败 1 条。
+
+### 测试与门禁
+
+- 定向 15 文件 **196 passed**（15.143s）；全量门禁 **tests=7009 failures=0 errors=0 skipped=0，1447.777s（24m08s）**（R31 7006，+3；`gate/full-gate.xml`，SHA-256 `7F7AEBB85496A21A619011267E508F6434617604B9290FE6103FF9388FF0FF83`）；代码提交 `b599aab` + `ee0c23c`，修复提交 CI `52505331578` **success**；文档提交/最终 CI 见交付说明。
+
 ## 蒸馏引擎 pilot 问题 follow-up（2026-12-29，未发版）
 
 ### 修复

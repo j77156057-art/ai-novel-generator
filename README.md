@@ -295,6 +295,13 @@ docker-compose.yml   单容器 + SQLite（可选 postgres profile）
 - **新引擎项目旧档 WARN 降噪**：`project_narrative` / `project_narrative_safe` 加 `quiet`；`_style_narrative` 在项目无旧 `style_narrative` 时静默；旧档项目仍保留 WARN。
 - 定向 5 文件 **32 passed**；全量门禁 **tests=7006 failures=0 errors=0 skipped=0，1349.110s（22m29s）**；提交 `d9d7b10`，CI `52490958441` success。本轮未重跑真实引擎，卡片修复由单测锁住、下轮 pilot 验证。
 
+### Round 32：修复后 300 章重跑 + Phase 1 guardrails A/B（2026-12-29，未发版）
+
+- **重跑验证**：300 章、280.72s / 70 次调用 / 367,575 tokens；68 卡（37 active / 17 场景 / 45 归纳规则 / 20 passed）；active 12 维（新增段落编排、潜台词）；卡文案 **0 条残句**；旧档 WARN **0 次**；两章均落库、无 high 连续性冲突（无 guardrail ch2 1 条 medium 章界地点）。
+- **Phase 1 guardrails**（`b599aab`）：新增 `style/guardrails.py`，确定性计算笑点/纯对白/短句/标点/情绪基线，仅新引擎项目注入；不复制旧硬配额合同；+3 测试。
+- **A/B（同批卡片，每臂 n=1）**：无 guardrail——ch1 2,613 字/对白 11.6%/style_gate false；ch2 3,828 字/对白 32.2%/false（段数 57<57.75）。有 guardrail——ch1 2,732 字/对白 21.6%/false（差 0.28pp）；ch2 3,581 字/对白 49.7%/true、0 冲突。方向看似改善但随机性大，**质量对齐未达成**；两臂 top-8 仅 1 张对白卡，下一步加检索维度配额。
+- **CI 回归修复**（`ee0c23c`）：重生成路径 guardrails/`_archive_rhythm` 的无界 `novel_chunks` 读取改为按章号有界抽样（≤300/≤120 章），SQL 守卫测试通过；全量门禁 **tests=7009**（24m08s），CI `52505331578` success。
+
 ---
 
 ## 测试与质量
