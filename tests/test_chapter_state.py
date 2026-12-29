@@ -78,6 +78,19 @@ def add(book, n, text=None, entries=None, label=None):
     return gen
 
 
+def test_attach_is_idempotent_for_same_text_version(book):
+    """同一版本重复 attach 不再重复调用 extract/verify。"""
+    db, project = book
+    quality = {}
+    model = Model([entry(*v) for v in EVENTS[0]])
+    state.attach(db, project, model, TEXTS[0], quality, "第1章", 1)
+    assert len(model.calls) == 2
+    first = dict(quality[state.KEY])
+    state.attach(db, project, model, TEXTS[0], quality, "第1章", 1)
+    assert len(model.calls) == 2
+    assert quality[state.KEY] == first
+
+
 def test_versions_reload_and_knowledge_isolation(book):
     db, _ = book
     for n in range(1, 4):

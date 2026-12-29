@@ -628,6 +628,11 @@ def attach(db, project, provider, text, quality, label, segment, *, fast_mode=Fa
     chapter = plot_progress.single_chapter(label)
     if not chapter or not enabled() or not isinstance(provider, OpenAICompatibleChatProvider):
         return
+    existing = quality.get(KEY)
+    if isinstance(existing, dict) and existing.get("version") == digest(text):
+        # 同一终稿版本只提取一次：落库前/重生成链路重复 attach 时不再白跑
+        # 2 次模型调用（extract + verify）。
+        return
     try:
         if fast_mode:
             quality[KEY] = dict(status="skipped")

@@ -9643,7 +9643,7 @@ def _refine_draft(
     ).get("min")
     paragraph_info = {"applied": False, "reason": "no_limit"}
     if min_paras and gate_limits_meta.get("apply_paragraph_floor", True):
-        text, paragraph_info = ensure_min_paragraphs(text, int(min_paras))
+        text, paragraph_info = ensure_min_paragraphs(text, min_paras)
 
     # 最终引号口径：声纹/复述等 LLM 改写可能又漂回「」，落库前再统一一次。
     text, quote_final = normalize_to_reference(db, project, text, novel_ids)
@@ -12975,7 +12975,7 @@ def regenerate_segment_stream(
             (gate_limits_meta.get("chapter_limits") or {}).get("段数") or {}
         ).get("min")
         if min_paras and gate_limits_meta.get("apply_paragraph_floor", True):
-            text, paragraph_info = ensure_min_paragraphs(text, int(min_paras))
+            text, paragraph_info = ensure_min_paragraphs(text, min_paras)
 
     # 最终引号口径：复述改写/时代改写可能又漂回「」，落库前再统一一次。
     # 局部补丁不碰未修改的字符，跳过。

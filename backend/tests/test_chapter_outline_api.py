@@ -551,3 +551,26 @@ def test_draft_bible_excludes_dungeons(db, monkeypatch):
     # 副本块里只有区间内的那个
     assert provider.user.count("一楼·红伞案") == 1
     assert "二楼·缺席的新郎" not in provider.user
+
+
+def test_draft_injects_written_facts_and_time_progression(db, monkeypatch):
+    """章纲起草必须看到已写正文最后一章的事实/时间，不能重开已交的钱或倒时间。"""
+    project = _seed(db)
+    last = (
+        db.query(Generation)
+        .filter_by(project_id=project.id, segment_no=43)
+        .one()
+    )
+    last.text = "晚上九点，陈默把八万押金交齐，余额只剩三百二。"
+    db.commit()
+    provider = _CapturingProvider(_DRAFT_REPLY)
+    monkeypatch.setattr(
+        "app.routers.chapter_outline._provider_or_none", lambda: provider,
+    )
+    draft_chapter_outline(
+        project.id, ChapterOutlineDraft(from_chapter=44, to_chapter=45), db=db,
+    )
+    assert "已写正文的连续性硬事实与时间推进" in provider.user
+    assert "已写正文最后一章结尾（第43章" in provider.user
+    assert "八万押金交齐" in provider.user
+    assert "时间必须顺承最后一章结尾" in provider.user

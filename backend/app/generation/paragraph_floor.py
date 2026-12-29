@@ -5,6 +5,7 @@
 """
 from __future__ import annotations
 
+import math
 import re
 
 #: 句末标点（保留在切分点前面）。
@@ -30,20 +31,26 @@ def ensure_min_paragraphs(text: str, min_paragraphs: int) -> tuple[str, dict]:
     优先切「不含引号」的长段落（叙述），没有再切含对白的段落；
     每次切在当前最长、且可切的那一段。切不动就停，不会无限循环。
     """
-    info = {"min": int(min_paragraphs or 0), "before": 0, "after": 0,
+    try:
+        # 闸门下限是 57.75/45.75 这类小数；段落数是整数，必须向上取整。
+        # 旧实现 int(57.75)=57，57 段会被判 already_met，随后闸门仍按 57.75 判失败。
+        min_needed = int(math.ceil(float(min_paragraphs))) if min_paragraphs is not None else 0
+    except (TypeError, ValueError):
+        min_needed = 0
+    info = {"min": min_needed, "before": 0, "after": 0,
             "applied": False, "reason": None}
-    if not text or min_paragraphs is None or int(min_paragraphs) <= 0:
+    if not text or min_needed <= 0:
         info["reason"] = "no_limit"
         return text, info
 
     paras = [p for p in text.split("\n") if p.strip()]
     info["before"] = len(paras)
-    if len(paras) >= int(min_paragraphs):
+    if len(paras) >= min_needed:
         info["after"] = len(paras)
         info["reason"] = "already_met"
         return text, info
 
-    need = int(min_paragraphs) - len(paras)
+    need = min_needed - len(paras)
     for _ in range(need):
         cands = [
             (len(p), i, "“" not in p and "”" not in p)

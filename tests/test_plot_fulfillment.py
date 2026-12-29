@@ -349,12 +349,61 @@ def test_comparison_format_retry_and_incomplete_guard(run, recover, monkeypatch)
     report = trace["plot_fulfillment"]
     if recover:
         assert report["status"] == "passed" and "comparison_incomplete" not in report
+        assert report["comparison_attempts"] == 2
         return
     assert report["comparison_incomplete"] and report["status"] == "invalid"
+    assert report["comparison_attempts"] == 2
+    assert report["comparison_error"] == {
+        "category": "invalid_response", "exception": "ValidationError",
+        "retryable": True, "attempts": 2,
+    }
     with pytest.raises(pf.ComparisonIncomplete) as exc:
         pf.enforce(db, project, report, DRAFT, 2, "第2章")
     assert exc.value.to_dict()["high"] == 0 and exc.value.to_dict()["retryable"]
     assert exc.value.candidate_text == DRAFT
+    assert exc.value.to_dict()["comparison_error"]["category"] == "invalid_response"
+
+
+def test_comparison_timeout_is_classified_without_extra_retry(run, monkeypatch):
+    """审校超时要留下分类/次数，供调用方判断是否整章重试；不在审校内部盲重试。"""
+    db, project, model, handoff, trace = run
+    monkeypatch.setattr(settings, "character_memory_enabled", True)
+    prior = "周四晚上，余舟拨通了电话。叶岚接了。"
+    db.get(Generation, 1).text = prior
+    db.commit()
+    handoff["context"].update(
+        previous=[(1, prior)], author="余舟为失约道歉",
+        intentions=[dict(actor=dict(name="余舟"))],
+    )
+    model.replies = [audit(), None]
+    assert review(run) == DRAFT and not model.replies
+    report = trace["plot_fulfillment"]
+    assert report["comparison_incomplete"]
+    assert report["comparison_attempts"] == 1
+    assert report["comparison_error"] == {
+        "category": "timeout", "exception": "TimeoutError",
+        "retryable": True, "attempts": 1,
+    }
+    assert len(model.calls) == 2
+    with pytest.raises(pf.ComparisonIncomplete) as exc:
+        pf.enforce(db, project, report, DRAFT, 2, "第2章")
+    payload = exc.value.to_dict()
+    assert payload["retryable"] is True
+    assert payload["comparison_error"]["category"] == "timeout"
+    assert "timeout" in str(exc.value)
+
+
+def test_comparison_error_classification_http():
+    from urllib.error import HTTPError
+
+    info = pf._comparison_error_info(
+        HTTPError("http://example.invalid", 429, "Too Many Requests", {}, None),
+        attempts=2,
+    )
+    assert info == {
+        "category": "rate_limit", "exception": "HTTPError",
+        "retryable": True, "attempts": 2, "http_status": 429,
+    }
 
 
 @pytest.mark.parametrize("case", [

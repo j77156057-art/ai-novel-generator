@@ -24,6 +24,7 @@ from app.models import Project
 from app.plot_state import STATE_CONTRACT, audit_outline
 from app.agents.contracts import build_author_handoffs
 from app.agents.mission import plan_mission
+from app.generation.continuity_brief import written_continuity_brief
 
 
 def _chapter_ordinal(label: str | None) -> int | None:
@@ -163,6 +164,7 @@ def _build_full_outline_prompt(
     prior: list[dict] | None = None,
     characters: list[dict] | None = None,
     structure_block: str | None = None,
+    written_brief: str | None = None,
 ) -> tuple[str, str]:
     """拼全书大纲提示词。`start/end` 是**本批**要产出的章节区间。
 
@@ -196,6 +198,8 @@ def _build_full_outline_prompt(
     parts.append(
         f"现有章纲（最近 {len(existing_lines)} 章，务必保持一致）：{existing or '无'}"
     )
+    if written_brief:
+        parts += ["", written_brief]
     if prior:
         parts += ["", "上一批已规划的结尾（衔接用，不要重复输出）："]
         for item in prior[-3:]:
@@ -358,6 +362,7 @@ def generate_full_outline(
             story_bible.get("continuity")
             if isinstance(story_bible.get("continuity"), dict) else None
         )
+        written_brief = written_continuity_brief(db, project, before_chapter=start)
         engine_units = None
         if story_plan:
             from pathlib import Path
@@ -390,6 +395,7 @@ def generate_full_outline(
             story_plan=story_plan,
             story_budget=story_budget,
             continuity=continuity,
+            written_brief=written_brief or None,
         )
         if result.get("status") != "generated":
             return {
@@ -542,6 +548,10 @@ def generate_full_outline(
             "chunks": 0,
             "kept": prefix_count,
         }
+    written_brief = written_continuity_brief(
+        db, project,
+        before_chapter=(prefix_count + 1) if prefix_count > 0 else None,
+    )
 
     if state_first:
         from app.agents.outline_state_generator import (
@@ -644,6 +654,7 @@ def generate_full_outline(
             story_budget=story_budget,
             continuity=continuity,
             promise_lines=promise_lines,
+            written_brief=written_brief or None,
         )
         if generated_result.get("status") != "generated":
             return {
@@ -834,6 +845,7 @@ def generate_full_outline(
             project, count, start=start, end=end,
             prior=merged_events[-3:], characters=characters,
             structure_block=structure_block or None,
+            written_brief=written_brief or None,
         )
         raw = provider.chat(system, user)
         try:

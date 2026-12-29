@@ -455,8 +455,9 @@ def apply_chapter_outline(
 
 _DRAFT_SYSTEM = """你是小说章纲编辑。为指定章节区间各写一条章纲，每条以
 「第N章《标题》：事件」开头，事件要具体、可判定。
-只使用给定 premise、剧情圣经、前文章纲里已经出现的人物、物件、地点；
+只使用给定 premise、剧情圣经、前文章纲、已写正文的连续性硬事实与时间推进里已经出现的人物、物件、地点；
 不得新造关键物件。时间必须相对前一章向前推进，不得倒退（需要跨天时写「次日/第二天」）。
+已写正文已发生的事实（已交的钱、已完成的约定、已离场的人物）不得重开；时间以最后一章结尾为准。
 不写结局，不提前使用后续章节的材料。
 严格只输出 JSON：{"entries": ["第N章《标题》：…", …]}，条数必须等于要求。"""
 
@@ -518,6 +519,16 @@ def draft_chapter_outline(
         if index <= len(outline) and outline[index - 1].strip()
     ]
     bible_text = _bible_text(project)
+    # 已写正文的连续性硬事实与时间推进：章纲不能重开已交的钱/已完成的约定，
+    # 也不能把“今天”当成永远不变的一天。无已写章节或读取失败返回空串。
+    written_brief = ""
+    try:
+        from app.generation.continuity_brief import written_continuity_brief
+
+        written_brief = written_continuity_brief(
+            db, project, before_chapter=body.from_chapter)
+    except Exception:  # noqa: BLE001 —— 简报是增强，不阻断起草
+        written_brief = ""
     # 蒸馏档案：只借叙事节奏与对白手法，不让模型照搬参考书的情节/人名。
     digest = ""
     try:
@@ -536,6 +547,8 @@ def draft_chapter_outline(
         f"作品前提：{project.premise or '（未填写）'}",
         f"剧情圣经：{bible_text}",
     ]
+    if written_brief:
+        parts.append(written_brief)
     method_pack = _method_pack(db, project, "outline")
     if method_pack:
         parts.append(

@@ -5,6 +5,7 @@ import json
 import logging
 import re
 from typing import Annotated
+from urllib.error import HTTPError
 
 from pydantic import Field, ValidationError
 
@@ -108,7 +109,44 @@ class Defense(plot_design.Record):
     incompatible: bool
 
 
-def _compare(provider, previous, text, body, *, topics=None):
+def _comparison_error_info(exc: Exception, *, attempts: int = 1) -> dict:
+    """把跨章审校失败压成安全分类；不记录原始报错/正文，避免泄漏与膨胀。"""
+    category = "unexpected"
+    retryable = False
+    status = None
+    name = type(exc).__name__
+    if isinstance(exc, TimeoutError):
+        category, retryable = "timeout", True
+    elif isinstance(exc, HTTPError):
+        status = int(getattr(exc, "code", 0) or 0)
+        if status == 429:
+            category, retryable = "rate_limit", True
+        elif 500 <= status < 600:
+            category, retryable = "server_error", True
+        else:
+            category, retryable = "http_client", False
+    elif isinstance(exc, ValidationError):
+        category, retryable = "invalid_response", True
+    elif isinstance(exc, ValueError):
+        category, retryable = "invalid_response", True
+    elif name == "BudgetExceededError":
+        category, retryable = "budget_exceeded", False
+    elif isinstance(exc, RuntimeError):
+        text = str(exc).lower()
+        if "empty response" in text:
+            category, retryable = "empty_response", True
+        elif "timed out" in text or "timeout" in text:
+            category, retryable = "timeout", True
+        elif "too many requests" in text or "429" in text:
+            category, retryable = "rate_limit", True
+    info = {"category": category, "exception": name,
+            "retryable": retryable, "attempts": max(1, int(attempts or 1))}
+    if status:
+        info["http_status"] = status
+    return info
+
+
+def _compare(provider, previous, text, body, *, topics=None, report=None):
     request = dict(previous=[dict(chapter=n, text=t) for n, t in previous], body=body)
     system = COMPARE
     if topics:
@@ -116,11 +154,20 @@ def _compare(provider, previous, text, body, *, topics=None):
         system += ("\n这是跨章改稿复核，previous 是改后的前章，body 可能隔了多章。只查与 topics 相关的直接事实冲突。"
                    "中间可能发生新的行动。关系变化和后来履行承诺本身不构成矛盾。"
                    "前章明确销毁的唯一物品，后章却直接使用，才属于物品冲突。每处引文限6至15字。")
+    attempts = 0
+
+    def ask(prompt: str):
+        nonlocal attempts
+        attempts += 1
+        if report is not None:
+            report["comparison_attempts"] = attempts
+        return _ask(provider, prompt, request, Comparison).conflict
+
     try:
-        conflict = _ask(provider, system, request, Comparison).conflict
+        conflict = ask(system)
     except ValidationError:
-        conflict = _ask(provider, system + "\n上次格式错误。prior 和 quote 各只摘原句内连续6至12字，"
-                        "不要整段复制。basis 限60字以内。", request, Comparison).conflict
+        conflict = ask(system + "\n上次格式错误。prior 和 quote 各只摘原句内连续6至12字，"
+                               "不要整段复制。basis 限60字以内。")
     if not conflict:
         return dict(ok=True), None
     prior = dict(previous).get(conflict.chapter, "")
@@ -383,10 +430,13 @@ def _audit(provider, handoff, text, original=None, conflict=None, report=None):
     previous = handoff["context"].get("previous")
     if settings.character_memory_enabled and previous and handoff["context"].get("intentions"):
         try:
-            evidence["continuity"], conflict = _compare(provider, previous, text, body)
-        except Exception:
+            evidence["continuity"], conflict = _compare(
+                provider, previous, text, body, report=report)
+        except Exception as exc:
             if report is not None:
                 report["comparison_incomplete"] = True
+                report["comparison_error"] = _comparison_error_info(
+                    exc, attempts=report.get("comparison_attempts", 1))
             raise
         if conflict:
             issues["continuity"] = conflict
@@ -579,13 +629,26 @@ def _resolved(report):
 class ComparisonIncomplete(ContinuityBlocked):
     """核对服务未给出可验证的结果，不标为已确认的事实冲突。"""
 
-    def __init__(self, segment, label, candidate_text: str | None = None):
+    def __init__(self, segment, label, candidate_text: str | None = None,
+                 comparison_error: dict | None = None):
         super().__init__(segment_no=segment, label=label, check={"high": 0, "conflicts": []},
                          candidate_text=candidate_text)
-        self.args = (f"{self.label}跨章审校未完成，未保存，请重试。",)
+        self.comparison_error = dict(comparison_error or {})
+        if self.comparison_error:
+            info = self.comparison_error
+            self.args = (
+                f"{self.label}跨章审校未完成（{info.get('category', 'unknown')}，"
+                f"尝试 {info.get('attempts', 1)} 次），未保存，请重试。",
+            )
+        else:
+            self.args = (f"{self.label}跨章审校未完成，未保存，请重试。",)
 
     def to_dict(self):
-        return dict(super().to_dict(), blocked_by="plot_comparison_incomplete", retryable=True)
+        payload = dict(super().to_dict(), blocked_by="plot_comparison_incomplete",
+                       retryable=bool(self.comparison_error.get("retryable", True)))
+        if self.comparison_error:
+            payload["comparison_error"] = dict(self.comparison_error)
+        return payload
 
 
 def enforce(db, project, report, text, segment, label):
@@ -594,7 +657,9 @@ def enforce(db, project, report, text, segment, label):
             and settings.continuity_guard_mode.strip().lower() in ("block", "rewrite")):
         return
     if report.get("comparison_incomplete"):
-        raise ComparisonIncomplete(segment, label, candidate_text=text)
+        raise ComparisonIncomplete(
+            segment, label, candidate_text=text,
+            comparison_error=report.get("comparison_error"))
     recovery = report.get("recovery")
     if not recovery:
         return

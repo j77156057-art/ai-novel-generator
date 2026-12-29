@@ -957,12 +957,15 @@ def _generate_block(
     story_budget: dict | None = None,
     continuity: dict | None = None,
     promise_lines: str | None = None,
+    written_brief: str | None = None,
 ) -> dict:
     from app.agents.story_plan import render_story_plan_block
 
     story_block = render_story_plan_block(
         story_plan, start, budget=story_budget) or None
-    continuity_block = render_ledger(continuity, start) or None
+    continuity_block = "\n\n".join(
+        part for part in (written_brief, render_ledger(continuity, start) or None) if part
+    ) or None
     plan_reasons: list[str] = []
     plans: list[dict] = []
     logline = ""
@@ -1159,6 +1162,7 @@ def generate_state_first_outline(
     story_budget: dict | None = None,
     continuity: dict | None = None,
     promise_lines: str | None = None,
+    written_brief: str | None = None,
 ) -> dict:
     """按块生成 ``[start, end]``，全部通过后才返回 generated。
 
@@ -1216,6 +1220,7 @@ def generate_state_first_outline(
             story_budget=story_budget,
             continuity=ledger,
             promise_lines=promise_lines,
+            written_brief=written_brief,
         )
         all_engine_rewrites.extend(result.get("engine_rewrites") or [])
         if result["status"] != "generated":

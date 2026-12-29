@@ -13,6 +13,7 @@ if str(BACKEND) not in sys.path:
 
 from app.agents.author import (  # noqa: E402
     MAX_FULL_OUTLINE_CHAPTERS,
+    _build_full_outline_prompt,
     _default_chapter_count,
     _has_chapter_outline,
     _parse_json_object,
@@ -98,6 +99,17 @@ def _project(outline=None):
 
 def test_parse_json_object_strips_code_fence():
     assert _parse_json_object('```json\n{"a": 1}\n```') == {"a": 1}
+
+
+def test_full_outline_prompt_injects_written_brief():
+    project = _project()
+    system, user = _build_full_outline_prompt(
+        project, 3, start=1, end=3,
+        written_brief="【已写正文的连续性硬事实与时间推进】\n- 陈默已交八万押金。",
+    )
+    assert system
+    assert "已写正文的连续性硬事实与时间推进" in user
+    assert "陈默已交八万押金" in user
 
 
 def test_full_outline_generates_and_persists():

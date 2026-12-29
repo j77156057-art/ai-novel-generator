@@ -62,6 +62,19 @@ def test_ensure_min_paragraphs_noop_when_met():
     assert info["reason"] == "already_met"
 
 
+def test_ensure_min_paragraphs_rounds_fractional_floor_up():
+    """闸门下限 57.75/45.75 必须向上取整；旧 int() 会停在 57/45 后仍被判失败。"""
+    from app.generation.paragraph_floor import ensure_min_paragraphs
+
+    p1 = "他走到车库门口，卷帘门拉起来一半，里头的灯是黄的。箱子搁在地上，底下有一圈水渍。他蹲下去看了看，又站起来。"
+    p2 = "钱多多背对着他，把箱子往车上推。推了两下没推动，鞋底在水泥地上蹭。许照没有出声，站在门框边上等着。"
+    text = p1 + "\n" + p2
+    got, info = ensure_min_paragraphs(text, 3.75)
+    assert info["min"] == 4
+    assert info["after"] >= 4
+    assert "".join(got.split("\n")) == "".join(text.split("\n"))
+
+
 # ── 对白下限 ─────────────────────────────────────────────────────────────
 
 
