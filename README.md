@@ -289,6 +289,12 @@ docker-compose.yml   单容器 + SQLite（可选 postgres profile）
 - **真实 pilot**（大奉前 300 章，`deepseek-v4.1-flash-1214`）：`corpus_pipeline` **300.81s / 72 次调用 / 374,086 tokens**，产出 **71 张规则卡（44 active）+ 16 场景类型 + 45 条归纳规则**；无旧 narrative/lens，两章 E2E 均通过：ch1 3,723 字/对白 27.7%/句长 24.8/0 重写；ch2 2,684 字/对白 44.6%/句长 21.9/1 重写（改善）。system 3,843–3,876 字符（旧 R28 10,337）。另见 `docs/QA-round30-corpus-engine-pilot-2026-12-29.md`。
 - **待修**：部分新卡文案被清洗成病句（`场景切换用或独立成行`、`不要停在式总结句上`）；active 仅 11 维；场景类型嵌套过细；旧 `_style_narrative` WARN 噪声；项目1 ch2 的 `plot_continuity` 阻断需复核；金额成本需配置单价。旧蒸馏代码仍未删，迁移按 `docs/research/distillation-migration-plan-2026-12-29.md` 分阶段推进。
 
+### Round 31：蒸馏引擎 pilot 问题 follow-up（2026-12-29，未发版）
+
+- **规则卡清洗不再制造病句**（`style/rule_induction.py`）：仅标点引号（`“……”`）保留；含文字/专名的示例引号替换为 `“……”` 占位，不再删空；`用“外婆的擀面杖”式比喻` 不再变 `用式比喻`。新增单测断言。
+- **新引擎项目旧档 WARN 降噪**：`project_narrative` / `project_narrative_safe` 加 `quiet`；`_style_narrative` 在项目无旧 `style_narrative` 时静默；旧档项目仍保留 WARN。
+- 定向 5 文件 **32 passed**；全量门禁 **tests=7006 failures=0 errors=0 skipped=0，1349.110s（22m29s）**；提交 `d9d7b10`，CI `52490958441` success。本轮未重跑真实引擎，卡片修复由单测锁住、下轮 pilot 验证。
+
 ---
 
 ## 测试与质量

@@ -3,6 +3,17 @@
 格式：`## 版本（YYYY-MM-DD）` + 分组条目（新增 / 变更 / 修复 / 安全）。
 版本号与根目录 `VERSION` 一致，`/healthz` 的 `version` 字段就是它。
 
+## 蒸馏引擎 pilot 问题 follow-up（2026-12-29，未发版）
+
+### 修复
+
+- **规则卡示例占位**（`backend/app/style/rule_induction.py`）：`_clean_rule` 不再把引号示例删空；仅标点引号保留，含文字/专名引号替换为 `“……”`，避免 `用或独立成行`、`不要停在式总结句上`、`用式比喻` 等残句。`backend/tests/test_rule_cards.py` 增加断言。
+- **旧档 WARN 降噪**（`generation/engine.py`、`style/narrative.py`）：`project_narrative` / `project_narrative_safe` 加 `quiet`；新引擎项目无旧 `style_narrative` 时不再刷“生成路径拒绝同步提炼”。
+
+### 测试与门禁
+
+- 定向 5 文件 **32 passed**（5.504s）；全量门禁 **tests=7006 failures=0 errors=0 skipped=0，1349.110s（22m29s）**（`gate/full-gate.xml`，SHA-256 `FA4F966C1F05A5D2B1E5BBB27F74E8651A7BD9487DFC8C86326E48E28C214BC0`）；代码提交 `d9d7b10`，CI run `52490958441` **success**（backend + frontend）；文档提交/最终 CI 见交付说明。本轮未重跑真实引擎。
+
 ## 蒸馏引擎 Phase 0 与 300 章真实 pilot（2026-12-29，未发版）
 
 ### 修复与变更
