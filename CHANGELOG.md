@@ -3,6 +3,20 @@
 格式：`## 版本（YYYY-MM-DD）` + 分组条目（新增 / 变更 / 修复 / 安全）。
 版本号与根目录 `VERSION` 一致，`/healthz` 的 `version` 字段就是它。
 
+## 补 L2 人物写作档案：新引擎自动生成与注入（2026-12-30，未发版）
+
+### 新增
+
+- **新表 `StyleCharacterProfile`**（`backend/app/models.py`）：书级人物写作档案（身份/说话方式/行为倾向/性格底线/关系网/关键经历），跨项目复用；**不写旧 `style_narrative`**，避免项目被判定成旧路径。
+- **生成与渲染**（`backend/app/style/character_profile_store.py` 新）：`build_character_profiles_for_novel`（幂等、章文本有界 ≤300 章、角色名单取声纹卡、复用 `_extract_character_profiles`、每角色一次调用、最多 6 个）；`render_character_profiles_block`（只注同名项目人物，≤2400 字）。
+- **接线**：`corpus_pipeline` 新增 `run_character_profiles` 第 9 步（失败不阻断）；`engine._character_profile_block`（新引擎版，与旧 `prompts._character_profile_block` 互斥）；`GET /style-engine/status` 加 `character_profiles`；前端状态卡显示「人物档案 N 份」。
+- 测试：`test_character_profile_store.py`（4）+ `test_corpus_pipeline.py`（+2）+ `test_style_engine_api.py`（+1）。
+
+### 测试与门禁
+
+- 定向 11 文件 **191 passed**（14.591s）；前端 `vue-tsc --noEmit` 与 `vite build` 通过（`dist` 已清理）。
+- 全量门禁 **tests=7057 failures=0 errors=0 skipped=0，1682.842s（28m03s）**（`gate/full-gate.xml`，SHA-256 `E7E2A2D949F260F9A1830F8611BAB4CACC4EB720E6495A0695E0B3541CFB3AAD`）；代码提交 `4566d92`，CI `52622492645` **success**；文档提交/最终 CI 见交付说明。
+
 ## 补 L2 人物/声纹：参考书分析自动建声纹卡（2026-12-30，未发版）
 
 ### 新增

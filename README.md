@@ -383,6 +383,13 @@ docker-compose.yml   单容器 + SQLite（可选 postgres profile）
 - 验证：新增 3 条测试；定向 8 文件 127 passed；前端 typecheck/build 通过；全量门禁 **tests=7049**（28m38s）；CI `52613649061` success。
 - 仍差：参考书人物性格/背景档案、人物映射质量（参考角色与项目角色不同名时映射为空）。
 
+### Round 44：补 L2 人物写作档案（2026-12-30，未发版）
+
+- **查证**：人物档案抽取/渲染基建已存在（`character_profile.py` 六字段 + `render_character_profile`，抽取 `narrative._extract_character_profiles`），只绑在旧 `style_narrative` 上。
+- **补齐**（`4566d92`）：新表 `StyleCharacterProfile`（书级、跨项目复用，**不写旧 `style_narrative`**）；`character_profile_store.py` 自动建档案（复用旧抽取，每角色 1 次调用、最多 6 个）+ 按「项目人物同名」渲染注入；`corpus_pipeline` 第 9 步自动生成；状态接口/前端显示「人物档案 N 份」。
+- 验证：新增 7 条测试；定向 11 文件 **191 passed**；前端 typecheck/build 通过；全量门禁 **tests=7057**（28m03s）；CI `52622492645` success。
+- 仍差：同名映射依赖（不同名不注入，需人物映射 UI）、每本约 +6 次调用成本。
+
 ---
 
 ## 测试与质量
