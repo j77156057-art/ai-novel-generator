@@ -113,6 +113,21 @@ def test_status_reports_voice_cards(client, db):
     assert resp.json()["novels"][0]["voice_cards"] == 1
 
 
+def test_status_reports_character_profiles(client, db):
+    """L2 人物：状态接口透出该书 active 人物写作档案数。"""
+    from app.models import StyleCharacterProfile
+
+    project = _project(db, status="done", card=True)
+    db.add(StyleCharacterProfile(
+        novel_id=int(project.reference_novel_ids[0]), card_id="cp_test_1",
+        name="阿明", profile={"name": "阿明", "身份": "伙计"}, status="active",
+    ))
+    db.commit()
+    resp = client.get(f"/api/projects/{project.id}/style-engine/status")
+    assert resp.status_code == 200
+    assert resp.json()["novels"][0]["character_profiles"] == 1
+
+
 def test_status_reports_failed_pipeline(client, db):
     project = _project(db, status="failed", card=False)
     resp = client.get(f"/api/projects/{project.id}/style-engine/status")

@@ -6566,6 +6566,8 @@ export interface StyleEngineBook {
   scene_types: number;
   /** 该书 active 人物声纹卡数（L2 声纹，2026-12-30 起随分析自动建）。 */
   voice_cards: number;
+  /** 该书 active 人物写作档案数（L2 人物，2026-12-30 起随分析自动建）。 */
+  character_profiles: number;
   usage: Record<string, unknown> | null;
   finished_at: string | null;
 }

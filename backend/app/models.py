@@ -290,6 +290,38 @@ class StyleVoiceCard(Base):
     )
 
 
+class StyleCharacterProfile(Base):
+    """参考书人物写作档案（L2）：身份/说话方式/行为倾向/性格底线/关系网/关键经历。
+
+    与 `StyleVoiceCard` 互补：声纹卡只记「怎么说话」，本表记「会怎么做、底线、
+    关系网、关键经历」。旧引擎由 `style_narrative.characters` 提供；2026-12-30
+    起新引擎在 `corpus_pipeline` 里自动生成，存独立表（**不写旧
+    `style_narrative`**，避免项目被判定成旧路径）。
+    """
+
+    __tablename__ = "style_character_profiles"
+
+    id = Column(Integer, primary_key=True)
+    novel_id = Column(Integer, ForeignKey("raw_novels.id"), nullable=False, index=True)
+    card_id = Column(String(64), nullable=False, index=True)
+    name = Column(String(64), nullable=False)
+    role = Column(String(64), nullable=True)
+    gender = Column(String(8), nullable=True)
+    age_band = Column(String(16), nullable=True)
+    #: 六字段档案：身份 / 说话方式 / 行为倾向 / 性格底线 / 关系网 / 关键经历
+    #: （见 `app.style.character_profile.CHARACTER_FIELDS`，原样存模型输出）。
+    profile = Column(JSON, nullable=True)
+    #: 证据窗口/章号/抽取状态等留痕。
+    source = Column(JSON, nullable=True)
+    status = Column(String(16), nullable=False, default="active")
+    built_at = Column(DateTime, default=_utcnow)
+
+    __table_args__ = (
+        UniqueConstraint("novel_id", "card_id",
+                         name="uq_character_profile_novel_card"),
+    )
+
+
 class StyleSceneType(Base):
     """参考书自己的场景类型（模型从语料发现，不是固定模板）。
 

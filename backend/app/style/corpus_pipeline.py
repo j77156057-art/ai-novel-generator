@@ -178,6 +178,7 @@ def run_corpus_pipeline(
     max_splits: int = 2,
     max_chapters: int = 20,
     run_voice_cards: bool = True,
+    run_character_profiles: bool = True,
 ) -> dict:
     """跑一本语料的自动蒸馏流水线（同步；调用方负责放到后台线程）。"""
     novel = db.get(RawNovel, novel_id)
@@ -395,6 +396,27 @@ def run_corpus_pipeline(
                 logger.warning("人物声纹卡失败 novel=%s: %s", novel_id, exc)
                 voice_cards = {"error": f"{type(exc).__name__}: {str(exc)[:200]}"}
             _save_state(db, novel, voice_cards=voice_cards)
+
+        # —— 9. 人物写作档案（L2，2026-12-30 补）——
+        # 旧引擎由 `style_narrative.characters` 提供；新引擎复用同一套抽取
+        # （`_extract_character_profiles`），存独立表 `StyleCharacterProfile`，
+        # 生成时按「项目人物同名」注入。角色名单取第 8 步的声纹卡（已归一化）。
+        character_profiles: dict = {}
+        if run_character_profiles:
+            try:
+                from app.style.character_profile_store import (
+                    build_character_profiles_for_novel,
+                )
+
+                character_profiles = build_character_profiles_for_novel(
+                    db, novel_id, force=force, provider=provider,
+                )
+            except Exception as exc:  # noqa: BLE001 - 人物档案是增强，不阻断主产物
+                logger.warning("人物写作档案失败 novel=%s: %s", novel_id, exc)
+                character_profiles = {
+                    "error": f"{type(exc).__name__}: {str(exc)[:200]}",
+                }
+            _save_state(db, novel, character_profiles=character_profiles)
 
         return _save_state(
             db, novel,

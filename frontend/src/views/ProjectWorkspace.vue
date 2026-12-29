@@ -5774,6 +5774,7 @@ onUnmounted(() => {
               <span v-if="b.status === 'done'" class="faint">
                 {{ b.cards_active }} 张卡 · {{ b.scene_types }} 类场景
                 <template v-if="b.voice_cards"> · 声纹卡 {{ b.voice_cards }} 张</template>
+                <template v-if="b.character_profiles"> · 人物档案 {{ b.character_profiles }} 份</template>
               </span>
               <span v-else-if="b.error" class="faint">{{ b.error }}</span>
             </div>

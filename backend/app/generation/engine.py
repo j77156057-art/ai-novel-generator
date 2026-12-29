@@ -4984,6 +4984,26 @@ def _voice_card_block(db, project: Project, chapter_outline: str | None) -> str:
         return ""
 
 
+def _character_profile_block(db, project: Project, chapter_outline: str | None) -> str:
+    """新引擎人物写作档案块（L2）：身份/说话方式/行为倾向/底线/关系网。
+
+    与声纹卡互补——声纹卡只给「怎么说话」，本块给「会怎么做、底线在哪」。
+    只对**没有旧 `style_narrative`** 的项目生效：旧项目仍由
+    `prompts._character_profile_block` 从旧档渲染（两套不重复注入）。
+    """
+    if getattr(project, "style_narrative", None):
+        return ""
+    try:
+        from app.style.character_profile_store import (
+            render_character_profiles_block,
+        )
+
+        return render_character_profiles_block(db, project)
+    except Exception as exc:  # noqa: BLE001 - 人物档案是增强，不阻断生成
+        logging.getLogger(__name__).warning("人物写作档案渲染失败: %s", exc)
+        return ""
+
+
 def _prose_contract_block(project: Project) -> str:
     """参考书语感硬指标块：从 `style_narrative` 的文笔量化审计抽数字。
 
@@ -9267,6 +9287,11 @@ def _prepare_generation(
     )
     ctx["dynamic_rule_ids"] = dynamic_rule_ids
     voice_block = _voice_card_block(db, project, chapter_outline)
+    character_profile_block = _character_profile_block(
+        db, project, chapter_outline)
+    if character_profile_block:
+        voice_block = "\n\n".join(
+            part for part in (voice_block, character_profile_block) if part)
     interaction_block = _interaction_block(project, chapter_outline or chapter_context)
     if voice_block or interaction_block:
         dynamic_rule_block = "\n\n".join(
