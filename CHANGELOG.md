@@ -3,13 +3,26 @@
 格式：`## 版本（YYYY-MM-DD）` + 分组条目（新增 / 变更 / 修复 / 安全）。
 版本号与根目录 `VERSION` 一致，`/healthz` 的 `version` 字段就是它。
 
+## 真实叙事蒸馏 E2E、ch2 阈值来源与连续性时间门（2026-12-29，未发版）
+
+### 修复与变更
+
+- **连续性门时间判定**（`backend/app/generation/continuity_guard.py`）：章内时钟单调性此前完全没用 `day`，且不认“第二天/次日/翌日”，把“下午两点→第二天凌晨一点四十五”误报为“章内时间倒退（14:00→01:45）”。新增 `_DAY_MARK_RE` 与 `_day_sequence_by_paragraph()`（过滤空段、段落 1-based；相对天 +1、绝对 `第X天` 取 X）；跨天跳过倒退判定，同日（含“当天凌晨”）仍报，保留日期钟点/flashback 豁免。新增 4 测试，`backend/tests/test_continuity_guard.py` 38 passed。
+- **R27 阈值来源更正**：`chapters=560` 是参考书 40 个连续 14 章滑窗的样本行数（有重叠），不是“回退全局 560 章档案”。107 个 3000 字切块复现 `fallback_used=false`、`chapter_p25=0.174`、`段数=68.0`（4000 基准；目标 3000 折算 51.0）；300 整章为 0.2188/57.75。真实问题是切块口径偏严，不是全局回退；已更正 R27 QA/报告及 README。
+- **真实叙事蒸馏 E2E**（`docs/evidence/round28-reference-e2e-distill-20261229/`）：balanced 档（全维度、30 章）、无 monkeypatch，run 1 success，316.66s，594 规则，拒绝 80；full 档未跑（5.1M 字估算 281min）。ch2 成功落库：对白 40.4%、段数 72，高于参考书硬下限 21.88%/57.75，**未被全局阈值改写**；唯一重写理由是幽默密度门（参考书 0.37/千字 的 50%），重写后仍 0.0（`no_gain`），且理由仍硬编码“不要靠堆对白”。
+- **完整叙事的提示副作用（下一轮修）**：激活【语感硬指标】后，`prose_contract.extract_targets` 从第一块取对白 17.7%（6 块中位 21.2%），合同“对白 14–22%”与硬下限 21.88% 仅剩 0.12pp 交集；`compact=True` 隐藏 profile 的“句长 19.7 / 对白 24%”，只留 30.6/30.4 锚，ch1 从 R27 的 22.7/41.6% 变为 27.3/31.6%（非受控对照）。反向禁忌声称“参考作者从不使用”，但前 300 章“随即”5 次、“然而”62 次，ch1 因此被重写。
+
+### 测试与门禁
+
+- 连续性文件 38 passed；定向 8 文件 **152 passed**（9.903s）；全量门禁 **tests=7000 failures=0 errors=0 skipped=0，1364.877s（22m44s）**（R27 6996，+4；`gate/full-gate.xml`，SHA-256 `DEF4B0FC0E7CF143297511B0A2AE0090D88A304C4C6843B72E6329D118B6AD46`）。代码提交 `c9e884a`，CI run `52463975070` **success**（backend + frontend）；文档提交/最终 CI 见交付说明。
+
 ## 参考书片段蒸馏与端到端验证（2026-12-29，未发版）
 
 ### 新增与变更
 
 - **蒸馏档案附带参考片段**（`backend/app/style/pipeline.py`）：`build_reference_profile` 新增 `style_excerpts`（清洗后语料确定性取开场 + 对白/叙述短片段，≤4 段×700 字）；`_profile_block` 渲染【参考书片段（只体会语感，不照抄人物/地名/情节）】；旧 profile 无该键时兼容，不 bump schema（旧项目需重蒸才有片段）。
 - **参考书优先时降级题材基调/方法块**（`backend/app/generation/prompts.py`）：有 `style_profile` 时不再注入 `tone_block` / `method_pack_block`（如“笑点主要长在叙述里，不靠堆对白”）；无参考书时行为逐字不变。
-- **端到端验证**（`docs/evidence/round27-reference-e2e-20261229/`）：隔离项目 + 参考书《大奉打更人》前 300 真实章 + 产品默认 `generate_next_segment`。初始 107 个 3000 字切块 <120 章阈值，门禁回退全局 archive（560 章），ch2 因对白 0.154<0.174 被重写；换真实 300 章后参考门禁生效（p25 0.2188）；加片段 + 降级 tone/method 后 ch1：句长 30.8→22.7（参考 19.7）、对白 27.8%→41.6%、感叹 0→0.3/千字、无重写。仍非精确复刻；本次旁路叙事蒸馏（`style_narrative` 空），真实项目需先 POST /distill。
+- **端到端验证**（`docs/evidence/round27-reference-e2e-20261229/`）：隔离项目 + 参考书《大奉打更人》前 300 真实章 + 产品默认 `generate_next_segment`。107 个 3000 字切块时阈值是参考书派生的 `chapter_p25=0.174 / 段数 68.0`（`fallback_used=false`；`chapters=560` 是 14 章滑窗样本行数，不是全局回退），ch2 因对白 0.154<0.174 被重写；换 300 整章后放宽到 `0.2188 / 57.75`；加片段 + 降级 tone/method 后 ch1：句长 30.8→22.7（参考 19.7）、对白 27.8%→41.6%、感叹 0→0.3/千字、无重写。仍非精确复刻；本次旁路叙事蒸馏（`style_narrative` 空），真实项目需先 POST /distill。
 - 新增 3 个测试（片段确定性/渲染/降级 tone/method）；`tests/test_reference_first_prompt.py` 共 7 个。剩余：完整叙事蒸馏、更多默认 craft 块审计、连续性门时间判定、`style_excerpts` 脱敏/开关。
 
 ### 测试与门禁

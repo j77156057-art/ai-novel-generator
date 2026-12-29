@@ -265,8 +265,16 @@ docker-compose.yml   单容器 + SQLite（可选 postgres profile）
 
 - **蒸馏档案附带参考片段**：`build_reference_profile` 新增 `style_excerpts`（清洗后语料确定性取开场 + 对白/叙述短片段，≤4 段×700 字），`_profile_block` 渲染【参考书片段（只体会语感，不照抄）】；旧 profile 无该键时兼容。
 - **降级题材基调/方法块**：有 `style_profile` 时 `build_system_prompt` 不再注入 `tone_block`/`method_pack_block`（如“笑点主要长在叙述里，不靠堆对白”）；无参考书时行为不变。
-- **端到端验证**（`docs/evidence/round27-reference-e2e-20261229/`）：隔离项目 + 参考书《大奉打更人》前 300 真实章 + 产品默认 `generate_next_segment`。初始 107 个切块 <120 导致门禁回退全局 archive（560 章），ch2 因对白 0.154<0.174 被重写；换 300 真实章后参考门禁生效（p25 0.2188）；加片段 + 降级 tone/method 后 ch1：句长 30.8→22.7（参考 19.7）、对白 27.8%→41.6%、感叹 0→0.3/千字、无重写。仍非精确复刻，且本次旁路叙事蒸馏（`style_narrative` 空）。
+- **端到端验证**（`docs/evidence/round27-reference-e2e-20261229/`）：隔离项目 + 参考书《大奉打更人》前 300 真实章 + 产品默认 `generate_next_segment`。107 个 3000 字切块时阈值是参考书派生的 `chapter_p25=0.174 / 段数 68.0`（`fallback_used=false`；`chapters=560` 是 14 章滑窗样本行数，不是全局回退），ch2 因对白 0.154<0.174 被重写；换 300 整章后放宽到 `0.2188 / 57.75`；加片段 + 降级 tone/method 后 ch1：句长 30.8→22.7（参考 19.7）、对白 27.8%→41.6%、感叹 0→0.3/千字、无重写。仍非精确复刻，且本次旁路叙事蒸馏（`style_narrative` 空）。
 - 新增 3 个测试（片段确定性/渲染/降级 tone/method）；`tests/test_reference_first_prompt.py` 共 7 个。剩余：完整叙事蒸馏、更多默认 craft 块审计、连续性门时间判定、`style_excerpts` 脱敏/开关。
+
+### Round 28：真实叙事蒸馏 E2E、ch2 阈值来源与连续性时间门修正（2026-12-29，未发版）
+
+- **真实叙事蒸馏跑通（balanced）**：隔离项目 + 参考书前 300 整章（1,596,968 字）+ 产品默认 `generate_next_segment`，不 monkeypatch。run 1 `success`，30 章、594 条规则、拒绝 80 条、316.66s；full 档未跑（全书 5.1M 字，工具原始估算 281min）。
+- **ch2 未被全局阈值改写**：`gate_limits` 为参考书派生（`reference_novels=[1]`、`fallback_used=false`），对白硬下限 21.88%、段数下限 57.75；ch2 对白 40.4%、段数 72，两项未触发。ch2 重写 1 轮的唯一原因是幽默密度门（参考书 `笑点=0.37/千字` 的 50%），重写后仍 0.0（`no_gain`），候选仍落库；其理由文本仍硬编码“不要靠堆对白”，与参考书幽默规则冲突。
+- **阈值来源更正**：`chapters=560` 是参考书 40 个连续 14 章滑窗的样本行数（有重叠），不是“回退全局 560 章档案”；107 个 3000 字切块复现 `fallback_used=false`、`chapter_p25=0.174`、段数 68.0（目标 3000 折算 51.0），仍是参考书派生、但切块口径偏严。R27 QA/报告与 README/CHANGELOG 已更正。
+- **连续性时间门**（`backend/app/generation/continuity_guard.py`）：修复“第二天/次日凌晨”被误报“章内时间倒退（14:00→01:45）”；按段推 effective day，跨天跳过、同日/当天凌晨仍报。新增 4 测试；`test_continuity_guard.py` 38 passed，定向 8 文件 152 passed。R28 ch2 无 high 时间冲突（有 1 条 medium 章界地点），成功落库。提交 `c9e884a`。
+- **完整叙事的文风副作用**：R28 ch1 句长 27.3 / 对白 31.6% / 感叹 0.0 / 语气词 1.7，对比 R27 无叙事档案的 22.7 / 41.6% / 0.3 / 3.2（非受控 A/B）。机制：完整叙事激活【语感硬指标】，`prose_contract.extract_targets` 从第一块取对白 17.7%（合同 14–22%，与硬下限 21.88% 仅剩 0.12pp 交集），`compact=True` 又隐藏 profile 的“句长 19.7 / 对白 24%”，只留 30.6/30.4 锚。另：反向禁忌“参考作者从不使用”与语料不符（“随即”前 300 章用 5 次、“然而”62 次），ch1 因此被重写。列为下一轮修复。
 
 ---
 
