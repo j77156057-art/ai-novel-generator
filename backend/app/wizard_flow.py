@@ -878,7 +878,7 @@ def ack_for(step: str, value: Any, answers: dict[str, Any], ctx: dict[str, Any])
         return f"好，事实来源书定为《{name}》，物品持有按它读。"
     if step == "distill":
         if value == DISTILL_REUSE:
-            return "好，沿用现有档案，不用重跑提炼，秒级完成。"
+            return "好，不重跑旧提炼，直接用参考书的分析结果。"
         for t in ctx.get("tiers") or []:
             if t["key"] == value:
                 est = t.get("estimated_minutes")
@@ -1094,24 +1094,29 @@ def _q_distill(kind: str | None, answers: dict[str, Any], ctx: dict[str, Any]) -
                 "desc": desc,
             }
         )
-    if ctx.get("archive_exists"):
-        options.append(
-            {
-                "value": DISTILL_REUSE,
-                "label": "沿用现有档案（不重跑）",
-                "desc": "项目里已有提炼结果，直接复用，秒级完成",
-            }
-        )
+    # 2026-12-30 切默认（Phase 2 第一步）：参考书入库时已经自动跑新引擎
+    # （`corpus_pipeline`：规则卡 + 场景类型 + story_map），生成预检也认它。
+    # 旧「叙事提炼」降为高级选项：默认不再跑旧蒸馏，避免旧提示层/旧门禁
+    # 把正文改平（R38/R39 盲评证据）。想用旧档案时才显式选档位。
+    options.insert(0, {
+        "value": DISTILL_REUSE,
+        "label": "使用参考书分析结果（推荐）",
+        "desc": (
+            "参考书入库时已自动分析（规则卡/场景类型）；"
+            "不重跑旧提炼，直接用它写。已有旧档案也一并沿用。"
+        ),
+    })
     return {
         "title": "文风提炼做到什么程度？",
         "why": (
-            "提炼把参考语料提炼成可复用的文风档案，档位越高越像原著、也越慢越贵。"
-            "选了语料时，生成前必须先有档案，所以我不会给你「跳过」这个选项。"
+            "参考书入库时已自动跑新引擎分析（规则卡、场景类型），默认直接用这份结果。"
+            "下面的旧「提炼档位」是高级选项：档位越高越慢越贵；"
+            "需要旧的文风档案（L2 人物/声纹等）时才选。"
         ),
         "card": {
             "type": "single",
             "field": "distill",
-            "default": answers.get("distill") or ctx.get("default_tier"),
+            "default": answers.get("distill") or DISTILL_REUSE,
             "options": options,
         },
     }

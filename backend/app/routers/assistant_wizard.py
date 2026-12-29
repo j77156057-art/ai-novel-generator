@@ -1932,6 +1932,7 @@ def _commit(
 
         if tier and tier != flow.DISTILL_REUSE:
             distill = _start_distill(db, project, tier, background_tasks)
+        engine_note = "" if distill else _engine_ready_note(db, project)
         result["applied"] = ["reference_novel_ids", "genre", "style"]
         result["applied"].append("work_type")
         if is_short:
@@ -1969,6 +1970,8 @@ def _commit(
         _maybe_generate_power_system(db, project, answers, result)
         result["message"] = _commit_message(
             kind, distill, result["stage"], result.get("character_cards"))
+        if engine_note:
+            result["message"] += engine_note
         _append_power_system_message(result)
 
     elif kind == flow.KIND_CONTINUATION:
@@ -2105,6 +2108,36 @@ def _start_distill(db: Session, project: Project, tier: str, bg: BackgroundTasks
     from app.routers.projects import DistillStartRequest, start_distill
 
     return start_distill(project.id, DistillStartRequest(tier=tier), bg, db)
+
+
+def _engine_ready_note(db: Session, project: Project) -> str:
+    """提交后说明新引擎（参考书分析）状态：就绪可直接写，未就绪别去点生成。
+
+    2026-12-30 切默认（Phase 2 第一步）：向导默认不再跑旧叙事蒸馏，改依赖
+    入库时自动跑的 `corpus_pipeline`。但分析可能是后台任务或失败，作者点生成
+    会收到 409（缺档案）而不知道为什么——这里把状态说清楚。
+    """
+    ids = [int(x) for x in (getattr(project, "reference_novel_ids", None) or [])]
+    if not ids:
+        return ""
+    try:
+        from app.style.corpus_pipeline import corpus_engine_ready, pipeline_status
+
+        if corpus_engine_ready(db, project):
+            return "\n\n参考书分析已就绪（规则卡/场景类型），可以直接写。"
+        novel_id = int(getattr(project, "active_novel_id", None) or ids[0])
+        state = pipeline_status(db, novel_id) or {}
+        status = str(state.get("status") or "not_started")
+        if status in ("queued", "running", "cleaned", "not_started"):
+            return (
+                f"\n\n参考书分析还没跑完（{status}）：跑完才能生成，"
+                "可以在工作台查看进度或重新发起分析。"
+            )
+        error = str(state.get("error") or "").strip()
+        detail = f"（{error[:80]}）" if error else ""
+        return f"\n\n参考书分析未完成{detail}：请在工作台重试「分析参考书」后再生成。"
+    except Exception:  # noqa: BLE001 —— 状态说明失败不影响提交
+        return ""
 
 
 @router.get("/{project_id}/actions")
