@@ -369,6 +369,13 @@ docker-compose.yml   单容器 + SQLite（可选 postgres profile）
 - 验证：定向 15 文件 **242 passed**（8.377s）；CI `52595082924` success；全量门禁 **tests=7037**（15m07s）。
 - Phase 2 剩余：前端工作台按钮/进度接新引擎、老项目回填、旧入口 deprecated、旧能力（forbidden/humor/L2/规划）评估、真实盲评复验。
 
+### Round 42：前端工作台切新引擎（去掉默认档位）+ 旧引擎能力差距（2026-12-30，未发版）
+
+- **后端项目级 API**（`37ceb46`）：`GET /projects/{id}/style-engine/status`（每本参考书 pipeline 状态/卡数/场景类型/`engine_ready`）、`POST /projects/{id}/style-engine/run`（触发分析，可单本/`force`）。
+- **前端工作台重建**：步骤①主按钮改为「保存并开始分析参考书」，新增每本书的分析状态卡；旧「提炼档位」整块收进「旧版文风提炼（高级 · 仅在需要旧文风档案 / L2 人物声纹时展开）」折叠，回滚可用。
+- **能力差距**：旧引擎仍独有 6 项（594 规则、prose contract、L2 人物/声纹、forbidden、humor 手法、plot_structure）；文风写法可切新引擎，但这 6 项未迁移，**现在不能删旧引擎**。清单见 `docs/evidence/round42-style-engine-ui-20261230/capability_gap.md`。
+- 验证：后端 8 条新 API 测试 + 定向 137 passed；前端 vue-tsc/vitest 628 条/build 全过；全量门禁 **tests=7046**（24m01s）；CI `52604638223` success。
+
 ---
 
 ## 测试与质量

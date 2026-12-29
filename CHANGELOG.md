@@ -3,6 +3,23 @@
 格式：`## 版本（YYYY-MM-DD）` + 分组条目（新增 / 变更 / 修复 / 安全）。
 版本号与根目录 `VERSION` 一致，`/healthz` 的 `version` 字段就是它。
 
+## 前端工作台切新引擎（去掉默认档位）+ 项目级分析 API（2026-12-30，未发版）
+
+### 新增与变更
+
+- **项目级参考书分析 API**（`backend/app/routers/projects.py`）：
+  - `GET /api/projects/{id}/style-engine/status`：每本参考书 `status/error/chapters/cards/cards_active/scene_types/usage/finished_at` + `engine_ready`；
+  - `POST /api/projects/{id}/style-engine/run`：入队 `corpus_pipeline`，支持单本 / `force`；书不在项目参考语料、项目无参考书均返回 400。
+- **前端工作台**（`frontend/src/views/ProjectWorkspace.vue`）：主按钮改为「保存并开始分析参考书」，新增参考书分析状态卡；旧「提炼档位」收进「旧版文风提炼（高级）」`<details>` 折叠，保留旧按钮供回滚。
+- 客户端与类型：`StyleEngineBook` / `StyleEngineStatus` / `StyleEngineRunResponse`，`styleEngineStatus` / `runStyleEngine`。
+- **能力差距清单**：`docs/evidence/round42-style-engine-ui-20261230/capability_gap.md`（旧引擎 6 项独有能力与建议迁移顺序）。
+
+### 测试与门禁
+
+- 新增 `backend/tests/test_style_engine_api.py`（8 条）；定向 7 文件 **137 passed**（9.876s）。
+- 前端 `vue-tsc --noEmit` 通过、vitest **71 文件 / 628 条全过**、`vite build` 通过（`dist` 已清理）。
+- 全量门禁 **tests=7046 failures=0 errors=0 skipped=0，1441.276s（24m01s）**（`gate/full-gate.xml`，SHA-256 `99235A18AC2BA2E4B329D52BD3F433FD4B2A85E95A7AB93D83BC562F5EB1E440`）；代码提交 `37ceb46`，CI `52604638223` **success**；文档提交/最终 CI 见交付说明。
+
 ## Phase 2 第一步：向导默认改用新引擎分析（2026-12-30，未发版）
 
 ### 变更
