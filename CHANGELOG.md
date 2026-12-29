@@ -3,6 +3,21 @@
 格式：`## 版本（YYYY-MM-DD）` + 分组条目（新增 / 变更 / 修复 / 安全）。
 版本号与根目录 `VERSION` 一致，`/healthz` 的 `version` 字段就是它。
 
+## 补 L2 人物/声纹：参考书分析自动建声纹卡（2026-12-30，未发版）
+
+### 新增
+
+- **声纹卡接入 corpus_pipeline**（`backend/app/style/corpus_pipeline.py`）：新增 `run_voice_cards: bool = True`，第 8 步调用 `build_voice_cards_for_novel(db, novel_id, force=force, provider=provider)`，`_save_state(voice_cards=...)`；异常只写 `voice_cards.error`，不阻断主产物。幂等由 `build_voice_cards_for_novel` 自身保证。
+- **状态透出**（`backend/app/routers/projects.py`）：`GET /api/projects/{id}/style-engine/status` 每本书新增 `voice_cards`（active `StyleVoiceCard` 数）。
+- **前端**：`StyleEngineBook.voice_cards`；参考书分析状态卡显示「声纹卡 K 张」。
+- 说明：声纹卡基础设施（抽取/映射/渲染/注入）此前已存在且不依赖旧 `style_narrative`，本轮只补“自动生成”这一环。
+
+### 测试与门禁
+
+- `test_corpus_pipeline.py` +2（自动建卡、失败不阻断）；`test_style_engine_api.py` +1（状态透出声纹卡）。
+- 定向 8 文件 **127 passed**；前端 `vue-tsc --noEmit` 与 `vite build` 通过（`dist` 已清理）。
+- 全量门禁 **tests=7049 failures=0 errors=0 skipped=0，1718.106s（28m38s）**（`gate/full-gate.xml`，SHA-256 `FFE2A1669595BE8AFF3D543E8388A2DFE8D05A8449019825DCCC39B3144FB1C9`）；代码提交 `b8a3ce9`，CI `52613649061` **success**；文档提交/最终 CI 见交付说明。
+
 ## 前端工作台切新引擎（去掉默认档位）+ 项目级分析 API（2026-12-30，未发版）
 
 ### 新增与变更

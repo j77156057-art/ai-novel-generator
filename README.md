@@ -376,6 +376,13 @@ docker-compose.yml   单容器 + SQLite（可选 postgres profile）
 - **能力差距**：旧引擎仍独有 6 项（594 规则、prose contract、L2 人物/声纹、forbidden、humor 手法、plot_structure）；文风写法可切新引擎，但这 6 项未迁移，**现在不能删旧引擎**。清单见 `docs/evidence/round42-style-engine-ui-20261230/capability_gap.md`。
 - 验证：后端 8 条新 API 测试 + 定向 137 passed；前端 vue-tsc/vitest 628 条/build 全过；全量门禁 **tests=7046**（24m01s）；CI `52604638223` success。
 
+### Round 43：补 L2 人物/声纹（2026-12-30，未发版）
+
+- **查证**：声纹卡基础设施已存在且不依赖旧档（`voice_cards.py` 从 `NovelChunk` 抽台词建 `StyleVoiceCard`，生成时 `_voice_card_block` 已注入）。
+- **补缺口**（`b8a3ce9`）：把声纹卡接进 `corpus_pipeline` 第 8 步——参考书分析完成前自动建卡（幂等、失败不阻断）；状态接口与前端分析卡透出「声纹卡 N 张」。
+- 验证：新增 3 条测试；定向 8 文件 127 passed；前端 typecheck/build 通过；全量门禁 **tests=7049**（28m38s）；CI `52613649061` success。
+- 仍差：参考书人物性格/背景档案、人物映射质量（参考角色与项目角色不同名时映射为空）。
+
 ---
 
 ## 测试与质量
