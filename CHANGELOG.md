@@ -3,6 +3,19 @@
 格式：`## 版本（YYYY-MM-DD）` + 分组条目（新增 / 变更 / 修复 / 安全）。
 版本号与根目录 `VERSION` 一致，`/healthz` 的 `version` 字段就是它。
 
+## Phase 2 第一步：向导默认改用新引擎分析（2026-12-30，未发版）
+
+### 变更
+
+- **向导默认不跑旧叙事蒸馏**（`backend/app/wizard_flow.py`）：`_q_distill` 新增始终出现的推荐项「使用参考书分析结果」（`DISTILL_REUSE`），`card.default` 改为它；`why` 文案说明「参考书入库已自动分析，旧档位是高级选项」。旧档位 full/balanced/fast 保留，显式选才跑旧 `narrative`。
+- **提交后说明新引擎状态**（`backend/app/routers/assistant_wizard.py`）：新增 `_engine_ready_note`；`corpus_engine_ready` 为真提示「已就绪可直接写」，pipeline `queued/running/cleaned/not_started` 提示「还没跑完」，失败提示「去工作台重试」，无参考书返回空串。
+- 前端无需改动：向导卡片选项与默认值由后端 `_q_distill` 驱动。
+
+### 测试与门禁
+
+- 新增 `backend/tests/test_wizard_engine_note.py`（4 条）；定向 15 文件 **242 passed**（8.377s）。
+- 全量门禁 **tests=7037 failures=0 errors=0 skipped=0，906.703s（15m07s）**（R38 7032，+5；`gate/full-gate.xml`，SHA-256 `D4B7F1ACF481DBA8F5B5B51B211C5204FE61ADE2ED6F92EDCF6EA1095D456C0F`）；代码提交 `b3b12f0`，CI `52595082924` **success**；文档提交/最终 CI 见交付说明。
+
 ## 旧项目盲评：降级后「烧心」两章全胜，原稿全败（2026-12-30，未发版）
 
 ### 证据
