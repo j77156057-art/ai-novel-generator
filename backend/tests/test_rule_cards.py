@@ -207,3 +207,15 @@ def test_clean_rule_removes_reference_names_and_dangling_words():
     # 引号例子删掉后会留下「，如；」「，像；」「避免等」。
     assert _clean_rule("情绪外化，如；避免直接写", set()) == "情绪外化；避免直接写"
     assert _clean_rule("对白短促，像；避免等标签", set()) == "对白短促；避免标签"
+
+    # 仅标点的引号是写法本身，不能删成病句（Round 30 卡片实测）。
+    assert _clean_rule(
+        "场景切换用“……”或独立成行，硬切不解释", set()
+    ) == "场景切换用“……”或独立成行，硬切不解释"
+    assert _clean_rule(
+        "情绪高潮后接反转，不要停在“……”式总结句上", set()
+    ) == "情绪高潮后接反转，不要停在“……”式总结句上"
+    # 含专名的引号例子换成占位，不能只剩「用式比喻」这种残句。
+    cleaned = _clean_rule("用“外婆的擀面杖”式比喻", {"外婆"})
+    assert "外婆" not in cleaned
+    assert cleaned == "用“……”式比喻"

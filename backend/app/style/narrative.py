@@ -5533,6 +5533,7 @@ def project_narrative(
     heartbeat: HeartbeatCallback | None = None,
     resume: bool = False,
     fill_missing_dims: bool = False,
+    quiet: bool = False,
 ) -> dict | None:
     """取项目当前该用的叙事档案；没有参考语料则返回 None。
 
@@ -5621,7 +5622,7 @@ def project_narrative(
             # 预检与取档共用 `reusable_narrative`：判据只有一份，避免「预检
             # 要求完全相等、取档已放宽」这种改一份漏一份的分叉。
             profile = reusable_narrative(db, project, ids, cfg, cached=cached)
-            if profile is None:
+            if profile is None and not quiet:
                 logging.getLogger(__name__).warning(
                     "生成路径拒绝同步提炼：项目 %s 期望 tier=%s（指纹 %s），"
                     "项目缓存与文风档案库都没有可用档案。请先调用 "
@@ -5741,6 +5742,7 @@ def project_narrative_safe(
     progress: ProgressCallback | None = None,
     persist_library: bool = True,
     content_hash: str | None = None,
+    quiet: bool = False,
 ) -> dict | None:
     """生成链路上的安全包装。与 `style_profile_safe` 同理：失败只能降级为「不注入」，
     绝不能让整次生成失败。
@@ -5753,7 +5755,7 @@ def project_narrative_safe(
         return project_narrative(db, project, force=force, max_chapters=max_chapters,
                                  tier=tier, progress=progress,
                                  persist_library=persist_library,
-                                 content_hash=content_hash)
+                                 content_hash=content_hash, quiet=quiet)
     except Exception as exc:  # noqa: BLE001
         logging.getLogger(__name__).warning(
             "叙事档案不可用，本次生成跳过叙事档案块：%s: %s", type(exc).__name__, exc

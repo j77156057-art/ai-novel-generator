@@ -4860,7 +4860,12 @@ def _style_narrative(db, project: Project) -> dict | None:
         project_narrative_safe,
     )
 
-    profile = project_narrative_safe(db, project, persist_library=False)
+    # 新蒸馏引擎/镜头档案项目本来就没有旧 style_narrative；预检已放行，
+    # 这里引用旧档失败属于预期回退，不必每次生成都重复打 WARN。
+    profile = project_narrative_safe(
+        db, project, persist_library=False,
+        quiet=not bool(getattr(project, "style_narrative", None)),
+    )
     # 已采纳但还没提炼出规则的新维度：先按定义注入（用户口径 2026-12-08：
     # 不重蒸也要在后续单章生成里生效）。有规则后由常规叙事档案块接管。
     profile = attach_adopted_dimension_guidance(db, profile)
