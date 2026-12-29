@@ -3,6 +3,20 @@
 格式：`## 版本（YYYY-MM-DD）` + 分组条目（新增 / 变更 / 修复 / 安全）。
 版本号与根目录 `VERSION` 一致，`/healthz` 的 `version` 字段就是它。
 
+## 门禁与 AI 腔降级：默认只告警，不整章重写（2026-12-30，未发版）
+
+### 变更
+
+- **新增开关**（`backend/app/config.py`）：`rewrite_on_style_gate=False`、`rewrite_on_ai_flavor=False`。门禁失败与 AI 腔/规则库命中默认只记录，不再触发整章重写；需要恢复旧行为时设为 True。
+- **触发面收窄**（`backend/app/generation/engine.py`）：`_should_rewrite(..., include_ai_flavor=...)` 拆分 AI 腔与反向禁忌；续写 `_rewrite_rounds` 与重生成 `regenerate_segment_stream` 的入口/复检都只在开关开启时把 gate 失败/规则库命中计入重写理由。结构项继续由确定性后处理兜底（`ensure_min_paragraphs` / `merge_ultra_short_dialogue` / `_dialogue_floor_rewrite_once`）；`deslop_mode` 定向改句保持默认 `rewrite`。
+- **告警与重写解耦**（`641640e`）：重生成路径的“最终告警”独立检测，`rewrite_info` 仍 `alert=True`，但 `rewritten_chars=None`、`rounds=[]`，并新增 `rewrite_disabled` 标记；避免关掉重写后前端只看到“一切正常”。
+
+### 证据与测试
+
+- 只读真实库：项目 6（64 章，旧 path）60 章有 35 章 gate 失败、24 章重写，违规项为旧 13 项文风指纹。
+- A/B（2 故事 × 2 章 × 2 模式，8 章）：两臂 gate 4/4、`implicit_ai_detection` 全 0.0；legacy 臂唯一触发重写的一章 `reasons_in=['自然段数 55 低于下方 57.75']`，重写后句长 27.70→23.91、段数 55→66。
+- 定向 21 文件 **354 passed**（25.192s）；全量门禁 **tests=7032 failures=0 errors=0 skipped=0，1197.647s（19m58s）**（`gate/full-gate.xml`，SHA-256 `9A0E217FD254FE7FD740F1B6B84CB6A06E3D85E74CEE1AD009D08939939810E8`）；代码提交 `2a0418f` + `641640e`，CI `52578197865` **success**；文档提交/最终 CI 见交付说明。
+
 ## 极短纯对白硬门禁：提示、确定性并段与最终段数兜底（2026-12-30，未发版）
 
 ### 修复
