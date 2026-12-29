@@ -490,3 +490,48 @@ def test_location_number_is_not_date_clock():
         if c["kind"] == "clock" and c["severity"] == "high"
     ]
     assert clock_high, "地点编号不该豁免真实的时间倒退"
+
+
+def test_next_day_marker_resets_clock_monotonicity():
+    """「下午两点 → 第二天/次日凌晨一点四十五」是跨天，不是章内倒退。"""
+    ledger = _ledger("陈默在修车行算账。")
+    for marker in ("第二天", "次日", "翌日"):
+        text = "\n".join([
+            "下午两点，陈默在店里算账。",
+            f"{marker}凌晨一点四十五，陈默被电话吵醒。",
+        ])
+        check = check_continuity(text, ledger, chapter=2)
+        assert "章内时间倒退" not in [c["subject"] for c in check["conflicts"]], (marker, check["conflicts"])
+
+
+def test_absolute_day_marker_resets_clock_monotonicity():
+    ledger = _ledger("陈默在修车行算账。")
+    text = "\n".join([
+        "第五天下午两点，陈默在店里算账。",
+        "第六天凌晨一点四十五，陈默被电话吵醒。",
+    ])
+    check = check_continuity(text, ledger, chapter=2)
+    assert "章内时间倒退" not in [c["subject"] for c in check["conflicts"]]
+
+
+def test_same_day_clock_regression_still_flags():
+    ledger = _ledger("陈默在修车行算账。")
+    text = "\n".join([
+        "下午两点，陈默在店里算账。",
+        "当天凌晨一点四十五，陈默被电话吵醒。",
+    ])
+    check = check_continuity(text, ledger, chapter=2)
+    assert "章内时间倒退" in [c["subject"] for c in check["conflicts"]]
+
+
+def test_day_marker_survives_blank_paragraphs_and_still_flags_same_day():
+    """空段不改变段落编号口径；跨天后同一 effective day 内的倒退仍要报。"""
+    ledger = _ledger("陈默在修车行算账。")
+    text = "\n\n".join([
+        "下午两点，陈默在店里算账。",
+        "第二天上午十点，陈默去医院送饭。",
+        "凌晨一点四十五，陈默被电话吵醒。",
+    ])
+    check = check_continuity(text, ledger, chapter=2)
+    clocks = [c for c in check["conflicts"] if c["subject"] == "章内时间倒退"]
+    assert [(c["canon"], c["got"]) for c in clocks] == [("10:00", "01:45")]

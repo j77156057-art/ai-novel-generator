@@ -504,6 +504,32 @@ _DATE_CLOCK_RE = re.compile(
 )
 
 
+_DAY_MARK_RE = re.compile(
+    r"(次日|翌日|第二天)|第([0-9零〇一二两三四五六七八九十百]+)[天日]"
+)
+
+
+def _day_sequence_by_paragraph(text: str) -> dict[int, int | None]:
+    """按段落推「第几天」：次日/翌日/第二天 = 相对 +1；第X天/日 = 绝对。
+
+    钟点单调性只在同一 effective day 内比较；跨天（次日凌晨 01:45）不是倒退。
+    旧实现虽然保存了 claim["day"]，但单调性循环完全没用它，导致
+    「下午两点 → 第二天凌晨一点四十五」被误报为章内时间倒退。
+    """
+    current: int | None = None
+    out: dict[int, int | None] = {}
+    # 与 extract_claims 同口径：过滤空段，段落编号从 1 开始。
+    paras = [p.strip() for p in (text or "").split("\n") if p.strip()]
+    for idx, para in enumerate(paras, 1):
+        for m in _DAY_MARK_RE.finditer(para):
+            if m.group(1):
+                current = (current + 1) if current is not None else 2
+            else:
+                current = _cn_int(m.group(2))
+        out[idx] = current
+    return out
+
+
 def _is_date_qualified_time(para: str) -> bool:
     """这一段里的钟点是否带「X号」日期前缀（绝对时间戳，不参与章内比较）。"""
     return bool(_DATE_CLOCK_RE.search(para or ""))
@@ -1261,8 +1287,16 @@ def check_continuity(text: str, ledger: dict, *, chapter: int | None = None,
     # 章内时钟单调性（跳过小票/杯底/订单上的参考时间，只比叙述当前时间）
     clocks = [c for c in claims
               if c["kind"] == "clock" and not c.get("reference")]
+    day_by_para = _day_sequence_by_paragraph(text)
     flashback = re.compile(r"昨晚|昨天|前天|回忆|想起|闪回|梦里|上一次|上回")
     for prev, cur in zip(clocks, clocks[1:]):
+        prev_day = day_by_para.get(int(prev.get("paragraph") or 0), prev.get("day"))
+        cur_day = day_by_para.get(int(cur.get("paragraph") or 0), cur.get("day"))
+        # 前一段没写「第几天」时按第 1 天处理；当前段明确进入第 N 天
+        # （N>1）就属于跨天，不能拿 01:45 和昨天的 14:00 比。
+        baseline_day = prev_day if prev_day is not None else 1
+        if cur_day is not None and cur_day != baseline_day:
+            continue  # 跨天：01:45 不早于昨天的 14:00
         if cur["minutes"] + 5 < prev["minutes"]:
             context = cur.get("evidence") or ""
             if flashback.search(context):
