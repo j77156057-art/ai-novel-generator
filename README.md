@@ -409,6 +409,15 @@ docker-compose.yml   单容器 + SQLite（可选 postgres profile）
 - 验证：定向 16 文件 **258 passed**；前端 typecheck/build 通过；全量门禁 **tests=7085**（26m39s）；CI `52687299338` success。
 - 仍差：镜头冷启动无离线验证、结构统计长书稳定性待观察、forbidden/humor 手法未迁移。
 
+### Round 47：跨章审校降级 + 镜头排序保底 + forbidden/humor 接卡（2026-12-30，未发版）
+
+- **修跨章审校丢整章**（`72fdb36`）：`prior` 定位失败先重试一次；仍失败且可重试时默认降级记录 `continuity_unconfirmed` 并放行（`settings.continuity_incomplete_degrade=True`），非可重试错误仍阻断。R46 观察到的约 20% 失败率预期消除。
+- **修镜头排序**：未用镜头 0.45、已用未满 5 次保底 0.5，修复「一失败就被未用镜头挤掉」。
+- **forbidden 迁移**：新表 `StyleForbidden`；pipeline 抽 3 章一次调用，真实 E2E 产出 **4 维 32 条**；生成侧 `_style_forbidden` 统一 RAG/同步生成/流式/重生成四处消费点。
+- **humor 接卡**：新引擎读书级 `dim=幽默手法` 卡，旧项目仍读旧档。
+- 验证：真实 E2E pipeline 388.5s（100 卡 / 3 镜头 / 4 结构卡 / 32 条禁忌）；两章 gate 一过一未过（段数 50）；生成 61 次 / 194,856 tokens；定向 20 文件 **285 passed**；全量门禁 **tests=7102**；CI success。
+- 仍差：forbidden 重写轮实战验证、镜头退休长跑、结构参考大纲 A/B、人物映射 UI、pipeline 用量计量。
+
 ---
 
 ## 测试与质量

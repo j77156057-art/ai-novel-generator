@@ -3,6 +3,24 @@
 格式：`## 版本（YYYY-MM-DD）` + 分组条目（新增 / 变更 / 修复 / 安全）。
 版本号与根目录 `VERSION` 一致，`/healthz` 的 `version` 字段就是它。
 
+## 跨章审校降级 + 镜头排序保底 + 书级禁忌/humor 接卡（2026-12-30，未发版）
+
+### 修复
+
+- **跨章审校不再丢整章**（`backend/app/generation/plot_fulfillment.py` + `config.py`）：`_compare` 对 `prior` 定位失败也重试一次（更严格「逐字唯一」提示）；`enforce` 遇 `comparison_incomplete` 且可重试时，按 `settings.continuity_incomplete_degrade`（默认 True）记录 `continuity_unconfirmed` 并放行，非可重试错误（预算超限/HTTP 4xx）仍阻断。
+- **镜头排序先验**（`backend/app/style/lens_library.py`）：未用镜头 0.45、已用未满 5 次保底 0.5、`usage≥5` 用真实胜率，避免「一失败就被未用镜头挤掉」。
+
+### 新增
+
+- **书级反向禁忌**（`backend/app/models.py` `StyleForbidden` + `backend/app/style/forbidden_library.py`）：pipeline 抽样 3 章、一次调用产出四维禁忌词（每维≤8），丢弃含角色名/书名条目；`engine._style_forbidden(db, project, narrative=None)` 按「旧档 → 调用方解析档案（含旧库命中）→ 书级」取用，替换 RAG/同步生成/流式生成/重生成四处消费点。
+- **humor 接卡**：`_humor_rewrite_block(db, project)` 新引擎项目读书级 `dim=幽默手法` 卡，旧项目不变。
+- `corpus_pipeline` 第 12 步 `run_forbidden`；测试新增 `test_forbidden_library.py`（6）、`test_humor_block.py`（4），更新 pipeline/镜头/审校/幽默测试。
+
+### 真实验证与门禁
+
+- E2E（副本库）：pipeline **388.5s**（100 active 卡 / 18 场景 / 8 声纹 / 6 档案 / 3 镜头 + 8 模式卡 / 4 结构卡 + 4 统计 / **4 维 32 条禁忌**）；两章 3387 字（gate 通过）与 2193 字（段数 50 未达标）；生成 61 次 / 194,856 tokens。
+- 定向 20 文件 **285 passed**；全量门禁 **tests=7102 failures=0 errors=0 skipped=0，1558.391s（25m58s）**（`gate/full-gate.xml`，SHA-256 `CE1640FA9328C1F2A8F472AE9E6C7DA64AEEA2403721C2C48186D4CECD4E18ED`）；代码提交 `72fdb36`，CI `52700711484` **success**；文档提交/最终 CI 见交付说明。
+
 ## 镜头档案 + 章纲结构参考迁入新引擎（书级，改进版）（2026-12-30，未发版）
 
 ### 新增
