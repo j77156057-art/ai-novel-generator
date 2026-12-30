@@ -434,6 +434,14 @@ docker-compose.yml   单容器 + SQLite（可选 postgres profile）
 - 附带发现未修：force 重跑已有库会撞 `style_rule_cards` 唯一键（旧 weak 节拍卡未清），验证时临时绕过，列入下一轮。
 - 验证：定向 3 文件 **28 passed**；全量门禁 **tests=7106**（26m25s）；CI success。
 
+### Round 57：重跑可靠性 + 规则卡证据门禁 + 人物档案字段级证据（2026-12-30，未发版）
+
+- **修 force 重跑唯一键冲突**：pipeline force 前清掉该书旧书级卡（`manual_` 保留）；已有 30 张旧卡的 novel 10 重跑成功（`card_purge=30`）。
+- **P1 规则卡证据门禁**：整本语料回查 `source.evidence`；无证据/不可定位 → `weak`（不进生成），`source.evidence_gate` 留痕；真实验证 active 18 张全部 located（18/18）。
+- **P2 人物档案字段级证据**：claims 逐条定位 + 关系人名/经历章号兜底；无依据字段标 `inferred`，渲染加「〔推断〕」；真实验证 23/36 字段有证据。
+- forbidden 继续生效：32 词、7 个假禁忌被拒、入库 0 错。
+- 验证：真实重跑 68 次调用 / 358,475 tokens；定向 19 文件 **284 passed**；全量门禁 **tests=7115**（25m24s）；CI success。
+
 ---
 
 ## 测试与质量

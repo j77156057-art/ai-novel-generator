@@ -3,6 +3,20 @@
 格式：`## 版本（YYYY-MM-DD）` + 分组条目（新增 / 变更 / 修复 / 安全）。
 版本号与根目录 `VERSION` 一致，`/healthz` 的 `version` 字段就是它。
 
+## 重跑可靠性 + 规则卡证据门禁 + 人物档案字段级证据（2026-12-30，未发版）
+
+### 修复
+
+- **force 重跑唯一键冲突**（`backend/app/style/corpus_pipeline.py`）：新增 `_purge_book_cards`，`force=True` 时在第 1 步前按 `source.novel_id` 清掉该书全部 `project_id=0` 卡（`manual_` 保留）；状态写 `card_purge`。已有 30 张旧卡的参考书重跑成功。
+- **规则卡证据门禁（P1）**（新 `backend/app/style/card_quality.py`）：整本语料去空白归一化后核验 `source.evidence`（high/low/quote…）引文能否定位（容忍 `|`/`/`/换行/省略号拼接）；无证据或定位失败 → `status="weak"`（不进生成），`source.evidence_gate` 记录原因；pipeline 新增 `enforce_card_evidence` 步骤与状态 `card_evidence`。
+- **人物档案字段级证据（P2）**（`backend/app/style/character_profile_store.py`）：优先用模型 `claims`（field+quote）逐条定位到对应章节片段；关系网人名、关键经历「第N章」做确定性兜底；无依据字段 `inferred`，渲染加「〔推断〕」；新增 `field_evidence` 与四档 `evidence_status`，`source.kind` 改 `fields_with_field_evidence`。
+
+### 测试与真实验证
+
+- 测试：`test_card_quality.py`（5）、pipeline +2、人物档案 claims 用例。
+- 真实重跑（副本库，已有 30 张旧卡）：pipeline `done`，用量 **68 次 / 358,475 tokens**；`card_purge=30`；卡证据 checked 51 / located 50 / demoted 1，**active 18 张全 located**；forbidden 32 词、7 个被拒、入库 0 错；人物档案 6 份、**23/36 字段有证据**（verified 13 / inferred 13 / observed_names 4 / chapter_located 6）。
+- 定向 19 文件 **284 passed**；全量门禁 **tests=7115 failures=0 errors=0 skipped=0，1524.090s（25m24s）**（`gate/full-gate.xml`，SHA-256 `93206FD1977944C4FE515C76E0B0734632D1A54418672AAC94E627E704352914`）；代码提交 `a1edd06`，CI `52747211330` **success**；文档提交/最终 CI 见交付说明。
+
 ## forbidden 写库前逐词回查（P0 数据门禁）（2026-12-30，未发版）
 
 ### 修复
