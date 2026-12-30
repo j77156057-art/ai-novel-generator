@@ -160,7 +160,7 @@ def _fill_empty_scene_types(
     return filled
 
 
-def run_corpus_pipeline(
+def _run_corpus_pipeline_body(
     db: Session,
     novel_id: int,
     provider=None,
@@ -491,6 +491,87 @@ def run_corpus_pipeline(
                 failed_at=datetime.now(timezone.utc).isoformat(),
             )
         raise
+
+
+def _pipeline_usage(db: Session, source: str, started_at) -> dict:
+    """按来源 + 起始时间聚合一本书 pipeline 期间的真实 LLM 用量。"""
+    from sqlalchemy import func
+
+    from app.models import LlmUsageEvent
+
+    since = started_at.replace(tzinfo=None) if started_at.tzinfo else started_at
+    row = db.query(
+        func.count(LlmUsageEvent.id),
+        func.coalesce(func.sum(LlmUsageEvent.total_tokens), 0),
+    ).filter(
+        LlmUsageEvent.source == source,
+        LlmUsageEvent.created_at >= since,
+    ).one()
+    return {"calls": int(row[0] or 0), "total_tokens": int(row[1] or 0)}
+
+
+def run_corpus_pipeline(
+    db: Session,
+    novel_id: int,
+    provider=None,
+    *,
+    force: bool = False,
+    run_dimensions: bool = True,
+    run_rules: bool = True,
+    fill_scene_types: bool = True,
+    max_fill: int = 3,
+    fill_dimensions: bool = True,
+    max_dimension_fills: int = 2,
+    fill_beats: bool = True,
+    auto_adopt_dimensions: bool = True,
+    auto_split: bool = True,
+    max_splits: int = 2,
+    max_chapters: int = 20,
+    run_voice_cards: bool = True,
+    run_character_profiles: bool = True,
+    run_lenses: bool = True,
+    run_plot_structure: bool = True,
+    run_forbidden: bool = True,
+) -> dict:
+    """公开入口：跑一本语料的自动蒸馏流水线，并记录真实模型用量。
+
+    Round48：旧口径 `pipeline.usage` 恒 null（模型调用没有归属计量）。这里用
+    `usage_scope(project_id=0, source="corpus_pipeline:<novel>")` 包住整轮，
+    结束后按来源 + 起始时间聚合 `llm_usage_events`，写回
+    `raw_novels.pipeline_json.usage`。计量是旁路：聚合失败不影响主流程。
+    """
+    from app.llm.metering import usage_scope
+
+    started_at = datetime.now(timezone.utc)
+    source = f"corpus_pipeline:{int(novel_id)}"
+    with usage_scope(project_id=0, source=source):
+        result = _run_corpus_pipeline_body(
+            db, novel_id, provider, force=force,
+            run_dimensions=run_dimensions, run_rules=run_rules,
+            fill_scene_types=fill_scene_types, max_fill=max_fill,
+            fill_dimensions=fill_dimensions,
+            max_dimension_fills=max_dimension_fills,
+            fill_beats=fill_beats, auto_adopt_dimensions=auto_adopt_dimensions,
+            auto_split=auto_split, max_splits=max_splits,
+            max_chapters=max_chapters, run_voice_cards=run_voice_cards,
+            run_character_profiles=run_character_profiles,
+            run_lenses=run_lenses, run_plot_structure=run_plot_structure,
+            run_forbidden=run_forbidden,
+        )
+    payload = dict(result or {})
+    try:
+        payload["usage"] = _pipeline_usage(db, source, started_at)
+    except Exception:  # noqa: BLE001 —— 计量是旁路，失败不影响结果
+        logger.warning("pipeline 用量聚合失败 novel=%s", novel_id, exc_info=True)
+        payload.setdefault("usage", None)
+    if payload.get("status") == "done":
+        try:
+            novel = db.get(RawNovel, novel_id)
+            if novel is not None:
+                payload = _save_state(db, novel, usage=payload["usage"])
+        except Exception:  # noqa: BLE001
+            logger.warning("pipeline 用量写回失败 novel=%s", novel_id, exc_info=True)
+    return payload
 
 
 def corpus_engine_ready(db: Session, project) -> bool:

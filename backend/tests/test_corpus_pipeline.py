@@ -391,3 +391,23 @@ def test_forbidden_failure_does_not_block_pipeline(db, monkeypatch):
     )
     assert result["status"] == "done"
     assert "forbidden boom" in result["forbidden"]["error"]
+
+
+def test_pipeline_records_usage_into_state(db, monkeypatch):
+    """Round48：pipeline 用量按来源聚合后写回 `pipeline_json.usage`。"""
+    novel = _seed_novel(db)
+    monkeypatch.setattr(
+        "app.style.corpus_pipeline._pipeline_usage",
+        lambda db_session, source, started_at: {"calls": 7, "total_tokens": 1234},
+    )
+    result = run_corpus_pipeline(
+        db, novel.id, _FakeProvider(),
+        run_dimensions=False, run_rules=False,
+        fill_scene_types=False, fill_dimensions=False, fill_beats=False,
+        run_voice_cards=False, run_character_profiles=False,
+        run_lenses=False, run_plot_structure=False, run_forbidden=False,
+    )
+    assert result["status"] == "done"
+    assert result["usage"] == {"calls": 7, "total_tokens": 1234}
+    db.refresh(novel)
+    assert novel.pipeline_json["usage"] == {"calls": 7, "total_tokens": 1234}
