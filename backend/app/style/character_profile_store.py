@@ -52,10 +52,14 @@ log = logging.getLogger(__name__)
 MAX_PROFILES_PER_NOVEL = 6
 #: 读取章节上限（只取前 N 章，与 pipeline 其他步骤抽样口径一致）。
 MAX_CHAPTERS = 300
-#: 单角色最多看几章。
-MAX_SOURCE_CHAPTERS = 6
-#: 单角色 prompt 的原文预算（字符）。
-EXCERPT_BUDGET = 6000
+#: 单角色最多看几章（推断质量取决于证据量：从 6 章扩到 12 章）。
+MAX_SOURCE_CHAPTERS = 12
+#: 单角色 prompt 的原文预算（字符）：从 6000 扩到 18000。
+EXCERPT_BUDGET = 18000
+#: 每章最多取几个窗口（名字在章内首/尾等多处出现时取多个）。
+WINDOWS_PER_CHAPTER = 2
+#: 单角色最多窗口数。
+MAX_WINDOWS = 16
 #: 角色名前后取多大的局部窗口。
 WINDOW_LEFT = 450
 WINDOW_RIGHT = 750
@@ -99,7 +103,13 @@ def _chapter_texts(db: Session, novel_id: int, *, max_chapters: int) -> list[tup
 def _excerpts_for(
     chapters: list[tuple[int, str]], name: str,
 ) -> tuple[list[str], list[dict], list[int]]:
-    """取角色出场最多的若干章 + 名字附近窗口（与旧抽取同口径）。"""
+    """取角色出场最多的章 + 每章多个名字附近窗口，预算 18K 字。
+
+    推断质量取决于证据量：旧口径每章只取名字附近一个窗口、总预算 6K 字，
+    对长篇主角（例如全本提及上千次）严重不足，模型只能把局部行为概括成
+    稳定性格。新口径扩大章数、每章最多 2 个窗口（章内首/尾各一），
+    最多 16 个窗口，用预算控制成本。
+    """
     from app.style.narrative import _find_character_chapters
 
     selected = _find_character_chapters(chapters, name, max_chapters=MAX_SOURCE_CHAPTERS)
@@ -108,22 +118,55 @@ def _excerpts_for(
     numbers: list[int] = []
     budget = EXCERPT_BUDGET
     for chapter_no, text in selected:
-        pos = text.find(name)
-        if pos < 0 or budget <= 0:
+        if budget <= 0 or len(windows) >= MAX_WINDOWS:
+            break
+        positions = [m.start() for m in re.finditer(re.escape(name), text)]
+        if not positions:
             continue
-        left = max(0, pos - WINDOW_LEFT)
-        right = min(len(text), pos + WINDOW_RIGHT)
-        excerpt = text[left:right]
-        if len(excerpt) > budget:
-            excerpt = excerpt[:budget]
-        if not excerpt:
-            continue
-        excerpts.append(f"[第{chapter_no}章]\n{excerpt}")
-        windows.append({"chapter": int(chapter_no), "start": left,
-                        "end": left + len(excerpt), "quote": excerpt})
-        numbers.append(int(chapter_no))
-        budget -= len(excerpt)
+        # 章内首/尾两个位置（相距足够远才取两个，避免同一段重复）。
+        picked_pos = positions[:1]
+        if (WINDOWS_PER_CHAPTER > 1 and len(positions) > 1
+                and positions[-1] - positions[0] > WINDOW_RIGHT):
+            picked_pos.append(positions[-1])
+        for pos in picked_pos:
+            if budget <= 0 or len(windows) >= MAX_WINDOWS:
+                break
+            left = max(0, pos - WINDOW_LEFT)
+            right = min(len(text), pos + WINDOW_RIGHT)
+            excerpt = text[left:right]
+            if not excerpt:
+                continue
+            if len(excerpt) > budget:
+                excerpt = excerpt[:budget]
+            excerpts.append(f"[第{chapter_no}章]\n{excerpt}")
+            windows.append({"chapter": int(chapter_no), "start": left,
+                            "end": left + len(excerpt), "quote": excerpt})
+            numbers.append(int(chapter_no))
+            budget -= len(excerpt)
     return excerpts, windows, numbers
+
+
+def _evidence_stats(
+    chapters: list[tuple[int, str]], name: str,
+    windows: list[dict], excerpts: list[str],
+) -> dict:
+    """角色证据量：提及次数 / 覆盖章数 / 窗口数 / 送入 prompt 的字数。"""
+    mentions = 0
+    chapters_with_name = 0
+    for _, text in chapters:
+        count = text.count(name)
+        if count:
+            chapters_with_name += 1
+            mentions += count
+    chars = sum(len(item) for item in excerpts)
+    if mentions >= 30 and len(windows) >= 8 and chars >= 8000:
+        level = "rich"
+    elif mentions >= 10 and len(windows) >= 4 and chars >= 3000:
+        level = "medium"
+    else:
+        level = "thin"
+    return {"mentions": mentions, "chapters_with_name": chapters_with_name,
+            "windows": len(windows), "chars": chars, "level": level}
 
 
 def _unwrap_payload(parsed: dict, name: str) -> dict:
@@ -268,9 +311,17 @@ def build_character_profiles_for_novel(
         excerpts, windows, numbers = _excerpts_for(chapters, name)
         if not excerpts:
             continue
+        stats = _evidence_stats(chapters, name, windows, excerpts)
         try:
             system, user = build_character_profile_prompt(
-                name, excerpts, novel_title=str(novel.title or ""))
+                name, excerpts, novel_title=str(novel.title or ""),
+                evidence_note=(
+                    f"证据量：该角色在全本提及 {stats['mentions']} 次、"
+                    f"覆盖 {stats['chapters_with_name']} 章；以下提供 "
+                    f"{stats['windows']} 个原文窗口（约 {stats['chars']} 字）。"
+                    "可以基于这些证据推断，但每个字段尽量给出 claims。"
+                ),
+            )
             raw = provider.chat(system, user) if provider is not None else ""
             parsed = _parse_extract_result(raw or "")
             if not isinstance(parsed, dict):
@@ -302,6 +353,7 @@ def build_character_profiles_for_novel(
             profile["novel_id"] = novel_id
             profile["source_windows"] = windows
             profile["source_chapters"] = numbers
+            profile["evidence_stats"] = stats
             profiles.append(profile)
         except Exception as exc:  # noqa: BLE001 —— 单角色失败跳过，不阻断整本
             failures += 1
@@ -328,6 +380,8 @@ def build_character_profiles_for_novel(
                 "kind": "fields_with_field_evidence",
                 "chapters": item.get("source_chapters") or [],
                 "evidence_status": item.get("evidence_status"),
+                "evidence_level": (item.get("evidence_stats") or {}).get("level"),
+                "evidence_stats": item.get("evidence_stats"),
                 "field_verified": sum(
                     1 for ev in (item.get("field_evidence") or {}).values()
                     if str(ev.get("status")) in (
@@ -375,7 +429,21 @@ def _render_one(item: dict) -> str:
     name = str(item.get("name") or "").strip() or "未知角色"
     ident = _clip(item.get("身份"), 90)
     parts.append(f"{name}（{ident}{_mark('身份')}）" if ident else name)
-    parts.append("模型归纳；〔推断〕字段无逐句证据")
+    stats = item.get("evidence_stats") or {}
+    level_cn = {"rich": "证据充足", "medium": "证据中等",
+                "thin": "证据不足"}.get(str(stats.get("level")), "")
+    evidence_text = ""
+    if stats:
+        evidence_text = (
+            f"证据：{stats.get('windows', 0)} 窗口/"
+            f"{stats.get('chapters_with_name', 0)} 章/"
+            f"提及 {stats.get('mentions', 0)} 次"
+        )
+        if level_cn:
+            evidence_text += f"（{level_cn}）"
+    parts.append("模型归纳"
+                 + (f"；{evidence_text}" if evidence_text else "")
+                 + "；〔推断〕字段无逐句证据")
 
     speech = _clip(item.get("说话方式"), 140)
     if speech:

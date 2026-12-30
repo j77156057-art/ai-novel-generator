@@ -194,3 +194,25 @@ def test_claims_verify_field_and_mark_inferred_fields(db):
     block = render_character_profiles_block(db, project)
     assert "说话：" in block          # 已验证字段无〔推断〕标记
     assert "行为〔推断〕：" in block
+
+
+def test_evidence_stats_recorded_and_rendered(db):
+    """证据量（提及/覆盖章/窗口/字数/等级）要落库并在渲染块里可见。"""
+    novel = _seed(db)
+    build_character_profiles_for_novel(db, novel.id, provider=FakeProvider())
+    row = db.query(StyleCharacterProfile).one()
+    stats = row.profile["evidence_stats"]
+    assert stats["mentions"] >= 4
+    assert stats["chapters_with_name"] >= 1
+    assert stats["windows"] >= 2
+    assert stats["chars"] > 0
+    assert stats["level"] in ("thin", "medium", "rich")
+    assert row.source["evidence_level"] == stats["level"]
+    project = Project(
+        title="同名项目", reference_novel_ids=[novel.id],
+        plot_bible={"characters": [{"name": "阿明"}]},
+    )
+    db.add(project)
+    db.commit()
+    block = render_character_profiles_block(db, project)
+    assert "证据：" in block and "窗口/" in block

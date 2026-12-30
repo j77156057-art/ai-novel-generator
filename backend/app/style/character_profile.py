@@ -85,18 +85,22 @@ RELATION_FIELDS: tuple[str, ...] = (
 
 def build_character_profile_prompt(
     name: str, excerpts: list[str], novel_title: str = "",
+    evidence_note: str = "",
 ) -> tuple[str, str]:
     """构造单个角色的档案抽取 prompt。
 
     Args:
         name: 角色规范名（已归一化，如「陆长风」）。
-        excerpts: 该角色出现的原文片段（按重要性排序，总长控制在 6000 字内）。
+        excerpts: 该角色出现的原文片段（按重要性排序，由调用方按预算控制总长）。
         novel_title: 书名，仅用于 prompt 里的指代。
+        evidence_note: 证据量说明（提及次数/覆盖章数/窗口数），让模型知道
+            推断有多少原文依据；为空时不改变 prompt。
 
     Returns:
         (system, user)
     """
-    body = "\n\n---\n\n".join(excerpts[:6])
+    # 证据量直接决定推断质量：旧实现只拼前 6 段，现在按调用方预算拼更多窗口。
+    body = "\n\n---\n\n".join(excerpts[:16])
     title_part = f"《{novel_title}》" if novel_title else "这本小说"
 
     system = (
@@ -146,6 +150,8 @@ def build_character_profile_prompt(
     user = (
         f"以下是{title_part}中与「{name}」有关的片段：\n\n"
         f"{body}\n\n"
+        + (f"{evidence_note}\n\n" if evidence_note else "")
+        +
         f"请为「{name}」建立写作档案，按上述 JSON 格式输出。"
         f"**只写这一个角色。**"
     )
