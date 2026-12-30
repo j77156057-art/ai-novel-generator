@@ -3,6 +3,19 @@
 格式：`## 版本（YYYY-MM-DD）` + 分组条目（新增 / 变更 / 修复 / 安全）。
 版本号与根目录 `VERSION` 一致，`/healthz` 的 `version` 字段就是它。
 
+## 人物档案扩证据量（推断质量取决于证据量）（2026-12-30，未发版）
+
+### 变更
+
+- **人物档案证据扩容**（`backend/app/style/character_profile_store.py`）：`MAX_SOURCE_CHAPTERS 6→12`、`EXCERPT_BUDGET 6000→18000`、每章最多 2 窗口、最多 16 窗口；`_excerpts_for` 取章内首/尾窗口；新增 `_evidence_stats`（提及次数/覆盖章/窗口数/送入字数/等级 rich|medium|thin），写入 `profile.evidence_stats` 与 `source.evidence_level`；渲染块显示「证据：16 窗口/16 章/提及 1453 次（证据充足）」。
+- **prompt**（`backend/app/style/character_profile.py`）：正文最多拼 16 段（原 6 段）；新增 `evidence_note` 参数，告知模型全本提及/覆盖章/窗口数，允许基于证据推断但尽量给 claims。
+- 测试：`test_character_profile_store.py` +1（证据量落库与渲染）。
+
+### 真实验证与门禁
+
+- 同一本 reference book 重建 6 份档案：字段 **verified 13→17、inferred 13→9**；程霜、王莺莺六字段全部 verified；球球行为倾向 18 条、程霜 13 条；6 次调用 / **89,087 tokens**；渲染块 2,097 字。
+- 定向 19 文件 **285 passed**；全量门禁 **tests=7116 failures=0 errors=0 skipped=0，1501.314s（25m01s）**（`gate/full-gate.xml`，SHA-256 `B8EAD3582C58B3F382DFBC270B2E68B1A0024A9FF393BC15CF3E72F75F5F77C0`）；代码提交 `310e50c`，CI `52757009646` **success**；文档提交/最终 CI 见交付说明。
+
 ## 重跑可靠性 + 规则卡证据门禁 + 人物档案字段级证据（2026-12-30，未发版）
 
 ### 修复
