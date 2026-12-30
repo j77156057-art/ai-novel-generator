@@ -220,7 +220,13 @@ REDUCE_SYSTEM = (
     "- 每个字段尽量给出 claims 数组：{field, quote, chapter}，quote 必须来自下面观察的引文；\n"
     "- 行为倾向写「情境→反应」，底线用否定式，关系网每人七字段；\n"
     "- 没有依据的字段留空或标注 inferred，不要编造；\n"
-    "- 输出 JSON（顶层就是档案对象），不要解释。"
+    "- 输出 JSON，顶层就是档案对象：**每个字段既要给内容，也要给 claims**。\n"
+    "格式示例：{\"name\":\"角色\",\"身份\":\"一句话身份\",\"说话方式\":\"…\","
+    "\"行为倾向\":[\"情境→反应\"],\"性格底线\":[\"不会…\"],"
+    "\"关系网\":{\"对方\":{\"称呼\":\"…\",\"态度\":\"…\"}},"
+    "\"关键经历\":[\"第N章：…\"],"
+    "\"claims\":[{\"field\":\"行为倾向\",\"quote\":\"…\",\"chapter\":1}]}\n"
+    "不要只输出 claims 而没有字段内容；没有依据的字段留空。"
 )
 
 
@@ -332,7 +338,7 @@ def run_character_deep(
         normalize_character_profile,
     )
     from app.style.character_profile_store import (
-        _evidence_stats, _field_evidence,
+        _evidence_stats, _field_evidence, _has_content,
     )
 
     total_steps = len(selected) * (max_groups + 1)
@@ -388,7 +394,16 @@ def run_character_deep(
         if not parsed:
             result.errors.append(f"{name}: reduce 输出无法解析")
             continue
+        wrapped_claims = parsed.pop("_claims", None)
+        if isinstance(wrapped_claims, list) and wrapped_claims:
+            parsed["claims"] = list(parsed.get("claims") or []) + wrapped_claims
         profile = normalize_character_profile(parsed, name)
+        if not _has_content(profile):
+            # reduce 只给了 claims、没给字段正文时，用已验证观察兜底。
+            fallback = _compose_from_observations(name, observations)
+            for field, value in fallback.items():
+                if value and not profile.get(field):
+                    profile[field] = value
         excerpts = [(w["chapter"], w.get("quote") or "") for w in windows]
         chapter_numbers = sorted({w["chapter"] for w in windows})
         field_evidence, verified = _field_evidence(
@@ -454,6 +469,28 @@ def run_character_deep(
 
 
 def _unwrap(parsed: dict, name: str) -> dict:
+    # reduce 现实形态 1：{"character": "...", "fields": {"身份": {"claims": [...]}}}
+    fields = parsed.get("fields")
+    if isinstance(fields, dict):
+        from app.style.character_profile import CHARACTER_FIELDS
+
+        out: dict = {"name": name}
+        claims: list[dict] = []
+        for field, value in fields.items():
+            if field not in CHARACTER_FIELDS:
+                continue
+            if isinstance(value, dict):
+                for key in ("value", "text", "内容", "摘要", "description"):
+                    if value.get(key):
+                        out[field] = value[key]
+                        break
+                if isinstance(value.get("claims"), list):
+                    claims.extend(value["claims"])
+            elif value:
+                out[field] = value
+        if claims:
+            out["_claims"] = claims
+        return out
     inner = parsed.get("characters")
     if isinstance(inner, list):
         found = next((item for item in inner if isinstance(item, dict)
@@ -465,6 +502,37 @@ def _unwrap(parsed: dict, name: str) -> dict:
         out.setdefault("name", name)
         return out
     return parsed
+
+
+def _compose_from_observations(name: str, observations: list[dict]) -> dict:
+    """reduce 没给字段正文时，用已验证观察兜底成字段内容（不丢证据）。"""
+    by_field: dict[str, list[dict]] = {}
+    for observation in observations:
+        by_field.setdefault(str(observation.get("field") or ""), []).append(observation)
+
+    def _facts(field: str, limit: int) -> list[str]:
+        rows = sorted(by_field.get(field, []),
+                      key=lambda row: int(row.get("chapter") or 0))
+        return [str(row.get("fact") or "").strip() for row in rows
+                if str(row.get("fact") or "").strip()][:limit]
+
+    profile: dict = {"name": name}
+    identity = _facts("身份", 3)
+    if identity:
+        profile["身份"] = "；".join(identity)
+    speech = _facts("说话方式", 4)
+    if speech:
+        profile["说话方式"] = "；".join(speech)
+    actions = _facts("行为倾向", 12)
+    if actions:
+        profile["行为倾向"] = actions
+    bottom = _facts("性格底线", 8)
+    if bottom:
+        profile["性格底线"] = bottom
+    history = _facts("关键经历", 10)
+    if history:
+        profile["关键经历"] = history
+    return profile
 
 
 def estimate_cost(character_count: int, max_groups: int) -> dict:

@@ -56,6 +56,24 @@ class DeepProvider:
         }, ensure_ascii=False)
 
 
+class ClaimsOnlyProvider(DeepProvider):
+    """reduce 只返回 fields/claims（实测模型形态）：字段正文要靠观察兜底。"""
+
+    def chat(self, system: str, user: str) -> str:
+        if "观察抽取" in system:
+            return super().chat(system, user)
+        self.calls.append(system[:12])
+        return json.dumps({
+            "character": "阿明",
+            "fields": {
+                "身份": {"claims": [
+                    {"field": "身份", "quote": "把碗往桌上一搁", "chapter": 1}]},
+                "行为倾向": {"claims": [
+                    {"field": "行为倾向", "quote": "把碗往桌上一搁", "chapter": 1}]},
+            },
+        }, ensure_ascii=False)
+
+
 @pytest.fixture()
 def db():
     engine = create_engine(
@@ -112,6 +130,21 @@ def test_run_character_deep_stores_profile_with_evidence_and_depth(db):
     assert row.profile["evidence_stats"]["level"] == "deep"
     assert row.profile["observations"]
     assert row.source["kind"] == "deep_map_reduce"
+
+
+def test_claims_only_reduce_falls_back_to_observations_for_fields(db):
+    novel = _seed(db)
+    out = run_character_deep(
+        db, novel.id, characters=["阿明"], max_groups=2,
+        provider=ClaimsOnlyProvider())
+    assert out["profiles"] == 1
+    row = db.query(StyleCharacterProfile).one()
+    profile = dict(row.profile)
+    # reduce 没给正文，但观察里有；字段必须非空且证据状态正确。
+    assert profile["行为倾向"], "reduce 未给正文时应由观察兜底"
+    assert profile["field_evidence"]["行为倾向"]["status"] == "verified"
+    assert profile["field_evidence"]["身份"]["status"] in (
+        "verified", "observed_extracts")
 
 
 def test_run_character_deep_rejects_unknown_character(db):
