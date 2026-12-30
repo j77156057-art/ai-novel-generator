@@ -69,6 +69,23 @@ def test_origin_mentioned_is_not_the_same_as_present():
     assert origin == "亲历"
 
 
+def test_build_system_injects_new_engine_profile_block():
+    """新引擎人物档案（lite/deep）要进角色扮演 system；不传时保持旧提示词。"""
+    from types import SimpleNamespace
+
+    from app.roleplay.chat import build_system
+
+    project = SimpleNamespace(title="云边有个小卖部")
+    base = build_system(project, "刘十三")
+    assert "【参考书人物档案" not in base
+    injected = build_system(
+        project, "刘十三",
+        new_profile_block="【参考书人物档案：刘十三（只借行为逻辑）】\n- 刘十三：嘴硬心软",
+    )
+    assert "【参考书人物档案：刘十三" in injected
+    assert "嘴硬心软" in injected
+
+
 # ── 档案裁剪（死规则复活） ──────────────────────────────────────────────
 def _profile_with_voice():
     return {
@@ -172,4 +189,3 @@ def test_normal_provider_answer_is_kept_as_is():
 
     out = finalize_answer(_Fake(), "  他想了想：“少爷那时候胖得像年糕。”  ")
     assert out == "他想了想：“少爷那时候胖得像年糕。”", out
-

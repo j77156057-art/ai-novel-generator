@@ -239,6 +239,39 @@ def test_evidence_stats_recorded_and_rendered(db):
     assert "证据：" in block and "窗口/" in block
 
 
+def test_render_reference_character_block_for_roleplay(db):
+    """角色对话只取该角色的参考档案；有映射时按项目名渲染。"""
+    from types import SimpleNamespace
+
+    from app.style.character_profile_store import (
+        render_reference_character_block,
+    )
+
+    novel = _seed(db)
+    build_character_profiles_for_novel(db, novel.id, provider=FakeProvider())
+    project = Project(
+        title="角色对话项目", reference_novel_ids=[novel.id],
+        plot_bible={"characters": [{"name": "张三"}]},
+    )
+    db.add(project)
+    db.commit()
+    block = render_reference_character_block(db, project, "阿明")
+    assert "【参考书人物档案：阿明" in block
+    assert "被东家催时" in block
+    # 映射：项目角色名 → 参考角色
+    project.character_map = {"张三": "阿明"}
+    db.commit()
+    mapped = render_reference_character_block(db, project, "张三")
+    assert "【参考书人物档案：张三" in mapped
+    assert "被东家催时" in mapped
+    # 查无此人 / 空名 → 空块，不报错
+    assert render_reference_character_block(db, project, "查无此人") == ""
+    assert render_reference_character_block(db, project, "") == ""
+    # 项目未绑定参考书 → 空块
+    empty = SimpleNamespace(reference_novel_ids=[], character_map=None)
+    assert render_reference_character_block(db, empty, "阿明") == ""
+
+
 def test_deep_profile_gets_larger_injection_budget(db):
     """deep 档案每角色 1600 字、列表 8 条；lite 仍是 700 字/4 条。"""
     from app.style.character_profile_store import _render_one

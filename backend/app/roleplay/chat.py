@@ -48,7 +48,10 @@
 """
 from __future__ import annotations
 
+import logging
 import time
+
+logger = logging.getLogger(__name__)
 
 #: 角色人设约束（来自图谱抽取）里的角色条目 → 渲染成「你是谁」。
 def _character_profile_block(style_narrative: dict | None, character: str) -> str:
@@ -107,6 +110,7 @@ def _voice_block(style_narrative: dict | None, character: str) -> str:
 SYSTEM_TEMPLATE = """你现在扮演《{book_title}》里的{character}。
 
 {profile_block}
+{new_profile_block}
 {voice_block}
 {digest_block}
 【你说话的方式】
@@ -144,6 +148,7 @@ def build_system(
     style_narrative: dict | None = None,
     timeline_block: str = "",
     digest_block: str = "",
+    new_profile_block: str = "",
 ) -> str:
     """角色扮演的 system 提示（稳定部分 ⇒ 进 system，不击穿缓存）。
 
@@ -158,6 +163,7 @@ def build_system(
         book_title=title,
         character=character,
         profile_block=("【你是谁】\n" + profile) if profile else "",
+        new_profile_block=new_profile_block,
         voice_block=("\n" + timeline_block) if timeline_block else "",
         digest_block=("\n" + digest_block) if digest_block else "",
         voice=voice or "（没有这个角色的说话方式参考 —— 用你自己的日常口吻说话。）",
@@ -303,10 +309,24 @@ def run_chat(
             style_narrative = _backfill_character_evidence(db, project, style_narrative)
         except Exception:  # noqa: BLE001 —— 回填失败不该阻断对话
             pass
+    # —— 新引擎人物档案（lite/deep）注入 ——
+    # 旧路径只认 `style_narrative.characters`（旧蒸馏产物）；新引擎项目的
+    # 参考书人物档案在 `style_character_profiles` 里，不接这条线的话
+    # 角色对话完全用不上 deep/lite 档案。渲染失败/无档案一律空块，不阻断。
+    new_profile_block = ""
+    try:
+        from app.style.character_profile_store import (
+            render_reference_character_block,
+        )
+
+        new_profile_block = render_reference_character_block(db, project, name)
+    except Exception as exc:  # noqa: BLE001 —— 档案是增强，不阻断对话
+        logger.warning("角色对话人物档案注入失败: %s", exc)
     system = build_system(
         project, name, style_narrative=style_narrative,
         timeline_block=timeline_block,
         digest_block=digest_block,
+        new_profile_block=new_profile_block,
     )
     user = build_user(question, evidence_block)
 

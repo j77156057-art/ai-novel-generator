@@ -602,3 +602,65 @@ def render_character_profiles_block(
     if len(body) > budget:
         body = body[:budget].rsplit("\n", 1)[0]
     return f"{header}\n{body}"
+
+
+def render_reference_character_block(
+    db: Session,
+    project: Project,
+    character: str,
+    *,
+    max_chars: int = DEEP_MAX_ONE_CHARACTER_CHARS,
+) -> str:
+    """角色对话用：只渲染**该角色**在参考书里的人物档案（deep 优先）。
+
+    为什么单独一个入口：`render_character_profiles_block` 是给「写正文」用的——
+    它会注入项目里的多个人物，并在块头写「只借写法不照搬人名/情节」。
+    角色扮演是**正以这个角色的身份说话**，需要的是他本人的档案，不是
+    「项目角色借用参考角色写法」；两者口径不同，不能共用同一个过滤。
+
+    `character` 可以是参考角色名（直接命中档案），也可以是项目角色名
+    （有 `character_map` 时按映射找到对应参考角色）。
+    """
+    ids: list[int] = []
+    for raw in (getattr(project, "reference_novel_ids", None) or []):
+        try:
+            ids.append(int(raw))
+        except (TypeError, ValueError):
+            continue
+    name = str(character or "").strip()
+    if not ids or not name:
+        return ""
+    # `_mapped_reference_names` 返回「参考角色名 → 项目角色名」，这里要反向查。
+    mapped = _mapped_reference_names(project)
+    ref_name = {proj: ref for ref, proj in mapped.items()}.get(name, name)
+    rows = db.scalars(
+        select(StyleCharacterProfile)
+        .where(
+            StyleCharacterProfile.novel_id.in_(ids),
+            StyleCharacterProfile.status == "active",
+        )
+        .order_by(StyleCharacterProfile.id)
+    ).all()
+    candidates = []
+    for row in rows:
+        if str(row.name or "").strip() != ref_name:
+            continue
+        item = dict(row.profile or {})
+        is_deep = (
+            (getattr(row, "depth", None) or item.get("depth")) == "deep"
+            or str((item.get("evidence_stats") or {}).get("level")) == "deep"
+        )
+        candidates.append((0 if is_deep else 1, row.id, item))
+    if not candidates:
+        return ""
+    candidates.sort(key=lambda it: (it[0], it[1]))
+    item = dict(candidates[0][2])
+    item.setdefault("name", name)
+    try:
+        text = _render_one(item)
+    except Exception as exc:  # noqa: BLE001 —— 单角色渲染失败返回空块
+        log.warning("角色对话人物档案渲染失败: %s", exc)
+        return ""
+    header = f"【参考书人物档案：{name}（只借行为逻辑，不搬原文情节）】"
+    block = f"{header}\n- {text}"
+    return block if len(block) <= max_chars else block[:max_chars].rstrip() + "…"
