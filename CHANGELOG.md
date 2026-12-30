@@ -3,6 +3,21 @@
 格式：`## 版本（YYYY-MM-DD）` + 分组条目（新增 / 变更 / 修复 / 安全）。
 版本号与根目录 `VERSION` 一致，`/healthz` 的 `version` 字段就是它。
 
+## 新流程真实验证：人物档案修复 + 旧档案库隔离（2026-12-30，未发版）
+
+### 修复
+
+- **人物写作档案六字段全空**（`backend/app/style/character_profile_store.py`）：旧 `normalize_character_profile(..., sources=...)` 的 Strict 路径只接受模型 `claims` 数组，而真实 provider 直出六字段、无 claims → 字段全丢（旧引擎 `style_narrative.characters` 同样全空，是长期空壳）。改为 `sources=None` 非严格分支直取模型字段，`evidence_status=model_claimed_unverified`，空字段不落库，渲染自写短标签并标注「模型归纳，非逐句原文证据」。
+- **新引擎项目命中旧 `style_distills` 库**（`backend/app/generation/engine.py::_style_narrative`）：项目无 `style_narrative` 且 `corpus_engine_ready` 为真时直接返回 `None`，不再经 `_degraded_narrative` 从旧库捞历史档（同时省掉全量语料 hash）；判据失败退回旧路径。
+- 测试：`test_character_profile_store.py` 改写 6 条、新增 `test_style_narrative_engine_isolation.py` 3 条。
+
+### 真实验证（Round45 E2E）
+
+- 副本库（真实库只读）跑《云边有个小卖部》：pipeline 290.3s（87 active 卡 / 13 场景 / 8 声纹卡 / 6 人物档案）；生成 2 章（ch1 2890 字/51 段/对白 0.388，仅段数未达标；ch2 3385 字/71 段/0.399，gate 通过；均 0 重写）。
+- 档案真实重建后六字段非空（刘十三 10 条行为倾向 / 6 条底线 / 6 人关系网 / 8 条经历），渲染 1443 字；两章 prompt 均含声纹块与人物档案块；旧叙事档案块（文笔量化审计/篇幅优先/已采纳的新写作维度）消失。
+- 生成用量：59 次调用 / 186,806 tokens（项目维度）；`pipeline.usage=null`（未按项目计量）。
+- 定向 11 文件 **192 passed**；全量门禁 **tests=7063 failures=0 errors=0 skipped=0，1598.153s（26m38s）**（`gate/full-gate.xml`，SHA-256 `1CFC0D8C4B18FCF9207521FEFAAF20CE792D0A62B1B05BA840486CFA06E22721`）；代码提交 `1f6aba9`，CI `52638027288` **success**；文档提交/最终 CI 见交付说明。
+
 ## 补 L2 人物写作档案：新引擎自动生成与注入（2026-12-30，未发版）
 
 ### 新增
