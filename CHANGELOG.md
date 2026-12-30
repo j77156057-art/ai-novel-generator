@@ -3,6 +3,19 @@
 格式：`## 版本（YYYY-MM-DD）` + 分组条目（新增 / 变更 / 修复 / 安全）。
 版本号与根目录 `VERSION` 一致，`/healthz` 的 `version` 字段就是它。
 
+## forbidden 写库前逐词回查（P0 数据门禁）（2026-12-30，未发版）
+
+### 修复
+
+- **forbidden 假禁忌**（`backend/app/style/forbidden_library.py`）：R55 基线发现 30 个禁忌词里 6 个其实是原文常用词（`然而` 10 次、`但是` 3 次等）。新增写库门禁：用**整本语料**逐词回查，`occurrences > 0` 即拒收并记录次数；`force=True` 先删旧行（抽取失败/全部被拒也不留旧脏数据）；无有效词返回 `no_verified_rules`；payload 增 `verification`（规则/语料长度/被拒词）。
+- 测试：`test_forbidden_library.py` +3（语料出现的词被拒并记次数、全部被拒时 force 清旧行、force 失败也清旧行）。
+
+### 真实验证与门禁
+
+- 副本库重跑 novel 10：pipeline `done`，用量 **64 次调用 / 367,992 tokens**；入库 **30 词、`stored_invalid=[]`、precision=1.0**；拒收 4 个假禁忌（`然而` 10、`紧接着` 1、`他知道，` 3、`我告诉你` 1）；R55 的 6 个假禁忌全部不再入库。
+- 定向 3 文件 **28 passed**；全量门禁 **tests=7106 failures=0 errors=0 skipped=0，1585.121s（26m25s）**（`gate/full-gate.xml`，SHA-256 `B0E98EE50D182538714B5E1B61B433D239B0E69C3AFECA6556CCA63F0C1E64D5`）；代码提交 `8b75ddb`，CI `52736997336` **success**；文档提交/最终 CI 见交付说明。
+- 已知未修：force 重跑已有库时旧 weak 节拍卡撞唯一键（列为下一轮）。
+
 ## pipeline 模型用量计量 + 长跑/实战验证（2026-12-30，未发版）
 
 ### 新增
