@@ -411,3 +411,43 @@ def test_pipeline_records_usage_into_state(db, monkeypatch):
     assert result["usage"] == {"calls": 7, "total_tokens": 1234}
     db.refresh(novel)
     assert novel.pipeline_json["usage"] == {"calls": 7, "total_tokens": 1234}
+
+
+def test_force_rerun_purges_stale_book_cards(db):
+    """R57：force 重跑先清该书旧书级卡，避免旧 weak 卡撞唯一键。"""
+    novel = _seed_novel(db)
+    db.add(StyleRuleCard(
+        project_id=0, card_id="beat_stale_1", dim="节拍序列",
+        text="旧规则", scope={},
+        source={"kind": "induced_beat", "novel_id": novel.id}, status="weak",
+    ))
+    db.commit()
+    result = run_corpus_pipeline(
+        db, novel.id, _FakeProvider(), force=True,
+        run_dimensions=False, run_rules=False,
+        fill_scene_types=False, fill_dimensions=False, fill_beats=False,
+        run_lenses=False, run_plot_structure=False, run_forbidden=False,
+        run_voice_cards=False, run_character_profiles=False,
+        enforce_card_evidence=False,
+    )
+    assert result["status"] == "done"
+    assert result["card_purge"] == 1
+    assert db.query(StyleRuleCard).filter_by(card_id="beat_stale_1").count() == 0
+
+
+def test_pipeline_runs_card_evidence_gate(db, monkeypatch):
+    """R57：pipeline 末尾执行规则卡证据门禁并把结果写进状态。"""
+    novel = _seed_novel(db)
+    monkeypatch.setattr(
+        "app.style.card_quality.enforce_card_evidence",
+        lambda db_session, novel_id: {"checked": 3, "located": 3, "active": 3},
+    )
+    result = run_corpus_pipeline(
+        db, novel.id, _FakeProvider(),
+        run_dimensions=False, run_rules=False,
+        fill_scene_types=False, fill_dimensions=False, fill_beats=False,
+        run_lenses=False, run_plot_structure=False, run_forbidden=False,
+        run_voice_cards=False, run_character_profiles=False,
+    )
+    assert result["status"] == "done"
+    assert result["card_evidence"]["located"] == 3

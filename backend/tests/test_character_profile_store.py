@@ -21,6 +21,8 @@ from app.models import (
     StyleVoiceCard,
 )
 from app.style.character_profile_store import (
+    PROFILE_EVIDENCE_GROUNDED,
+    PROFILE_EVIDENCE_PARTIAL,
     PROFILE_EVIDENCE_STATUS,
     build_character_profiles_for_novel,
     render_character_profiles_block,
@@ -101,8 +103,11 @@ def test_build_profiles_keeps_model_fields_without_claims(db):
                                        "遇上生人→先递烟再说话"]
     assert row.profile["性格底线"] == ["不坑熟人", "不在人前示弱"]
     assert row.profile["关系网"]["东家"]["称呼"] == "东家"
-    assert row.profile["evidence_status"] == PROFILE_EVIDENCE_STATUS
-    assert row.source["kind"] == "model_direct_fields_no_claims"
+    # 无 claims：关系人名在原文 + 经历章号可定位 → grounded；其余字段 inferred。
+    assert row.profile["evidence_status"] == PROFILE_EVIDENCE_GROUNDED
+    assert row.profile["field_evidence"]["说话方式"]["status"] == "inferred"
+    assert row.profile["field_evidence"]["关系网"]["status"] == "observed_names"
+    assert row.source["kind"] == "fields_with_field_evidence"
 
 
 def test_build_profiles_is_idempotent(db):
@@ -146,6 +151,7 @@ def test_render_injects_only_same_name_project_characters(db):
     assert "参考书人物写作档案" in block
     assert "阿明" in block
     assert "模型归纳" in block
+    assert "〔推断〕" in block
     assert "被东家催时" in block
     assert "不坑熟人" in block
     assert "东家" in block
@@ -161,3 +167,30 @@ def test_render_empty_when_no_name_match(db):
     db.add(project)
     db.commit()
     assert render_character_profiles_block(db, project) == ""
+
+
+def test_claims_verify_field_and_mark_inferred_fields(db):
+    """有逐句 claim 的字段标 verified；无 claim 的字段渲染时标〔推断〕。"""
+    novel = _seed(db)
+    claim_profile = dict(RAW_PROFILE, claims=[{
+        "field": "说话方式",
+        "quote": "说了句得嘞",
+        "source": {"chapter": 1},
+        "status": "observed",
+    }])
+    build_character_profiles_for_novel(
+        db, novel.id, provider=FakeProvider(claim_profile))
+    row = db.query(StyleCharacterProfile).one()
+    profile = dict(row.profile)
+    assert profile["evidence_status"] == PROFILE_EVIDENCE_PARTIAL
+    assert profile["field_evidence"]["说话方式"]["status"] == "verified"
+    assert profile["field_evidence"]["行为倾向"]["status"] == "inferred"
+    project = Project(
+        title="同名项目", reference_novel_ids=[novel.id],
+        plot_bible={"characters": [{"name": "阿明"}]},
+    )
+    db.add(project)
+    db.commit()
+    block = render_character_profiles_block(db, project)
+    assert "说话：" in block          # 已验证字段无〔推断〕标记
+    assert "行为〔推断〕：" in block

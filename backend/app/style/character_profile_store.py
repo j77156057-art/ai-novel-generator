@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import re
 
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
@@ -69,6 +70,12 @@ MAX_RELATIONS = 3
 
 #: 模型直出、未经逐句原文核验的档案状态。渲染层显式接受该状态并加标注。
 PROFILE_EVIDENCE_STATUS = "model_claimed_unverified"
+#: 部分字段有逐句 claim 时的状态。
+PROFILE_EVIDENCE_PARTIAL = "model_claimed_partially_verified"
+#: 字段名/经历章号可定位、但无逐句引文时的状态。
+PROFILE_EVIDENCE_GROUNDED = "model_claimed_grounded_names"
+#: 六字段全部有逐句 claim 时的状态。
+PROFILE_EVIDENCE_VERIFIED = "model_claimed_fields_verified"
 
 
 def _chapter_texts(db: Session, novel_id: int, *, max_chapters: int) -> list[tuple[int, str]]:
@@ -143,6 +150,75 @@ def _has_content(profile: dict) -> bool:
     return any(profile.get(field) for field in CHARACTER_FIELDS)
 
 
+def _norm(text: object) -> str:
+    return re.sub(r"\s+", "", str(text or ""))
+
+
+def _field_evidence(
+    parsed: dict, excerpts: list[tuple[int, str]], chapter_numbers: list[int],
+) -> tuple[dict, set[str]]:
+    """字段级证据：模型 claims 逐条定位；关系人名/经历章号做确定性兜底。
+
+    返回 (field_evidence, verified_fields)。
+    - `verified`：claims 的 quote 能在对应章节片段里逐字定位；
+    - `observed_names`：关系网的所有人名的确在原文出现（但不证明关系描述）；
+    - `chapter_located`：关键经历里「第N章」确实是被抽取的章节；
+    - `inferred`：没有可核验依据。
+    """
+    from app.style.character_profile import CHARACTER_FIELDS
+
+    evidence: dict[str, dict] = {
+        field: {"status": "inferred", "quotes": [], "chapters": []}
+        for field in CHARACTER_FIELDS
+    }
+    verified: set[str] = set()
+    claims = parsed.get("claims")
+    for claim in claims if isinstance(claims, list) else []:
+        if not isinstance(claim, dict):
+            continue
+        field = str(claim.get("field") or "").strip()
+        quote = str(claim.get("quote") or "").strip()
+        if field not in CHARACTER_FIELDS or len(quote) < 4:
+            continue
+        target = _norm(quote)
+        for chapter_no, text in excerpts:
+            if target and target in _norm(text):
+                evidence[field] = {
+                    "status": "verified",
+                    "quotes": [quote[:120]],
+                    "chapters": [int(chapter_no)],
+                }
+                verified.add(field)
+                break
+
+    relations = parsed.get("关系网")
+    if isinstance(relations, dict) and relations:
+        keys = [str(k).strip() for k in relations if str(k).strip()]
+        text_all = _norm("\n".join(text for _, text in excerpts))
+        grounded = [k for k in keys if k in text_all]
+        evidence["关系网"] = {
+            "status": "observed_names" if keys and len(grounded) == len(keys) else "inferred",
+            "quotes": [],
+            "chapters": [],
+            "relations_total": len(keys),
+            "relations_grounded": len(grounded),
+        }
+
+    history = parsed.get("关键经历")
+    if isinstance(history, list):
+        located: list[int] = []
+        for item in history:
+            match = re.search(r"第\s*(\d+)\s*章", str(item or ""))
+            if match and int(match.group(1)) in chapter_numbers:
+                located.append(int(match.group(1)))
+        if located:
+            evidence["关键经历"] = {
+                "status": "chapter_located", "quotes": [],
+                "chapters": sorted(set(located)),
+            }
+    return evidence, verified
+
+
 def build_character_profiles_for_novel(
     db: Session,
     novel_id: int,
@@ -206,7 +282,23 @@ def build_character_profiles_for_novel(
             profile = normalize_character_profile(parsed, name)
             if not _has_content(profile):
                 continue
-            profile["evidence_status"] = PROFILE_EVIDENCE_STATUS
+            from app.style.character_profile import CHARACTER_FIELDS
+
+            field_evidence, verified_fields = _field_evidence(
+                parsed, list(zip(numbers, excerpts)), numbers)
+            profile["field_evidence"] = field_evidence
+            if len(verified_fields) == len(CHARACTER_FIELDS):
+                status = PROFILE_EVIDENCE_VERIFIED
+            elif verified_fields:
+                status = PROFILE_EVIDENCE_PARTIAL
+            elif any(
+                str(item.get("status")) in ("observed_names", "chapter_located")
+                for item in field_evidence.values()
+            ):
+                status = PROFILE_EVIDENCE_GROUNDED
+            else:
+                status = PROFILE_EVIDENCE_STATUS
+            profile["evidence_status"] = status
             profile["novel_id"] = novel_id
             profile["source_windows"] = windows
             profile["source_chapters"] = numbers
@@ -233,9 +325,14 @@ def build_character_profiles_for_novel(
             role=identity[:64] or None,
             profile=item,
             source={
-                "kind": "model_direct_fields_no_claims",
+                "kind": "fields_with_field_evidence",
                 "chapters": item.get("source_chapters") or [],
                 "evidence_status": item.get("evidence_status"),
+                "field_verified": sum(
+                    1 for ev in (item.get("field_evidence") or {}).values()
+                    if str(ev.get("status")) in (
+                        "verified", "observed_names", "chapter_located")
+                ),
             },
             status="active",
         ))
@@ -267,15 +364,22 @@ def _clip(text: object, limit: int = ITEM_MAX_CHARS) -> str:
 
 def _render_one(item: dict) -> str:
     """把一份档案渲染成短标签块（刻意不写成整段设定文档，避免被照抄）。"""
+    field_evidence = item.get("field_evidence") or {}
+
+    def _mark(field: str) -> str:
+        status = str((field_evidence.get(field) or {}).get("status") or "inferred")
+        # 只有逐句 claim 定位成功才不加标记；人名/章号可定位仍属推断。
+        return "" if status == "verified" else "〔推断〕"
+
     parts: list[str] = []
     name = str(item.get("name") or "").strip() or "未知角色"
     ident = _clip(item.get("身份"), 90)
-    parts.append(f"{name}（{ident}）" if ident else name)
-    parts.append("模型归纳，非逐句原文证据")
+    parts.append(f"{name}（{ident}{_mark('身份')}）" if ident else name)
+    parts.append("模型归纳；〔推断〕字段无逐句证据")
 
     speech = _clip(item.get("说话方式"), 140)
     if speech:
-        parts.append(f"说话：{speech}")
+        parts.append(f"说话{_mark('说话方式')}：{speech}")
 
     def _items(field: str, limit: int = MAX_LIST_ITEMS) -> list[str]:
         raw = item.get(field)
@@ -287,10 +391,10 @@ def _render_one(item: dict) -> str:
 
     actions = _items("行为倾向")
     if actions:
-        parts.append("行为：" + "；".join(actions))
+        parts.append("行为" + _mark("行为倾向") + "：" + "；".join(actions))
     bottom = _items("性格底线", 3)
     if bottom:
-        parts.append("底线：" + "；".join(bottom))
+        parts.append("底线" + _mark("性格底线") + "：" + "；".join(bottom))
 
     relations = item.get("关系网")
     if isinstance(relations, dict) and relations:
@@ -309,11 +413,11 @@ def _render_one(item: dict) -> str:
             if label:
                 rel_parts.append(f"{label}({'，'.join(detail)})" if detail else label)
         if rel_parts:
-            parts.append("关系：" + "；".join(rel_parts))
+            parts.append("关系" + _mark("关系网") + "：" + "；".join(rel_parts))
 
     history = _items("关键经历", 3)
     if history:
-        parts.append("经历：" + "；".join(history))
+        parts.append("经历" + _mark("关键经历") + "：" + "；".join(history))
 
     out = "。".join(p for p in parts if p)
     if len(out) > MAX_ONE_CHARACTER_CHARS:

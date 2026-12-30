@@ -106,6 +106,34 @@ def _delete_scene_cards(db: Session, novel_id: int) -> int:
     return deleted
 
 
+def _purge_book_cards(db: Session, novel_id: int) -> int:
+    """force 重跑前清掉该书的全部书级卡（手动卡除外），避免旧卡撞唯一键。
+
+    2026-12-30 实测：已有分析结果的参考书 `force=True` 重跑时，
+    旧 `weak` 节拍卡不会被各步骤的 force 清理覆盖，插入同 `card_id` 会撞
+    `uq_rule_card_project_card` 唯一约束，整条 pipeline 失败。统一在这里
+    按 `source.novel_id` 清掉所有书级卡（manual_ 卡是用户手建，保留）。
+    """
+    cards = db.scalars(
+        select(StyleRuleCard).where(StyleRuleCard.project_id == 0)
+    ).all()
+    deleted = 0
+    for card in cards:
+        if card.card_id.startswith("manual_"):
+            continue
+        source = card.source if isinstance(card.source, dict) else {}
+        try:
+            card_novel = int(source.get("novel_id") or 0)
+        except (TypeError, ValueError):
+            card_novel = 0
+        if card_novel == int(novel_id):
+            db.delete(card)
+            deleted += 1
+    if deleted:
+        db.commit()
+    return deleted
+
+
 def _active_cards_by_scene(db: Session, novel_id: int) -> dict[str, int]:
     cards = db.scalars(
         select(StyleRuleCard).where(
@@ -182,6 +210,7 @@ def _run_corpus_pipeline_body(
     run_lenses: bool = True,
     run_plot_structure: bool = True,
     run_forbidden: bool = True,
+    enforce_card_evidence: bool = True,
 ) -> dict:
     """跑一本语料的自动蒸馏流水线（同步；调用方负责放到后台线程）。"""
     novel = db.get(RawNovel, novel_id)
@@ -217,6 +246,11 @@ def _run_corpus_pipeline_body(
         error=None,
     )
     try:
+        # —— 0. force 重跑：先清该书旧书级卡，避免旧 weak 卡撞唯一键 ——
+        purged_cards = _purge_book_cards(db, novel_id) if force else 0
+        if force:
+            _save_state(db, novel, card_purge=purged_cards)
+
         # —— 1. 故事底图（确定性，零 LLM）——
         from app.style.story_map import build_story_map
 
@@ -370,6 +404,18 @@ def _run_corpus_pipeline_body(
                     {"error": f"{type(exc).__name__}: {str(exc)[:200]}"}
                 ]
             _save_state(db, novel, dimension_fill=dimension_fill)
+
+        # —— 6.5 规则卡证据门禁（P1）：无证据/不可定位的卡降级 weak ——
+        card_evidence: dict = {}
+        if enforce_card_evidence:
+            try:
+                from app.style.card_quality import enforce_card_evidence as _enforce
+
+                card_evidence = _enforce(db, novel_id)
+            except Exception as exc:  # noqa: BLE001 - 门禁失败不阻断主产物
+                logger.warning("规则卡证据门禁失败 novel=%s: %s", novel_id, exc)
+                card_evidence = {"error": f"{type(exc).__name__}: {str(exc)[:200]}"}
+            _save_state(db, novel, card_evidence=card_evidence)
 
         # —— 7. 低频场景类型：按已有 hit/miss 反馈自动淘汰（没有反馈就跳过）——
         pruned: list[dict] = []
@@ -532,6 +578,7 @@ def run_corpus_pipeline(
     run_lenses: bool = True,
     run_plot_structure: bool = True,
     run_forbidden: bool = True,
+    enforce_card_evidence: bool = True,
 ) -> dict:
     """公开入口：跑一本语料的自动蒸馏流水线，并记录真实模型用量。
 
@@ -557,6 +604,7 @@ def run_corpus_pipeline(
             run_character_profiles=run_character_profiles,
             run_lenses=run_lenses, run_plot_structure=run_plot_structure,
             run_forbidden=run_forbidden,
+            enforce_card_evidence=enforce_card_evidence,
         )
     payload = dict(result or {})
     try:
