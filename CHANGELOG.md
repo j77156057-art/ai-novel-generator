@@ -3,6 +3,25 @@
 格式：`## 版本（YYYY-MM-DD）` + 分组条目（新增 / 变更 / 修复 / 安全）。
 版本号与根目录 `VERSION` 一致，`/healthz` 的 `version` 字段就是它。
 
+## 真实服务 + 浏览器点验（2026-12-31，未发版）
+
+### 验证
+
+- 真实 8000 服务 + 真实库启动：自动补 `projects.character_map` 列、建 `style_character_profiles` 表（含 `depth`）；SPA 同源托管正常。
+- 人物映射：GET/PUT 200；非法项目人物/参考角色 400 且不覆盖；浏览器改「许南→智哥」保存后服务端确认；验证后回滚 `{}`。
+- 深度画像：API job 35（刘十三，`max_groups=1`）2 次调用 / 20,504 tokens / 33 条观察，`deep_fields_verified`；浏览器 job 36（程霜）预估 2 次/2 分钟 → running（`程霜: reduce 2/2`）→ success（30 条观察），可信度 lite 0 → deep 2。
+
+### 已知问题（待下一批）
+
+- 深画像完成后书级计数「参考书 1 份（其中深度 1 份）」不自动刷新，需手动「刷新状态」。
+- job 36 `usage.calls=4` 与 `result.calls=2` 口径不一致（原因未核实）。
+- `.env` `LLM_PROVIDER=zhipu` 与实际生效 `OpenCodeGo` 不一致（渠道来自 DB 设置）。
+
+### 状态
+
+- 真实库新增 2 份 deep 档案 + 2 条 job（有意保留）；WAL checkpoint 后主库 SHA-256 `7C81EAFEA825B2B5B83FF31085A45B0128CE9117C78E52FE820616B76EB97F3D`；验证前备份 `D:/Temp/novel_dev-realcheck-20261231.db`。
+- 服务已停、临时 `dist` 已删、自开 Edge 窗口已关；无代码改动，不跑全量门禁。
+
 ## 人物映射 / 深度画像面板 / 档案可信度 / 镜头退休阈值（2026-12-31，未发版）
 
 ### 新增
