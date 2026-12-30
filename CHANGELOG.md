@@ -3,6 +3,22 @@
 格式：`## 版本（YYYY-MM-DD）` + 分组条目（新增 / 变更 / 修复 / 安全）。
 版本号与根目录 `VERSION` 一致，`/healthz` 的 `version` 字段就是它。
 
+## 镜头档案 + 章纲结构参考迁入新引擎（书级，改进版）（2026-12-30，未发版）
+
+### 新增
+
+- **书级表**（`backend/app/models.py`）：`StyleNarrativeLens`（镜头 + 模式卡）、`StylePlotStructure`（结构统计 + 编排卡），多项目复用。
+- **镜头库**（`backend/app/style/lens_library.py`）：3 章抽样挖模式 + 1 次镜头发现（**无离线成对验证**，4 次调用/本）；用声纹卡角色名/书名做确定性脱敏、不存原文例子；渲染按本章大纲动态挑 2 镜头 + 3 模式卡；`apply_lens_usage` 把使用战绩写项目 overlay（书级不按项目写胜率）。
+- **结构库**（`backend/app/style/structure_library.py`）：`story_map` 标签的确定性结构统计（情绪峰位置/间隔、节拍构成、章长、每章场景数，零调用）+ 1 次结构化编排卡（场景类型/节拍/钩子/伏笔跨度，禁专名与剧情摘要）。
+- **接线**：`corpus_pipeline` 第 10/11 步（幂等、失败不阻断）；`plot_structure.for_project` 无旧档时读新结构产物（旧路径不变、仍 fail closed）；`engine._lens_prompt_block` 书级渲染；`engine._apply_lens_feedback` 在无完整镜头档时委托 overlay；状态接口/前端透出「镜头 N 个 · 结构卡 K 张」。
+- **修复**：项目 overlay 会让镜头块误判成旧项目完整档、第 2 段起丢失提问/信号；改以 `library=book_overlay` 判定并仍走书级渲染。
+- 测试：`test_lens_library.py`（9）、`test_structure_library.py`（7）、pipeline（+3）、状态接口（+1）。
+
+### 真实验证与成本
+
+- 副本库跑《云边有个小卖部》：pipeline **308.1s**（R45 基线 290.3s，+17.8s）；3 镜头 / 8 模式卡 / 5 编排卡 / 4 行结构统计；生成 2 章（3166 字 / 4135 字，gate 均 true），生成用量 54 次 / 211,992 tokens。
+- 定向 16 文件 **258 passed**；前端 `vue-tsc --noEmit` / `vite build` 通过；全量门禁 **tests=7085 failures=0 errors=0 skipped=0，1599.415s（26m39s）**（`gate/full-gate.xml`，SHA-256 `ABA04628F86254E3B9778A97E7D146AAD9635207D4CB46C6F0914278D7CD57BB`）；代码提交 `b923f9c`，CI `52687299338` **success**；文档提交/最终 CI 见交付说明。
+
 ## 新流程真实验证：人物档案修复 + 旧档案库隔离（2026-12-30，未发版）
 
 ### 修复
