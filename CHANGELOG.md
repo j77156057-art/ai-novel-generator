@@ -15,7 +15,8 @@
 
 ### 真实验证与门禁
 
-- 刘十三 2 组+reduce：**3 次调用 / 23,851 tokens / 48 条观察全部通过**；六字段 `observed_extracts` → `deep_fields_verified`（lite 时 3 字段 verified、3 字段弱证据）。
+- 刘十三 2 组+reduce（修复后）：**3 次调用 / 24,865 tokens / 56 条观察通过（1 条被拒）**；身份/说话方式/行为倾向 verified、关系网/关键经历 observed_extracts、性格底线 inferred，状态 `deep_partially_verified`，渲染 648 字。
+- 真实验证抓到并修掉：第一版 reduce 只返回 `fields.claims` 不给正文，导致「48 条观察全过、档案渲染为空」；`d938675` 兼容 `fields` 包装 + 合并 claims + 用已验证观察兜底字段正文，并在 prompt 中写死「字段内容 + claims」格式。
 - 定向 10 文件 **148 passed**；前端 `vue-tsc --noEmit` / `vite build` 通过；全量门禁 **tests=7125 failures=0 errors=0 skipped=0，1704.088s（28m24s）**（`gate/full-gate.xml`，SHA-256 `FDE5C326833474981906C15C838E146A9D3721A73CC041574F326F3329E813DE`）；代码提交 `b3da58e`，CI `52775628607` **success**；文档提交/最终 CI 见交付说明。
 - 仍差：前端角色勾选/按钮、并发 map、深度画像 A/B、inferred 注入策略。
 

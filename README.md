@@ -455,7 +455,8 @@ docker-compose.yml   单容器 + SQLite（可选 postgres profile）
 - **按需独立 job**（`kind=character_deep`）：不阻塞 `corpus_pipeline`；lite 档案立即可用，deep 完成后覆盖；状态接口/前端显示「深度画像 N 份」。
 - **用户/agent 可控**：可指定 `characters`、`max_characters`（1–6）、`max_groups`（1–16）；agent 动作目录新增「启动人物深度画像」（确认卡后执行），服务端补全角色/人数/成本预估。
 - **map→verify→reduce**：map 只抽「字段+事实+逐字引文+章号」，引文回原文定位后才汇总；字段证据优先用已验证观察（`observed_extracts`），避免 reduce 没给 claims 时字段全变推断。
-- **真实验证**：刘十三 2 组+reduce，**3 次调用 / 23,851 tokens / 48 条观察全部通过**，六字段 `observed_extracts` → `deep_fields_verified`（lite 时只有 3 字段 verified）。
+- **真实验证（修复后）**：刘十三 2 组+reduce，**3 次调用 / 24,865 tokens / 56 条观察通过（1 条被拒）**；身份/说话方式/行为倾向 verified、关系网/关键经历 observed_extracts、性格底线 inferred，状态 `deep_partially_verified`，渲染 648 字。
+- **真实验证抓到并修掉**：第一版 reduce 只返回 `fields.claims` 不给正文 → 档案渲染为空；`d938675` 兼容 `fields` 包装 + claims 合并 + 已验证观察兜底字段正文。
 - 验证：定向 10 文件 **148 passed**；前端 typecheck/build 通过；全量门禁 **tests=7125**（28m24s）；CI success。
 - 仍差：前端角色勾选/按钮、并发 map、深度画像对生成/对话的 A/B、inferred 注入策略。
 
