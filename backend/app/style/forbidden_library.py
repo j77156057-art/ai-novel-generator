@@ -78,6 +78,22 @@ def _clean_word(word: object, names: list[str], title: str) -> str:
     return text
 
 
+def _corpus_text(db: Session, novel_id: int) -> str:
+    """整本参考书正文（用于「这个作者从不使用」的逐词回查）。
+
+    为什么必须用全本而不是抽样章：抽样只能证明「抽到的章没用」，不能证明
+    「作者从不使用」；P0 门禁的口径是**整本语料出现次数必须为 0**。
+    """
+    from sqlalchemy import func
+
+    from app.models import NovelChunk
+
+    row = db.query(func.group_concat(NovelChunk.text, "")).filter(
+        NovelChunk.novel_id == novel_id
+    ).scalar()
+    return str(row or "")
+
+
 def build_forbidden_for_novel(
     db: Session, novel_id: int, *, force: bool = False, provider=None,
 ) -> dict:
@@ -93,6 +109,11 @@ def build_forbidden_for_novel(
         return {"novel_id": novel_id, "built": False,
                 "dims": len(payload.get("dims") or {}),
                 "words": sum(len(v) for v in (payload.get("dims") or {}).values())}
+    if force:
+        # force 重跑先清旧行：旧行可能是没有回查门禁时写入的假禁忌，
+        # 即使本轮抽取失败也不应该把它留在库里继续注入。
+        db.execute(delete(StyleForbidden).where(StyleForbidden.novel_id == novel_id))
+        db.commit()
 
     sampled = _sample(db, novel_id)
     if not sampled:
@@ -105,6 +126,7 @@ def build_forbidden_for_novel(
     )
 
     names, title = _names_and_title(db, novel_id)
+    corpus = _corpus_text(db, novel_id)
     body = "\n\n".join(f"[第{no}章]\n{text}" for no, text in sampled)
     label = f"语料 {novel_id} 第 {', '.join(str(no) for no, _ in sampled)} 章"
     usage = {"calls": 0}
@@ -119,25 +141,46 @@ def build_forbidden_for_novel(
                 "error": f"{type(exc).__name__}: {str(exc)[:200]}"}
 
     dims: dict[str, list[str]] = {}
+    rejected: dict[str, list[dict]] = {}
     for dim in FORBIDDEN_DIMENSIONS:
         items = parsed.get(dim) if isinstance(parsed, dict) else None
         if not isinstance(items, list):
             continue
         words: list[str] = []
+        dropped: list[dict] = []
         for item in items:
             word = _clean_word(item, names, title)
-            if word and word not in words:
-                words.append(word)
+            if not word or word in words:
+                continue
+            # P0 门禁：全本语料出现次数 > 0 的词不是「作者的禁忌」，丢弃并留痕。
+            occurrences = corpus.count(word)
+            if occurrences:
+                dropped.append({"word": word, "occurrences": occurrences})
+                continue
+            words.append(word)
             if len(words) >= MAX_WORDS_PER_DIM:
                 break
         if words:
             dims[dim] = words
+        if dropped:
+            rejected[dim] = dropped
     if not dims:
-        return {"novel_id": novel_id, "built": False, "reason": "no_rules",
-                "calls": usage["calls"]}
+        # force 重跑时也要清掉旧的（可能含假禁忌的）行，不留脏数据。
+        db.execute(delete(StyleForbidden).where(StyleForbidden.novel_id == novel_id))
+        db.commit()
+        return {"novel_id": novel_id, "built": False,
+                "reason": "no_verified_rules",
+                "rejected_words": sum(len(v) for v in rejected.values()),
+                "rejected": rejected, "calls": usage["calls"]}
 
     payload = {
         "dims": dims,
+        "verified": True,
+        "verification": {
+            "rule": "word must not appear in full corpus (occurrences == 0)",
+            "corpus_chars": len(corpus),
+            "rejected": rejected,
+        },
         "source_chapters": [no for no, _ in sampled],
         "usage": usage,
         "built_at": datetime.now(timezone.utc).isoformat(),
@@ -150,7 +193,9 @@ def build_forbidden_for_novel(
     ))
     db.commit()
     return {"novel_id": novel_id, "built": True, "dims": len(dims),
-            "words": sum(len(v) for v in dims.values()), "calls": usage["calls"]}
+            "words": sum(len(v) for v in dims.values()),
+            "rejected_words": sum(len(v) for v in rejected.values()),
+            "rejected": rejected, "calls": usage["calls"]}
 
 
 def forbidden_for_project(db: Session, project: Project) -> dict[str, list[str]]:

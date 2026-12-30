@@ -78,6 +78,49 @@ def test_build_stores_dims_and_drops_character_names(db):
     assert "阿明" not in json.dumps(row.payload, ensure_ascii=False)
 
 
+def test_build_drops_words_that_appear_in_corpus(db):
+    """P0 门禁：全本语料出现过的词不是「作者的禁忌」，必须拒收并留痕。"""
+    novel = _seed(db)
+    provider = FakeProvider({
+        "禁用转折词": ["就在这时", "门板", "突然之间"],
+        "禁用情绪直陈": ["风从巷口"],
+    })
+    out = build_forbidden_for_novel(db, novel.id, provider=provider)
+    assert out["built"] is True
+    assert out["rejected_words"] == 2  # 门板 / 风从巷口 都在语料里
+    row = db.query(StyleForbidden).filter_by(novel_id=novel.id).one()
+    payload = dict(row.payload)
+    assert payload["dims"]["禁用转折词"] == ["就在这时", "突然之间"]
+    assert "禁用情绪直陈" not in payload["dims"]
+    rejected = payload["verification"]["rejected"]
+    assert rejected["禁用转折词"][0]["word"] == "门板"
+    assert rejected["禁用转折词"][0]["occurrences"] >= 1
+    assert payload["verification"]["corpus_chars"] > 0
+
+
+def test_build_all_rejected_returns_no_verified_and_clears_old_row(db):
+    novel = _seed(db)
+    build_forbidden_for_novel(db, novel.id, provider=FakeProvider())
+    assert db.query(StyleForbidden).filter_by(novel_id=novel.id).count() == 1
+    out = build_forbidden_for_novel(db, novel.id, force=True, provider=FakeProvider({
+        "禁用转折词": ["门板"], "禁用情绪直陈": ["风从巷口"],
+    }))
+    assert out["built"] is False
+    assert out["reason"] == "no_verified_rules"
+    assert out["rejected_words"] == 2
+    # force 重跑必须清掉旧行，不能把旧（可能含假禁忌的）数据留在库里。
+    assert db.query(StyleForbidden).filter_by(novel_id=novel.id).count() == 0
+
+
+def test_force_failure_also_clears_old_row(db):
+    novel = _seed(db)
+    build_forbidden_for_novel(db, novel.id, provider=FakeProvider())
+    out = build_forbidden_for_novel(db, novel.id, force=True,
+                                    provider=FakeProvider(fail=True))
+    assert out["built"] is False
+    assert db.query(StyleForbidden).filter_by(novel_id=novel.id).count() == 0
+
+
 def test_build_is_idempotent(db):
     novel = _seed(db)
     provider = FakeProvider()
@@ -92,7 +135,7 @@ def test_build_without_rules_returns_reason(db):
     out = build_forbidden_for_novel(
         db, novel.id, provider=FakeProvider({"禁用转折词": []}))
     assert out["built"] is False
-    assert out["reason"] == "no_rules"
+    assert out["reason"] == "no_verified_rules"
 
 
 def test_build_model_failure_is_recorded(db):
