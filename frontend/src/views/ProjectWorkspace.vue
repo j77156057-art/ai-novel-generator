@@ -2642,8 +2642,10 @@ const engineRunning = ref(false);
 const engineErr = ref<string | null>(null);
 const engineMsg = ref<string | null>(null);
 
-async function loadEngineStatus(): Promise<void> {
-  engineLoading.value = true;
+async function refreshEngineStatus(quiet: boolean): Promise<void> {
+  // quiet=true：深画像完成后的后台刷新，不把整张卡切到「正在读取…」，
+  // 否则用户会看到面板闪一下。
+  if (!quiet) engineLoading.value = true;
   try {
     engineStatus.value = await api.styleEngineStatus(projectId);
     engineErr.value = null;
@@ -2651,8 +2653,18 @@ async function loadEngineStatus(): Promise<void> {
     engineStatus.value = null;
     engineErr.value = err instanceof Error ? err.message : String(err);
   } finally {
-    engineLoading.value = false;
+    if (!quiet) engineLoading.value = false;
   }
+}
+
+/** 模板/按钮入口：不带参数，避免 PointerEvent 被塞进 quiet。 */
+async function loadEngineStatus(): Promise<void> {
+  await refreshEngineStatus(false);
+}
+
+/** 深画像完成后的静默刷新（不闪「正在读取分析状态…」）。 */
+async function refreshEngineStatusQuiet(): Promise<void> {
+  await refreshEngineStatus(true);
 }
 
 /** 状态 → 人话（后端原样透出，前端只做展示）。 */
@@ -5797,6 +5809,7 @@ onUnmounted(() => {
           v-if="engineStatus && engineStatus.novels.length"
           :project-id="projectId"
           :books="engineStatus.novels"
+          @books-changed="refreshEngineStatusQuiet"
         />
       </template>
     </div>

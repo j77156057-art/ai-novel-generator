@@ -16,6 +16,8 @@ import type {
 import { errorText } from "@/utils/errors";
 
 const props = defineProps<{ projectId: number; books: StyleEngineBook[] }>();
+/** 深度画像任务完成后，父组件用它刷新书级计数（style-engine/status）。 */
+const emit = defineEmits<{ (e: "books-changed"): void }>();
 
 // ---------------- 人物映射 ----------------
 const map = ref<CharacterMapResponse | null>(null);
@@ -95,6 +97,8 @@ const deepStarting = ref(false);
 const selected = ref<string[]>([]);
 const maxGroups = ref(4);
 const pollTimer = ref<number | null>(null);
+/** 上一次看到的 job 状态；用于只在「运行中 → 终态」时触发一次刷新。 */
+let lastJobStatus: string | null = null;
 
 /** 深度画像只接受「该书声纹卡」角色，候选就取声纹卡名单。 */
 const deepCandidates = computed(() => {
@@ -126,7 +130,13 @@ async function loadDeep(): Promise<void> {
   try {
     deep.value = await api.characterDeepStatus(props.projectId);
     deepErr.value = null;
-    if (deep.value.job && isRunning(deep.value.job.status)) schedulePoll();
+    const jobStatus = deep.value.job ? String(deep.value.job.status || "") : null;
+    // 只有「从运行中变为终态」才刷新书级计数；完成前不刷，避免每轮询都重新拉状态。
+    if (lastJobStatus && isRunning(lastJobStatus) && !isRunning(jobStatus)) {
+      emit("books-changed");
+    }
+    lastJobStatus = jobStatus;
+    if (jobStatus && isRunning(jobStatus)) schedulePoll();
   } catch (err) {
     deepErr.value = errorText(err);
   }

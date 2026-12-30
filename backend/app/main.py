@@ -81,6 +81,34 @@ async def lifespan(app: FastAPI):
     with SessionLocal() as db:
         settings_router.load_persisted_llm_config(db)
 
+    # —— LLM 路由启动记账（Round64）：把「实际生效」的渠道/模型打进日志 ——
+    # 优先级：数据库「模型设置」> .env > providers.yaml 默认（见
+    # `load_persisted_llm_config`）。以前只写 .env 的用户会误以为 env 生效，
+    # 实际被数据库里的旧设置覆盖；启动时打一行，排障不用再猜。
+    try:
+        from app.config import settings as _llm_settings
+
+        writer_cfg = _llm_settings.get_provider_config("writer")
+        distiller_cfg = _llm_settings.get_provider_config("distiller")
+        writer_label = "{}/{}".format(
+            writer_cfg.get("provider") or _llm_settings.llm_provider or "local",
+            writer_cfg.get("model") or _llm_settings.llm_model or "-",
+        )
+        # distiller 显式留空时 resolve_distill_provider 会回落 Writer，
+        # 日志按回落后的真实链路写，避免「显示空 = 以为没模型」。
+        if distiller_cfg.get("provider"):
+            distiller_label = "{}/{}".format(
+                distiller_cfg["provider"], distiller_cfg.get("model") or "-",
+            )
+        else:
+            distiller_label = f"{writer_label}（未单独配置，回落 Writer）"
+        logging.getLogger("app.llm").info(
+            "启动 LLM 路由（数据库模型设置优先于 .env）：writer=%s；distiller=%s",
+            writer_label, distiller_label,
+        )
+    except Exception as exc:  # noqa: BLE001 —— 记账失败不拖垮启动
+        logging.getLogger(__name__).warning("LLM 路由启动记账失败（已忽略）：%s", exc)
+
     # —— 收割被中断的蒸馏后台任务 ——
     # 蒸馏跑在进程内的后台线程里（BackgroundTasks），服务重启/重载后线程没了、
     # 但它登记的 DistillRun 行还停在 running → 前端进度条永远转，且**零报错**。

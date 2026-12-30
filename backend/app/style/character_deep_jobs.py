@@ -59,7 +59,11 @@ def run_character_deep_job(job_id: int) -> None:
         from app.style.narrative import resolve_distill_provider
 
         provider = resolve_distill_provider()
-        source = f"character_deep:{novel_id}"
+        # Round64：计量按 **job** 归属，而不是按书归属。
+        # 旧口径 `character_deep:<novel>` 是「这本书所有深度画像任务的累计」，
+        # 于是第二个 job 的 usage 会把第一个 job 的调用也算进来
+        # （R63 实测 job35=2 次、job36 显示 4 次 = 2+2）。
+        source = f"character_deep:{novel_id}:{job_id}"
 
         def progress(stage: str, current: int, total: int) -> None:
             run.stage = stage
@@ -68,15 +72,25 @@ def run_character_deep_job(job_id: int) -> None:
             run.progress_at = _utcnow()
             db.commit()
 
-        with usage_scope(project_id=0, source=source):
+        # 旧代码固定 project_id=0，成本看板的「按项目」维度看不到深度画像；
+        # 这里用 run.project_id，归属正确。
+        with usage_scope(project_id=run.project_id, source=source):
             result = run_character_deep(
                 db, novel_id, characters=characters,
                 max_characters=max_characters, max_groups=max_groups,
                 provider=provider, progress=progress,
             )
+        usage = _usage_summary(db, source)
         run.status = STATUS_SUCCESS
-        run.stage = (f"深度画像完成：{result.get('profiles', 0)} 份 / "
-                     f"{result.get('observations', 0)} 条已核验观察")
+        # 状态行同时写「结果计数」和「真实计量」：result.calls 是 builder 的逻辑
+        # 调用数，usage.calls 是 provider 出口记录的实际调用数（含重试），
+        # 两者不一致时用户能直接看到计费口径。
+        run.stage = (
+            f"深度画像完成：{result.get('profiles', 0)} 份 / "
+            f"{result.get('observations', 0)} 条已核验观察"
+            f"（{usage.get('calls', 0)} 次调用 / "
+            f"{usage.get('total_tokens', 0):,} tokens）"
+        )
         run.progress_current = run.progress_total or 1
         run.progress_total = run.progress_total or 1
         run.rule_count = int(result.get("profiles") or 0)
@@ -85,7 +99,7 @@ def run_character_deep_job(job_id: int) -> None:
         run.progress_at = run.finished_at
         scope = dict(scope)
         scope["result"] = result
-        scope["usage"] = _usage_summary(db, source)
+        scope["usage"] = usage
         run.scope_json = scope
         db.commit()
 

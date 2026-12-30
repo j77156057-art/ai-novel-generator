@@ -198,6 +198,60 @@ def test_deep_job_runs_and_writes_status(db, monkeypatch):
     assert db.query(StyleCharacterProfile).filter_by(depth="deep").count() == 1
 
 
+def test_deep_usage_summary_is_per_job(db):
+    """旧口径按书累计：第二个 job 会把第一个 job 的调用也算进来（R63 实测）。"""
+    from app.llm.metering import record_usage
+    from app.style.character_deep_jobs import _usage_summary
+
+    source_a = "character_deep:10:5"
+    source_b = "character_deep:10:6"
+    record_usage(provider="p", model="m", role="distiller",
+                 usage={"total_tokens": 100}, source=source_a, db=db)
+    record_usage(provider="p", model="m", role="distiller",
+                 usage={"total_tokens": 200}, source=source_b, db=db)
+    assert _usage_summary(db, source_a) == {"calls": 1, "total_tokens": 100}
+    assert _usage_summary(db, source_b) == {"calls": 1, "total_tokens": 200}
+
+
+def test_deep_job_scopes_metering_by_job_and_project(db, monkeypatch):
+    """计量 source 必须带 job_id、project_id 必须是项目而不是 0。"""
+    from contextlib import contextmanager
+
+    from app.style import character_deep_jobs
+    from app.style.jobs import create_distill_run
+
+    novel = _seed(db)
+    project = _project(db, novel)
+    TestSession = sessionmaker(bind=db.get_bind())
+    monkeypatch.setattr(character_deep_jobs, "SessionLocal", TestSession)
+    row = create_distill_run(
+        db, project.id, "deep", kind="character_deep",
+        scope={"characters": ["阿明"], "max_characters": 1, "max_groups": 2},
+        novel_id=novel.id,
+    )
+    db.commit()
+    provider = DeepProvider()
+    monkeypatch.setattr(
+        "app.style.narrative.resolve_distill_provider", lambda: provider)
+
+    captured: dict = {}
+
+    @contextmanager
+    def fake_scope(*, project_id: int | None = None, source: str | None = None):
+        captured.update(project_id=project_id, source=source)
+        yield
+
+    monkeypatch.setattr("app.llm.metering.usage_scope", fake_scope)
+    character_deep_jobs.run_character_deep_job(row.id)
+    db.expire_all()
+    run = db.get(DistillRun, row.id)
+    assert captured["project_id"] == project.id
+    assert captured["source"] == f"character_deep:{novel.id}:{row.id}"
+    # 状态行写明真实计量调用数（fake provider 不落计量行 → 0 次）。
+    assert "0 次调用" in (run.stage or "")
+    assert run.scope_json["usage"] == {"calls": 0, "total_tokens": 0}
+
+
 def test_action_catalog_lists_deep_profile_action():
     from app.agents.action_catalog import list_actions
 
