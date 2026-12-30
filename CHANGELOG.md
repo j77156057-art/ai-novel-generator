@@ -3,6 +3,29 @@
 格式：`## 版本（YYYY-MM-DD）` + 分组条目（新增 / 变更 / 修复 / 安全）。
 版本号与根目录 `VERSION` 一致，`/healthz` 的 `version` 字段就是它。
 
+## Round 66–68：deep 盲评 + 角色对话 A/B + AI 预判（2026-12-31，未发版）
+
+### 新增
+
+- **章节匿名盲评包**（R66）：复用 R61 的 lite/deep 各 3 章 → 6 篇随机 A/B、评分表、答案 key、`build_pack.py`/`score_blind.py`。
+- **角色对话注入新引擎人物档案**（R67，`d4a4de7`）：`render_reference_character_block`（deep 优先、支持 `character_map`）接入 `roleplay/chat.py` 的 system；此前角色对话只认旧 `style_narrative.characters`，新引擎 lite/deep 档案完全未注入。
+
+### 实验
+
+- lite vs deep 角色对话 A/B：同角色（刘十三）、同 3 问；deep 3 次/19,772 tokens，lite 3 次/19,382 tokens，lite 重建 1 次/12,632 tokens；档案块 918 vs 646 字；每条 6 条证据；产出 3 对匿名包。
+- AI 辅助盲评（R68，provisional）：12 次调用（正常 + 换位各一轮）。章节 3/3 split（两轮都偏好位置 A，位置偏置）；对话 dlg1/dlg2 两轮一致判 lite 胜，dlg3 split；总体均值 lite 4.5 vs deep 3.67。
+
+### 结论（临时）
+
+- deep 暂不做默认：保持 lite 默认、deep 按需（点名/深画像任务）；
+- `inferred` 注入策略不涉及：真实 deep 档案六字段为 verified/observed_extracts，无 inferred；
+- 章节 deep/lite 胜负必须人工盲评（AI 评委位置偏置已实测）。
+
+### 测试
+
+- 后端 +2（角色对话档案渲染/注入）；全量门禁 **tests=7137 failures=0 errors=0 skipped=0，1429.945s（23m50s）**（R64 7135，+2；XML SHA-256 `DE37ECEE23346AEBCCEA8D02FABE2499D62BB1BC1B1C4A69C367902FB9B5254A`）；
+- 代码提交 `d4a4de7`，CI `52850487464` **success**。
+
 ## Round 64：修 R63 真实环境发现的 3 个问题（2026-12-31，未发版）
 
 ### 修复

@@ -495,6 +495,14 @@ docker-compose.yml   单容器 + SQLite（可选 postgres profile）
 - 验证：前端 `vue-tsc` exit 0、`vitest` **630 passed**（10.01s）、`vite build` 8.29s；全量门禁 **tests=7135 failures=0 errors=0 skipped=0，1434.873s（23m55s）**（R62 7133，+2；XML SHA-256 `92063390…1A00`）；代码提交 `b5221bc`，CI `52836846195` **success**。
 - 遗留：历史 `character_deep:10` 累计 usage 行不迁移；`result.calls` 与 `usage.calls` 口径差异保留（状态行同时展示）；成本看板按 source 的聚合未核对。
 
+### Round 66–68：deep 盲评 + 角色对话 A/B + AI 预判（2026-12-31，未发版）
+
+- **章节匿名盲评包**（R66）：复用 R61 的 lite/deep 各 3 章，随机 A/B 成 6 篇 + 评分表 + 答案 key + 打包/统计脚本（不重新生成、不计费）。
+- **角色对话注入新引擎档案**（R67，代码 `d4a4de7`）：原先角色对话只认旧叙事档案，**完全不注入 lite/deep 人物档案**；新增 `render_reference_character_block`（deep 优先、支持 `character_map`）并接入 roleplay system；+2 测试。lite vs deep 对话 A/B：各 3 次调用（deep 19,772 tokens / lite 19,382；lite 重建 12,632），档案块 918 vs 646 字，产出 3 对匿名对话包。
+- **AI 辅助盲评**（R68，provisional）：同一模型正常 + 换位各评一轮（12 次调用）。**章节 3/3 两轮结论相反**（两轮都偏好位置 A）→ 位置偏置，不能据此判 deep/lite；**角色对话 dlg1/dlg2 两轮都判 lite 胜**（维度均值 lite 4.5 vs deep 3.67 总体）。临时结论：**deep 暂不做默认**（保持 lite 默认 + 按需点名）；`inferred` 注入本轮不涉及（真实 deep 档案六字段均 verified/observed_extracts）。
+- 验证：定向测试通过；全量门禁 **tests=7137 failures=0 errors=0 skipped=0，1429.945s（23m50s）**（R64 7135，+2；XML SHA-256 `DE37ECEE…254A`）；代码提交 `d4a4de7`，CI `52850487464` **success**。
+- 待人工：R66 章节包（6 篇，15–20 分钟）与 R67 对话包（3 对，5–10 分钟）仍未判；人工结果为准，届时再定 deep 默认与否。
+
 ---
 
 ## 测试与质量
