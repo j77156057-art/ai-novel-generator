@@ -3,6 +3,25 @@
 格式：`## 版本（YYYY-MM-DD）` + 分组条目（新增 / 变更 / 修复 / 安全）。
 版本号与根目录 `VERSION` 一致，`/healthz` 的 `version` 字段就是它。
 
+## 人物映射 / 深度画像面板 / 档案可信度 / 镜头退休阈值（2026-12-31，未发版）
+
+### 新增
+
+- **人物映射**：`projects.character_map`（JSON，迁移自动补列）+ `GET/PUT /api/projects/{id}/character-map`；`PUT` 校验项目人物（`plot_bible.characters`）与参考角色（声纹卡/人物档案），未知人名 **400** 且不改已存映射；`style-engine/status` 透出 `character_map`、`voice_card_names`、`profile_names`。
+- **深度画像面板**（`frontend/src/components/StyleCharacterPanel.vue`）：角色多选（≤6）、组数 1–16、调用/分钟/token 预估、启动 `character-profiles/deep` 后台 job、4s 轮询状态与进度。
+- **人物档案可信度显示**：lite/deep 份数、每本书 deep 份数、〔推断〕/〔推断·深度证据〕标记规则说明。
+
+### 变更
+
+- **声纹映射**：`retrieve_voice_cards(..., mapping)` / `render_voice_block_for_project` 读项目映射；`_map_cards_to_characters` 支持强制配对（优先于自动打分），渲染标「对应参考角色：X，只借语气不照搬人名」。
+- **人物档案映射**：`render_character_profiles_block` 支持映射，按项目角色名渲染参考档案并标「（对应参考角色：X，只借行为逻辑）」；悬空映射退化为空块。
+- **镜头退休阈值**（`backend/app/style/lens_library.py`）：`usage>=5 & win_rate<0.35` → **`usage>=8 & win_rate<0.25`**（常量 `RETIRE_MIN_USAGE`/`RETIRE_WIN_RATE`，排序保底同口径）。
+
+### 测试
+
+- 新增：映射强制配对、档案映射渲染、GET/PUT 校验、状态名字透出、7/8 次退休边界、win_rate 0.4 不退休。
+- 定向 10 文件 **154 passed / 0 failed / 0 errors / 0 skipped，16.044s**；`vue-tsc --noEmit` 与 `vite build` 通过（构建后删 `dist`）；全量门禁 **tests=7133 failures=0 errors=0 skipped=0，1467.728s（24m27s）**（R61 7127，+6；XML SHA-256 `1E45ED43C62C5A8898B90919F42DA095BC7571E859D4ECD8A7682FD61E1F5260`）；CI `52814586329` **success**。
+
 ## deep 画像注入预算放大 + A/B 验证（2026-12-31，未发版）
 
 ### 变更

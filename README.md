@@ -468,6 +468,15 @@ docker-compose.yml   单容器 + SQLite（可选 postgres profile）
 - 验证：定向测试通过；全量门禁 **tests=7127**（14m51s）；CI success。
 - 仍差：3 章小样本、无盲评、人物对话场景未测；盲评无优势则 deep 定位为「点名/对话专用」。
 
+### Round 62：人物映射 / 深度画像面板 / 档案可信度 / 镜头退休阈值（2026-12-31，未发版）
+
+- **人物映射**（`7947379`）：`projects.character_map`（JSON）+ `GET/PUT /api/projects/{id}/character-map`（未知人名 400 且不覆盖旧值）；`style-engine/status` 新增 `character_map`、每本书 `voice_card_names`/`profile_names`。声纹按映射**强制配对**并在提示块标「对应参考角色：X，只借语气不照搬人名」；人物档案按映射用**项目角色名**渲染并标「对应参考角色」，参考书人名仍不进正文。
+- **深度画像面板**（`StyleCharacterPanel.vue`）：角色多选（≤6）、组数 1–16、`calls=角色×(组数+1)` 成本预估、启动后台 job、4s 轮询 status/stage/进度/错误。
+- **人物档案可信度**：面板显示 lite/deep 份数与每本书 deep 份数，并说明〔推断〕/〔推断·深度证据〕标记规则。
+- **镜头退休阈值**：`usage>=5 & win_rate<0.35` → **`usage>=8 & win_rate<0.25`**（排序保底同口径）；7 次失败仍 active、8 次失败 retired、win_rate 0.4 用满 10 次仍 active。
+- 验证：定向 10 文件 **154 passed / 0 failed（16.044s）**；`vue-tsc --noEmit` 与 `vite build` 通过；全量门禁 **tests=7133 failures=0 errors=0 skipped=0（24m27s）**（R61 7127，+6；`gate/full-gate.xml`，SHA-256 `1E45ED43C62C5A8898B90919F42DA095BC7571E859D4ECD8A7682FD61E1F5260`）；CI `52814586329` **success**。
+- 仍差：人工标注、真实服务验证、deep 盲评/对话 A/B、`inferred` 注入策略、weak/manual 卡策略、结构参考 A/B、连续性硬冲突、map 并发。
+
 ---
 
 ## 测试与质量
