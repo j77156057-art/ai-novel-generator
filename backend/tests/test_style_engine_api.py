@@ -128,6 +128,30 @@ def test_status_reports_character_profiles(client, db):
     assert resp.json()["novels"][0]["character_profiles"] == 1
 
 
+def test_status_reports_lens_and_structure(client, db):
+    """书级镜头/结构产物在状态接口里透出（Round46）。"""
+    from app.models import StyleNarrativeLens, StylePlotStructure
+
+    project = _project(db, status="done", card=True)
+    nid = int(project.reference_novel_ids[0])
+    db.add(StyleNarrativeLens(
+        novel_id=nid, status="active",
+        payload={"lenses": [{"name": "信息差窗口", "status": "active"}],
+                 "patterns": [{"name": "错位认知"}]},
+    ))
+    db.add(StylePlotStructure(
+        novel_id=nid, status="active",
+        payload={"stats": ["节拍构成：推进 40%"], "cards": [{"场景类型": "冲突"}]},
+    ))
+    db.commit()
+    resp = client.get(f"/api/projects/{project.id}/style-engine/status")
+    assert resp.status_code == 200
+    book = resp.json()["novels"][0]
+    assert book["narrative_lenses"] == 1
+    assert book["plot_structure_cards"] == 1
+    assert book["plot_structure_stats"] == 1
+
+
 def test_status_reports_failed_pipeline(client, db):
     project = _project(db, status="failed", card=False)
     resp = client.get(f"/api/projects/{project.id}/style-engine/status")

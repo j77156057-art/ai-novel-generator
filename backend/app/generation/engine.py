@@ -4915,16 +4915,33 @@ def _style_narrative(db, project: Project) -> dict | None:
     return attach_rule_weights(db, profile, getattr(project, "id", None))
 
 
-def _lens_prompt_block(project: Project,
-                       used_lenses: list[dict] | None = None) -> str:
-    """镜头档案块（并行产物）：读 `project.narrative_lenses`，渲染成静态短块。
+def _lens_prompt_block(db, project: Project,
+                       used_lenses: list[dict] | None = None,
+                       *, outline: str = "") -> str:
+    """镜头档案块：旧项目读 `project.narrative_lenses`；新引擎读**书级**档案。
 
     与 `_style_narrative` 完全独立：旧档案是 None/损坏都不影响本块；
     本块为空时返回 ""，提示词与加这一块之前逐字节一致。
+
+    2026-12-30（Round46）：新引擎的镜头改存书级表 `StyleNarrativeLens`，
+    由 `lens_library.render_lens_block_for_project` 按本章大纲动态挑 2+3 条；
+    旧项目（JSON 里有 lenses）仍走原渲染，行为不变。
     """
     payload = getattr(project, "narrative_lenses", None)
-    if not isinstance(payload, dict):
-        return ""
+    # overlay 是「本项目用过哪些镜头」的战绩，不是完整档案：仍走书级渲染，
+    # 否则第二段起会把镜头降级成只剩名字与胜率（真实 E2E 已踩到）。
+    is_overlay = isinstance(payload, dict) and payload.get("library") == "book_overlay"
+    if (is_overlay or not isinstance(payload, dict)
+            or not (payload.get("lenses") or payload.get("patterns"))):
+        try:
+            from app.style.lens_library import render_lens_block_for_project
+
+            return render_lens_block_for_project(
+                db, project, outline=outline, used_lenses=used_lenses,
+            )
+        except Exception as exc:  # noqa: BLE001 —— 镜头块是增强，不阻断生成
+            logging.getLogger(__name__).warning("书级镜头档案渲染失败: %s", exc)
+            return ""
     try:
         from app.eval.injection import render_lens_block
 
@@ -9262,7 +9279,8 @@ def _prepare_generation(
         is_opening=is_opening,
         narrative_mode=narrative_mode,
         narrative_timeline=narrative_timeline,
-        lens_block=_lens_prompt_block(project, lens_used),
+        lens_block=_lens_prompt_block(db, project, lens_used,
+                                      outline=chapter_context or ""),
         guardrails_block=_guardrails_prompt_block(db, project),
         prose_contract_block=_prose_contract_block(project),
         catalog_skeleton=None if is_short else _catalog_skeleton(db, project),
@@ -11167,13 +11185,6 @@ def _apply_lens_feedback(db, project, quality, lens_used) -> int:
     """
     if not lens_used:
         return 0
-    payload = getattr(project, "narrative_lenses", None)
-    if not isinstance(payload, dict):
-        return 0
-    lenses = payload.get("lenses")
-    if not isinstance(lenses, list):
-        return 0
-
     gate = (quality or {}).get("style_gate") or {}
     failed = not gate.get("passed")
     if not failed:
@@ -11183,6 +11194,20 @@ def _apply_lens_feedback(db, project, quality, lens_used) -> int:
             ) if isinstance(hit, dict) and hit.get("verdict") != "conflict"
         ]
         failed = bool(hits)
+
+    payload = getattr(project, "narrative_lenses", None)
+    if not isinstance(payload, dict):
+        payload = {}
+    lenses = payload.get("lenses")
+    if not isinstance(lenses, list) or not lenses:
+        # 新引擎项目：镜头是书级产物，战绩写项目 overlay（书级不按项目写胜率）。
+        try:
+            from app.style.lens_library import apply_lens_usage
+
+            return apply_lens_usage(db, project, lens_used, failed=failed)
+        except Exception:  # noqa: BLE001 - 反馈是增强，不阻断落库后的簿记
+            logging.getLogger(__name__).warning("镜头 overlay 反馈失败", exc_info=True)
+            return 0
 
     used_ids = {
         str(item.get("id") or "")
@@ -12317,7 +12342,8 @@ def _build_generation_prompts(
         # 重写/重生成 = 续写：文风 + 人物 + 时间线并重；KG 时间线必填。
         narrative_mode="continuation",
         narrative_timeline=_narrative_timeline(db, project),
-        lens_block=_lens_prompt_block(project, lens_used),
+        lens_block=_lens_prompt_block(db, project, lens_used,
+                                      outline=chapter_context or ""),
         guardrails_block=_guardrails_prompt_block(db, project),
         prose_contract_block=_prose_contract_block(project),
         catalog_skeleton=None if short else _catalog_skeleton(db, project),

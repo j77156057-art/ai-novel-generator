@@ -111,6 +111,7 @@ def test_corpus_pipeline_generates_scene_types_and_skips(db):
         db, novel.id, provider,
         run_dimensions=False, run_rules=False,
         fill_scene_types=False, fill_dimensions=False, fill_beats=False,
+        run_lenses=False, run_plot_structure=False,
         run_voice_cards=False,
     )
     assert result["status"] == "done"
@@ -125,6 +126,7 @@ def test_corpus_pipeline_generates_scene_types_and_skips(db):
         db, novel.id, provider,
         run_dimensions=False, run_rules=False,
         fill_scene_types=False, fill_dimensions=False, fill_beats=False,
+        run_lenses=False, run_plot_structure=False,
         run_voice_cards=False,
     )
     assert again["status"] == "skipped"
@@ -154,6 +156,7 @@ def test_queued_state_is_runnable_not_skipped(db):
         db, novel.id, provider,
         run_dimensions=False, run_rules=False,
         fill_scene_types=False, fill_dimensions=False, fill_beats=False,
+        run_lenses=False, run_plot_structure=False,
         run_voice_cards=False,
     )
     assert result["status"] == "done", result
@@ -203,6 +206,7 @@ def test_pipeline_builds_voice_cards_on_done(db, monkeypatch):
         db, novel.id, _FakeProvider(),
         run_dimensions=False, run_rules=False,
         fill_scene_types=False, fill_dimensions=False, fill_beats=False,
+        run_lenses=False, run_plot_structure=False,
     )
     assert result["status"] == "done"
     assert result["voice_cards"]["cards"] == 2
@@ -223,6 +227,7 @@ def test_voice_card_failure_does_not_block_pipeline(db, monkeypatch):
         db, novel.id, _FakeProvider(),
         run_dimensions=False, run_rules=False,
         fill_scene_types=False, fill_dimensions=False, fill_beats=False,
+        run_lenses=False, run_plot_structure=False,
     )
     assert result["status"] == "done"
     assert "voice boom" in result["voice_cards"]["error"]
@@ -245,6 +250,7 @@ def test_pipeline_builds_character_profiles_on_done(db, monkeypatch):
         db, novel.id, _FakeProvider(),
         run_dimensions=False, run_rules=False,
         fill_scene_types=False, fill_dimensions=False, fill_beats=False,
+        run_lenses=False, run_plot_structure=False,
         run_voice_cards=False,
     )
     assert result["status"] == "done"
@@ -266,7 +272,78 @@ def test_character_profile_failure_does_not_block_pipeline(db, monkeypatch):
         db, novel.id, _FakeProvider(),
         run_dimensions=False, run_rules=False,
         fill_scene_types=False, fill_dimensions=False, fill_beats=False,
+        run_lenses=False, run_plot_structure=False,
         run_voice_cards=False,
     )
     assert result["status"] == "done"
     assert "profile boom" in result["character_profiles"]["error"]
+
+
+def test_pipeline_builds_narrative_lenses_on_done(db, monkeypatch):
+    """书级镜头档案：pipeline 完成前自动建（2026-12-30 补）。"""
+    novel = _seed_novel(db)
+    calls: list[dict] = []
+
+    def fake_build(db_session, novel_id, *, force=False, provider=None):
+        calls.append({"novel_id": novel_id, "force": force})
+        return {"novel_id": novel_id, "built": True, "lenses": 2, "patterns": 3}
+
+    monkeypatch.setattr(
+        "app.style.lens_library.build_lenses_for_novel", fake_build,
+    )
+    result = run_corpus_pipeline(
+        db, novel.id, _FakeProvider(),
+        run_dimensions=False, run_rules=False,
+        fill_scene_types=False, fill_dimensions=False, fill_beats=False,
+        run_voice_cards=False, run_character_profiles=False,
+        run_plot_structure=False,
+    )
+    assert result["status"] == "done"
+    assert result["narrative_lenses"]["lenses"] == 2
+    assert calls == [{"novel_id": novel.id, "force": False}]
+
+
+def test_pipeline_builds_plot_structure_on_done(db, monkeypatch):
+    novel = _seed_novel(db)
+    calls: list[dict] = []
+
+    def fake_build(db_session, novel_id, *, force=False, provider=None):
+        calls.append({"novel_id": novel_id, "force": force})
+        return {"novel_id": novel_id, "built": True, "cards": 3, "stats": 4}
+
+    monkeypatch.setattr(
+        "app.style.structure_library.build_plot_structure_for_novel", fake_build,
+    )
+    result = run_corpus_pipeline(
+        db, novel.id, _FakeProvider(),
+        run_dimensions=False, run_rules=False,
+        fill_scene_types=False, fill_dimensions=False, fill_beats=False,
+        run_voice_cards=False, run_character_profiles=False,
+        run_lenses=False,
+    )
+    assert result["status"] == "done"
+    assert result["plot_structure"]["cards"] == 3
+    assert calls == [{"novel_id": novel.id, "force": False}]
+
+
+def test_lens_and_structure_failure_does_not_block_pipeline(db, monkeypatch):
+    novel = _seed_novel(db)
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("lens boom")
+
+    monkeypatch.setattr(
+        "app.style.lens_library.build_lenses_for_novel", boom,
+    )
+    monkeypatch.setattr(
+        "app.style.structure_library.build_plot_structure_for_novel", boom,
+    )
+    result = run_corpus_pipeline(
+        db, novel.id, _FakeProvider(),
+        run_dimensions=False, run_rules=False,
+        fill_scene_types=False, fill_dimensions=False, fill_beats=False,
+        run_voice_cards=False, run_character_profiles=False,
+    )
+    assert result["status"] == "done"
+    assert "lens boom" in result["narrative_lenses"]["error"]
+    assert "lens boom" in result["plot_structure"]["error"]

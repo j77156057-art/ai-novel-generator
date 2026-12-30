@@ -179,6 +179,8 @@ def run_corpus_pipeline(
     max_chapters: int = 20,
     run_voice_cards: bool = True,
     run_character_profiles: bool = True,
+    run_lenses: bool = True,
+    run_plot_structure: bool = True,
 ) -> dict:
     """跑一本语料的自动蒸馏流水线（同步；调用方负责放到后台线程）。"""
     novel = db.get(RawNovel, novel_id)
@@ -417,6 +419,42 @@ def run_corpus_pipeline(
                     "error": f"{type(exc).__name__}: {str(exc)[:200]}",
                 }
             _save_state(db, novel, character_profiles=character_profiles)
+
+        # —— 10. 镜头档案（书级，2026-12-30 补）——
+        # 旧引擎的镜头档案是项目级产物（`projects.narrative_lenses`），由项目自费
+        # 跑全本蒸馏；新引擎改为书级复用 + 生成后在线进化（无离线成对验证）。
+        narrative_lenses: dict = {}
+        if run_lenses:
+            try:
+                from app.style.lens_library import build_lenses_for_novel
+
+                narrative_lenses = build_lenses_for_novel(
+                    db, novel_id, force=force, provider=provider,
+                )
+            except Exception as exc:  # noqa: BLE001 - 镜头档案是增强，不阻断主产物
+                logger.warning("镜头档案失败 novel=%s: %s", novel_id, exc)
+                narrative_lenses = {
+                    "error": f"{type(exc).__name__}: {str(exc)[:200]}",
+                }
+            _save_state(db, novel, narrative_lenses=narrative_lenses)
+
+        # —— 11. 章纲结构参考（书级，2026-12-30 补）——
+        # 确定性节奏统计（story_map 标签，零调用）+ 1 次结构化编排卡；
+        # 规划层 `plot_structure.for_project` 在项目没有旧 style_narrative 时读它。
+        plot_structure: dict = {}
+        if run_plot_structure:
+            try:
+                from app.style.structure_library import build_plot_structure_for_novel
+
+                plot_structure = build_plot_structure_for_novel(
+                    db, novel_id, force=force, provider=provider,
+                )
+            except Exception as exc:  # noqa: BLE001 - 结构参考是增强，不阻断主产物
+                logger.warning("章纲结构参考失败 novel=%s: %s", novel_id, exc)
+                plot_structure = {
+                    "error": f"{type(exc).__name__}: {str(exc)[:200]}",
+                }
+            _save_state(db, novel, plot_structure=plot_structure)
 
         return _save_state(
             db, novel,

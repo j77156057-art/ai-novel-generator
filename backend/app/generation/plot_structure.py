@@ -229,7 +229,21 @@ def for_project(db, project, context: str, *,
     """
     profile = getattr(project, "style_narrative", None)
     if not profile:
-        return {}, "无已落库的叙事档案 → 不给剧情结构参考"
+        # 新引擎（Round46）：没有旧 style_narrative，改读书级「结构统计 + 编排卡」。
+        # 这两类产物是结构化/确定性的，不含参考书专名，所以不需要专名表。
+        try:
+            from app.style.structure_library import structure_rules_for_project
+
+            rules = structure_rules_for_project(db, project)
+        except Exception:  # noqa: BLE001 —— 结构参考是增强，失败退回「不给」
+            rules = {}
+        if rules:
+            picked = select(rules, context, per_dim=per_dim)
+            total = sum(len(v) for v in rules.values())
+            given = sum(len(v) for v in picked.values())
+            return picked, (f"新引擎结构参考：{total} 条候选 → 每维取 {per_dim} 条"
+                             f"（实际给出 {given} 条）")
+        return {}, "无已落库的叙事档案（新引擎结构产物也为空）→ 不给剧情结构参考"
     rules = structure_rules(profile)
     if not rules:
         return {}, "档案里没有结构维 → 不给剧情结构参考"

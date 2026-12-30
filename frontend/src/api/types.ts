@@ -6568,6 +6568,12 @@ export interface StyleEngineBook {
   voice_cards: number;
   /** 该书 active 人物写作档案数（L2 人物，2026-12-30 起随分析自动建）。 */
   character_profiles: number;
+  /** 该书 active 镜头数（书级镜头档案，2026-12-30 起随分析自动建）。 */
+  narrative_lenses: number;
+  /** 该书结构化章纲编排卡数（0 = 该步失败或未跑）。 */
+  plot_structure_cards: number;
+  /** 该书确定性节奏结构统计行数。 */
+  plot_structure_stats: number;
   usage: Record<string, unknown> | null;
   finished_at: string | null;
 }

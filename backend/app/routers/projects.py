@@ -42,6 +42,8 @@ from app.models import (
     RawNovel,
     StyleDistill,
     StyleCharacterProfile,
+    StyleNarrativeLens,
+    StylePlotStructure,
     StyleRuleCard,
     StyleSceneType,
     StyleVoiceCard,
@@ -956,6 +958,24 @@ def style_engine_status(
             StyleCharacterProfile.novel_id == nid,
             StyleCharacterProfile.status == "active",
         ).scalar() or 0
+        lens_row = db.query(StyleNarrativeLens).filter(
+            StyleNarrativeLens.novel_id == nid,
+            StyleNarrativeLens.status == "active",
+        ).first()
+        lens_payload = (lens_row.payload if lens_row is not None
+                        and isinstance(lens_row.payload, dict) else {})
+        lenses = sum(
+            1 for item in (lens_payload.get("lenses") or [])
+            if isinstance(item, dict) and item.get("status", "active") == "active"
+        )
+        structure_row = db.query(StylePlotStructure).filter(
+            StylePlotStructure.novel_id == nid,
+            StylePlotStructure.status == "active",
+        ).first()
+        structure_payload = (structure_row.payload if structure_row is not None
+                             and isinstance(structure_row.payload, dict) else {})
+        structure_cards = len(structure_payload.get("cards") or [])
+        structure_stats = len(structure_payload.get("stats") or [])
         novels.append({
             "novel_id": nid,
             "title": novel.title,
@@ -967,6 +987,9 @@ def style_engine_status(
             "scene_types": int(scenes),
             "voice_cards": int(voices),
             "character_profiles": int(profiles),
+            "narrative_lenses": int(lenses),
+            "plot_structure_cards": int(structure_cards),
+            "plot_structure_stats": int(structure_stats),
             "usage": state.get("usage"),
             "finished_at": state.get("finished_at"),
         })

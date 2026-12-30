@@ -322,6 +322,72 @@ class StyleCharacterProfile(Base):
     )
 
 
+class StyleNarrativeLens(Base):
+    """参考书镜头档案（书级）：观察角度（lens）+ 叙事模式卡（pattern）。
+
+    旧引擎的镜头档案是**项目级**产物（`projects.narrative_lenses`），由一个
+    项目跑一次全本蒸馏得到；同一个参考书被多个项目引用时要重复蒸馏、重复付费。
+    新引擎改为**书级**：`novel_id` 一行，多个项目共享。
+
+    与旧引擎的差异（2026-12-30，Round46）：
+
+    - **不做离线成对验证**：旧实现每个候选镜头要 3 对高/低信号场景投票
+      （fast 档 9 次调用），这里改为「候选 → 生成后按门禁结果更新胜率，
+      `usage>=5 且 win_rate<0.35` 自动 retired」的**在线进化**；
+    - 只存功能/信号/提问式文本，不存参考书原文例子（旧注册表 examples 里
+      直接带参考书人物与情节，渲染时等于把参考书内容喂给模型）；
+    - 渲染按本章大纲动态取 2 个镜头 + 3 张模式卡，不再固定 4+8 全塞。
+
+    项目级战绩（usage / win_rate / status）不写本表：写回
+    `projects.narrative_lenses` 作为 overlay，见
+    `app.style.lens_library.apply_lens_overlay`。
+    """
+
+    __tablename__ = "style_narrative_lenses"
+
+    id = Column(Integer, primary_key=True)
+    novel_id = Column(Integer, ForeignKey("raw_novels.id"), nullable=False, index=True)
+    payload = Column(JSON, nullable=False, default=dict)
+    signature = Column(JSON, nullable=True)
+    status = Column(String(16), nullable=False, default="active")
+    built_at = Column(DateTime, default=_utcnow)
+
+    __table_args__ = (
+        UniqueConstraint("novel_id", name="uq_lens_novel"),
+    )
+
+
+class StylePlotStructure(Base):
+    """参考书章纲结构（书级）：确定性结构统计 + 结构化编排卡。
+
+    旧引擎的剧情结构参考来自 `style_narrative.method` 层的三个自由文本维度
+    （剧情编排模式 / 节拍序列 / 伏笔与悬念设计），规划层按上下文挑两条注入。
+    问题是：(1) 规则由整本分片蒸馏得到，动辄上千条、成本高；(2) 自由文本里
+    含参考书专名，注入前必须做过专名脱敏，而新引擎没有专名表。
+
+    新引擎改为**结构化产物**（2026-12-30，Round46）：
+
+    - `stats`：从 `story_map` 的确定性标签（情绪峰 / 对白密集 / 铺陈 / 推进）
+      归纳的节奏结构数字，零模型调用；
+    - `cards`：一次模型调用产出的 3–5 张编排卡，字段固定
+      （场景类型 / 节拍序列 / 钩子位置与类型 / 伏笔跨度），**禁止写专名与
+      剧情摘要**——从根上避免专名泄漏，不依赖专名表。
+    """
+
+    __tablename__ = "style_plot_structures"
+
+    id = Column(Integer, primary_key=True)
+    novel_id = Column(Integer, ForeignKey("raw_novels.id"), nullable=False, index=True)
+    payload = Column(JSON, nullable=False, default=dict)
+    signature = Column(JSON, nullable=True)
+    status = Column(String(16), nullable=False, default="active")
+    built_at = Column(DateTime, default=_utcnow)
+
+    __table_args__ = (
+        UniqueConstraint("novel_id", name="uq_plot_structure_novel"),
+    )
+
+
 class StyleSceneType(Base):
     """参考书自己的场景类型（模型从语料发现，不是固定模板）。
 

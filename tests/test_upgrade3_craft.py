@@ -650,7 +650,7 @@ def test_engine_wires_texture_block_into_first_draft_and_regenerate_prompts():
         assert "texture_block=texture_block" in src
         assert 'world_state=(theatre_context or {}).get("world_state")' in src
     # 重生成同源（E1）：合同 / 镜头 / 目录 / 叙事规则 used 记录补进 system。
-    assert "lens_block=_lens_prompt_block(project, lens_used)" in build_src
+    assert "lens_block=_lens_prompt_block(db, project, lens_used," in build_src
     assert "prose_contract_block=_prose_contract_block(project)" in build_src
     assert "catalog_skeleton=None if short else _catalog_skeleton(db, project)" in build_src
     assert "narrative_used_rules=narrative_used_rules" in build_src

@@ -5775,6 +5775,8 @@ onUnmounted(() => {
                 {{ b.cards_active }} 张卡 · {{ b.scene_types }} 类场景
                 <template v-if="b.voice_cards"> · 声纹卡 {{ b.voice_cards }} 张</template>
                 <template v-if="b.character_profiles"> · 人物档案 {{ b.character_profiles }} 份</template>
+                <template v-if="b.narrative_lenses"> · 镜头 {{ b.narrative_lenses }} 个</template>
+                <template v-if="b.plot_structure_cards"> · 结构卡 {{ b.plot_structure_cards }} 张</template>
               </span>
               <span v-else-if="b.error" class="faint">{{ b.error }}</span>
             </div>
