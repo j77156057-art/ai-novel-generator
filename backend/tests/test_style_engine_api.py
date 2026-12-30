@@ -152,6 +152,48 @@ def test_status_reports_lens_and_structure(client, db):
     assert book["plot_structure_stats"] == 1
 
 
+def test_character_deep_endpoints_start_and_reuse(client, db, monkeypatch):
+    """人物深度画像：按需触发、角色白名单校验、活动任务复用、状态可查。"""
+    from app.models import StyleVoiceCard, DistillRun
+
+    project = _project(db, status="done", card=True)
+    nid = int(project.reference_novel_ids[0])
+    db.add(StyleVoiceCard(
+        novel_id=nid, card_id="vc_api_deep", name="阿明", role="主角",
+        status="active", lines=[{"text": "得嘞。"}], habits="",
+    ))
+    db.commit()
+    import app.style.character_deep_jobs as deep_jobs
+
+    monkeypatch.setattr(deep_jobs, "run_character_deep_job", lambda job_id: None)
+    resp = client.post(
+        f"/api/projects/{project.id}/character-profiles/deep",
+        json={"characters": ["阿明"], "max_groups": 4},
+    )
+    assert resp.status_code == 200, resp.text
+    data = resp.json()
+    assert data["characters"] == ["阿明"]
+    assert data["reused"] is False
+    assert data["estimate"]["calls"] == 5   # 1 角色 × (4+1)
+    # 并发防重：再点一次复用同一个 job
+    again = client.post(
+        f"/api/projects/{project.id}/character-profiles/deep",
+        json={"characters": ["阿明"], "max_groups": 4},
+    ).json()
+    assert again["reused"] is True and again["job_id"] == data["job_id"]
+    status = client.get(
+        f"/api/projects/{project.id}/character-profiles/deep").json()
+    assert status["profiles"]["deep"] == 0
+    assert status["job"]["id"] == data["job_id"]
+    assert status["job"]["kind"] == "character_deep"
+    # 非法角色名直接 400，不建任务
+    bad = client.post(
+        f"/api/projects/{project.id}/character-profiles/deep",
+        json={"characters": ["不存在"], "force": True},
+    )
+    assert bad.status_code == 400
+
+
 def test_status_reports_failed_pipeline(client, db):
     project = _project(db, status="failed", card=False)
     resp = client.get(f"/api/projects/{project.id}/style-engine/status")

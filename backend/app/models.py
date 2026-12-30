@@ -313,6 +313,8 @@ class StyleCharacterProfile(Base):
     profile = Column(JSON, nullable=True)
     #: 证据窗口/章号/抽取状态等留痕。
     source = Column(JSON, nullable=True)
+    #: 画像深度：lite（pipeline 内 1 次抽样抽取）/ deep（全量出场 map-reduce）。
+    depth = Column(String(8), nullable=False, default="lite")
     status = Column(String(16), nullable=False, default="active")
     built_at = Column(DateTime, default=_utcnow)
 

@@ -427,6 +427,10 @@ def _migrate_sqlite_columns(target_engine=None) -> None:  # noqa: ANN001
         ("foreshadow_ledger", "reveal_span_ratio", "FLOAT"),
         # 节奏规划：[{chapter, kind}]，NULL = 尚未排过。
         ("foreshadow_ledger", "beat_plan", "JSON"),
+        # —— 人物画像深度（2026-12-30）：lite = pipeline 内 1 次抽样抽取；
+        # deep = 全量出场 map-reduce。老行补 'lite' 与加列前行为一致。
+        ("style_character_profiles", "depth",
+         "VARCHAR(8) NOT NULL DEFAULT 'lite'"),
     ]
     # v3.0 KG 索引定义（ensure_schema 同步建，_migrate_sqlite_columns 老库补建）
     v30_indexes = [

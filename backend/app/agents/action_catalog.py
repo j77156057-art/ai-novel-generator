@@ -619,6 +619,38 @@ ACTIONS: tuple[ActionSpec, ...] = (
         triggers=("取消人物模板", "清掉人物模板", "移除人物模板", "不用人物模板"),
         requires_confirmation=True,
     ),
+    ActionSpec(
+        key="character_deep_start",
+        title="启动人物深度画像",
+        summary=(
+            "对指定角色做全书出场聚合（map-reduce，每角色约 8 个窗口组 + 一次汇总），"
+            "产出证据可回溯的深度人物档案。高成本后台任务（约 15–60 分钟），"
+            "不阻塞当前生成；用户可指定角色与人数（最多 6 人）。"
+        ),
+        category="write",
+        policy="propose_write",
+        endpoint="/api/projects/{project_id}/character-profiles/deep",
+        method="POST",
+        frontend_entry="项目页 → 参考书分析卡「人物深度画像」（或交给助手提卡）",
+        params_schema={
+            "characters": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "要深度分析的角色名（来自该书声纹卡）；不传则取主角/女主前 N",
+            },
+            "max_characters": {
+                "type": "integer",
+                "description": "最多分析几个角色（1–6，默认 3）；用户点名控制成本",
+            },
+            "max_groups": {
+                "type": "integer",
+                "description": "每角色最多几个 map 组（1–16，默认 8）；越大覆盖越全、成本越高",
+            },
+        },
+        triggers=("深度画像", "角色深度画像", "人物深度画像", "深度人物分析",
+                  "深度分析这个角色", "全量人物画像", "深度角色档案"),
+        requires_confirmation=True,
+    ),
     # ---- 角色卡 / 全书摘要 / 流派方法包（2026-12-09 收敛剩余隐藏页）----
     ActionSpec(
         key="character_card_save",

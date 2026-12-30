@@ -419,19 +419,24 @@ def _clip(text: object, limit: int = ITEM_MAX_CHARS) -> str:
 def _render_one(item: dict) -> str:
     """把一份档案渲染成短标签块（刻意不写成整段设定文档，避免被照抄）。"""
     field_evidence = item.get("field_evidence") or {}
+    stats = item.get("evidence_stats") or {}
 
     def _mark(field: str) -> str:
         status = str((field_evidence.get(field) or {}).get("status") or "inferred")
-        # 只有逐句 claim 定位成功才不加标记；人名/章号可定位仍属推断。
-        return "" if status == "verified" else "〔推断〕"
+        # claim 定位成功、或有已验证观察引文 → 不加「推断」标记；
+        # 仅人名/章号可定位、或纯推断 → 仍加标记。
+        if status in ("verified", "observed_extracts"):
+            return ""
+        level = str((stats.get("level") or ""))
+        return "〔推断·深度证据〕" if level == "deep" else "〔推断〕"
 
     parts: list[str] = []
     name = str(item.get("name") or "").strip() or "未知角色"
     ident = _clip(item.get("身份"), 90)
     parts.append(f"{name}（{ident}{_mark('身份')}）" if ident else name)
-    stats = item.get("evidence_stats") or {}
     level_cn = {"rich": "证据充足", "medium": "证据中等",
-                "thin": "证据不足"}.get(str(stats.get("level")), "")
+                "thin": "证据不足",
+                "deep": "深度画像"}.get(str(stats.get("level")), "")
     evidence_text = ""
     if stats:
         evidence_text = (

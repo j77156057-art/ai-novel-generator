@@ -84,6 +84,7 @@ PENDING_ACTION_KINDS: tuple[str, ...] = (
     "bible_character_remove",
     "corpus_clean",
     "genre_pack_research",
+    "character_deep_start",
     # 章纲编辑（2026-12-08 补写）：单章改写 / 单章清空。
     "chapter_outline_put",
     "chapter_outline_remove",
@@ -143,6 +144,7 @@ _ENDPOINT_BY_KIND: Mapping[str, str] = {
     "bible_character_remove": "/api/projects/{project_id}/bible/characters/remove",
     "corpus_clean": "/api/assistant/clean-corpus",
     "genre_pack_research": "/api/genre-packs/research",
+    "character_deep_start": "/api/projects/{project_id}/character-profiles/deep",
     # 章纲编辑：单章 PUT / 单章 DELETE（DELETE 的指纹走 query）。
     "chapter_outline_put": "/api/projects/{project_id}/chapter-outline/{chapter}",
     "chapter_outline_remove": "/api/projects/{project_id}/chapter-outline/{chapter}",
@@ -198,6 +200,7 @@ _METHOD_BY_KIND: Mapping[str, str] = {
     "bible_character_remove": "POST",
     "corpus_clean": "POST",
     "genre_pack_research": "POST",
+    "character_deep_start": "POST",
     "chapter_outline_put": "PUT",
     "chapter_outline_remove": "DELETE",
     "material_add": "POST",

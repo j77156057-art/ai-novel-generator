@@ -1,0 +1,189 @@
+"""人物深度画像（全量出场 map-reduce）：抽取/验证/存储/任务/agent 动作。"""
+from __future__ import annotations
+
+import json
+
+import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from app.db import Base
+from app.models import (
+    DistillRun,
+    NovelChunk,
+    Project,
+    RawNovel,
+    StyleCharacterProfile,
+    StyleVoiceCard,
+)
+from app.style.character_deep import (
+    estimate_cost,
+    run_character_deep,
+    select_characters,
+)
+
+TEXT = "第1章：阿明把碗往桌上一搁，说了句得嘞。东家看了他一眼，阿明没吭声。"
+
+
+class DeepProvider:
+    """map 返回两条观察（一条引文可定位、一条不可）；reduce 返回六字段 + claims。"""
+
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    def chat(self, system: str, user: str) -> str:
+        self.calls.append(system[:12])
+        if "观察抽取" in system:
+            return json.dumps({"observations": [
+                {"field": "行为倾向", "fact": "阿明把碗搁下后应了一声",
+                 "quote": "把碗往桌上一搁", "chapter": 1},
+                {"field": "说话方式", "fact": "阿明说话短",
+                 "quote": "这句不在任何窗口里", "chapter": 1},
+            ]}, ensure_ascii=False)
+        return json.dumps({
+            "name": "阿明",
+            "身份": "店里的伙计",
+            "说话方式": "短句，爱用「得嘞」",
+            "行为倾向": ["被催时先应一声再去干"],
+            "性格底线": ["不坑熟人"],
+            "关系网": {},
+            "关键经历": [],
+            "claims": [
+                {"field": "行为倾向", "quote": "把碗往桌上一搁",
+                 "source": {"chapter": 1}, "status": "observed"},
+            ],
+        }, ensure_ascii=False)
+
+
+@pytest.fixture()
+def db():
+    engine = create_engine(
+        "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool,
+    )
+    Base.metadata.create_all(engine)
+    session = sessionmaker(bind=engine)()
+    try:
+        yield session
+    finally:
+        session.close()
+
+
+def _seed(db, *, chapters: int = 3) -> RawNovel:
+    novel = RawNovel(title="参考书", status="ready", content_hash="hash-deep")
+    db.add(novel)
+    db.flush()
+    for i in range(chapters):
+        db.add(NovelChunk(
+            novel_id=novel.id, chapter_no=i + 1, idx=0,
+            text=f"第{i + 1}章：阿明把碗往桌上一搁，说了句得嘞。东家看了他一眼，阿明没吭声。",
+        ))
+    db.add(StyleVoiceCard(
+        novel_id=novel.id, card_id="vc_deep", name="阿明", role="主角",
+        status="active", lines=[{"text": "得嘞。"}], habits="",
+    ))
+    db.commit()
+    db.refresh(novel)
+    return novel
+
+
+def _project(db, novel: RawNovel) -> Project:
+    project = Project(title="项目", reference_novel_ids=[novel.id])
+    db.add(project)
+    db.commit()
+    db.refresh(project)
+    return project
+
+
+def test_run_character_deep_stores_profile_with_evidence_and_depth(db):
+    novel = _seed(db)
+    provider = DeepProvider()
+    out = run_character_deep(
+        db, novel.id, characters=["阿明"], max_groups=2, provider=provider)
+    assert out["profiles"] == 1
+    assert out["characters"] == ["阿明"]
+    assert out["observations"] == 1          # 第二条引文无法定位，被拒
+    assert out["rejected_observations"] == 1
+    assert out["calls"] == out["groups"] + 1  # map + reduce
+    row = db.query(StyleCharacterProfile).one()
+    assert row.depth == "deep"
+    assert row.profile["evidence_status"] == "deep_partially_verified"
+    assert row.profile["field_evidence"]["行为倾向"]["status"] == "verified"
+    assert row.profile["evidence_stats"]["level"] == "deep"
+    assert row.profile["observations"]
+    assert row.source["kind"] == "deep_map_reduce"
+
+
+def test_run_character_deep_rejects_unknown_character(db):
+    novel = _seed(db)
+    out = run_character_deep(db, novel.id, characters=["张三"], provider=DeepProvider())
+    assert out["profiles"] == 0
+    assert out["errors"]
+
+
+def test_select_characters_prefers_lead_and_respects_spec(db):
+    novel = _seed(db)
+    db.add(StyleVoiceCard(novel_id=novel.id, card_id="vc_b", name="路人",
+                          role="配角", status="active", lines=[], habits=""))
+    db.commit()
+    selected, invalid = select_characters(db, novel.id, None, max_characters=2)
+    assert selected[0] == "阿明"          # 主角优先
+    assert not invalid
+    selected, invalid = select_characters(db, novel.id, ["阿明", "张三"], max_characters=6)
+    assert selected == ["阿明"] and invalid == ["张三"]
+
+
+def test_estimate_cost_is_deterministic():
+    est = estimate_cost(3, 8)
+    assert est["calls"] == 27
+    assert est["tokens"] == 27 * 15000
+
+
+def test_deep_job_runs_and_writes_status(db, monkeypatch):
+    from app.style import character_deep_jobs
+
+    novel = _seed(db)
+    project = _project(db, novel)
+    TestSession = sessionmaker(bind=db.get_bind())
+    monkeypatch.setattr(character_deep_jobs, "SessionLocal", TestSession)
+    from app.style.jobs import create_distill_run
+
+    row = create_distill_run(
+        db, project.id, "deep", kind="character_deep",
+        scope={"characters": ["阿明"], "max_characters": 1, "max_groups": 2},
+        novel_id=novel.id,
+    )
+    db.commit()
+    provider = DeepProvider()
+    monkeypatch.setattr(
+        "app.style.narrative.resolve_distill_provider", lambda: provider)
+    character_deep_jobs.run_character_deep_job(row.id)
+    db.expire_all()
+    row = db.get(DistillRun, row.id)
+    assert row.status == "success", row.error
+    assert row.rule_count == 1
+    assert db.query(StyleCharacterProfile).filter_by(depth="deep").count() == 1
+
+
+def test_action_catalog_lists_deep_profile_action():
+    from app.agents.action_catalog import list_actions
+
+    rows = list_actions(query="对阿明做深度画像")
+    keys = [row["key"] for row in rows]
+    assert "character_deep_start" in keys
+
+
+def test_propose_operation_builds_deep_profile_card(db):
+    from app.agents import registry
+
+    novel = _seed(db)
+    project = _project(db, novel)
+    out = registry._impl_propose_operation(
+        db=db, project_id=project.id, action_key="character_deep_start",
+        params={"characters": ["阿明"], "max_groups": 4},
+    )
+    assert out["ok"] is True, out
+    card = out["pending_action"]
+    assert card["endpoint"].endswith("/character-profiles/deep")
+    assert card["body"]["characters"] == ["阿明"]
+    assert card["body"]["max_groups"] == 4

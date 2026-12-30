@@ -3362,6 +3362,57 @@ def _operation_payload(db: Any, project: Any, key: str,
             "path_params": {"pack_id": row.pack_id},
         }
 
+    if key == "character_deep_start":
+        from app.style.character_deep import (
+            MAX_CHARACTERS_LIMIT, MAX_GROUPS_LIMIT, estimate_cost,
+            select_characters,
+        )
+
+        ids = [int(x) for x in (project.reference_novel_ids or [])]
+        if not ids:
+            return {"note": "项目未选参考语料，无法做人物深度画像"}
+        novel_id = int(params.get("novel_id") or ids[0])
+        if novel_id not in ids:
+            return {"note": "novel_id 不在本项目的参考语料里"}
+        max_characters = max(1, min(int(params.get("max_characters") or 3),
+                                    MAX_CHARACTERS_LIMIT))
+        max_groups = max(1, min(int(params.get("max_groups") or 8),
+                                MAX_GROUPS_LIMIT))
+        raw_chars = params.get("characters") or []
+        if isinstance(raw_chars, str):
+            raw_chars = [raw_chars]
+        selected, invalid = select_characters(
+            db, novel_id, list(raw_chars) if raw_chars else None,
+            max_characters=max_characters)
+        if invalid:
+            return {"note": f"这些角色不在这本书的声纹卡里：{', '.join(invalid)}"}
+        if not selected:
+            return {"note": "没有可用角色（该书声纹卡为空）"}
+        estimate = estimate_cost(len(selected), max_groups)
+        return {
+            "kind": "character_deep_start",
+            "title": (f"启动人物深度画像：{len(selected)} 个角色"
+                      f"（约 {estimate['calls']} 次调用）"),
+            "detail": {
+                "characters": selected,
+                "novel_id": novel_id,
+                "max_groups": max_groups,
+                "estimate": estimate,
+                "risk_hint": (
+                    "这是高成本后台任务（约 15–60 分钟、数十万 tokens）；"
+                    "只对指定角色做全量出场分析，不会阻塞当前生成。"
+                ),
+            },
+            "body": {
+                "characters": selected,
+                "max_characters": len(selected),
+                "max_groups": max_groups,
+                "novel_id": novel_id,
+                "force": False,
+            },
+            "path_params": {"project_id": pid},
+        }
+
     return {"note": f"这个操作（{key}）已经放权，但服务端还没实现参数补全"}
 
 

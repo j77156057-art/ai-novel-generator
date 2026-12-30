@@ -109,6 +109,25 @@ class StyleEngineRunRequest(StrictRequest):
     force: bool = False
 
 
+class CharacterDeepRequest(StrictRequest):
+    """`POST /api/projects/{id}/character-profiles/deep` 的请求体。
+
+    深度画像按需触发（全量出场 map-reduce，15–60 分钟），不在 pipeline 内跑；
+    用户/agent 可指定角色与人数，控制成本。
+    """
+
+    #: 要深度画像的角色名（必须来自该书声纹卡）；不传 = 主角/女主优先取前 N。
+    characters: list[str] | None = None
+    #: 最多做几个角色（1–6）。
+    max_characters: int = 3
+    #: 每角色最多几个 map 组（1–16），组数越大覆盖越多、成本越高。
+    max_groups: int = 8
+    #: 目标书；不传 = 项目引用的第一本。
+    novel_id: int | None = None
+    #: True = 忽略已有任务/已完成产物，强制重跑。
+    force: bool = False
+
+
 class PlanExtensionRequest(StrictRequest):
     """`POST /api/projects/{id}/plan-extension` 的请求体。"""
 
@@ -958,6 +977,11 @@ def style_engine_status(
             StyleCharacterProfile.novel_id == nid,
             StyleCharacterProfile.status == "active",
         ).scalar() or 0
+        deep_profiles = db.query(func.count(StyleCharacterProfile.id)).filter(
+            StyleCharacterProfile.novel_id == nid,
+            StyleCharacterProfile.status == "active",
+            StyleCharacterProfile.depth == "deep",
+        ).scalar() or 0
         lens_row = db.query(StyleNarrativeLens).filter(
             StyleNarrativeLens.novel_id == nid,
             StyleNarrativeLens.status == "active",
@@ -987,6 +1011,7 @@ def style_engine_status(
             "scene_types": int(scenes),
             "voice_cards": int(voices),
             "character_profiles": int(profiles),
+            "character_profiles_deep": int(deep_profiles),
             "narrative_lenses": int(lenses),
             "plot_structure_cards": int(structure_cards),
             "plot_structure_stats": int(structure_stats),
@@ -2402,6 +2427,100 @@ class CharacterTemplateApplyRequest(StrictRequest):
 
     #: 要应用的模板产物 id（形如 `full:9a3f1166f4e6:1f2a3b4c`，**自带档位**）。
     template_id: str
+
+
+@router.post("/{project_id}/character-profiles/deep")
+def start_character_deep(
+    project_id: int,
+    body: CharacterDeepRequest,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+) -> dict:
+    """按需触发人物深度画像（全量出场 map-reduce，后台任务）。
+
+    产品口径：不在 corpus_pipeline 内同步跑（15–60 分钟），由用户/agent 指定
+    角色与人数后单独触发；pipeline 产出的 lite 档案立即可用，deep 完成后覆盖。
+    """
+    proj = db.get(Project, project_id)
+    if proj is None:
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
+    ids = [int(x) for x in (proj.reference_novel_ids or [])]
+    if not ids:
+        raise HTTPException(status_code=409, detail="项目未选参考语料，无法做人物深度画像")
+    novel_id = int(body.novel_id or ids[0])
+    if novel_id not in ids:
+        raise HTTPException(status_code=400, detail="novel_id 不在本项目的参考语料里")
+    from app.style.character_deep import (
+        MAX_CHARACTERS_LIMIT, MAX_GROUPS_LIMIT, estimate_cost, select_characters,
+    )
+
+    max_characters = max(1, min(int(body.max_characters or 3),
+                                MAX_CHARACTERS_LIMIT))
+    max_groups = max(1, min(int(body.max_groups or 8), MAX_GROUPS_LIMIT))
+    selected, invalid = select_characters(
+        db, novel_id, body.characters, max_characters=max_characters)
+    if invalid:
+        raise HTTPException(
+            status_code=400,
+            detail=f"这些角色不在这本书的声纹卡里：{', '.join(invalid)}",
+        )
+    if not selected:
+        raise HTTPException(status_code=409, detail="没有可用角色（声纹卡为空）")
+
+    active = db.query(DistillRun).filter(
+        DistillRun.novel_id == novel_id,
+        DistillRun.kind == "character_deep",
+        DistillRun.status.in_(("pending", "running")),
+    ).order_by(DistillRun.id.desc()).first()
+    if active is not None and not body.force:
+        return {
+            "job_id": active.id, "status": active.status, "kind": active.kind,
+            "novel_id": novel_id, "characters": selected, "reused": True,
+            "estimate": estimate_cost(len(selected), max_groups),
+        }
+
+    run = create_distill_run(
+        db, project_id, "deep", kind="character_deep",
+        scope={"characters": selected, "max_characters": max_characters,
+               "max_groups": max_groups},
+        novel_id=novel_id,
+    )
+    estimate = estimate_cost(len(selected), max_groups)
+    run.expected_minutes = int(estimate["minutes_serial"])
+    db.commit()
+    from app.style.character_deep_jobs import run_character_deep_job
+
+    background_tasks.add_task(run_character_deep_job, run.id)
+    return {
+        "job_id": run.id, "status": run.status, "kind": run.kind,
+        "novel_id": novel_id, "characters": selected, "reused": False,
+        "estimate": estimate,
+    }
+
+
+@router.get("/{project_id}/character-profiles/deep")
+def character_deep_status(project_id: int, db: Session = Depends(get_db)) -> dict:
+    """深度画像状态：lite/deep 份数 + 最近一条深度任务（可轮询 job_id）。"""
+    proj = db.get(Project, project_id)
+    if proj is None:
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
+    ids = [int(x) for x in (proj.reference_novel_ids or [])]
+    lite = deep = 0
+    if ids:
+        rows = db.query(StyleCharacterProfile).filter(
+            StyleCharacterProfile.novel_id.in_(ids),
+            StyleCharacterProfile.status == "active",
+        ).all()
+        deep = sum(1 for row in rows if (getattr(row, "depth", None) or "lite") == "deep")
+        lite = len(rows) - deep
+    latest = db.query(DistillRun).filter(
+        DistillRun.project_id == project_id,
+        DistillRun.kind == "character_deep",
+    ).order_by(DistillRun.id.desc()).first()
+    return {
+        "profiles": {"lite": lite, "deep": deep},
+        "job": distill_run_to_dict(latest) if latest is not None else None,
+    }
 
 
 @router.post("/{project_id}/character-template")
