@@ -67,6 +67,14 @@ WINDOW_RIGHT = 750
 MAX_BLOCK_CHARS = 2400
 #: 渲染时单角色上限。
 MAX_ONE_CHARACTER_CHARS = 700
+#: deep 档案（全量出场 map-reduce）允许更大的注入预算：
+#: 每角色 1600 字、整块 4800 字，否则深度证据会被和 lite 一样的截断吃掉。
+DEEP_MAX_BLOCK_CHARS = 4800
+DEEP_MAX_ONE_CHARACTER_CHARS = 1600
+DEEP_MAX_LIST_ITEMS = 8
+DEEP_ITEM_MAX_CHARS = 80
+DEEP_MAX_RELATIONS = 5
+DEEP_SPEECH_CHARS = 240
 #: 渲染时每类条目取几条 / 每条截多少字。
 MAX_LIST_ITEMS = 4
 ITEM_MAX_CHARS = 60
@@ -420,6 +428,14 @@ def _render_one(item: dict) -> str:
     """把一份档案渲染成短标签块（刻意不写成整段设定文档，避免被照抄）。"""
     field_evidence = item.get("field_evidence") or {}
     stats = item.get("evidence_stats") or {}
+    is_deep = (item.get("depth") == "deep"
+               or str(stats.get("level") or "") == "deep")
+    item_limit = DEEP_ITEM_MAX_CHARS if is_deep else ITEM_MAX_CHARS
+    list_limit = DEEP_MAX_LIST_ITEMS if is_deep else MAX_LIST_ITEMS
+    relation_limit = DEEP_MAX_RELATIONS if is_deep else MAX_RELATIONS
+    speech_limit = DEEP_SPEECH_CHARS if is_deep else 140
+    one_char_limit = (DEEP_MAX_ONE_CHARACTER_CHARS if is_deep
+                      else MAX_ONE_CHARACTER_CHARS)
 
     def _mark(field: str) -> str:
         status = str((field_evidence.get(field) or {}).get("status") or "inferred")
@@ -432,7 +448,7 @@ def _render_one(item: dict) -> str:
 
     parts: list[str] = []
     name = str(item.get("name") or "").strip() or "未知角色"
-    ident = _clip(item.get("身份"), 90)
+    ident = _clip(item.get("身份"), 90 if not is_deep else 160)
     parts.append(f"{name}（{ident}{_mark('身份')}）" if ident else name)
     level_cn = {"rich": "证据充足", "medium": "证据中等",
                 "thin": "证据不足",
@@ -450,33 +466,34 @@ def _render_one(item: dict) -> str:
                  + (f"；{evidence_text}" if evidence_text else "")
                  + "；〔推断〕字段无逐句证据")
 
-    speech = _clip(item.get("说话方式"), 140)
+    speech = _clip(item.get("说话方式"), speech_limit)
     if speech:
         parts.append(f"说话{_mark('说话方式')}：{speech}")
 
-    def _items(field: str, limit: int = MAX_LIST_ITEMS) -> list[str]:
+    def _items(field: str, limit: int | None = None) -> list[str]:
         raw = item.get(field)
         if isinstance(raw, str):
             raw = [raw]
         if not isinstance(raw, list):
             return []
-        return [_clip(x) for x in raw if str(x or "").strip()][:limit]
+        return [_clip(x, item_limit) for x in raw
+                if str(x or "").strip()][:list_limit if limit is None else limit]
 
     actions = _items("行为倾向")
     if actions:
         parts.append("行为" + _mark("行为倾向") + "：" + "；".join(actions))
-    bottom = _items("性格底线", 3)
+    bottom = _items("性格底线", 6 if is_deep else 3)
     if bottom:
         parts.append("底线" + _mark("性格底线") + "：" + "；".join(bottom))
 
     relations = item.get("关系网")
     if isinstance(relations, dict) and relations:
         rel_parts: list[str] = []
-        for person, rel in list(relations.items())[:MAX_RELATIONS]:
+        for person, rel in list(relations.items())[:relation_limit]:
             if not isinstance(rel, dict):
                 rel = {}
-            address = _clip(rel.get("称呼"), 40)
-            attitude = _clip(rel.get("态度"), 40)
+            address = _clip(rel.get("称呼"), 40 if not is_deep else 60)
+            attitude = _clip(rel.get("态度"), 40 if not is_deep else item_limit)
             label = str(person).strip()
             detail: list[str] = []
             if address:
@@ -488,13 +505,13 @@ def _render_one(item: dict) -> str:
         if rel_parts:
             parts.append("关系" + _mark("关系网") + "：" + "；".join(rel_parts))
 
-    history = _items("关键经历", 3)
+    history = _items("关键经历", 6 if is_deep else 3)
     if history:
         parts.append("经历" + _mark("关键经历") + "：" + "；".join(history))
 
     out = "。".join(p for p in parts if p)
-    if len(out) > MAX_ONE_CHARACTER_CHARS:
-        out = out[:MAX_ONE_CHARACTER_CHARS].rstrip("；;，, ") + "…"
+    if len(out) > one_char_limit:
+        out = out[:one_char_limit].rstrip("；;，, ") + "…"
     return out
 
 
@@ -531,12 +548,16 @@ def render_character_profiles_block(
     if not rows:
         return ""
     blocks: list[str] = []
+    deep_any = False
     for row in rows:
         name = str(row.name or "").strip()
         if not name or name not in wanted:
             continue
         item = dict(row.profile or {})
         item.setdefault("name", name)
+        if ((getattr(row, "depth", None) or item.get("depth")) == "deep"
+                or str((item.get("evidence_stats") or {}).get("level")) == "deep"):
+            deep_any = True
         try:
             text = _render_one(item)
         except Exception as exc:  # noqa: BLE001 —— 单角色渲染失败跳过
@@ -551,6 +572,7 @@ def render_character_profiles_block(
         return ""
     header = "【参考书人物写作档案（模型归纳的行为逻辑，只借写法不照搬人名/情节）】"
     body = "\n".join(f"- {block}" for block in blocks)
-    if len(body) > max_chars:
-        body = body[:max_chars].rsplit("\n", 1)[0]
+    budget = max(max_chars, DEEP_MAX_BLOCK_CHARS) if deep_any else max_chars
+    if len(body) > budget:
+        body = body[:budget].rsplit("\n", 1)[0]
     return f"{header}\n{body}"

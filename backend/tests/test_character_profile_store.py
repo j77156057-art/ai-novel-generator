@@ -216,3 +216,34 @@ def test_evidence_stats_recorded_and_rendered(db):
     db.commit()
     block = render_character_profiles_block(db, project)
     assert "证据：" in block and "窗口/" in block
+
+
+def test_deep_profile_gets_larger_injection_budget(db):
+    """deep 档案每角色 1600 字、列表 8 条；lite 仍是 700 字/4 条。"""
+    from app.style.character_profile_store import _render_one
+
+    long_profile = {
+        "name": "阿明",
+        "身份": "店里的伙计" * 10,
+        "说话方式": "短句，爱用「得嘞」" * 12,
+        "行为倾向": [f"情境{i}→反应{i}" for i in range(10)],
+        "性格底线": [f"不会做第{i}件事" for i in range(8)],
+        "关系网": {
+            f"人物{i}": {"称呼": f"称呼{i}", "态度": "亲"}
+            for i in range(5)
+        },
+        "关键经历": [f"第1章：经历{i}" for i in range(8)],
+        "field_evidence": {field: {"status": "observed_extracts"}
+                           for field in ("身份", "说话方式", "行为倾向",
+                                          "性格底线", "关系网", "关键经历")},
+        "evidence_stats": {"level": "deep", "windows": 32, "chars": 20000,
+                           "mentions": 100, "chapters_with_name": 10},
+    }
+    deep_text = _render_one(dict(long_profile, depth="deep"))
+    lite_profile = dict(long_profile)
+    lite_profile["evidence_stats"] = {"level": "rich", "windows": 8}
+    lite_text = _render_one(lite_profile)
+    assert len(deep_text) > len(lite_text)
+    # deep 关系取 5 人；lite 只取 3 人（前 4 条行为同理）
+    assert "人物4" in deep_text
+    assert "人物4" not in lite_text
