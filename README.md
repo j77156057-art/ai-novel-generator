@@ -450,6 +450,15 @@ docker-compose.yml   单容器 + SQLite（可选 postgres profile）
 - 验证：定向 19 文件 **285 passed**；全量门禁 **tests=7116**（25m01s）；CI success。
 - 仍差：9/36 字段仍纯推断（身份/关系描述缺 claim）；对高频主角仍是抽样（可做全量出场聚合）；成本上升。
 
+### Round 59：人物深度画像（全量出场 map-reduce + agent 按需提卡）（2026-12-30，未发版）
+
+- **按需独立 job**（`kind=character_deep`）：不阻塞 `corpus_pipeline`；lite 档案立即可用，deep 完成后覆盖；状态接口/前端显示「深度画像 N 份」。
+- **用户/agent 可控**：可指定 `characters`、`max_characters`（1–6）、`max_groups`（1–16）；agent 动作目录新增「启动人物深度画像」（确认卡后执行），服务端补全角色/人数/成本预估。
+- **map→verify→reduce**：map 只抽「字段+事实+逐字引文+章号」，引文回原文定位后才汇总；字段证据优先用已验证观察（`observed_extracts`），避免 reduce 没给 claims 时字段全变推断。
+- **真实验证**：刘十三 2 组+reduce，**3 次调用 / 23,851 tokens / 48 条观察全部通过**，六字段 `observed_extracts` → `deep_fields_verified`（lite 时只有 3 字段 verified）。
+- 验证：定向 10 文件 **148 passed**；前端 typecheck/build 通过；全量门禁 **tests=7125**（28m24s）；CI success。
+- 仍差：前端角色勾选/按钮、并发 map、深度画像对生成/对话的 A/B、inferred 注入策略。
+
 ---
 
 ## 测试与质量

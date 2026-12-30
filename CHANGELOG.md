@@ -3,6 +3,22 @@
 格式：`## 版本（YYYY-MM-DD）` + 分组条目（新增 / 变更 / 修复 / 安全）。
 版本号与根目录 `VERSION` 一致，`/healthz` 的 `version` 字段就是它。
 
+## 人物深度画像（全量出场 map-reduce，按需 + agent 可提卡）（2026-12-30，未发版）
+
+### 新增
+
+- **深度画像 builder**（`backend/app/style/character_deep.py`）：全书出场窗口 → 每组 16K 字、最多 `max_groups` 组；map 只抽「field+fact+逐字 quote+章号」并回原文核验；reduce 汇总六字段 + claims；字段证据优先用已验证观察（`observed_extracts`），其余 inferred/observed_names/chapter_located。
+- **独立后台任务**（`backend/app/style/character_deep_jobs.py`）：复用 `DistillRun` 状态/进度/通知，`usage_scope(source="character_deep:<novel>")` 计量；成功写 `depth="deep"` 覆盖 lite 档案。
+- **API**（`backend/app/routers/projects.py`）：`POST /projects/{id}/character-profiles/deep`（characters/max_characters/max_groups/novel_id/force，活动任务防重 + 成本预估）；`GET` 返回 lite/deep 份数与最近任务；status 每本书增 `character_profiles_deep`。
+- **agent 可控**（`agents/action_catalog.py` + `pending_actions.py` + `registry._operation_payload`）：动作 `character_deep_start`（触发词「深度画像/角色深度画像/人物深度画像」），服务端补角色白名单、人数/组数校验与成本预估，用户确认卡后执行。
+- `models.py`：`StyleCharacterProfile.depth`；`db.py` 迁移项；前端类型 + 状态卡显示。
+
+### 真实验证与门禁
+
+- 刘十三 2 组+reduce：**3 次调用 / 23,851 tokens / 48 条观察全部通过**；六字段 `observed_extracts` → `deep_fields_verified`（lite 时 3 字段 verified、3 字段弱证据）。
+- 定向 10 文件 **148 passed**；前端 `vue-tsc --noEmit` / `vite build` 通过；全量门禁 **tests=7125 failures=0 errors=0 skipped=0，1704.088s（28m24s）**（`gate/full-gate.xml`，SHA-256 `FDE5C326833474981906C15C838E146A9D3721A73CC041574F326F3329E813DE`）；代码提交 `b3da58e`，CI `52775628607` **success**；文档提交/最终 CI 见交付说明。
+- 仍差：前端角色勾选/按钮、并发 map、深度画像 A/B、inferred 注入策略。
+
 ## 人物档案扩证据量（推断质量取决于证据量）（2026-12-30，未发版）
 
 ### 变更
