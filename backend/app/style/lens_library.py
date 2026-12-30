@@ -10,8 +10,9 @@
 
 1. **书级产物**：`novel_id` 一行，多项目复用，不重复付费；
 2. **去掉离线成对验证**：每个候选镜头省 3 次调用。镜头初始胜率记 0.5（中性），
-   生成后由 `apply_lens_usage` 按门禁结果更新；`usage>=5 且 win_rate<0.35`
-   自动 retired——判别力交给**真实生成反馈**，而不是小模型离线投票；
+   生成后由 `apply_lens_usage` 按门禁结果更新；`usage>=8 且 win_rate<0.25`
+   自动 retired（Round62 调参：旧 5 次/0.35 在 10 章长跑里退了 2/3 的镜头，
+   相当于一失败就轮换）——判别力交给**真实生成反馈**，而不是小模型离线投票；
 3. **不写仓库文件**：旧实现蒸馏时读写 `backend/data/narrative_lenses.json`，
    pipeline 里那样做会脏 git 且多进程冲突；这里只读该文件作为**跨书镜头池**
    （冷启动参考），不写回；
@@ -59,6 +60,11 @@ RENDER_PATTERNS = 3
 DEFAULT_POOL = Path(__file__).resolve().parents[2] / "data" / "narrative_lenses.json"
 #: 角色名替换后的占位符。
 NAME_PLACEHOLDER = "某角色"
+#: 镜头退休阈值（Round62 调参）：旧值 5 次/0.35 在 10 章长跑里退了 2/3 的镜头，
+#: 且一次失败就让胜率掉到 0.4，等于「一失败就轮换」。改为至少 8 次使用、
+#: 胜率低于 0.25 才退休；未满样本的镜头在排序里仍有保底。
+RETIRE_MIN_USAGE = 8
+RETIRE_WIN_RATE = 0.25
 
 
 def _chapter_texts(db: Session, novel_id: int, *, max_chapters: int = 300) -> list[tuple[int, str]]:
@@ -375,13 +381,14 @@ def render_lens_block_for_project(
         旧口径直接比 `win_rate`：未用过的镜头默认 0.5，用过的失败一次降到 0.4，
         于是「新镜头 0.5 > 用过的 0.4」——实测第 5 章就把两个已用镜头换掉了，
         长跑会变成「一失败就换」的轮换。这里对未用镜头给 0.45（不确定先验），
-        对已用但还没到退休阈值（usage<5）的镜头给 0.5 保底，先让它们跑满样本。
+        对已用但还没到退休阈值（usage<RETIRE_MIN_USAGE）的镜头给 0.5 保底，
+        先让它们跑满样本。
         """
         usage = int(item.get("usage") or 0)
         rate = float(item.get("win_rate") or 0.5)
         if usage <= 0:
             return 0.45
-        if usage < 5:
+        if usage < RETIRE_MIN_USAGE:
             return max(rate, 0.5)
         return rate
 
@@ -440,7 +447,8 @@ def apply_lens_usage(
         row["usage"] = int(row.get("usage") or 0) + 1
         if failed:
             row["win_rate"] = round(0.8 * float(row.get("win_rate") or 0.5), 4)
-        if (row["usage"] >= 5 and float(row["win_rate"] or 0.0) < 0.35):
+        if (row["usage"] >= RETIRE_MIN_USAGE
+                and float(row["win_rate"] or 0.0) < RETIRE_WIN_RATE):
             row["status"] = "retired"
         updated += 1
     payload["lenses"] = lenses

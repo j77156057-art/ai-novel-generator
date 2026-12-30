@@ -128,6 +128,16 @@ class CharacterDeepRequest(StrictRequest):
     force: bool = False
 
 
+class CharacterMapRequest(StrictRequest):
+    """`PUT /api/projects/{id}/character-map` 的请求体。
+
+    项目人物 → 参考书角色的手动映射：不同名时声纹卡/人物档案默认不注入，
+    映射后按参考角色的写法借「怎么说话、会怎么做」，但不把参考书人名带进正文。
+    """
+
+    mapping: dict[str, str] = {}
+
+
 class PlanExtensionRequest(StrictRequest):
     """`POST /api/projects/{id}/plan-extension` 的请求体。"""
 
@@ -973,10 +983,26 @@ def style_engine_status(
             StyleVoiceCard.novel_id == nid,
             StyleVoiceCard.status == "active",
         ).scalar() or 0
+        voice_names = [
+            str(row.name).strip()
+            for row in db.query(StyleVoiceCard).filter(
+                StyleVoiceCard.novel_id == nid,
+                StyleVoiceCard.status == "active",
+            ).order_by(StyleVoiceCard.id).all()
+            if str(row.name or "").strip()
+        ]
         profiles = db.query(func.count(StyleCharacterProfile.id)).filter(
             StyleCharacterProfile.novel_id == nid,
             StyleCharacterProfile.status == "active",
         ).scalar() or 0
+        profile_names = [
+            str(row.name).strip()
+            for row in db.query(StyleCharacterProfile).filter(
+                StyleCharacterProfile.novel_id == nid,
+                StyleCharacterProfile.status == "active",
+            ).order_by(StyleCharacterProfile.id).all()
+            if str(row.name or "").strip()
+        ]
         deep_profiles = db.query(func.count(StyleCharacterProfile.id)).filter(
             StyleCharacterProfile.novel_id == nid,
             StyleCharacterProfile.status == "active",
@@ -1010,8 +1036,10 @@ def style_engine_status(
             "cards_active": sum(1 for c in book_cards if c.status == "active"),
             "scene_types": int(scenes),
             "voice_cards": int(voices),
+            "voice_card_names": voice_names,
             "character_profiles": int(profiles),
             "character_profiles_deep": int(deep_profiles),
+            "profile_names": profile_names,
             "narrative_lenses": int(lenses),
             "plot_structure_cards": int(structure_cards),
             "plot_structure_stats": int(structure_stats),
@@ -1022,6 +1050,10 @@ def style_engine_status(
         "project_id": project.id,
         "novel_ids": ids,
         "engine_ready": corpus_engine_ready(db, project),
+        "character_map": (
+            dict(project.character_map)
+            if isinstance(project.character_map, dict) else {}
+        ),
         "novels": novels,
     }
 
@@ -2427,6 +2459,90 @@ class CharacterTemplateApplyRequest(StrictRequest):
 
     #: 要应用的模板产物 id（形如 `full:9a3f1166f4e6:1f2a3b4c`，**自带档位**）。
     template_id: str
+
+
+def _project_characters_for_map(db: Session, project: Project) -> list[str]:
+    bible = project.plot_bible if isinstance(project.plot_bible, dict) else {}
+    names = []
+    for item in (bible.get("characters") or []):
+        if isinstance(item, dict) and str(item.get("name") or "").strip():
+            names.append(str(item["name"]).strip())
+    return names
+
+
+def _reference_characters_for_map(db: Session, novel_ids: list[int]) -> list[dict]:
+    """参考书可映射角色：声纹卡 + 人物档案里的名字（去重）。"""
+    out: dict[tuple[int, str], dict] = {}
+    for row in db.query(StyleVoiceCard).filter(
+        StyleVoiceCard.novel_id.in_(novel_ids),
+        StyleVoiceCard.status == "active",
+    ).order_by(StyleVoiceCard.novel_id, StyleVoiceCard.id).all():
+        name = str(row.name or "").strip()
+        if name:
+            out.setdefault((int(row.novel_id), name), {
+                "novel_id": int(row.novel_id), "name": name,
+                "role": row.role, "source": "voice_card",
+            })
+    for row in db.query(StyleCharacterProfile).filter(
+        StyleCharacterProfile.novel_id.in_(novel_ids),
+        StyleCharacterProfile.status == "active",
+    ).order_by(StyleCharacterProfile.novel_id, StyleCharacterProfile.id).all():
+        name = str(row.name or "").strip()
+        if not name:
+            continue
+        key = (int(row.novel_id), name)
+        if key in out:
+            continue
+        out[key] = {
+            "novel_id": int(row.novel_id), "name": name,
+            "role": getattr(row, "role", None), "source": "profile",
+        }
+    return sorted(out.values(), key=lambda item: (item["novel_id"], item["name"]))
+
+
+@router.get("/{project_id}/character-map")
+def get_character_map(project_id: int, db: Session = Depends(get_db)) -> dict:
+    proj = db.get(Project, project_id)
+    if proj is None:
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
+    ids = [int(x) for x in (proj.reference_novel_ids or [])]
+    return {
+        "mapping": dict(proj.character_map) if isinstance(proj.character_map, dict) else {},
+        "project_characters": _project_characters_for_map(db, proj),
+        "reference_characters": _reference_characters_for_map(db, ids) if ids else [],
+    }
+
+
+@router.put("/{project_id}/character-map")
+def save_character_map(
+    project_id: int, body: CharacterMapRequest,
+    db: Session = Depends(get_db),
+) -> dict:
+    """保存项目人物→参考书角色映射；未知人名直接 400，不静默存坏映射。"""
+    proj = db.get(Project, project_id)
+    if proj is None:
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
+    project_names = set(_project_characters_for_map(db, proj))
+    ids = [int(x) for x in (proj.reference_novel_ids or [])]
+    refs = _reference_characters_for_map(db, ids) if ids else []
+    ref_names = {item["name"] for item in refs}
+    cleaned: dict[str, str] = {}
+    for project_name, ref_name in (body.mapping or {}).items():
+        project_name = str(project_name or "").strip()
+        ref_name = str(ref_name or "").strip()
+        if not project_name or not ref_name:
+            continue
+        if project_name not in project_names:
+            raise HTTPException(status_code=400,
+                                detail=f"项目里没有人物「{project_name}」")
+        if ref_name not in ref_names:
+            raise HTTPException(status_code=400,
+                                detail=f"参考书里没有角色「{ref_name}」")
+        cleaned[project_name] = ref_name
+    proj.character_map = cleaned or None
+    db.commit()
+    db.refresh(proj)
+    return {"mapping": cleaned}
 
 
 @router.post("/{project_id}/character-profiles/deep")

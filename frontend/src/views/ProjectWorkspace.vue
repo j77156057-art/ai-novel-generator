@@ -26,6 +26,7 @@ import LiteraryReading from "@/components/LiteraryReading.vue";
 import DeslopReport from "@/components/DeslopReport.vue";
 import AuthorialShadowReport from "@/components/AuthorialShadowReport.vue";
 import AuthorialContractPanel from "@/components/AuthorialContractPanel.vue";
+import StyleCharacterPanel from "@/components/StyleCharacterPanel.vue";
 import ContractAcceptanceReport from "@/components/ContractAcceptanceReport.vue";
 import CandidateAdjudication from "@/components/CandidateAdjudication.vue";
 import WorldEvidence from "@/components/WorldEvidence.vue";
@@ -5791,6 +5792,12 @@ onUnmounted(() => {
           <button class="btn ghost" @click="loadEngineStatus">刷新状态</button>
         </div>
         <p v-if="engineMsg" class="notice info distill-inline">{{ engineMsg }}</p>
+        <!-- 人物映射 / 档案可信度 / 深度画像（Round62）：状态行之外需要独立加载与轮询 -->
+        <StyleCharacterPanel
+          v-if="engineStatus && engineStatus.novels.length"
+          :project-id="projectId"
+          :books="engineStatus.novels"
+        />
       </template>
     </div>
 

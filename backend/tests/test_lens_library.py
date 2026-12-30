@@ -165,21 +165,57 @@ def test_render_block_empty_without_book_payload(db):
     assert render_lens_block_for_project(db, project) == ""
 
 
-def test_apply_lens_usage_retires_low_win_rate_after_five_uses(db):
+def test_apply_lens_usage_retires_low_win_rate_after_eight_uses(db):
+    """Round62 阈值：满 8 次且胜率 <0.25 才退休（旧 5 次/0.35 太激进）。"""
     novel = _seed(db)
     build_lenses_for_novel(db, novel.id, provider=FakeProvider())
     project = Project(title="项目", reference_novel_ids=[novel.id])
     db.add(project)
     db.commit()
     used = [{"id": "信息差窗口", "name": "信息差窗口"}]
-    for _ in range(5):
+    for _ in range(8):
         apply_lens_usage(db, project, used, failed=True)
     overlay = (project.narrative_lenses or {})["lenses"]
     row = next(item for item in overlay if item["name"] == "信息差窗口")
-    assert row["usage"] == 5
+    assert row["usage"] == 8
     assert row["status"] == "retired"
     # retired 之后不再进渲染块。
     assert "信息差窗口" not in render_lens_block_for_project(db, project)
+
+
+def test_apply_lens_usage_keeps_lens_before_eight_uses(db):
+    """连续失败 7 次也不退休：样本太少时先留着跑满 8 次。"""
+    novel = _seed(db)
+    build_lenses_for_novel(db, novel.id, provider=FakeProvider())
+    project = Project(title="项目", reference_novel_ids=[novel.id])
+    db.add(project)
+    db.commit()
+    used = [{"id": "信息差窗口", "name": "信息差窗口"}]
+    for _ in range(7):
+        apply_lens_usage(db, project, used, failed=True)
+    row = next(item for item in (project.narrative_lenses or {})["lenses"]
+               if item["name"] == "信息差窗口")
+    assert row["usage"] == 7
+    assert row["status"] == "active"
+    assert "信息差窗口" in render_lens_block_for_project(db, project)
+
+
+def test_apply_lens_usage_keeps_moderate_win_rate(db):
+    """胜率 0.4（只有 1 次失败）即便用满 10 次也不退休。"""
+    novel = _seed(db)
+    build_lenses_for_novel(db, novel.id, provider=FakeProvider())
+    project = Project(title="项目", reference_novel_ids=[novel.id])
+    db.add(project)
+    db.commit()
+    used = [{"id": "信息差窗口", "name": "信息差窗口"}]
+    apply_lens_usage(db, project, used, failed=True)
+    for _ in range(9):
+        apply_lens_usage(db, project, used, failed=False)
+    row = next(item for item in (project.narrative_lenses or {})["lenses"]
+               if item["name"] == "信息差窗口")
+    assert row["usage"] == 10
+    assert row["win_rate"] == 0.4
+    assert row["status"] == "active"
 
 
 def test_render_block_applies_overlay_win_rate_ranking(db):
@@ -216,7 +252,7 @@ def test_engine_lens_block_keeps_book_detail_after_overlay(db):
 
 
 def test_lens_ranking_keeps_used_lenses_before_retire_threshold(db):
-    """已用但未满 5 次的镜头不应被「未用=0.5」的新镜头挤出（Round47）。"""
+    """已用但未满退休阈值的镜头不应被「未用=0.5」的新镜头挤出（Round47/62）。"""
     novel = _seed(db)
     db.add(StyleNarrativeLens(
         novel_id=novel.id, status="active",

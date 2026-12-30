@@ -212,6 +212,9 @@ def _migrate_sqlite_columns(target_engine=None) -> None:  # noqa: ANN001
         # nullable：老项目补 NULL = 未跑过镜头蒸馏，生成行为与加列前逐字一致。
         # 漏这一项的后果与 style_narrative 相同：老库 SELECT projects.* 直接炸。
         ("projects", "narrative_lenses", "JSON"),
+        # —— 人物映射（2026-12-31）：项目角色 → 参考书角色，跨名借用声纹/档案 ——
+        # nullable：老项目补 NULL = 不映射（与加列前行为一致）。
+        ("projects", "character_map", "JSON"),
         # —— 文风蒸馏三档：项目级「用哪一档算」的偏好（full/balanced/fast）——
         # nullable：既有项目的 style_narrative 是按默认完整档算的，补 NULL 不破坏它们。
         # 漏这一项的后果与 style_narrative 相同：老库 SELECT projects.* 直接炸。

@@ -419,6 +419,21 @@ def _project_character_names(project: Project) -> set[str]:
     return names
 
 
+def _mapped_reference_names(project: Project) -> dict[str, str]:
+    """参考角色名 → 项目角色名（来自项目 character_map）。"""
+    raw = getattr(project, "character_map", None)
+    if not isinstance(raw, dict):
+        return {}
+    project_names = _project_character_names(project)
+    out: dict[str, str] = {}
+    for project_name, ref_name in raw.items():
+        project_name = str(project_name or "").strip()
+        ref_name = str(ref_name or "").strip()
+        if project_name in project_names and ref_name:
+            out.setdefault(ref_name, project_name)
+    return out
+
+
 def _clip(text: object, limit: int = ITEM_MAX_CHARS) -> str:
     s = str(text or "").strip().rstrip("。．.；;，,")
     return s if len(s) <= limit else s[:limit] + "…"
@@ -450,6 +465,9 @@ def _render_one(item: dict) -> str:
     name = str(item.get("name") or "").strip() or "未知角色"
     ident = _clip(item.get("身份"), 90 if not is_deep else 160)
     parts.append(f"{name}（{ident}{_mark('身份')}）" if ident else name)
+    mapped_from = str(item.get("_mapped_from") or "").strip()
+    if mapped_from:
+        parts.append(f"（对应参考角色：{mapped_from}，只借行为逻辑）")
     level_cn = {"rich": "证据充足", "medium": "证据中等",
                 "thin": "证据不足",
                 "deep": "深度画像"}.get(str(stats.get("level")), "")
@@ -535,7 +553,8 @@ def render_character_profiles_block(
     if not ids:
         return ""
     wanted = _project_character_names(project)
-    if not wanted:
+    mapped = _mapped_reference_names(project)
+    if not wanted and not mapped:
         return ""
     rows = db.scalars(
         select(StyleCharacterProfile)
@@ -551,10 +570,17 @@ def render_character_profiles_block(
     deep_any = False
     for row in rows:
         name = str(row.name or "").strip()
-        if not name or name not in wanted:
+        if not name:
+            continue
+        if name not in wanted and name not in mapped:
             continue
         item = dict(row.profile or {})
-        item.setdefault("name", name)
+        label = mapped.get(name)
+        if label:
+            item["name"] = label
+            item["_mapped_from"] = name
+        else:
+            item.setdefault("name", name)
         if ((getattr(row, "depth", None) or item.get("depth")) == "deep"
                 or str((item.get("evidence_stats") or {}).get("level")) == "deep"):
             deep_any = True

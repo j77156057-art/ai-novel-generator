@@ -6566,8 +6566,12 @@ export interface StyleEngineBook {
   scene_types: number;
   /** 该书 active 人物声纹卡数（L2 声纹，2026-12-30 起随分析自动建）。 */
   voice_cards: number;
+  /** 声纹卡角色名（人物映射下拉框的候选）。 */
+  voice_card_names: string[];
   /** 该书 active 人物写作档案数（L2 人物，2026-12-30 起随分析自动建）。 */
   character_profiles: number;
+  /** 人物档案角色名（人物映射下拉框的候选）。 */
+  profile_names: string[];
   /** 其中已完成深度画像（全量出场 map-reduce）的份数。 */
   character_profiles_deep: number;
   /** 该书 active 镜头数（书级镜头档案，2026-12-30 起随分析自动建）。 */
@@ -6586,7 +6590,56 @@ export interface StyleEngineStatus {
   novel_ids: number[];
   /** 生成预检看的就绪标记：至少一本书分析完成且有 active 卡。 */
   engine_ready: boolean;
+  /** 项目人物 → 参考书角色 的手动映射（空对象 = 不映射）。 */
+  character_map: Record<string, string>;
   novels: StyleEngineBook[];
+}
+
+/** 参考书角色候选（GET /projects/{id}/character-map）。 */
+export interface CharacterMapReference {
+  novel_id: number;
+  name: string;
+  role: string | null;
+  /** voice_card | profile（同一角色可能两者都有，后端已去重）。 */
+  source: string;
+}
+
+/** 项目人物 ↔ 参考书角色 映射（GET/PUT /projects/{id}/character-map）。 */
+export interface CharacterMapResponse {
+  mapping: Record<string, string>;
+  project_characters: string[];
+  reference_characters: CharacterMapReference[];
+}
+
+/** PUT /projects/{id}/character-map 的回执。 */
+export interface CharacterMapSaveResponse {
+  mapping: Record<string, string>;
+}
+
+/** 深度画像成本预估（非计量，实际以 usage 为准）。 */
+export interface CharacterDeepEstimate {
+  calls: number;
+  tokens: number;
+  minutes_serial: number;
+  note: string;
+}
+
+/** POST /projects/{id}/character-profiles/deep 的回执。 */
+export interface CharacterDeepStartResponse {
+  job_id: number;
+  status: string;
+  kind: string;
+  novel_id: number;
+  characters: string[];
+  /** true = 复用已有活动任务，没有新起任务。 */
+  reused: boolean;
+  estimate: CharacterDeepEstimate;
+}
+
+/** GET /projects/{id}/character-profiles/deep 的状态。 */
+export interface CharacterDeepStatus {
+  profiles: { lite: number; deep: number };
+  job: DistillJob | null;
 }
 
 /** POST /projects/{id}/style-engine/run 的回执。 */

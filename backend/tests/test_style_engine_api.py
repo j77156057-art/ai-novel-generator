@@ -194,6 +194,85 @@ def test_character_deep_endpoints_start_and_reuse(client, db, monkeypatch):
     assert bad.status_code == 400
 
 
+def test_character_map_get_and_put(client, db):
+    """人物映射：GET 给出项目人物 + 参考角色候选，PUT 校验并保存。"""
+    from app.models import StyleCharacterProfile, StyleVoiceCard
+
+    project = _project(db, status="done", card=True)
+    nid = int(project.reference_novel_ids[0])
+    project.plot_bible = {"characters": [
+        {"name": "程野", "role": "主角"}, {"name": "许南", "role": "女主"},
+    ]}
+    db.add_all([
+        StyleVoiceCard(
+            novel_id=nid, card_id="vc_map_1", name="林川", role="主角",
+            status="active", lines=[], habits="",
+        ),
+        StyleCharacterProfile(
+            novel_id=nid, card_id="cp_map_1", name="林川",
+            profile={"name": "林川", "身份": "少年"}, status="active",
+        ),
+        StyleCharacterProfile(
+            novel_id=nid, card_id="cp_map_2", name="苏晚",
+            profile={"name": "苏晚", "身份": "少女"}, status="active",
+        ),
+    ])
+    db.commit()
+    resp = client.get(f"/api/projects/{project.id}/character-map")
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["project_characters"] == ["程野", "许南"]
+    assert {item["name"] for item in body["reference_characters"]} == {
+        "林川", "苏晚"}
+    assert body["mapping"] == {}
+
+    ok = client.put(
+        f"/api/projects/{project.id}/character-map",
+        json={"mapping": {"程野": "林川", "许南": "苏晚"}},
+    )
+    assert ok.status_code == 200, ok.text
+    assert ok.json()["mapping"] == {"程野": "林川", "许南": "苏晚"}
+    assert client.get(
+        f"/api/projects/{project.id}/character-map").json()["mapping"] == {
+            "程野": "林川", "许南": "苏晚"}
+
+    bad_project_char = client.put(
+        f"/api/projects/{project.id}/character-map",
+        json={"mapping": {"查无此人": "林川"}},
+    )
+    assert bad_project_char.status_code == 400
+    bad_ref_char = client.put(
+        f"/api/projects/{project.id}/character-map",
+        json={"mapping": {"程野": "查无此人"}},
+    )
+    assert bad_ref_char.status_code == 400
+    # 非法请求不改已存映射
+    assert client.get(
+        f"/api/projects/{project.id}/character-map").json()["mapping"] == {
+            "程野": "林川", "许南": "苏晚"}
+
+
+def test_status_exposes_character_names_for_mapping_ui(client, db):
+    """参考书分析卡要给出可映射名字（声纹卡 + 人物档案）。"""
+    from app.models import StyleCharacterProfile, StyleVoiceCard
+
+    project = _project(db, status="done", card=True)
+    nid = int(project.reference_novel_ids[0])
+    db.add_all([
+        StyleVoiceCard(novel_id=nid, card_id="vc_names", name="阿明",
+                       status="active", lines=[], habits=""),
+        StyleCharacterProfile(novel_id=nid, card_id="cp_names", name="阿明",
+                              profile={"name": "阿明"}, status="active"),
+    ])
+    db.commit()
+    body = client.get(
+        f"/api/projects/{project.id}/style-engine/status").json()
+    book = body["novels"][0]
+    assert book["voice_card_names"] == ["阿明"]
+    assert book["profile_names"] == ["阿明"]
+    assert body["character_map"] == {}
+
+
 def test_status_reports_failed_pipeline(client, db):
     project = _project(db, status="failed", card=False)
     resp = client.get(f"/api/projects/{project.id}/style-engine/status")

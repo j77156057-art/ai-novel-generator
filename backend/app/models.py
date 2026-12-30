@@ -97,6 +97,10 @@ class Project(Base):
     # 本字段只提供「该用哪些观察角度审场景」，生成时作为独立的【镜头档案】块注入。
     # 空表示「尚未跑过镜头蒸馏」，此时生成行为与加这一列之前逐字一致。
     narrative_lenses = Column(JSON, nullable=True)
+    #: 项目人物 → 参考书角色 的手动映射（`{"项目角色": "参考角色"}`）。
+    #: 不同名时声纹卡/人物档案默认不注入；有映射后按映射借写法，只借说话/行为
+    #: 逻辑，不把参考书人名带进正文。
+    character_map = Column(JSON, nullable=True)
     # 叙事蒸馏档位（full / balanced / fast，见 app.style.narrative.TIER_REGISTRY）。
     # 项目级偏好：用户选「快速档试跑」后落在这里，后续 build-narrative 与生成链路
     # 都按它来，不必每次重新选。空 = 未选 = 完整档（默认档）。

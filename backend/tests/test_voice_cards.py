@@ -150,6 +150,28 @@ def test_build_and_map(db):
     assert "我太忙了！" in block
 
 
+def test_character_map_forces_pairing(db):
+    """手动映射优先于自动打分：项目角色可绑到性别/年龄都不同的参考角色。"""
+    novel_id = _seed_novel(db)
+    project = _project(db, novel_id)
+    build_voice_cards_for_novel(
+        db, novel_id, force=True, provider=_FakeProvider(LABELS),
+    )
+    project.character_map = {"程野": "苏晚", "许南": "林川"}
+    db.commit()
+    block = render_voice_block_for_project(db, project)
+    # 强制配对要在块里标出来，且用参考角色的写法（不是自动配对的那一对）。
+    assert "对应参考角色：苏晚" in block
+    assert "对应参考角色：林川" in block
+    cheng_line = next(line for line in block.splitlines()
+                      if line.startswith("- 程野"))
+    assert "语气软，常追问" in cheng_line      # 苏晚的习惯
+    # 参考书人名仍然不能进提示词（去掉「对应参考角色」标注后再查）。
+    import re
+    stripped = re.sub(r"对应参考角色：[^，）]*", "", block)
+    assert "林川" not in stripped and "苏晚" not in stripped
+
+
 def test_idempotent_build(db):
     novel_id = _seed_novel(db)
     first = build_voice_cards_for_novel(

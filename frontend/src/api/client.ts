@@ -6,6 +6,10 @@ import type {
   EnsembleOffer,
   ChapterState,
   PlanChoice,
+  CharacterDeepStartResponse,
+  CharacterDeepStatus,
+  CharacterMapResponse,
+  CharacterMapSaveResponse,
   StyleEngineRunResponse,
   StyleEngineStatus,
   ActionProposalCreateRequest,
@@ -887,6 +891,43 @@ export const api = {
     request<StyleEngineRunResponse>(
       `/projects/${projectId}/style-engine/run`,
       jsonInit("POST", { novel_id: novelId ?? null, force }),
+    ),
+
+  /**
+   * 人物映射（项目人物 → 参考书角色）。
+   *
+   * 不同名时人物档案不注入；映射后按参考角色的行为逻辑借写法，
+   * 但参考书人名不会进正文（声纹/档案块里只出现项目角色名）。
+   */
+  characterMap: (projectId: number) =>
+    request<CharacterMapResponse>(`/projects/${projectId}/character-map`),
+
+  saveCharacterMap: (projectId: number, mapping: Record<string, string>) =>
+    request<CharacterMapSaveResponse>(
+      `/projects/${projectId}/character-map`,
+      jsonInit("PUT", { mapping }),
+    ),
+
+  /** 按需触发人物深度画像（全量出场 map-reduce，后台 job）。 */
+  startCharacterDeep: (
+    projectId: number,
+    body: {
+      characters?: string[] | null;
+      max_characters?: number;
+      max_groups?: number;
+      novel_id?: number | null;
+      force?: boolean;
+    },
+  ) =>
+    request<CharacterDeepStartResponse>(
+      `/projects/${projectId}/character-profiles/deep`,
+      jsonInit("POST", body),
+    ),
+
+  /** 深度画像状态：lite/deep 份数 + 最近任务（可轮询）。 */
+  characterDeepStatus: (projectId: number) =>
+    request<CharacterDeepStatus>(
+      `/projects/${projectId}/character-profiles/deep`,
     ),
 
   // ---------- 文风蒸馏（后台任务 + 进度条） ----------

@@ -1348,13 +1348,45 @@ def _match_score(project_char: dict, ref: dict) -> float:
     return score
 
 
+def _find_ref_index(cards: list[StyleVoiceCard], ref_name: str) -> int | None:
+    for index, card in enumerate(cards):
+        if str(card.name or "").strip() == ref_name:
+            return index
+        scope = card.scope if isinstance(card.scope, dict) else {}
+        aliases = [str(a).strip() for a in (scope.get("aliases") or [])]
+        if ref_name in aliases:
+            return index
+    return None
+
+
 def _map_cards_to_characters(
     cards: list[StyleVoiceCard],
     characters: list[dict],
     limit: int = 4,
+    mapping: dict[str, str] | None = None,
 ) -> list[dict]:
+    """项目人物 ↔ 参考角色。`mapping`（项目名→参考名）优先于自动打分。"""
     refs = [_card_profile(card, rank) for rank, card in enumerate(cards)]
     chars = [_char_profile(char, index) for index, char in enumerate(characters)]
+    forced: list[dict] = []
+    forced_chars: set[int] = set()
+    forced_refs: set[int] = set()
+    if isinstance(mapping, dict):
+        by_char = {str(c.get("name") or "").strip(): i
+                   for i, c in enumerate(characters)}
+        for project_name, ref_name in mapping.items():
+            project_name = str(project_name or "").strip()
+            ref_name = str(ref_name or "").strip()
+            ci = by_char.get(project_name)
+            if ci is None or ci in forced_chars or not ref_name:
+                continue
+            ri = _find_ref_index(cards, ref_name)
+            if ri is None or ri in forced_refs:
+                continue
+            forced.append({"project": characters[ci], "card": cards[ri],
+                           "score": 99, "forced": True})
+            forced_chars.add(ci)
+            forced_refs.add(ri)
     # 剧情圣经第一条是主角；前三条里第一个「异性」通常是女主/男主。
     lead_gender = chars[0]["gender"] if chars else ""
     for index, char in enumerate(chars[:3]):
@@ -1378,7 +1410,9 @@ def _map_cards_to_characters(
 
     used_chars: set[int] = set()
     used_refs: set[int] = set()
-    out: list[dict] = []
+    used_chars.update(forced_chars)
+    used_refs.update(forced_refs)
+    out: list[dict] = list(forced)
     for score, ci, ri in scored:
         if score < 4:
             break
@@ -1398,6 +1432,7 @@ def retrieve_voice_cards(
     *,
     query: str = "",
     limit: int = 4,
+    mapping: dict[str, str] | None = None,
 ) -> tuple[list[dict], set[str]]:
     """按项目人物取声纹卡；返回 `(配对, 未映射的参考名)`。"""
     novel_ids = _reference_novel_ids(project)
@@ -1415,7 +1450,8 @@ def retrieve_voice_cards(
     if not characters:
         return [], set()
 
-    pairs = _map_cards_to_characters(list(cards), characters, limit=limit)
+    pairs = _map_cards_to_characters(
+        list(cards), characters, limit=limit, mapping=mapping)
     if query:
         pairs.sort(
             key=lambda pair: (
@@ -1496,6 +1532,8 @@ def render_voice_block(
             str(item) for item in (card.role, card.gender, card.age_band)
             if str(item or "").strip()
         ]
+        if pair.get("forced"):
+            labels.append(f"对应参考角色：{card.name}，只借语气不照搬人名")
         label = f"（{'，'.join(labels)}）" if labels else ""
         lines.append(f"- {name}{label}：{card.habits}")
         samples = _render_samples(card, alias_map, forbidden_names or set())
@@ -1516,7 +1554,11 @@ def render_voice_block_for_project(
     if os.environ.get(DISABLE_ENV) == "1":
         return ""
     try:
-        pairs, forbidden = retrieve_voice_cards(db, project, query=query)
+        mapping = getattr(project, "character_map", None)
+        pairs, forbidden = retrieve_voice_cards(
+            db, project, query=query,
+            mapping=mapping if isinstance(mapping, dict) else None,
+        )
         return render_voice_block(
             pairs, forbidden_names=forbidden, max_chars=max_chars
         )

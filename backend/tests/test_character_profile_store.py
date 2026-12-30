@@ -169,6 +169,27 @@ def test_render_empty_when_no_name_match(db):
     assert render_character_profiles_block(db, project) == ""
 
 
+def test_character_map_renders_project_name_with_reference_note(db):
+    """项目角色不同名时，映射后注入该参考角色档案，并标注「对应参考角色」。"""
+    novel = _seed(db)
+    build_character_profiles_for_novel(db, novel.id, provider=FakeProvider())
+    project = Project(
+        title="映射项目", reference_novel_ids=[novel.id],
+        plot_bible={"characters": [{"name": "张三", "role": "伙计"}]},
+        character_map={"张三": "阿明"},
+    )
+    db.add(project)
+    db.commit()
+    block = render_character_profiles_block(db, project)
+    assert "- 张三（店里的伙计" in block
+    assert "对应参考角色：阿明" in block
+    assert "被东家催时" in block
+    # 反向：映射到不存在的参考角色名时不注入、也不报错。
+    project.character_map = {"张三": "查无此人"}
+    db.commit()
+    assert render_character_profiles_block(db, project) == ""
+
+
 def test_claims_verify_field_and_mark_inferred_fields(db):
     """有逐句 claim 的字段标 verified；无 claim 的字段渲染时标〔推断〕。"""
     novel = _seed(db)
