@@ -418,6 +418,15 @@ docker-compose.yml   单容器 + SQLite（可选 postgres profile）
 - 验证：真实 E2E pipeline 388.5s（100 卡 / 3 镜头 / 4 结构卡 / 32 条禁忌）；两章 gate 一过一未过（段数 50）；生成 61 次 / 194,856 tokens；定向 20 文件 **285 passed**；全量门禁 **tests=7102**；CI success。
 - 仍差：forbidden 重写轮实战验证、镜头退休长跑、结构参考大纲 A/B、人物映射 UI、pipeline 用量计量。
 
+### Round 48：长跑复核 + forbidden 重写实战 + 结构 A/B + pipeline 计量（2026-12-30，未发版）
+
+- **10 章长跑**：成功 7 章、gate 全过；**镜头退休真实触发**（2 个镜头 usage=5 / win_rate=0.32 → retired）；`comparison_incomplete` 0 次；ch2 连续性硬冲突（时间倒退）丢整章 1/10；ch6/7 网络 DNS 抖动失败。
+- **forbidden 重写实战**（真实 provider）：四维 32 条禁忌全部出现在重写提示词；含 7 个禁忌词的草稿重写后 55 字、不再含禁忌词。
+- **结构 A/B**：结构块 316 字成功注入规划层；两次节点规划（各 3 节点/4 节拍）差异**不明显**，需扩大样本。
+- **pipeline 计量**（`735281d`）：`usage_scope(project_id=0, source="corpus_pipeline:<id>")` + 按来源聚合写回 `pipeline_json.usage`，单测覆盖；长跑用的旧代码尚无真实数字。
+- 验证：定向 16 文件 **246 passed**；全量门禁 **tests=7103**（25m05s）；CI success。
+- 仍差：人物映射 UI、连续性硬冲突降级策略、镜头退休阈值偏激进（10 章退 2/3）、结构 A/B 样本不足。
+
 ---
 
 ## 测试与质量

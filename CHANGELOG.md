@@ -3,6 +3,20 @@
 格式：`## 版本（YYYY-MM-DD）` + 分组条目（新增 / 变更 / 修复 / 安全）。
 版本号与根目录 `VERSION` 一致，`/healthz` 的 `version` 字段就是它。
 
+## pipeline 模型用量计量 + 长跑/实战验证（2026-12-30，未发版）
+
+### 新增
+
+- **pipeline 用量计量**（`backend/app/style/corpus_pipeline.py`）：`run_corpus_pipeline` 拆为公开包装 + `_run_corpus_pipeline_body`；包装用 `usage_scope(project_id=0, source="corpus_pipeline:<novel_id>")` 包住整轮，结束后 `_pipeline_usage` 按来源 + 起始时间聚合 `llm_usage_events`（调用数 / total_tokens），写回 `raw_novels.pipeline_json.usage`；聚合/写回失败只 WARN，不影响主流程。
+- 测试：`test_corpus_pipeline.py` +1（monkeypatch 聚合函数，验证结果与状态都含用量）。
+
+### 验证（本轮 10 章长跑与两个实战脚本）
+
+- 长跑：pipeline 376.6s；生成 178 次调用 / 828,549 tokens；7/10 章成功且 gate 全过；镜头退休真实触发（2 个镜头 usage=5、win_rate=0.32 → retired）；`comparison_incomplete` 0 次；ch2 连续性硬冲突（时间倒退）丢整章；ch6/7 网络 DNS 抖动。
+- forbidden 重写实战：真实 provider 重写提示 770 字，四维禁忌全命中；含禁忌词的草稿重写后 55 字且不含禁忌词。
+- 结构 A/B：结构块 316 字注入规划层，带/不带各 3 节点、各 4 节拍，本样本差异不明显（需扩大样本）。
+- 定向 16 文件 **246 passed**；全量门禁 **tests=7103 failures=0 errors=0 skipped=0，1505.034s（25m05s）**（`gate/full-gate.xml`，SHA-256 `5D0D86B346A946A41E85B4F1D335A08AF234CAC4330BB818346FCD6A483239E1`）；代码提交 `735281d`，CI `52714987607` **success**；文档提交/最终 CI 见交付说明。
+
 ## 跨章审校降级 + 镜头排序保底 + 书级禁忌/humor 接卡（2026-12-30，未发版）
 
 ### 修复
