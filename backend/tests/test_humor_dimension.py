@@ -155,7 +155,7 @@ def test_humor_rewrite_block_carries_corpus_rules():
         ]},
         "audit_metrics": {"笑点": 0.97},
     })
-    block = _humor_rewrite_block(proj)
+    block = _humor_rewrite_block(None, proj)
     assert "内心吐槽" in block
     assert "荒诞比喻" in block
     # 证据是参考书原句，不能进提示词
@@ -167,8 +167,8 @@ def test_humor_rewrite_block_empty_without_rules():
     """没有语料规则时返回空串——重写提示词与旧版逐字节一致。"""
     from app.generation.engine import _humor_rewrite_block
 
-    assert _humor_rewrite_block(SimpleNamespace(style_narrative=None)) == ""
+    assert _humor_rewrite_block(None, SimpleNamespace(style_narrative=None)) == ""
     assert _humor_rewrite_block(
-        SimpleNamespace(style_narrative={"rules": {}})) == ""
+        None, SimpleNamespace(style_narrative={"rules": {}})) == ""
     assert _humor_rewrite_block(
-        SimpleNamespace(style_narrative={"rules": {"幽默手法": []}})) == ""
+        None, SimpleNamespace(style_narrative={"rules": {"幽默手法": []}})) == ""

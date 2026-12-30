@@ -181,6 +181,7 @@ def run_corpus_pipeline(
     run_character_profiles: bool = True,
     run_lenses: bool = True,
     run_plot_structure: bool = True,
+    run_forbidden: bool = True,
 ) -> dict:
     """跑一本语料的自动蒸馏流水线（同步；调用方负责放到后台线程）。"""
     novel = db.get(RawNovel, novel_id)
@@ -455,6 +456,22 @@ def run_corpus_pipeline(
                     "error": f"{type(exc).__name__}: {str(exc)[:200]}",
                 }
             _save_state(db, novel, plot_structure=plot_structure)
+
+        # —— 12. 反向禁忌（书级，2026-12-30 补）——
+        # 旧引擎 `style_narrative.forbidden` 由旧蒸馏逐片产出；新引擎抽 3 章、
+        # 一次调用产出四维禁忌词，生成侧由 `_style_forbidden` 统一取用。
+        forbidden: dict = {}
+        if run_forbidden:
+            try:
+                from app.style.forbidden_library import build_forbidden_for_novel
+
+                forbidden = build_forbidden_for_novel(
+                    db, novel_id, force=force, provider=provider,
+                )
+            except Exception as exc:  # noqa: BLE001 - 禁忌是增强，不阻断主产物
+                logger.warning("反向禁忌失败 novel=%s: %s", novel_id, exc)
+                forbidden = {"error": f"{type(exc).__name__}: {str(exc)[:200]}"}
+            _save_state(db, novel, forbidden=forbidden)
 
         return _save_state(
             db, novel,

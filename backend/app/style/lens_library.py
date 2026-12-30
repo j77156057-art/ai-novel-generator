@@ -369,13 +369,30 @@ def render_lens_block_for_project(
     context = " ".join(part for part in (outline, genre) if part).strip()
     grams = _bigrams(context)
 
+    def _effective_win_rate(item: dict) -> float:
+        """排序用的胜率先验（Round47）。
+
+        旧口径直接比 `win_rate`：未用过的镜头默认 0.5，用过的失败一次降到 0.4，
+        于是「新镜头 0.5 > 用过的 0.4」——实测第 5 章就把两个已用镜头换掉了，
+        长跑会变成「一失败就换」的轮换。这里对未用镜头给 0.45（不确定先验），
+        对已用但还没到退休阈值（usage<5）的镜头给 0.5 保底，先让它们跑满样本。
+        """
+        usage = int(item.get("usage") or 0)
+        rate = float(item.get("win_rate") or 0.5)
+        if usage <= 0:
+            return 0.45
+        if usage < 5:
+            return max(rate, 0.5)
+        return rate
+
     def _rank(item: dict, key: str) -> tuple:
         text = " ".join(str(item.get(field) or "") for field in
                         ("name", "question", "signals", "function") if field in item)
         if isinstance(item.get("signals"), list):
             text += " " + " ".join(str(x) for x in item["signals"])
         return (-(len(grams & _bigrams(text))),
-                -float(item.get("win_rate") or 0.0),
+                -_effective_win_rate(item),
+                -int(item.get("usage") or 0),
                 key)
 
     picked_lenses = sorted(lenses.values(), key=lambda it: _rank(it, str(it.get("name"))))[:max_lenses]

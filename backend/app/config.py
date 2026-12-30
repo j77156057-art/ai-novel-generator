@@ -660,6 +660,15 @@ class Settings(BaseSettings):
     recall_revision_candidates: int = Field(default=4, ge=1, le=4)
     continuity_guard_prompt_enabled: bool = True
     continuity_guard_mode: str = "rewrite"  # report | rewrite | block
+    #: 跨章审校「拿不到可验证结论」时是否降级放行（2026-12-30，Round47）。
+    #:
+    #: 背景：`plot_fulfillment._compare` 的引文定位失败/模型 invalid_response
+    #: 会让 `comparison_incomplete` 一路抛 `ComparisonIncomplete`，结果是**整章
+    #: 不保存**（实测连续 5 章踩 1 次，约 20%）。审校未完成 ≠ 已确认冲突；
+    #: 与「终稿复核未完成直接放行」同一口径：默认降级为「记录 + 放行」，
+    #: 仅在 `report` 里留 `continuity_unconfirmed`，不丢正文。
+    #: 非可重试错误（预算超限 / HTTP 4xx）仍按原逻辑阻断。
+    continuity_incomplete_degrade: bool = True
     #: 章节合同写后验收（Round 12）：审计失败/证据不实时的自动返修闭环（Round 13）。
     #: 只对「有可执行章节合同且触发验收」的章节生效；无合同零调用。
     #: 返修 = 把 must_not / required_change / 不可逆状态 / 终章门的阻断证据回灌给定向重写，

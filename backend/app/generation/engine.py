@@ -4511,7 +4511,7 @@ def build_context(db, project: Project, novel_ids: list[int] | None = None,
     # 不删除 RAG 结果（它们是相关剧情素材），但在注入 prompt 时标注清楚。
     narrative = _style_narrative(db, project)
     forbidden_words = []
-    for items in ((narrative or {}).get("forbidden") or {}).values():
+    for items in (_style_forbidden(db, project, narrative) or {}).values():
         forbidden_words.extend(items)
     rag_has_forbidden = bool(forbidden_words) and any(
         w in t for w in forbidden_words for t in rag_context
@@ -4949,6 +4949,27 @@ def _lens_prompt_block(db, project: Project,
     except Exception as exc:  # noqa: BLE001 —— 镜头块是增强，不阻断生成
         logging.getLogger(__name__).warning("镜头档案渲染失败: %s", exc)
         return ""
+
+
+def _style_forbidden(db, project: Project, narrative: dict | None = None) -> dict:
+    """反向禁忌：旧档优先，否则读新引擎书级产物（Round47）。
+
+    消费点（重写提示词 / 重生成 / RAG 撞禁忌 / 生成证据检索）此前都只读
+    `style_narrative.forbidden`，新引擎项目因此恒空。
+    """
+    for candidate in (narrative, getattr(project, "style_narrative", None)):
+        if not isinstance(candidate, dict):
+            continue
+        data = candidate.get("forbidden")
+        if isinstance(data, dict) and data:
+            return data
+    try:
+        from app.style.forbidden_library import forbidden_for_project
+
+        return forbidden_for_project(db, project) or {}
+    except Exception as exc:  # noqa: BLE001 —— 禁忌是增强，失败返回空
+        logging.getLogger(__name__).warning("反向禁忌读取失败: %s", exc)
+        return {}
 
 
 def _dynamic_rule_block(db, project: Project, chapter_outline: str | None,
@@ -7411,7 +7432,7 @@ def _parse_floor_blocks(reply: str) -> dict[int, str]:
     return {i + 1: p for i, p in enumerate(cleaned)}
 
 
-def _humor_rewrite_block(project: Project) -> str:
+def _humor_rewrite_block(db, project: Project) -> str:
     """搞怪基调重写时，把语料蒸馏出的「幽默手法」规则带进重写提示词。
 
     为什么必须带：`_humor_rewrite_reason` 只告诉模型「笑点不够」，不告诉它
@@ -7419,25 +7440,33 @@ def _humor_rewrite_block(project: Project) -> str:
     笑点密度仍是 0，因为重写 system 里只有一句「把笑点写进叙述」，没有语料
     提炼出的具体手法（内心吐槽/荒诞比喻/错位反应/一本正经的胡说）。
 
-    规则来自 `style_narrative.rules["幽默手法"]`（语料蒸馏产物），不是手写。
+    旧项目规则来自 `style_narrative.rules["幽默手法"]`；新引擎项目（Round47）
+    改读书级 `dim=幽默手法` 卡（真实库已有该维度卡），不再恒空。
     取不到规则时返回空串，重写提示词与旧版逐字节一致。
     """
     archive = getattr(project, "style_narrative", None)
-    if not isinstance(archive, dict):
-        return ""
-    items = (archive.get("rules") or {}).get("幽默手法") or []
-    if not items:
-        return ""
-    from app.style.narrative import strip_rule_evidence
-
-    # 不走四层选条：那套判据要求「有章号/有证据锚点」才能证明规则真实出现，
-    # 而重写块只需要「怎么造笑点」的手法本身。按档案原序取前 6 条即可。
+    items = ((archive.get("rules") or {}).get("幽默手法") or []
+             if isinstance(archive, dict) else [])
     lines: list[str] = []
-    for it in items[:6]:
-        raw = it.get("rule", "") if isinstance(it, dict) else str(it)
-        text = strip_rule_evidence(raw)
-        if text:
-            lines.append(f"  · {text}")
+    if items:
+        from app.style.narrative import strip_rule_evidence
+
+        # 不走四层选条：那套判据要求「有章号/有证据锚点」才能证明规则真实出现，
+        # 而重写块只需要「怎么造笑点」的手法本身。按档案原序取前 6 条即可。
+        for it in items[:6]:
+            raw = it.get("rule", "") if isinstance(it, dict) else str(it)
+            text = strip_rule_evidence(raw)
+            if text:
+                lines.append(f"  · {text}")
+    if not lines:
+        try:
+            from app.style.forbidden_library import humor_rules_for_project
+
+            for text in humor_rules_for_project(db, project)[:6]:
+                if text.strip():
+                    lines.append(f"  · {text.strip()}")
+        except Exception as exc:  # noqa: BLE001 —— 幽默块是增强，失败返回空
+            logging.getLogger(__name__).warning("幽默手法卡读取失败: %s", exc)
     if not lines:
         return ""
     return (
@@ -7541,7 +7570,7 @@ def _rewrite_rounds(
             reasons = reasons + [humor_reason]
             # 只给「笑点不够」不够，还要给「怎么造笑点」——语料蒸馏出的手法
             # 必须随重写一起下发，否则模型只能靠堆对白硬凑（第 34 章实测）。
-            humor_block = _humor_rewrite_block(project)
+            humor_block = _humor_rewrite_block(db, project)
             if humor_block:
                 research_notes = (
                     f"{research_notes}\n\n{humor_block}"
@@ -7705,7 +7734,7 @@ def _rewrite_rounds(
             if humor_reason:
                 need = True
                 reasons = reasons + [humor_reason]
-                humor_block = _humor_rewrite_block(project)
+                humor_block = _humor_rewrite_block(db, project)
                 if humor_block:
                     research_notes = (
                         f"{research_notes}\n\n{humor_block}"
@@ -11687,7 +11716,7 @@ def _generate_next_segment_once(
 
     # AI 味检测 + 针对性重写
     narrative = _style_narrative(db, project)
-    forbidden = (narrative or {}).get("forbidden") or {}
+    forbidden = _style_forbidden(db, project, narrative)
     # 生成侧硬闸门：与 AI 腔判据并列，命中任一条就重写；最多两轮，第二轮只补剩余缺口。
     # 判罚带按项目参考语料的章级分位现推（换参考书自动重推；推不出退回常量表）。
     gate = generation_gate(
@@ -12066,7 +12095,7 @@ def _generate_next_segment_stream_once(
 
     # AI 味检测 + 针对性重写（补救措施，与 system prompt 的预防互补）
     narrative = _style_narrative(db, project)
-    forbidden = (narrative or {}).get("forbidden") or {}
+    forbidden = _style_forbidden(db, project, narrative)
     # 与同步版同口径：同一函数、同一阈值、同样最多两轮。
     # 判罚带同样按参考语料章级分位现推。
     gate = generation_gate(
@@ -12929,7 +12958,7 @@ def regenerate_segment_stream(
     # 放在并段之后：量的是「即将落库的正文」，否则并段刚清掉的极短对白段
     # 还会留在告警里，用户看到的结论与实际正文对不上。
     _regen_narrative = _style_narrative(db, project)
-    _regen_forbidden = (_regen_narrative or {}).get("forbidden") or {}
+    _regen_forbidden = _style_forbidden(db, project, _regen_narrative)
     rewrite_info = None
     rewrite_rounds: list[dict] = []
     length_path: dict = {}

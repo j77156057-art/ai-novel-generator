@@ -182,7 +182,9 @@ def test_independent_comparison_is_grounded_and_blocks_memory(run, monkeypatch, 
     else:
         assert report["status"] == ("unavailable" if outcome == "timeout" else "invalid")
     assert finish(run, text) == MISSING_L1
-    assert "personal" not in report and len(model.calls) == (3 if outcome == "conflict" else 2)
+    # Round47：引文定位失败会多一次重试（wrong_chapter 走该分支），其余保持原次数。
+    expected_calls = 3 if outcome in ("conflict", "wrong_chapter") else 2
+    assert "personal" not in report and len(model.calls) == expected_calls
 
 
 def test_single_paragraph_and_summary(run):
@@ -357,6 +359,10 @@ def test_comparison_format_retry_and_incomplete_guard(run, recover, monkeypatch)
         "category": "invalid_response", "exception": "ValidationError",
         "retryable": True, "attempts": 2,
     }
+    # Round47 默认降级放行：审校未完成不等于已确认冲突，不丢整章。
+    assert pf.enforce(db, project, report, DRAFT, 2, "第2章") is None
+    assert report["continuity_unconfirmed"]["category"] == "invalid_response"
+    monkeypatch.setattr(settings, "continuity_incomplete_degrade", False)
     with pytest.raises(pf.ComparisonIncomplete) as exc:
         pf.enforce(db, project, report, DRAFT, 2, "第2章")
     assert exc.value.to_dict()["high"] == 0 and exc.value.to_dict()["retryable"]
@@ -385,12 +391,48 @@ def test_comparison_timeout_is_classified_without_extra_retry(run, monkeypatch):
         "retryable": True, "attempts": 1,
     }
     assert len(model.calls) == 2
+    assert pf.enforce(db, project, report, DRAFT, 2, "第2章") is None
+    assert report["continuity_unconfirmed"]["category"] == "timeout"
+    monkeypatch.setattr(settings, "continuity_incomplete_degrade", False)
     with pytest.raises(pf.ComparisonIncomplete) as exc:
         pf.enforce(db, project, report, DRAFT, 2, "第2章")
     payload = exc.value.to_dict()
     assert payload["retryable"] is True
     assert payload["comparison_error"]["category"] == "timeout"
     assert "timeout" in str(exc.value)
+
+
+def test_comparison_ambiguous_prior_retries_once(run, monkeypatch):
+    """prior 定位失败也重试一次（旧实现直接 ValueError → attempts=1 → 丢整章）。"""
+    db, project, model, handoff, trace = run
+    monkeypatch.setattr(settings, "character_memory_enabled", True)
+    handoff["context"]["intentions"] = [dict(actor=dict(name="场外人物"))]
+    ambiguous = dict(conflict=dict(
+        prior="这句话在前章正文里并不存在", chapter=1, paragraph=1,
+        quote="留下真名", basis="定位失败"))
+    model.replies = [audit(), ambiguous, dict(conflict=None)]
+    assert review(run) == DRAFT and not model.replies
+    report = trace["plot_fulfillment"]
+    assert not report.get("comparison_incomplete")
+    assert report["comparison_attempts"] == 2
+
+
+def test_comparison_ambiguous_after_retry_degrades(run, monkeypatch):
+    """两次都定位失败：分类为 invalid_response、attempts=2，并按默认降级放行。"""
+    db, project, model, handoff, trace = run
+    monkeypatch.setattr(settings, "character_memory_enabled", True)
+    handoff["context"]["intentions"] = [dict(actor=dict(name="场外人物"))]
+    ambiguous = dict(conflict=dict(
+        prior="这句话在前章正文里并不存在", chapter=1, paragraph=1,
+        quote="留下真名", basis="定位失败"))
+    model.replies = [audit(), ambiguous, ambiguous]
+    assert review(run) == DRAFT and not model.replies
+    report = trace["plot_fulfillment"]
+    assert report["comparison_incomplete"]
+    assert report["comparison_attempts"] == 2
+    assert report["comparison_error"]["category"] == "invalid_response"
+    assert pf.enforce(db, project, report, DRAFT, 2, "第2章") is None
+    assert report["continuity_unconfirmed"]
 
 
 def test_comparison_error_classification_http():

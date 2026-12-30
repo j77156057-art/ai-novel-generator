@@ -388,6 +388,31 @@ class StylePlotStructure(Base):
     )
 
 
+class StyleForbidden(Base):
+    """参考书反向禁忌（书级）：作者从不使用的表达模式。
+
+    旧引擎由 `style_narrative.forbidden` 提供（`FORBIDDEN_DIMENSIONS` 四维：
+    禁用转折词 / 禁用情绪直陈 / 禁用段尾拔高 / 禁用解释性对白），消费点包括
+    重写提示词、重生成、RAG 撞禁忌标注。新引擎此前没有等价产物，这些位置恒空。
+
+    Round47：抽成书级表，pipeline 抽样 3 章、**一次调用**产出四维禁忌词。
+    禁忌词本身是「词句模式」而不是专名，仍做角色名兜底过滤，避免模型误提人名。
+    """
+
+    __tablename__ = "style_forbiddens"
+
+    id = Column(Integer, primary_key=True)
+    novel_id = Column(Integer, ForeignKey("raw_novels.id"), nullable=False, index=True)
+    payload = Column(JSON, nullable=False, default=dict)
+    signature = Column(JSON, nullable=True)
+    status = Column(String(16), nullable=False, default="active")
+    built_at = Column(DateTime, default=_utcnow)
+
+    __table_args__ = (
+        UniqueConstraint("novel_id", name="uq_forbidden_novel"),
+    )
+
+
 class StyleSceneType(Base):
     """参考书自己的场景类型（模型从语料发现，不是固定模板）。
 

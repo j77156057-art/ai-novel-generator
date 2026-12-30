@@ -168,6 +168,18 @@ def _compare(provider, previous, text, body, *, topics=None, report=None):
     except ValidationError:
         conflict = ask(system + "\n上次格式错误。prior 和 quote 各只摘原句内连续6至12字，"
                                "不要整段复制。basis 限60字以内。")
+    # 引文定位失败也属于可重试的格式问题：模型可能把 prior 写成概括句或 Meanwhile
+    # 截取不唯一。旧实现直接 `raise ValueError`，上层把它当 `invalid_response` 并
+    # 因 attempts=1 不可重试 → 整章丢弃（Round47 实测 5 章踩 1 次）。这里先重试一次。
+    if conflict:
+        prior = dict(previous).get(conflict.chapter, "")
+        if prior.count(conflict.prior) != 1:
+            conflict = ask(
+                system
+                + "\n上次的 prior 引文在前章正文里匹配不到唯一位置。"
+                "prior 必须从前章正文里**逐字复制**一段连续 6–12 字，"
+                "且该片段在前章只出现一次；不要概括、不要跨句拼接。"
+            )
     if not conflict:
         return dict(ok=True), None
     prior = dict(previous).get(conflict.chapter, "")
@@ -657,6 +669,17 @@ def enforce(db, project, report, text, segment, label):
             and settings.continuity_guard_mode.strip().lower() in ("block", "rewrite")):
         return
     if report.get("comparison_incomplete"):
+        error = report.get("comparison_error") or {}
+        if settings.continuity_incomplete_degrade and bool(error.get("retryable", True)):
+            # 审校「未完成」不是「已确认冲突」：记录后放行，避免丢整章。
+            report["continuity_unconfirmed"] = dict(error)
+            report["degraded"] = "comparison_incomplete"
+            logging.getLogger(__name__).warning(
+                "跨章审校未完成，降级放行 project=%s %s category=%s attempts=%s",
+                getattr(project, "id", None), label,
+                error.get("category"), error.get("attempts"),
+            )
+            return
         raise ComparisonIncomplete(
             segment, label, candidate_text=text,
             comparison_error=report.get("comparison_error"))

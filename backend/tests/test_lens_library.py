@@ -213,3 +213,33 @@ def test_engine_lens_block_keeps_book_detail_after_overlay(db):
     block = engine_mod._lens_prompt_block(db, project, outline="信息差")
     assert "谁先知道" in block
     assert "information" in block
+
+
+def test_lens_ranking_keeps_used_lenses_before_retire_threshold(db):
+    """已用但未满 5 次的镜头不应被「未用=0.5」的新镜头挤出（Round47）。"""
+    novel = _seed(db)
+    db.add(StyleNarrativeLens(
+        novel_id=novel.id, status="active",
+        payload={
+            "lenses": [
+                {"name": "已用镜头甲", "meta_level": "emotion",
+                 "question": "甲：这一章的情绪落差出现在哪？", "signals": ["甲信号"]},
+                {"name": "已用镜头乙", "meta_level": "voice",
+                 "question": "乙：这一章谁的说话方式变了？", "signals": ["乙信号"]},
+                {"name": "未用镜头丙", "meta_level": "structure",
+                 "question": "丙：这一章的结构钩子在哪？", "signals": ["丙信号"]},
+            ],
+            "patterns": [{"name": "模式一", "function": "功能"}],
+        },
+    ))
+    project = Project(
+        title="项目", reference_novel_ids=[novel.id],
+        narrative_lenses={"library": "book_overlay", "lenses": [
+            {"name": "已用镜头甲", "usage": 4, "win_rate": 0.4, "status": "active"},
+            {"name": "已用镜头乙", "usage": 3, "win_rate": 0.4, "status": "active"},
+        ]},
+    )
+    db.add(project)
+    db.commit()
+    block = render_lens_block_for_project(db, project, outline="这一章的情绪与说话方式")
+    assert "已用镜头甲" in block and "已用镜头乙" in block
