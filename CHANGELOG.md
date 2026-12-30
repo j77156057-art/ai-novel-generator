@@ -3,6 +3,21 @@
 格式：`## 版本（YYYY-MM-DD）` + 分组条目（新增 / 变更 / 修复 / 安全）。
 版本号与根目录 `VERSION` 一致，`/healthz` 的 `version` 字段就是它。
 
+## deep 画像注入预算放大 + A/B 验证（2026-12-31，未发版）
+
+### 变更
+
+- **deep 档案渲染预算**（`backend/app/style/character_profile_store.py`）：检测 `depth="deep"` 或 `evidence_stats.level="deep"`，单角色 700→1600 字、整块 2400→4800 字、行为/底线/经历列表 4→8 条、关系 3→5 人、条目 60→80 字、说话方式 140→240 字；lite 保持原预算。
+- 测试：`test_character_profile_store.py` +1（同一内容 deep 渲染更长、多出第 5 个关系人）。
+
+### A/B 验证（同项目/大纲，各 3 章）
+
+- deep 组：gate **3/3**、AI 腔 1/0/1、对白 .274/.429/.292；prompt 人物档案块 **2,109 字**。
+- lite 组：gate **2/3**（ch3 段数 46）、AI 腔 2/2/1、对白 .341/.505/.338；档案块 1,381 字。
+- 深度画像：2 角色、6 次调用 / 53,230 tokens / 73 秒、114 条观察全部通过；A/B 总墙钟 1,291s。
+- 全量门禁 **tests=7127 failures=0 errors=0 skipped=0，890.627s（14m51s）**（`gate/full-gate.xml`，SHA-256 `ED8BE0970F9E58F6FAB3559DADD0C9603B14C7802873E862C4FED5F9BE22667D`）；代码提交 `c8b1aed`，CI `52805514790` **success**；文档提交/最终 CI 见交付说明。
+- 仍差：3 章小样本、无盲评、人物对话场景未测。
+
 ## 人物深度画像（全量出场 map-reduce，按需 + agent 可提卡）（2026-12-30，未发版）
 
 ### 新增
