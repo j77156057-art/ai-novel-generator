@@ -3,6 +3,29 @@
 格式：`## 版本（YYYY-MM-DD）` + 分组条目（新增 / 变更 / 修复 / 安全）。
 版本号与根目录 `VERSION` 一致，`/healthz` 的 `version` 字段就是它。
 
+## Round 64：修 R63 真实环境发现的 3 个问题（2026-12-31，未发版）
+
+### 修复
+
+- **深画像计量按 job 归属**（`backend/app/style/character_deep_jobs.py`）：source `character_deep:<novel>` → `character_deep:<novel>:<job>`；`usage_scope(project_id=0)` → `project_id=run.project_id`；完成状态行同时写 `result` 计数与真实 `usage.calls/tokens`。修复「第二个 job 把第一个 job 的 token 算进来」（R63 job36 `calls=4` = job35 2 + job36 2）。
+- **深画像完成后刷新书级计数**（`frontend/src/components/StyleCharacterPanel.vue` + `ProjectWorkspace.vue`）：仅在「运行中 → 终态」emit `books-changed`，父组件 quiet 重拉 `style-engine/status`，不再需要手动点「刷新状态」。
+- **启动打印实际 LLM 路由**（`backend/app/main.py`）：数据库模型设置 > `.env` > providers.yaml 默认；启动日志输出 writer/distiller 生效值。`.env.example` 注明优先级。
+
+### 测试
+
+- 后端 +2：`test_deep_usage_summary_is_per_job`、`test_deep_job_scopes_metering_by_job_and_project`；
+- 前端 +2：`styleCharacterPanel.test.ts`（running→success emit 一次；一直 running 不 emit）；
+- 真实服务启动日志实测：`writer=opencode-go/deepseek-v4.1-flash；distiller=opencode-go/deepseek-v4.1-flash`；
+- 前端 `vue-tsc` exit 0、`vitest` **630 passed**（10.01s）、`vite build` 8.29s；
+- 全量门禁 **tests=7135 failures=0 errors=0 skipped=0，1434.873s（23m55s）**（R62 7133，+2；XML SHA-256 `92063390FBF8BF0805D3943B44514A6F3C4AA5A8580E4E675E78619727361A00`）；
+- 代码提交 `b5221bc`，CI `52836846195` **success**。
+
+### 遗留
+
+- 历史 `character_deep:10` 累计 usage 行不迁移（新 job 才按 job 记账）；
+- `result.calls`（builder 逻辑调用数）与 `usage.calls`（provider 实计）差异保留，状态行同时展示；
+- 成本看板对 per-job source 的展示/聚合未核对。
+
 ## 真实服务 + 浏览器点验（2026-12-31，未发版）
 
 ### 验证

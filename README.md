@@ -483,8 +483,17 @@ docker-compose.yml   单容器 + SQLite（可选 postgres profile）
 - **人物映射**：GET/PUT 正常，非法项目人物/非法参考角色均 400 且不覆盖旧值；浏览器改「许南→智哥」保存成功，服务端 GET 确认；验证后回滚为 `{}`。
 - **深度画像**：API job 35（刘十三 1 组）**2 次调用 / 20,504 tokens / 33 条观察**，档案 `deep_fields_verified`；浏览器 job 36（程霜 1 组）从「预估 2 次/2 分钟」→ running `程霜: reduce 2/2（轮询中）`→ success（30 条观察），可信度 lite 0 → deep 2。
 - **发现**：深画像完成后书级计数「参考书 1 份（其中深度 1 份）」需手动刷新才更新；job 36 `usage.calls=4` 与 `result.calls=2` 口径不一致（原因未核实）；`.env` `LLM_PROVIDER=zhipu` 与实际生效 OpenCodeGo 不一致（渠道来自 DB 设置）。
+- **已修（Round 64）**：深画像完成后自动刷新书级计数；深度画像计量 source 改为按 job（`character_deep:<novel>:<job>`，project_id 写真实项目），第二个 job 不再把上一次调用算进来；启动日志打印实际生效的 writer/distiller 路由，`.env.example` 注明「数据库模型设置优先于 .env」。
 - 真实库新增 2 份 deep 档案 + 2 条 job（有意保留）；WAL checkpoint 后主库 SHA-256 `7C81EAFE…F3D`；验证前备份 `D:/Temp/novel_dev-realcheck-20261231.db`（`52C4C465…2A07`）。
 - 服务已停、临时 `dist` 已删、自开 Edge 窗口已关；无代码改动，本轮不跑全量门禁（R62 的 `tests=7133` 已绿）。
+
+### Round 64：修 R63 真实环境发现的 3 个问题（2026-12-31，未发版）
+
+- **深画像完成后自动刷新书级计数**：组件在「运行中 → 终态」时 emit `books-changed`，父组件静默重拉 `style-engine/status`（不闪加载态）；新增 2 条 vitest。
+- **深画像计量按 job 归属**（`b5221bc`）：source 改为 `character_deep:<novel>:<job>`、`project_id` 写真实项目（旧代码固定 0）；完成状态行同时打印结果计数与真实计量（`N 次调用 / tokens`），第二个 job 不再把上一次的 token 算进来；新增 2 条后端测试。
+- **启动日志打印实际生效 LLM 路由**：真实服务启动实测 `writer=opencode-go/deepseek-v4.1-flash；distiller=同`，`.env` 的 `LLM_PROVIDER=zhipu` 确实不是生效值；`.env.example` / README 注明「数据库模型设置优先于 .env」。
+- 验证：前端 `vue-tsc` exit 0、`vitest` **630 passed**（10.01s）、`vite build` 8.29s；全量门禁 **tests=7135 failures=0 errors=0 skipped=0，1434.873s（23m55s）**（R62 7133，+2；XML SHA-256 `92063390…1A00`）；代码提交 `b5221bc`，CI `52836846195` **success**。
+- 遗留：历史 `character_deep:10` 累计 usage 行不迁移；`result.calls` 与 `usage.calls` 口径差异保留（状态行同时展示）；成本看板按 source 的聚合未核对。
 
 ---
 
