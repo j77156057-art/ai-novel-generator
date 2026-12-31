@@ -519,6 +519,17 @@ docker-compose.yml   单容器 + SQLite（可选 postgres profile）
 - **下线条件 C1–C7 全部未满足**（`out/retirement_checklist.json`）；建议先做 Phase 1：把 10/11/12 的新 pipeline 跑到 done，并灰度「新引擎就绪时新优先」；再补 roleplay 声纹。
 - 本轮无代码改动、不跑门禁（引用 R69 的 `tests=7140`）。
 
+### Round 71：Phase 1 新引擎补全 + 「新引擎优先」灰度（2026-12-31，未发版）
+
+- **真实库补全**（`pipeline 10/11/12`）：三本 `pipeline_json.status=done`；用量/墙钟 10 68 次/448,270 tokens/414.6s、11 87/308,701/614.5s、12 80/294,157/878.3s；每本新增镜头/结构/声纹与场景类型，人物档案 6/6/5（10 从备份恢复 2 份 deep）。
+- **规则质量警告**：10 25 条/16 通过（0.64）、11 45/31（0.689）、**12 45/2（0.044，异常，禁引用）**；`story_map` 旧+新各 1 行未去重。
+- **「新引擎优先」灰度**（`d636afa` + 测试修正 `49882ca`）：`prefer_corpus_engine`（env `PREFER_CORPUS_ENGINE`，默认 false）且 `corpus_engine_ready` 时，预检/`_style_narrative`/人物档案/guardrails/结构/旧禁忌/语感合同让位新引擎；6 条单测；旧行为默认不变。
+- 真实 `backend/.env` 已设 `PREFER_CORPUS_ENGINE=1`（未提交）；项目 51/52/53 `ready/preferred=true`、预检 pass、旧档块为 None、新 guardrails 264 字、结构 5 条；人物档案 0 字（项目人物与档案不同名，`character_map` 为空）。
+- 真实服务验证：`/healthz` 200；项目 51 `engine_ready=true`、novel10 done（卡 28/声纹 8/档案 6/deep 2/结构卡 5）；`/preflight` 200（warn 3 条，未阻断）。
+- 验证：全量门禁 **tests=7147 failures=0 errors=0 skipped=0，1415.369s（23m35s）**（+7；XML SHA-256 `A3904314…2194`）；CI `52911487905` **success**（首轮 `52909485859` 因旧源文本断言失败，已修正）。
+- Phase 1 前备份 `D:/Temp/r71-gold/novel_dev-before-phase1.db`（SHA `75353F0B…95BD`）；收尾主库 SHA `782186B9…5FD9`。
+- 仍待 Phase 2：roleplay 声纹/导出/审计/草稿/复用库/模板；12 重建；story_map 去重；5/6/7 迁移或冻结。
+
 ---
 
 ## 测试与质量

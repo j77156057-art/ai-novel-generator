@@ -3,6 +3,27 @@
 格式：`## 版本（YYYY-MM-DD）` + 分组条目（新增 / 变更 / 修复 / 安全）。
 版本号与根目录 `VERSION` 一致，`/healthz` 的 `version` 字段就是它。
 
+## Round 71：Phase 1 新引擎补全 + 「新引擎优先」灰度（2026-12-31，未发版）
+
+### 变更
+
+- **新引擎优先灰度**（`backend/app/config.py`、`style/corpus_pipeline.py`、`generation/engine.py`、`generation/plot_structure.py`、`style/guardrails.py`）：`prefer_corpus_engine=false`（默认）→ `true` 且 `corpus_engine_ready` 时，预检跳过旧 `reusable_narrative`；`_style_narrative` 返回 None；新人物档案/guardrails/结构/新禁忌启用；旧语感合同与旧禁忌让位。调用签名 `_prose_contract_block(project, db)` / `_allow_dialogue_merge(project, db)`。
+- **测试**：新增 `test_prefer_corpus_engine.py` 6 条；`tests/test_upgrade3_craft.py` 源文本断言更新。
+
+### 真实迁移
+
+- 真实库 novel 10/11/12 `corpus_pipeline(force=True)` 全部 `done`：68/448,270/414.6s、87/308,701/614.5s、80/294,157/878.3s。
+- 规则通过率 10 0.64、11 0.689、**12 0.044（异常）**；story_map 每本旧+新 2 行未去重。
+- 10 的 force 重建曾覆盖 deep 档案，已从 Phase 1 前备份恢复刘十三/程霜 deep（4 lite + 2 deep）。
+- 真实 `backend/.env` 设 `PREFER_CORPUS_ENGINE=1`（未提交）；51/52/53 预检通过、旧档块为 None、新结构 5 条；人物档案 0 字（名字不匹配、无 mapping）。
+- 真实服务 `/healthz` 200、51 `engine_ready=true`、`/preflight` 200（warn 3 条）。
+
+### 验证
+
+- 全量门禁 **tests=7147 failures=0 errors=0 skipped=0，1415.369s（23m35s）**（R70 7140，+7；XML SHA-256 `A3904314809CBE2E0BE0022618825567C129BB1D162C79F02636E15C0ACB2194`）；
+- 代码提交 `d636afa` + 测试修正 `49882ca`；CI `52911487905` **success**（首轮 `52909485859` failed，已修正）。
+- 备份 `D:/Temp/r71-gold/novel_dev-before-phase1.db`（`75353F0B…95BD`）；收尾主库 SHA `782186B9…5FD9`。
+
 ## Round 70：旧蒸馏引擎下线评估（2026-12-31，未发版）
 
 ### 评估结论
