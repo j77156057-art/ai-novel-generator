@@ -14,7 +14,7 @@
 
 ## 为什么不让 narrative.py 直接读数据库
 
-`NARRATIVE_DIMENSIONS` 被 `wizard_facts`、`artifact_pack`、`layers` 等
+`NARRATIVE_DIMENSIONS` 被 `wizard_facts`、`layers` 等
 **纯函数模块**导入，它们不该被迫持有 db session。所以常量保持纯代码，
 需要动态维度的地方显式调 `active_dimensions(db)`。
 

@@ -2776,7 +2776,7 @@ class DistillArtifact(Base):
 
     `status` 状态机：packing → reviewing → passed / rework / failed。
     `review` 是审核回执（verdict/score/issues/rework），reason 码见
-    `app.agents.artifact_review`。
+    旧 artifacts 表保留为空壳（Phase 4 已删除打包/审核代码）。
     """
 
     __tablename__ = "distill_artifacts"

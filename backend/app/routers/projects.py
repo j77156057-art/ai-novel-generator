@@ -192,13 +192,6 @@ class FullOutlineRequest(StrictRequest):
     quality_targets: dict[str, int] | None = None
 
 
-class ArtifactReworkRequest(StrictRequest):
-    """`POST /api/projects/{id}/artifacts/rework` 的请求体。"""
-
-    #: 指定数据包；空 = 取该项目最新一版。
-    artifact_id: int | None = None
-
-
 class AuthorRunRequest(StrictRequest):
     """`POST /api/projects/{id}/author/run` 的请求体。"""
 
@@ -450,38 +443,6 @@ def list_assistant_reviews(
             for row in rows
         ]
     }
-
-
-@router.post("/{project_id}/artifacts/rework",
-             dependencies=[Depends(_legacy_engine_guard)])
-def rework_distill_artifact(
-    project_id: int,
-    body: ArtifactReworkRequest,
-    db: Session = Depends(get_db),
-) -> dict:
-    """按审核回执里的维度问题，对蒸馏数据包做定向重蒸 + 重新审核。"""
-    proj = db.get(Project, project_id)
-    if proj is None:
-        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
-
-    from app.agents.artifact_review import execute_artifact_rework
-    from app.models import DistillArtifact
-    from app.style.narrative import resolve_distill_provider
-
-    artifact = None
-    if body.artifact_id is not None:
-        artifact = db.get(DistillArtifact, body.artifact_id)
-        if artifact is None:
-            raise HTTPException(status_code=404, detail="数据包不存在")
-        if artifact.project_id != project_id:
-            raise HTTPException(status_code=400, detail="数据包不属于这个项目")
-
-    result = execute_artifact_rework(
-        db, proj, resolve_distill_provider(), artifact=artifact)
-    if result.get("status") == "failed":
-        raise HTTPException(
-            status_code=400, detail=result.get("rerun", {}).get("reason") or "返修失败")
-    return result
 
 
 @router.post("", response_model=ProjectOut)
