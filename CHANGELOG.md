@@ -3,6 +3,27 @@
 格式：`## 版本（YYYY-MM-DD）` + 分组条目（新增 / 变更 / 修复 / 安全）。
 版本号与根目录 `VERSION` 一致，`/healthz` 的 `version` 字段就是它。
 
+## Round 74：Phase 4A —— 安全归档 + 旧入口清理（2026-12-31，未发版）
+
+### 变更
+
+- **旧数据归档**（只读）：`docs/evidence/round74-phase4-20261231/archive/` 7 文件 / 52,011,080 bytes；含 projects 53、style_distills 11（压缩 23.8 MB）、旧任务 36、模板 1、summary 1、artifacts 12、chunks 676；`manifest.json` 记录逐文件 SHA-256 与源库 SHA `002260D9…4FAF`。**未删数据库行/表**。
+- **前端旧 UI 删除**：`ProjectWorkspace.vue` 移除旧版文风提炼块（-78 行）。
+- **Agent 旧动作过滤**（`action_catalog.py`）：冻结时 `narrative_rebuild`、`style_narrative_repair`、`character_template_apply`、`character_template_clear` 从 `list_actions`/`match_actions` 移除；默认 false 不变。
+
+### 测试 / 验证
+
+- `tests/test_action_catalog.py` +1（冻结隐藏/解冻恢复）；定向 action_catalog/freeze/style API/persona 全过；
+- 前端 `vue-tsc`、`vite build` 8.12s 通过（dist 已删）；
+- 全量门禁 **tests=7158 failures=0 errors=0 skipped=0，1395.876s（23m16s）**（R73 7157，+1；XML SHA-256 `41B4CB19A245D2A9703F46BE09297E84EE5BB289659222906F8430444FCB1F02`）；
+- 代码提交 `4571ee1`；CI `52928202415` **success**。
+
+### 未做（Phase 4B，阻塞）
+
+- **不能完整删除**：6 个项目仍引用 5/6/7（无新引擎产物），11 个项目仍依赖 `style_narrative`；
+- 旧代码（`style/narrative.py` 等）、43 个旧测试、旧只读端点、旧表删除/归档后清理；
+- 导出/审计/草稿/复用库/模板最终去留；5/6/7 迁移或永久 legacy。
+
 ## Round 73：Phase 3 —— 旧引擎冻结（写入口 409 + UI 收起）（2026-12-31，未发版）
 
 ### 变更

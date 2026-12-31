@@ -550,6 +550,14 @@ docker-compose.yml   单容器 + SQLite（可选 postgres profile）
 - 验证：全量门禁 **tests=7157 failures=0 errors=0 skipped=0，1429.503s（23m50s）**（+4；XML SHA-256 `8CA578FA…883D`）；CI `52922827797` **success**；真实服务 `POST /distill` 409、`GET /distill/jobs` 200；主库 SHA `002260D9…4FAF`。
 - 未做（Phase 4）：代码/旧测试/数据表删除、导出/审计/草稿/复用库/模板的最终去留、5/6/7 永久 legacy 决策。
 
+### Round 74：Phase 4A —— 安全归档 + 旧入口清理（2026-12-31，未发版）
+
+- **旧数据只读归档**：7 个文件 / **52,011,080 bytes**（projects 53、style_distills 11、旧任务 36、模板 1、摘要 1、artifacts 12、chunks 676）；`manifest.json` 含逐文件 SHA-256；源库 SHA `002260D9…4FAF`。**数据库未删行/表**。
+- **旧 UI 删除**：`ProjectWorkspace.vue` 删除整个「旧版文风提炼」块（-78 行）；前端 typecheck/build 通过。
+- **Agent 旧动作过滤**：`legacy_engine_frozen=true` 时 `narrative_rebuild` / `style_narrative_repair` / `character_template_apply|clear` 不再出现在目录/匹配。
+- **完整删除仍阻塞**：6 个项目仍引用 5/6/7（无新引擎产物），11 个项目仍依赖 `style_narrative`；删旧代码会直接破坏它们。代码/43 个旧测试/旧表删除留到 Phase 4B（5/6/7 迁移/永久冻结、观察期之后）。
+- 验证：全量门禁 **tests=7158 failures=0 errors=0 skipped=0，1395.876s（23m16s）**（+1；XML SHA-256 `41B4CB19…1F02`）；CI `52928202415` **success**。
+
 ---
 
 ## 测试与质量
