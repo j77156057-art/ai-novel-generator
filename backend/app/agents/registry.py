@@ -3842,7 +3842,7 @@ _MODEL_TOOL_PARAMETERS: dict[str, dict] = {
                     "claim_review", "planning_review", "body_consistency",
                     "body_repair_plan",
                     "repair_verification", "text_quality_audit",
-                    "text_quality_repair", "prompt_health_audit",
+                    "text_quality_repair",
                 ],
             },
             "question": {"type": "string"},
@@ -4204,8 +4204,8 @@ _MODEL_TOOL_PARAMETERS: dict[str, dict] = {
 }
 
 #: 独立诊断任务（`run_diagnostic_task`）的参数 schema —— 任务枚举是模型选
-#: 任务类型的唯一来源。三项文字/提示词体检（`text_quality_audit` /
-#: `text_quality_repair` / `prompt_health_audit`）由 `app.agents.skills` 下的
+#: 任务类型的唯一来源。两项文字质量（`text_quality_audit` /
+#: `text_quality_repair`）由 `app.agents.skills` 下的
 #: v1.json 声明，执行侧见 `app.agents.diagnostic`。
 _DIAGNOSTIC_PARAMETERS = {
     "type": "object", "additionalProperties": False, "required": [],
@@ -4214,7 +4214,7 @@ _DIAGNOSTIC_PARAMETERS = {
             "foundation_diagnosis", "timeline_review", "binding_review",
             "claim_review", "planning_review", "body_consistency",
             "repair_verification", "text_quality_audit",
-            "text_quality_repair", "prompt_health_audit"]},
+            "text_quality_repair"]},
         "question": {"type": "string"},
         "novel_ids": {"type": "array", "items": {"type": "integer"}},
         "character": {"type": "string"},
@@ -4661,8 +4661,7 @@ _DEFAULT_SPECS: tuple[ToolSpec, ...] = (
             "独立诊断子任务（业务只读，写自身审计日志）：task_type 为 "
             "foundation_diagnosis、timeline_review、binding_review、claim_review、"
             "planning_review、body_consistency、body_repair_plan、"
-            "text_quality_audit、text_quality_repair、prompt_health_audit 或 "
-            "repair_verification。"
+            "text_quality_audit、text_quality_repair 或 repair_verification。"
             "选择口径：body_consistency=只评估正文是否自相矛盾；"
             "body_repair_plan=已确认矛盾后规划有界修复（只出草案，不写正文）。"
             "不传 skill_id 时按 task_type 自动选最新技能；experimental 需显式 "

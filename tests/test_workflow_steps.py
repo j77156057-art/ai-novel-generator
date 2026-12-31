@@ -75,7 +75,7 @@ def test_empty_project_has_no_corpus_step_but_is_not_done():
     """没有参考语料 → 语料侧工序**不适用**（skipped），整体不是「完成」。
 
     自由生成的项目**不该**被提示去蒸馏（没语料就没有文风可提炼）——
-    所以蒸馏、档案审查、提示词体检这三步都是 skipped，链直接落到正文轨。
+    所以蒸馏这一步是 skipped，链直接落到正文轨。
     """
     from app.agents.workflow import evaluate
     db, p = fixture()
@@ -84,8 +84,6 @@ def test_empty_project_has_no_corpus_step_but_is_not_done():
     assert by_id['corpus_ready']['state'] == 'skipped'
     assert by_id['clean_check']['state'] == 'skipped'
     assert by_id['distill']['state'] == 'skipped'
-    assert by_id['review_narrative']['state'] == 'skipped'
-    assert by_id['review_prompt']['state'] == 'skipped'
     assert state['status'] != 'done'
     # 自由生成的项目 → 语料侧不适用，链落到正文轨的「写正文」
     assert state['current_step'] == 'write_body'
@@ -268,8 +266,6 @@ def test_distill_step_is_done_when_the_profile_is_already_applied():
     by_id = {s['id']: s for s in state['steps']}
     assert by_id['distill']['state'] == 'done', by_id['distill']
     assert '档案已就位' in by_id['distill']['reason']
-    # 与档案审查不再自相矛盾
-    assert by_id['review_narrative']['state'] in ('done', 'pending', 'blocked')
 
 
 def test_distill_step_points_at_the_reusable_archive_when_it_is_not_applied():

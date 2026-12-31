@@ -131,7 +131,6 @@ ABSENCE_TOOLS: frozenset[str] = frozenset(
         "audit_kg",
         "audit_generation",
         "audit_chunks",
-        "audit_narrative",
         "analyze_logs",
     }
 )

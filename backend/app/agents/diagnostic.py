@@ -155,19 +155,6 @@ def read_capability(db, project_id: int, capability_id: str, scope: dict) -> dic
             coverage.update(source='Generation.text', complete=True,
                             segments=stats.get('segments', 0),
                             blocking=stats.get('blocking', 0))
-        elif cap.binding == 'prompt_health':
-            from app.agents.prompt_audit import run_prompt_audit
-            report, stats = run_prompt_audit(db, project)
-            data = {
-                'issues': [
-                    {'id': i.id, 'severity': i.severity, 'type': i.type, 'rule': i.rule,
-                     'title': i.title, 'claim': i.claim, 'suggestion': i.suggestion}
-                    for i in report.issues],
-                'stats': dict(stats),
-            }
-            fingerprint = digest(data)
-            coverage.update(source='AssembledWriterSystemPrompt', complete=True,
-                            errors=sum(1 for i in report.issues if i.severity == 'error'))
         else:
             characters = (project.style_narrative or {}).get('characters') or []
             selected = []
@@ -225,7 +212,6 @@ TASK_DEFAULT_SKILL: dict[str, str] = {
     'body_repair_plan': 'body_repair',
     'text_quality_audit': 'text_quality_audit',
     'text_quality_repair': 'text_quality_repair',
-    'prompt_health_audit': 'prompt_health_audit',
 }
 
 
@@ -342,8 +328,7 @@ def run_diagnostic_task(db, project_id: int, *, task_type: str = 'foundation_dia
                    'claim_review':['read_distill_evidence'],
                    'body_repair_plan':['read_body_consistency'],
                    'text_quality_audit':['inspect_text_quality'],
-                   'text_quality_repair':['inspect_text_quality'],
-                   'prompt_health_audit':['inspect_prompt_health']}
+                   'text_quality_repair':['inspect_text_quality']}
         if task_type=='repair_verification':
             if previous is None or previous.get('skill')!=report['skill']:
                 raise ValueError('verification_requires_pinned_previous_run')

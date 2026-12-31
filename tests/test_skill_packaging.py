@@ -4,7 +4,7 @@ main 原文件里「能力执行」那半段（`read_capability('inspect_text_qu
 `run_diagnostic_task('text_quality_audit')`、registry 的 `_DIAGNOSTIC_PARAMETERS`）
 依赖 feat 侧的运行时件，现状：
 - `inspect_text_quality` → `style.scope.resolve_project_scope`：已落盘，正常用例
-- `inspect_prompt_health` → `agents.prompt_audit`：批 7（`0c28828`）已落盘，正常用例
+- （`inspect_prompt_health` 已随旧档案审计链在 Round80 删除）
 - registry 任务枚举 → registry 的 `_DIAGNOSTIC_PARAMETERS` 已注册（2026-11-17）
 其余照搬。
 
@@ -31,15 +31,14 @@ from app.agents.diagnostic_skills import (  # noqa: E402
 )
 
 
-def test_the_three_new_skills_are_discoverable():
+def test_the_new_skills_are_discoverable():
     ids = {entry["id"] for entry in discover_skills(allow_experimental=True)}
-    assert {"text_quality_audit", "text_quality_repair", "prompt_health_audit"} <= ids
+    assert {"text_quality_audit", "text_quality_repair"} <= ids
 
 
 def test_each_skill_declares_its_own_executor_role():
     assert load_skill("text_quality_audit", 1, allow_experimental=True)["agent_roles"] == ["diagnostic"]
     assert load_skill("text_quality_repair", 1, allow_experimental=True)["agent_roles"] == ["editor"]
-    assert load_skill("prompt_health_audit", 1, allow_experimental=True)["agent_roles"] == ["diagnostic"]
     assert set(ROLES) == {"diagnostic", "editor"}
 
 
@@ -85,25 +84,7 @@ def test_text_quality_capability_reports_issues_and_mechanical_fixes():
         db.close()
 
 
-def test_prompt_health_capability_is_read_only():
-    from app.agents.diagnostic import read_capability
-    from app.db import Base, SessionLocal, engine
-    from app.models import Project
-
-    Base.metadata.drop_all(bind=engine)
-    Base.metadata.create_all(bind=engine)
-    db = SessionLocal()
-    try:
-        project = Project(title="skill", target_length=3000, generation_length=1200)
-        db.add(project)
-        db.commit()
-        obs = read_capability(db, project.id, "inspect_prompt_health", {})
-        assert {"issues", "stats"} <= set(obs["data"])
-    finally:
-        db.close()
-
-
 def test_the_assistant_can_ask_for_the_new_tasks():
     from app.agents.registry import _DIAGNOSTIC_PARAMETERS
     enum = _DIAGNOSTIC_PARAMETERS["properties"]["task_type"]["enum"]
-    assert {"text_quality_audit", "text_quality_repair", "prompt_health_audit"} <= set(enum)
+    assert {"text_quality_audit", "text_quality_repair"} <= set(enum)

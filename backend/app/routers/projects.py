@@ -3469,7 +3469,8 @@ def repair_style_narrative(
 
     ## 为什么要有这个入口
 
-    体检（`agents/prompt_audit.py`）发现「档案的禁用词与档案正文自相矛盾」时，
+    只读冲突体检（`GET .../style-narrative/conflicts`）发现「档案的禁用词
+    与档案正文自相矛盾」时，
     原来的建议是「从档案规则里删掉这些词，或从禁用清单里去掉」——
     但产品里**没有改档案规则的接口**：只能重新提炼（一轮 ≈ 42 分钟 LLM）或换档案。
     「被告知了原因，却没有地方自己动手」—— 这就是「开箱即用」最大的实际卡点。
@@ -3485,10 +3486,7 @@ def repair_style_narrative(
     改动是「删除」，所以改前的原文就是回退所需的全部信息 ——
     不必另存整份档案（几十万字）。
 
-    ## 自证
-
-    落库后**重跑一次体检**并把结果一起返回：修好了就没有 conflict 了，
-    没修好看得出来。不想改只想看 ⇒ `preview=true`（不落库）。
+    只想看不想改 ⇒ `preview=true`（不落库）。改完可再调冲突体检端点复查。
     """
     from app.style.forbidden_usage import REPAIR_MODE_LABELS, REPAIR_MODES, plan_repair
 
@@ -3546,30 +3544,7 @@ def repair_style_narrative(
     db.refresh(proj)
 
     payload["applied"] = True
-    payload["message"] = f"已改动 {plan.affected} 处，并重新体检"
-
-    # —— 自证：重跑体检，把结果一起返回 ——
-    try:
-        from app.agents.prompt_audit import run_prompt_audit
-
-        report, _stats = run_prompt_audit(db, proj)
-        issues = []
-        for i in report.issues:
-            issues.append({
-                "id": getattr(i, "id", ""),
-                "severity": getattr(i, "severity", ""),
-                "title": getattr(i, "title", ""),
-                "rule": getattr(i, "rule", ""),
-                "suggestion": getattr(i, "suggestion", ""),
-            })
-        payload["audit"] = {
-            "issues": issues,
-            "errors": sum(1 for i in issues if i["severity"] == "error"),
-            "warnings": sum(1 for i in issues if i["severity"] == "warn"),
-        }
-    except Exception as exc:  # noqa: BLE001 —— 体检失败不该把已落库的修复说成失败
-        payload["audit"] = {"issues": [], "errors": 0, "warnings": 0,
-                            "error": "体检没跑成，请稍后重试"}
+    payload["message"] = f"已改动 {plan.affected} 处"
     return payload
 
 

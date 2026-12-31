@@ -95,8 +95,6 @@ MIN_SAMPLE_CHARS = 300_000
 #: 每片最少章节数（太少提炼不出模式）
 MIN_CHAPTERS_PER_CHUNK = 5
 
-#: 系统提示里「反向禁忌」段的标题前缀（prompt_audit 用它判定这一段是否存在）。
-#: 批 7 前置：`agents/prompt_audit.py` 直接 import 这个名字。
 FORBIDDEN_SECTION_MARKER = "【反向禁忌"
 
 #: 每个蒸馏片的目标字数（保守兜底值，不含渠道覆盖）。
@@ -313,7 +311,7 @@ RENDERABLE_LEGACY_DIMENSIONS = ("语序编排",)
 CHARACTER_VOICE_DIMENSION = "角色声音词典"
 
 #: 「情节承载」维度：这几维讲的是**情节怎么走**，不是文风怎么落笔。
-#: `agents/audit_narrative.py` 用它们区分「文风维度缺证据」与「情节维度缺证据」，
+#: 生成与规则反馈用它们区分「文风维度」与「情节维度」的证据要求，
 #: 两者的处置不同（前者挡生成，后者只提示补蒸馏）。
 _PLOT_BEARING_DIMS = {"节拍序列", "高频场景模板", "潜台词模式"}
 

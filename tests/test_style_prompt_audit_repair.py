@@ -101,28 +101,6 @@ def mem_session():
         db.close()
 
 
-@pytest.mark.parametrize("word", TURN_WORDS)
-def test_连词用法在体检里是error(word, mem_session):
-    """真冲突 ⇒ `error` ⇒ 仍然挡住生成。"""
-    from app.agents.prompt_audit import run_prompt_audit
-    from app.models import Project
-
-    db = mem_session
-    proj = Project(id=1, title="t", generation_length=3000)
-    proj.style_narrative = _narrative(
-        {"语序编排": [f"动作推到顶点，{word}另一头的人先动了。"]},
-        {"禁用转折词": [word]},
-    )
-    db.add(proj)
-    db.commit()
-
-    report, _stats = run_prompt_audit(db, proj)
-    errors = [i for i in report.issues
-              if getattr(i, "rule", "") == "prompt_forbidden_self_conflict"]
-    assert errors, f"「{word}」的连词用法没有报出冲突"
-    assert getattr(errors[0], "severity", "") == "error"
-
-
 # ====================================================================
 # 2. 阴性对照：名词性用法不判冲突（但要报出来）
 # ====================================================================
@@ -162,30 +140,6 @@ def test_模型看不见的词不判冲突():
     # 渲染块里根本没有这个词（模拟 `_clip` 把它截掉了）
     analysis = analyze(narr, "场景常先以人物当细微反应或即时判断切入。")
     assert analysis.conflicts == [], "模型看不见的词不该判成冲突"
-
-
-def test_名词性用法在体检里是warn(mem_session):
-    """名词性用法 ⇒ `warn`：不挡生成，但**不隐藏**。"""
-    from app.agents.prompt_audit import run_prompt_audit
-    from app.models import Project
-
-    db = mem_session
-    proj = Project(id=1, title="t", generation_length=3000)
-    proj.style_narrative = _narrative(
-        {"语序编排": ["场景常先以人物当下一刻的细微反应或即时判断切入。"]},
-        {"禁用转折词": ["下一刻"]},
-    )
-    db.add(proj)
-    db.commit()
-
-    report, _stats = run_prompt_audit(db, proj)
-    conflicts = [i for i in report.issues
-                 if getattr(i, "rule", "") == "prompt_forbidden_self_conflict"]
-    warns = [i for i in report.issues
-             if getattr(i, "rule", "") == "prompt_forbidden_word_in_rules"]
-    assert conflicts == [], "名词性用法不该报成冲突（error 会挡住生成）"
-    assert warns, "名词性用法要报出来（warn）"
-    assert getattr(warns[0], "severity", "") == "warn"
 
 
 # ====================================================================
@@ -298,7 +252,7 @@ def test_端点_preview不落库(mem_session):
         "当下一刻的细微反应切入。"
 
 
-def test_端点_apply落库并重跑体检(mem_session):
+def test_端点_apply落库并留痕(mem_session):
     db = mem_session
     narr = _narrative(
         {"语序编排": ["动作推到顶点，下一刻另一头的人先动了。"]},
@@ -314,22 +268,22 @@ def test_端点_apply落库并重跑体检(mem_session):
     history = proj.style_narrative.get("repair_history") or []
     assert history and history[-1]["word"] == "下一刻"
     assert history[-1]["changes"][0]["before"]
-    # 自证：体检里那个冲突没了
-    assert res["audit"]["errors"] == 0, "修完了还报 error，说明没修干净"
 
 
 def test_端点_修完冲突消失(mem_session):
-    """真冲突修完后，体检不再报 error。"""
+    """真冲突修完后，只读冲突体检不再报冲突。"""
+    from app.style.narrative_conflicts import analyze_project_conflicts
+
     db = mem_session
     narr = _narrative(
         {"语序编排": ["动作推到顶点，下一刻另一头的人先动了。"]},
         {"禁用转折词": ["下一刻"]},
     )
-    _make_project(db, narr)
-    res = _repair(db, word="下一刻", mode=MODE_REMOVE_WORD, preview=False)
-    assert res["audit"]["errors"] == 0
-    assert all(i["rule"] != "prompt_forbidden_self_conflict"
-               for i in res["audit"]["issues"])
+    proj = _make_project(db, narr)
+    _repair(db, word="下一刻", mode=MODE_REMOVE_WORD, preview=False)
+    analysis = analyze_project_conflicts(proj)
+    assert analysis["conflicts"] == []
+    assert analysis["can_generate"] is True
 
 
 def test_端点_词不在档案里返回404(mem_session):

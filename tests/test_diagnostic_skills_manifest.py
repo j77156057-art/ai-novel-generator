@@ -1,7 +1,7 @@
-"""skill 清单加载机制：活跃版 8 份 + 归档版 10 份都必须能被 `load_skill()` 加载。
+"""skill 清单加载机制：活跃版 7 份 + 归档版 10 份都必须能被 `load_skill()` 加载。
 
 收敛后（2026-11-21）：
-- `skills/` 只保留每个技能的最新版（8 份），`discover_skills` 只扫这里；
+- `skills/` 只保留每个技能的最新版（7 份），`discover_skills` 只扫这里；
 - 历史版本移到 `skills_archive/`（10 份），不参与发现，但显式指定
   `skill_id + version` 时仍可加载，用于复现旧 run；
 - 两类清单都必须过 `validate_manifest`（字段集、角色、能力依赖、步骤顺序、验收）；
@@ -37,8 +37,8 @@ ARCHIVED = sorted(
 
 
 def test_active_catalog_has_exactly_one_latest_version_per_skill():
-    assert len(ACTIVE) == 8, ACTIVE
-    assert len({skill_id for skill_id, _ in ACTIVE}) == 8
+    assert len(ACTIVE) == 7, ACTIVE
+    assert len({skill_id for skill_id, _ in ACTIVE}) == 7
     # 归档保留历史版本，且不与活跃目录重叠。
     assert len(ARCHIVED) == 10, ARCHIVED
     assert sum(1 for s, _ in ARCHIVED if s == "closed_inventory") == 7

@@ -35,7 +35,7 @@ def register_capability(capability: Capability) -> None:
         raise ValueError('invalid_or_duplicate_capability')
     # Binding is an audited local implementation ID, never an import path from JSON.
     if capability.binding not in {'timeline', 'binding', 'claims', 'planning', 'body', 'inventory',
-                                  'pending_card', 'text_quality', 'prompt_health'}:
+                                  'pending_card', 'text_quality'}:
         raise ValueError('unavailable_binding')
     CAPABILITIES[capability.id] = capability
 
@@ -54,9 +54,8 @@ register_capability(Capability('prepare_body_repair',1,'pending_card',
 # 卡落到人手上之后才落库。
 # （`prepare_text_repair` 曾作为 text_quality_repair 的第二步注册，但诊断
 # 子任务不负责写卡、该步骤也从未被执行；已随 2026-11-21 收敛移除。）
-# 文字质量与提示词体检：确定性规则，只读。
+# 文字质量：确定性规则，只读。
 register_capability(Capability('inspect_text_quality', 1, 'text_quality'))
-register_capability(Capability('inspect_prompt_health', 1, 'prompt_health'))
 
 
 def validate_manifest(value: dict, capabilities: dict | None = None) -> dict:

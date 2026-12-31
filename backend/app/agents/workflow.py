@@ -1,4 +1,4 @@
-"""助理 agent 的**工序链**：交稿 → 清洗 → 抽检 → 提炼 → 审查 → 修复 → 收敛。
+"""助理 agent 的**工序链**：交稿 → 清洗 → 抽检 → 提炼 → 写正文 → 正文审查 → 修复 → 收敛。
 
 设计见设计记录。三条纪律：
 
@@ -44,8 +44,6 @@ _CRITERIA_ORDER = (
     'corpus_ready',
     'clean_check',
     'distill',
-    'review_narrative',
-    'review_prompt',
     'write_body',
     'review_body',
     'repair',
@@ -87,16 +85,6 @@ STEPS: tuple[Step, ...] = (
          ('audit_corpus',), 'start_distill',
          track='prompt', dispatch='提炼 agent（抽取文风档案）',
          note='从干净语料里提炼文体档案（完整/平衡/快速三档）。'),
-    Step('review_narrative', '档案审查',
-         ('audit_narrative',), 'start_distill',
-         track='prompt', dispatch='审查 agent（审档案本身）',
-         note='审提炼产物本身：维度齐不齐、规则有没有证据。'),
-    Step('review_prompt', '提示词体检',
-         ('audit_prompt',), 'prompt_override',
-         track='prompt', dispatch='提示词审核 agent（审组装后的系统提示词）',
-         note='审 writer 真正吃进去的那份提示词：档案有没有真的注入、'
-              '有没有把参考书的角色声音词典漏进原创模式、禁用词自不自相矛盾、'
-              '提示词是不是太长。'),
     # ——— 正文轨：从 writer 写出来的正文到可以放行 ———
     Step('write_body', '写正文',
          ('get_plot_timeline',), None,
@@ -138,7 +126,6 @@ STEP_BY_ID: dict[str, Step] = {s.id: s for s in STEPS}
 #: （同「选项由决策点注册表给出」是同一条纪律）。
 STEP_WRITE_KINDS: dict[str, tuple[str, ...]] = {
     'distill': ('start_distill',),
-    'review_narrative': ('start_distill',),
     'write_body': ('plan_outline', 'propose_outline', 'extend_plan',
                    'replan_timeline', 'invoke_generation'),
     # —— 闭环四类：验收 / 修复 / 重建 / 解锁 ——
@@ -301,7 +288,7 @@ def _corpus_ready(db: Any, project: Any, ctx: dict[str, Any] | None = None) -> t
         if _has_story_seed(project):
             return 'skipped', '自由生成（没选参考语料）→ 语料侧工序不适用。'
         return 'pending', ('还没交稿：把小说文本交给助理 agent，'
-                          '它会带它走清洗、抽检、提炼、审查。')
+                          '它会带它走清洗、抽检、提炼。')
     chunks = db.scalar(
         select(func.count(NovelChunk.id)).where(NovelChunk.novel_id.in_(ids)))
     if not chunks:
@@ -350,8 +337,7 @@ def _distill(db: Any, project: Any, ctx: dict[str, Any] | None = None) -> tuple[
     2. 文风档案库里有一份同一份语料的 active 档案（还没应用到本项目）。
 
     只看 `distill_runs` 的老写法会把第 1 条里的「应用来的」误判成
-    「还没跑过文风提炼」，而同一时刻「档案审查」却显示 done（档案确实在）——
-    面板上就出现「提炼 待做」紧挨着「档案审查 已完成」。
+    「还没跑过文风提炼」——同一时刻档案其实已经在位，判据自相矛盾。
     实测：《参考书甲》真书档案的两个项目正是这样（distill_runs=0，档案在位）。
     """
     if not _project_corpus_ids(project):
@@ -382,44 +368,6 @@ def _distill(db: Any, project: Any, ctx: dict[str, Any] | None = None) -> tuple[
     if last.status in ('pending', 'running'):
         return 'pending', f'提炼还在跑（{last.stage or last.status}）。'
     return 'blocked', f'最近一次提炼失败：{str(last.error or "")[:120]}'
-
-
-def _review_narrative(db: Any, project: Any, ctx: dict[str, Any] | None = None) -> tuple[str, ...]:
-    profile = getattr(project, 'style_narrative', None)
-    if not profile:
-        if not _project_corpus_ids(project):
-            if _has_story_seed(project):
-                return 'skipped', '自由生成 → 没有文风档案可审。'
-            return 'pending', '等提炼产物。'
-        return 'pending', '还没有提炼产物可审。'
-    from app.agents.audit_narrative import run_narrative_audit
-    issues, _stats = run_narrative_audit(profile)
-    errors = [i for i in issues if i.get('severity') == 'error']
-    if errors:
-        return 'blocked', (f'提炼产物有 {len(errors)} 个必须先处理的问题'
-                           f'（第一件：{errors[0].get("title", "")}）。')
-    return 'done', f'提炼产物审查通过（{len(issues)} 条提示不阻塞）。'
-
-
-def _review_prompt(db: Any, project: Any, ctx: dict[str, Any] | None = None) -> tuple[str, ...]:
-    """提示词体检：组装一次 writer 的静态提示词，逐条查。
-
-    查的是「提炼产物有没有真进到提示词里」这一类**静默失败** ——
-    它们不会报错，只会让文风提炼白做、或让正文开始像参考书。
-    """
-    if not _project_corpus_ids(project):
-        if _has_story_seed(project):
-            return 'skipped', '自由生成 → 没有文风档案，这步不适用。'
-        return 'pending', '等文风档案就位。'
-    from app.agents.prompt_audit import run_prompt_audit
-    report, stats = run_prompt_audit(db, project)
-    errors = [i for i in report.issues if getattr(i, 'severity', None) == 'error']
-    if errors:
-        return 'blocked', (f'提示词体检有 {len(errors)} 个必须先处理的问题'
-                           f'（第一件：{getattr(errors[0], "title", "")}）。')
-    if not stats.get('has_narrative'):
-        return 'pending', '还没有文风档案可体检（先跑提炼）。'
-    return 'done', f'提示词体检通过（{len(report.issues)} 条提示不阻塞）。'
 
 
 def _segment_contracts(project: Any) -> dict[str, Any]:
@@ -621,8 +569,6 @@ _CRITERIA = {
     'corpus_ready': _corpus_ready,
     'clean_check': _clean_check,
     'distill': _distill,
-    'review_narrative': _review_narrative,
-    'review_prompt': _review_prompt,
     'write_body': _write_body,
     'review_body': _review_body,
     'repair': _repair,
@@ -690,7 +636,7 @@ def evaluate(db: Any, project: Any) -> dict[str, Any]:
     done = all(s['state'] in ('done', 'skipped') for s in steps)
     if done:
         status, current = 'done', None
-        summary = '这一轮做完了：语料、提炼、审查都过了，没有待批的修改。'
+        summary = '这一轮做完了：语料、提炼、正文审校都过了，没有待批的修改。'
     else:
         # 当前步 = 链上**第一个还没做完**的工序（按顺序）。
         #
@@ -804,8 +750,7 @@ def generation_block(db: Any, project: Any) -> dict[str, Any] | None:
     只在**有具体问题**时拦：
 
     - 没有剧情大纲 → 写出来的正文过不了审查（详见下面）；
-    - 有待批的写回建议 → 正文要改完才能继续生成；
-    - 提示词体检有 error 级问题（文风档案没真进到提示词里）→ 生成出来也是白写。
+    - 有待批的写回建议 → 正文要改完才能继续生成。
 
     自由生成（没选参考语料）、没有文风档案的项目一律不拦 ——
     闸门拦的是「流程没走完」，不是「项目没资料」。
@@ -846,17 +791,6 @@ def generation_block(db: Any, project: Any) -> dict[str, Any] | None:
                         '正文要改完才能继续生成（别绕过流程）。'),
             'pending_proposals': len(pending),
         }
-    if project.reference_novel_ids:
-        from app.agents.prompt_audit import run_prompt_audit
-        report, _stats = run_prompt_audit(db, project)
-        errors = [i for i in report.issues if getattr(i, 'severity', None) == 'error']
-        if errors:
-            return {
-                'status': 'workflow_prompt_not_ready',
-                'message': (f'文风档案还没过关（{len(errors)} 个问题，第一件：'
-                            f'{getattr(errors[0], "title", "")}）—— 先处理它再生成。'),
-                'prompt_errors': len(errors),
-            }
     return None
 
 
