@@ -559,6 +559,14 @@ docker-compose.yml   单容器 + SQLite（可选 postgres profile）
 - **Phase 4B 数据清空（用户要求）**：旧引擎数据已删除——`style_distills` 11→0、旧任务 31→0、artifacts 12→0、chunks 676→0、模板 1→0、有 `style_narrative` 项目 11→0；保留 book_digest 3、character_deep 2 与新引擎表/正文。VACUUM 后库 652MB→**465MB**，SHA `35880401…47E4`；清空前备份 `D:/Temp/r74-gold/novel_dev-before-wipe.db`。51/52/53 仍 ready/pass；5/6/10/11/47/50 需用新引擎重做。代码未整文件删除（provider/tier/book_digest 等共享工具仍被新引擎 import），旧写入口保持 409。
 - 验证：全量门禁 **tests=7158 failures=0 errors=0 skipped=0，1395.876s（23m16s）**（+1；XML SHA-256 `41B4CB19…1F02`）；CI `52928202415` **success**。
 
+### Round 75：新引擎共享层拆分（代码收口 step 1，2026-12-31，未发版）
+
+- **拆出 4 个共享模块**：`app/llm/routing.py`（provider 选择）、`app/style/run_status.py`（任务状态）、`app/style/notices.py`（通知投递）、`app/style/chapter_sampling.py`（章节加载/采样/来源 hash）。
+- **新引擎改用新模块**：`corpus_pipeline`、`dimension_discovery`、`character_deep`、`character_deep_jobs`；旧 `style/narrative.py`/`style/jobs.py` 保留同名 wrapper（-153/-71 行），旧调用方行为不变。
+- CI 抓到一次拆分事故：替换 provider 函数时误删 `_FAILURE_LABELS/_FAILURE_NEXT_STEPS/_FAILURE_ORDER`，5 条失败归因测试 `NameError`；`281b3d2` 已从拆分前版本恢复。
+- 验证：定向 8 文件全过；全量门禁 **tests=7158 failures=0 errors=0 skipped=0，1557.637s（25m57s）**（XML SHA-256 `41ACCEDE…DC82`）；CI `52965259837` **success**。
+- **仍未删除**：38 个 app 文件 / 47 个测试仍 import `style.narrative`；新引擎剩余直接依赖（character_profile_store 2 函数、consistency 2、dimension_registry 1、forbidden_library/incremental/digest 等）；旧模块/旧端点/43 个旧测试/旧表列尚未删除，需 step 2。
+
 ---
 
 ## 测试与质量

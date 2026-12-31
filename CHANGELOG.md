@@ -3,6 +3,26 @@
 格式：`## 版本（YYYY-MM-DD）` + 分组条目（新增 / 变更 / 修复 / 安全）。
 版本号与根目录 `VERSION` 一致，`/healthz` 的 `version` 字段就是它。
 
+## Round 75：新引擎共享层拆分（代码收口 step 1，2026-12-31，未发版）
+
+### 变更
+
+- 新增共享模块：`backend/app/llm/routing.py`（`resolve_distill_provider`）、`backend/app/style/run_status.py`（任务状态）、`backend/app/style/notices.py`（`emit_notice`）、`backend/app/style/chapter_sampling.py`（章节加载/采样/来源 hash）。
+- 新引擎调用方改用新模块：`style/corpus_pipeline.py`、`style/dimension_discovery.py`、`style/character_deep.py`、`style/character_deep_jobs.py`；`character_deep_jobs` 通知不再依赖旧 `_terminal_payload`。
+- 旧 `style/narrative.py` / `style/jobs.py` 对应函数保留兼容 wrapper（-153 / -71 行）。
+- 修复：`281b3d2` 恢复拆分误删的 `_FAILURE_LABELS` / `_FAILURE_NEXT_STEPS` / `_FAILURE_ORDER`（首轮 CI 5 条失败归因测试 NameError）。
+
+### 验证
+
+- 定向 8 文件全过；`test_distill_error_branches` / `test_distill_fixes` 修复后通过；
+- 全量门禁 **tests=7158 failures=0 errors=0 skipped=0，1557.637s（25m57s）**（XML SHA-256 `41ACCEDE88C954B6E175633CD30939560C819EE4043855F1C66D48309493DC82`）；
+- 代码提交 `d61a6bd` + `281b3d2`；CI `52965259837` **success**。
+
+### 未完成（step 2）
+
+- 38 个 app 文件 / 47 个测试仍 import `style.narrative`；剩余直接依赖需迁移；
+- 旧模块（7,828 行）、旧端点、43 个旧测试、旧表列尚未删除。
+
 ## Round 74：Phase 4A —— 安全归档 + 旧入口清理（2026-12-31，未发版）
 
 ### 变更
