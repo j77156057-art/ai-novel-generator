@@ -567,6 +567,13 @@ docker-compose.yml   单容器 + SQLite（可选 postgres profile）
 - 验证：定向 8 文件全过；全量门禁 **tests=7158 failures=0 errors=0 skipped=0，1557.637s（25m57s）**（XML SHA-256 `41ACCEDE…DC82`）；CI `52965259837` **success**。
 - **仍未删除**：38 个 app 文件 / 47 个测试仍 import `style.narrative`；新引擎剩余直接依赖（character_profile_store 2 函数、consistency 2、dimension_registry 1、forbidden_library/incremental/digest 等）；旧模块/旧端点/43 个旧测试/旧表列尚未删除，需 step 2。
 
+### Round 76：删除旧产物打包/审核/返修链（代码收口 step 2，2026-12-31，未发版）
+
+- **删除完整旧功能链**：`agents/artifact_review.py`（249 行）、`style/artifact_pack.py`（351 行）、`POST /artifacts/rework` 端点与请求体（projects.py -39）、旧任务自动打包/审核调用（jobs.py -54）、2 个旧测试文件（-173 行）；合计 **-868 行**。
+- 依据：Phase 4B 已清空 `distill_artifacts/chunks` 与旧任务，旧写入口冻结，前端无该链路；`DistillArtifact` 表/模型保留空壳，不动 DB。
+- 验证：定向全过；全量门禁 **tests=7149 failures=0 errors=0 skipped=0，1503.216s（25m03s）**（R75 7158，-9；XML SHA-256 `8DBA0884…4FCE`）；CI `52973825024` **success**。
+- 仍待 step 3：旧人物模板链、镜头任务、增量/审计/导出资料链、`style/narrative.py`/`jobs.py` 旧执行体；38 app / 47 tests 仍 import narrative。
+
 ---
 
 ## 测试与质量

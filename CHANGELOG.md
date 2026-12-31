@@ -3,6 +3,30 @@
 格式：`## 版本（YYYY-MM-DD）` + 分组条目（新增 / 变更 / 修复 / 安全）。
 版本号与根目录 `VERSION` 一致，`/healthz` 的 `version` 字段就是它。
 
+## Round 76：删除旧产物打包/审核/返修链（代码收口 step 2，2026-12-31，未发版）
+
+### 删除
+
+- `backend/app/agents/artifact_review.py`（249 行）、`backend/app/style/artifact_pack.py`（351 行）；
+- `POST /projects/{id}/artifacts/rework` 端点 + `ArtifactReworkRequest`（projects.py -39 行）；
+- `style/jobs.py` 的 `_pack_and_review_artifact` 及 2 处调用（-54 行）；
+- `backend/tests/test_artifact_pack.py`、`backend/tests/test_artifact_review.py`（-173 行）。
+
+### 说明
+
+- 旧数据已在 Phase 4B 清空；旧写入口冻结；前端无该链路。`DistillArtifact` 表/模型保留空壳。
+- 合计 **-868 行**；代码提交 `12fb7be`。
+
+### 验证
+
+- 定向（action_catalog / project assets / distill_jobs / freeze / style API）全过；
+- 全量门禁 **tests=7149 failures=0 errors=0 skipped=0，1503.216s（25m03s）**（R75 7158，-9；XML SHA-256 `8DBA0884D2AFB32D183553619F661278CF37A1DB60F3BD3FB07A16815B674FCE`）；
+- CI `52973825024` **success**。
+
+### 未完成
+
+- 旧人物模板、镜头任务、增量/审计/导出资料链、`style/narrative.py`/`jobs.py` 旧执行体；38 app / 47 tests 仍 import narrative。
+
 ## Round 75：新引擎共享层拆分（代码收口 step 1，2026-12-31，未发版）
 
 ### 变更
