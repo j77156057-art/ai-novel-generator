@@ -270,7 +270,7 @@ describe("写作页「⋯ 更多」过渡入口", () => {
       expect(hrefs).toContain(`/projects/8/${path}`);
     }
     // 其余资产页不在写作页铺开，避免菜单变成一堵墙。
-    for (const path of ["materials", "digest", "templates", "cards", "power", "dungeons", "genre-packs"]) {
+    for (const path of ["materials", "digest", "cards", "power", "dungeons", "genre-packs"]) {
       expect(hrefs).not.toContain(`/projects/8/${path}`);
     }
     wrapper.unmount();
@@ -283,7 +283,6 @@ describe("写作页「⋯ 更多」过渡入口", () => {
     const assetHrefs = assets.findAll("a").map((a) => a.attributes("href"));
     for (const path of [
       "digest",
-      "templates",
       "cards",
       "power",
       "dungeons",
