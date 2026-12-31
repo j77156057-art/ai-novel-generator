@@ -1,0 +1,142 @@
+"""Phase 1：`prefer_corpus_engine` 灰度开关 —— 新引擎就绪时压过旧 style_narrative。"""
+from __future__ import annotations
+
+import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from app.db import Base
+from app.models import (
+    Project,
+    RawNovel,
+    StyleCharacterProfile,
+    StylePlotStructure,
+    StyleRuleCard,
+)
+
+
+@pytest.fixture()
+def db():
+    engine = create_engine(
+        "sqlite://", connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(engine)
+    session = sessionmaker(bind=engine)()
+    try:
+        yield session
+    finally:
+        session.close()
+
+
+@pytest.fixture()
+def ready_project(db):
+    """项目有旧 style_narrative，但参考书新 pipeline 已 done 且有 active 新卡。"""
+    novel = RawNovel(
+        title="参考书", status="ready", content_hash="hash-prefer",
+        pipeline_json={"status": "done", "fingerprint": "fp", "story_map": {}},
+    )
+    db.add(novel)
+    db.flush()
+    db.add(StyleRuleCard(
+        project_id=0, card_id="prefer_card", dim="对白风格",
+        text="对白短句打断，说话前先给动作。",
+        source={"kind": "induced", "novel_id": novel.id}, status="active",
+    ))
+    project = Project(
+        title="旧档项目", reference_novel_ids=[novel.id],
+        style_narrative={"rules": {"对白风格": ["旧规则"]},
+                         "forbidden": {"禁用转折词": ["然而"]},
+                         "characters": [{"name": "阿明"}]},
+        plot_bible={"characters": [{"name": "阿明"}]},
+    )
+    db.add(project)
+    db.commit()
+    db.refresh(project)
+    return project, novel
+
+
+def _set_prefer(monkeypatch, value: bool) -> None:
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "prefer_corpus_engine", value, raising=False)
+
+
+def test_preferred_requires_flag_and_corpus_ready(db, ready_project, monkeypatch):
+    from app.style.corpus_pipeline import (
+        corpus_engine_preferred, corpus_engine_ready,
+    )
+
+    project, _novel = ready_project
+    assert corpus_engine_ready(db, project) is True
+    _set_prefer(monkeypatch, False)
+    assert corpus_engine_preferred(db, project) is False
+    _set_prefer(monkeypatch, True)
+    assert corpus_engine_preferred(db, project) is True
+    # 没有参考语料 → 不生效
+    empty = Project(title="空", reference_novel_ids=[])
+    db.add(empty)
+    db.commit()
+    assert corpus_engine_preferred(db, empty) is False
+
+
+def test_style_narrative_returns_none_when_preferred(db, ready_project, monkeypatch):
+    from app.generation import engine
+
+    project, _novel = ready_project
+    _set_prefer(monkeypatch, True)
+    assert engine._style_narrative(db, project) is None
+
+
+def test_character_profile_uses_new_engine_when_preferred(db, ready_project, monkeypatch):
+    from app.generation import engine
+
+    project, novel = ready_project
+    db.add(StyleCharacterProfile(
+        novel_id=novel.id, card_id="cp_prefer", name="阿明",
+        profile={"name": "阿明", "身份": "店里的伙计",
+                 "行为倾向": ["被东家催时→先应一声再去干"]},
+        status="active",
+    ))
+    db.commit()
+    _set_prefer(monkeypatch, False)
+    assert engine._character_profile_block(db, project, None) == ""
+    _set_prefer(monkeypatch, True)
+    block = engine._character_profile_block(db, project, None)
+    assert "阿明" in block and "被东家催时" in block
+
+
+def test_plot_structure_prefers_new_engine_when_preferred(db, ready_project, monkeypatch):
+    from app.generation.plot_structure import for_project
+
+    project, novel = ready_project
+    db.add(StylePlotStructure(
+        novel_id=novel.id, status="active",
+        payload={"stats": ["节拍构成：推进 40%"],
+                 "cards": [{"场景类型": "冲突",
+                            "节拍": ["铺垫", "升温", "爆发", "余波"]}]},
+    ))
+    db.commit()
+    _set_prefer(monkeypatch, True)
+    rules, note = for_project(db, project, "冲突 铺垫 爆发")
+    assert rules and "新引擎结构参考" in note
+    assert any("铺垫" in text for values in rules.values() for text in values)
+
+
+def test_style_forbidden_skips_old_when_preferred(db, ready_project, monkeypatch):
+    from app.generation.engine import _style_forbidden
+
+    project, _novel = ready_project
+    _set_prefer(monkeypatch, False)
+    assert _style_forbidden(db, project, None).get("禁用转折词") == ["然而"]
+    _set_prefer(monkeypatch, True)
+    assert "禁用转折词" not in _style_forbidden(db, project, None)
+
+
+def test_preflight_passes_on_preferred_even_with_old_archive(db, ready_project, monkeypatch):
+    from app.generation.engine import _require_distill_ready
+
+    project, _novel = ready_project
+    _set_prefer(monkeypatch, True)
+    _require_distill_ready(db, project)  # 不抛 ValueError

@@ -2283,6 +2283,14 @@ def _require_distill_ready(db, project) -> None:
     ids = [int(i) for i in (project.reference_novel_ids or [])]
     if not ids:
         return
+    # Phase 1 灰度：新引擎就绪且开关打开时，新引擎压过旧档案（预检直接放行）。
+    try:
+        from app.style.corpus_pipeline import corpus_engine_preferred
+
+        if corpus_engine_preferred(db, project):
+            return
+    except Exception:  # noqa: BLE001 —— 判定失败退回旧流程
+        pass
     from app.style.narrative import reusable_narrative, resolve_tier
 
     cfg = resolve_tier(getattr(project, "narrative_tier", None))
@@ -4890,6 +4898,15 @@ def _style_narrative(db, project: Project) -> dict | None:
     只读返回即可——不算 corpus_content_hash（全量加载语料+sha256）、
     不写文风档案库。落库是提炼提交路径（POST /distill）的职责。
     """
+    # Phase 1：新引擎就绪且开关打开时，即使项目还留着旧 style_narrative，
+    # 也返回 None —— 让 prompt 不再混入旧档案块。
+    try:
+        from app.style.corpus_pipeline import corpus_engine_preferred
+
+        if corpus_engine_preferred(db, project):
+            return None
+    except Exception:  # noqa: BLE001 —— 判定失败按旧路径
+        pass
     # 新引擎项目（`corpus_pipeline` 已就绪）**不查旧 `style_distills` 库**。
     #
     # 2026-12-30 实测（Round45 E2E，项目 54）：项目自身没有 `style_narrative`
@@ -4969,7 +4986,16 @@ def _style_forbidden(db, project: Project, narrative: dict | None = None) -> dic
     消费点（重写提示词 / 重生成 / RAG 撞禁忌 / 生成证据检索）此前都只读
     `style_narrative.forbidden`，新引擎项目因此恒空。
     """
-    for candidate in (narrative, getattr(project, "style_narrative", None)):
+    old_profile = getattr(project, "style_narrative", None)
+    if old_profile:
+        try:
+            from app.style.corpus_pipeline import corpus_engine_preferred
+
+            if corpus_engine_preferred(db, project):
+                old_profile = None  # Phase 1：旧禁忌让位给新 forbidden 库
+        except Exception:  # noqa: BLE001 —— 判定失败保持旧行为
+            pass
+    for candidate in (narrative, old_profile):
         if not isinstance(candidate, dict):
             continue
         data = candidate.get("forbidden")
@@ -5060,7 +5086,15 @@ def _character_profile_block(db, project: Project, chapter_outline: str | None) 
     `prompts._character_profile_block` 从旧档渲染（两套不重复注入）。
     """
     if getattr(project, "style_narrative", None):
-        return ""
+        try:
+            from app.style.corpus_pipeline import corpus_engine_preferred
+
+            if corpus_engine_preferred(db, project):
+                pass  # 新引擎优先：继续渲染新人物档案
+            else:
+                return ""
+        except Exception:  # noqa: BLE001 —— 判定失败保持旧行为
+            return ""
     try:
         from app.style.character_profile_store import (
             render_character_profiles_block,
@@ -5072,11 +5106,19 @@ def _character_profile_block(db, project: Project, chapter_outline: str | None) 
         return ""
 
 
-def _prose_contract_block(project: Project) -> str:
+def _prose_contract_block(project: Project, db=None) -> str:
     """参考书语感硬指标块：从 `style_narrative` 的文笔量化审计抽数字。
 
     没有审计数据（自由生成/旧档案）时返回 ""，提示词逐字节不变。
     """
+    if db is not None:
+        try:
+            from app.style.corpus_pipeline import corpus_engine_preferred
+
+            if corpus_engine_preferred(db, project):
+                return ""  # 新引擎优先：旧语感合同让位给新 guardrails
+        except Exception:  # noqa: BLE001 —— 判定失败保持旧行为
+            pass
     try:
         from app.style.prose_contract import render_contract
 
@@ -5182,7 +5224,7 @@ def _merge_generated_dialogue(text: str, **kwargs):
     return merge_ultra_short_dialogue(text, **kwargs)
 
 
-def _allow_dialogue_merge(project: Project) -> bool:
+def _allow_dialogue_merge(project: Project, db=None) -> bool:
     """是否允许把极短纯对白段并进相邻段。
 
     有语感合同（参考书风格项目）时**不允许**：确定性并段会把「嗯。」「没看。」
@@ -5191,7 +5233,7 @@ def _allow_dialogue_merge(project: Project) -> bool:
     """
     if is_short_project(project):
         return False
-    return not bool(_prose_contract_block(project))
+    return not bool(_prose_contract_block(project, db))
 
 
 #: 关系类型优先级（R36-3，2026-11-12 用户定）：亲属/同门 > 敌对 > 隶属 > 位置/所有。
@@ -9323,7 +9365,7 @@ def _prepare_generation(
         lens_block=_lens_prompt_block(db, project, lens_used,
                                       outline=chapter_context or ""),
         guardrails_block=_guardrails_prompt_block(db, project),
-        prose_contract_block=_prose_contract_block(project),
+        prose_contract_block=_prose_contract_block(project, db),
         catalog_skeleton=None if is_short else _catalog_skeleton(db, project),
         max_chars=max_chars,
         chapter=chapter,
@@ -11723,7 +11765,7 @@ def _generate_next_segment_once(
     text, summary, completion_info, merge_info = _complete_draft(
         provider, text, max_chars,
         ctx=ctx, rhythm=rhythm, appeared_names=appeared_names, merge_cap=merge_cap,
-        allow_dialogue_merge=_allow_dialogue_merge(project),
+        allow_dialogue_merge=_allow_dialogue_merge(project, db),
     )
 
     # AI 味检测 + 针对性重写
@@ -11764,7 +11806,7 @@ def _generate_next_segment_once(
         written=written,
         novel_ids=novel_ids,
         fast_mode=fast_mode,
-        allow_dialogue_merge=_allow_dialogue_merge(project),
+        allow_dialogue_merge=_allow_dialogue_merge(project, db),
     )
     text = refined.text
     summary = refined.summary
@@ -12102,7 +12144,7 @@ def _generate_next_segment_stream_once(
     text, summary, completion_info, merge_info = _complete_draft(
         provider, text, max_chars,
         ctx=ctx, rhythm=rhythm, appeared_names=appeared_names, merge_cap=merge_cap,
-        allow_dialogue_merge=_allow_dialogue_merge(project),
+        allow_dialogue_merge=_allow_dialogue_merge(project, db),
     )
 
     # AI 味检测 + 针对性重写（补救措施，与 system prompt 的预防互补）
@@ -12144,7 +12186,7 @@ def _generate_next_segment_stream_once(
         written=written,
         novel_ids=novel_ids,
         fast_mode=fast_mode,
-        allow_dialogue_merge=_allow_dialogue_merge(project),
+        allow_dialogue_merge=_allow_dialogue_merge(project, db),
     )
     text = refined.text
     summary = refined.summary
@@ -12386,7 +12428,7 @@ def _build_generation_prompts(
         lens_block=_lens_prompt_block(db, project, lens_used,
                                       outline=chapter_context or ""),
         guardrails_block=_guardrails_prompt_block(db, project),
-        prose_contract_block=_prose_contract_block(project),
+        prose_contract_block=_prose_contract_block(project, db),
         catalog_skeleton=None if short else _catalog_skeleton(db, project),
         max_chars=max_chars,
         chapter=chapter,
@@ -12958,7 +13000,7 @@ def regenerate_segment_stream(
             text,
             names=list(appeared_names or []),
             spc_cap=_merge_spc_cap(gate_limits_meta),
-            allow_dialogue_merge=_allow_dialogue_merge(project),
+            allow_dialogue_merge=_allow_dialogue_merge(project, db),
             require_zero=_ultra_short_gate_requires_zero(),
             force_ratio=_ultra_short_gate_max_ratio(),
         )
@@ -13054,7 +13096,7 @@ def regenerate_segment_stream(
         text, merge_after_rewrite = _merge_generated_dialogue(
             text, names=list(appeared_names or []),
             spc_cap=_merge_spc_cap(gate_limits_meta),
-            allow_dialogue_merge=_allow_dialogue_merge(project),
+            allow_dialogue_merge=_allow_dialogue_merge(project, db),
             require_zero=_ultra_short_gate_requires_zero(),
             force_ratio=_ultra_short_gate_max_ratio(),
         )

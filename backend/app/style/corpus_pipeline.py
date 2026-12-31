@@ -666,3 +666,21 @@ def corpus_engine_ready(db: Session, project) -> bool:
         if nid in ready_books:
             return True
     return False
+
+
+def corpus_engine_preferred(db: Session, project) -> bool:
+    """新引擎是否应**压过**旧 `style_narrative`（Phase 1 灰度）。
+
+    条件：配置 `prefer_corpus_engine=true` **且** 项目的参考书达到
+    `corpus_engine_ready`。默认 false：旧路径行为不变。
+    """
+    try:
+        from app.config import settings
+    except Exception:  # noqa: BLE001 —— 配置不可读时按旧路径
+        return False
+    if not bool(getattr(settings, "prefer_corpus_engine", False)):
+        return False
+    try:
+        return corpus_engine_ready(db, project)
+    except Exception:  # noqa: BLE001 —— 判据失败按旧路径
+        return False

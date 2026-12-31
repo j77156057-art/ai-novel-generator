@@ -228,6 +228,14 @@ def for_project(db, project, context: str, *,
     并在说明里写清原因，让调用方能把它显示出来而不是静默降级。
     """
     profile = getattr(project, "style_narrative", None)
+    if profile:
+        try:
+            from app.style.corpus_pipeline import corpus_engine_preferred
+
+            if corpus_engine_preferred(db, project):
+                profile = None  # Phase 1：新引擎优先，走下面的新结构路径
+        except Exception:  # noqa: BLE001 —— 判定失败保持旧路径
+            pass
     if not profile:
         # 新引擎（Round46）：没有旧 style_narrative，改读书级「结构统计 + 编排卡」。
         # 这两类产物是结构化/确定性的，不含参考书专名，所以不需要专名表。

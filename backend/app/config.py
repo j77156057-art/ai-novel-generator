@@ -666,6 +666,10 @@ class Settings(BaseSettings):
     #:   置 true，供人工复核/后续修订；长跑不再因为一次时间倒退丢掉整章。
     #: 只对 `_apply_continuity_guard` 的最终 high 生效；`mode=report` 不受影响。
     continuity_hard_conflict_policy: str = "block"  # block | downgrade
+    #: 新引擎优先（Phase 1 灰度）：开启且项目参考书达到 corpus_engine_ready 时，
+    #: 生成预检与旧档案块让位给新引擎（即使项目还留着旧 style_narrative）。
+    #: 默认 false = 旧行为逐字节不变；只在「书 pipeline done + 新卡」的项目生效。
+    prefer_corpus_engine: bool = False
     #: 跨章审校「拿不到可验证结论」时是否降级放行（2026-12-30，Round47）。
     #:
     #: 背景：`plot_fulfillment._compare` 的引文定位失败/模型 invalid_response

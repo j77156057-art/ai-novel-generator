@@ -216,7 +216,13 @@ def render_guardrails_block(metrics: dict[str, Any], *, gate_limits: dict | None
 def guardrail_prompt_block(db: Session, project) -> str:
     """仅新引擎项目（无旧 style_narrative）使用；有旧档案返回空串。"""
     if getattr(project, "style_narrative", None):
-        return ""
+        try:
+            from app.style.corpus_pipeline import corpus_engine_preferred
+
+            if not corpus_engine_preferred(db, project):
+                return ""
+        except Exception:  # noqa: BLE001 —— 判定失败保持旧行为
+            return ""
     try:
         from app.style.consistency import active_gate_limits
 
