@@ -3,6 +3,34 @@
 格式：`## 版本（YYYY-MM-DD）` + 分组条目（新增 / 变更 / 修复 / 安全）。
 版本号与根目录 `VERSION` 一致，`/healthz` 的 `version` 字段就是它。
 
+## Round 77：删除旧人物模板链（代码收口 step 3，2026-12-31，未发版）
+
+### 删除
+
+- `backend/app/style/character_template.py`（305 行）、`frontend/src/views/CharacterTemplateView.vue`（536 行）；
+- 5 个模板端点（`GET /projects/character-templates`、`GET .../{id}`、`POST /projects/{id}/character-template`、`POST .../character-templates/apply`、`DELETE .../character-template`）与 2 个请求体（projects.py -179 行）；
+- `style/narrative.py` 末尾已失效的 `extract_character_template`（-139 行）；
+- `style/jobs.py` 的 `kind == "character_template"` 任务分支（净 -17 行）；
+- 生成侧提示注入 `_character_template_block` 与 prompts/profiles 参数（-24 行）；
+- 助手动作 `character_template_apply` / `character_template_clear`（净 -79 行）；
+- 前端 API client 5 方法、4 类型、路由 `/projects/:id/templates`、资产页模板卡、工作台入口（净 -112 行，另有整页 536）。
+
+### 说明
+
+- 合计 **29 文件、-1,573 / +104（净 -1,469 行）**；代码提交 `7c073ab`，前端导航用例修复 `f446cab`。
+- `CharacterTemplate` 表 / `character_template_id` 列 / 历史 kind 标签保留（DB 兼容，不动迁移）。
+- 曾应用模板的项目不再注入模板（能力移除，非缺陷）。
+
+### 验证
+
+- 后端定向 7 文件 71 条全过；`import app.main` 通过；
+- 前端 `vue-tsc --noEmit`、`vite build`、完整 vitest **72 文件 630 条**全过；
+- 全量门禁 **tests=7147 failures=0 errors=0 skipped=0，1583.598s（26m24s）**（R76 7149，-2；XML SHA-256 `F276A42F8A23FC457A4B1648F4CAD4BF3EDD2E74938BACFD82B7240AC6BC3C85`）；CI `52986549819` **success**。
+
+### 未完成
+
+- 旧镜头任务、增量/审计/导出资料链、`style/narrative.py`/`jobs.py` 旧执行体；38 app / 47 tests 仍 import narrative。
+
 ## Round 76：删除旧产物打包/审核/返修链（代码收口 step 2，2026-12-31，未发版）
 
 ### 删除

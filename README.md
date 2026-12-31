@@ -574,6 +574,13 @@ docker-compose.yml   单容器 + SQLite（可选 postgres profile）
 - 验证：定向全过；全量门禁 **tests=7149 failures=0 errors=0 skipped=0，1503.216s（25m03s）**（R75 7158，-9；XML SHA-256 `8DBA0884…4FCE`）；CI `52973825024` **success**。
 - 仍待 step 3：旧人物模板链、镜头任务、增量/审计/导出资料链、`style/narrative.py`/`jobs.py` 旧执行体；38 app / 47 tests 仍 import narrative。
 
+### Round 77：删除旧人物模板链（代码收口 step 3，2026-12-31，未发版）
+
+- **删除整条旧功能链**：`style/character_template.py`（305 行）、`CharacterTemplateView.vue`（536 行）、5 个模板端点 + 2 个请求体 + 级联豁免（projects.py -179）、`narrative.py` 失效 `extract_character_template`（-139）、`jobs.py` 模板任务分支（净 -17）、生成侧提示注入（-24）、助手动作 apply/clear（-79）、前端 API/类型/路由/入口（净 -112，另有整页 536）、旧测试与断言（净 -81）；合计 **29 文件、-1,573 / +104（净 -1,469 行）**。
+- 依据：旧数据已清空（`character_templates` 1→0）、旧写入口冻结、前端模板页唯一入口移除；能力由人物深度画像 + 角色卡 + 项目资产替代。`CharacterTemplate` 表/`character_template_id` 列与历史 kind 标签保留（不动 DB）。
+- 验证：后端定向 7 文件 71 条、`import app.main`、前端 `vue-tsc --noEmit`/`vite build`/**72 文件 630 条 vitest** 全过；全量门禁 **tests=7147 failures=0 errors=0 skipped=0，1583.598s（26m24s）**（R76 7149，-2；XML SHA-256 `F276A42F…3C85`）；CI `52986549819` **success**；代码 `7c073ab` + 前端用例修复 `f446cab`。
+- 仍待 step 4：旧镜头任务 `lens_jobs.py` + `/lenses` + 前端镜头卡；增量/审计/导出资料链；`style/narrative.py`（8,690 行）/`jobs.py` 旧执行体；38 app / 47 tests 仍 import narrative。
+
 ---
 
 ## 测试与质量
