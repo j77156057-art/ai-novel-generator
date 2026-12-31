@@ -85,7 +85,6 @@ import type {
   DimensionCandidate,
   DistillJob,
   DistillJobListResponse,
-  DistillPlanResponse,
   DistillStartResponse,
   ExpertQuestions,
   ForeshadowCreateRequest,
@@ -951,10 +950,6 @@ export const api = {
       `/projects/${projectId}/distill/resume`,
       jsonInit("POST", {}),
     ),
-
-  /** 预览「继续提炼」的增量口径（只读、零模型调用）。 */
-  previewDistillPlan: (projectId: number) =>
-    request<DistillPlanResponse>(`/projects/${projectId}/distill/plan`),
 
   /**
    * 该项目最近的蒸馏任务（id 降序）。

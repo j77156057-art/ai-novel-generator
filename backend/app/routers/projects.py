@@ -1234,15 +1234,6 @@ def resume_distill(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    # 续跑前先算一份增量摘要（零调用）：前端能立刻看到会复用多少片、重跑多少片。
-    incremental = None
-    try:
-        from app.style.incremental import incremental_summary, plan_incremental
-
-        incremental = incremental_summary(plan_incremental(db, proj))
-    except Exception:  # noqa: BLE001 —— 计划失败不影响续跑
-        incremental = None
-
     # 已有未终态任务：直接复用，不重复起线程（同 start_distill 的并发防重口径）。
     active = find_active_run(db, project_id)
     if active is not None:
@@ -1253,7 +1244,6 @@ def resume_distill(
             "reused": True,
             "from_cache": False,
             "cache_source": None,
-            "incremental": incremental,
         }
 
     run = create_distill_run(db, project_id, cfg.key)
@@ -1267,37 +1257,6 @@ def resume_distill(
         "reused": False,
         "from_cache": False,
         "cache_source": None,
-        "incremental": incremental,
-    }
-
-
-@router.get("/{project_id}/distill/plan")
-def preview_distill_plan(project_id: int, db: Session = Depends(get_db)) -> dict:
-    """预览「继续提炼」的增量口径：复用多少片、待跑多少片、要不要重算 aux。
-
-    只读且**零 LLM 调用**：前端在用户点按钮之前就能把账算给用户看，
-    避免「点下去才发现其实一片都不用跑」或反过来。
-    """
-    proj = db.get(Project, project_id)
-    if proj is None:
-        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
-    if not (proj.reference_novel_ids or []):
-        raise HTTPException(status_code=400, detail="项目未选参考语料，无法规划提炼")
-
-    from app.style.narrative import resolve_tier, tier_with_sampling
-
-    try:
-        cfg = resolve_tier(getattr(proj, "narrative_tier", None))
-        cfg = tier_with_sampling(cfg, getattr(proj, "narrative_sample_chapters", None))
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-    from app.style.incremental import incremental_summary, plan_incremental
-
-    return {
-        "tier": cfg.key,
-        "tier_name": cfg.name,
-        **incremental_summary(plan_incremental(db, proj)),
     }
 
 

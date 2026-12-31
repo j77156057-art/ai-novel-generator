@@ -3444,36 +3444,6 @@ export interface DistillStartResponse {
   cache_source?: "project" | "library" | null;
 }
 
-/**
- * GET /api/projects/{id}/distill/plan 的响应：继续提炼的增量预演。
- *
- * 只读、零模型调用——用户在点「继续提炼」之前就能看到会复用多少片、
- * 重跑多少片、预计几次调用，而不是点下去才发现其实一片都不用跑。
- */
-export interface DistillPlanResponse {
-  tier: string;
-  tier_name: string;
-  /** true = 断点与当前版本/档位一致，所有片直接复用。 */
-  scope_match: boolean;
-  reusable_chunks: number | null;
-  pending_chunks: number | null;
-  /** 待重跑的前 10 个章段（人话，如 "1-5"）。 */
-  pending_ranges: string[];
-  aux_cached: number | null;
-  refresh_aux: boolean;
-  /** 档案里还空着的 v9 深维数；跨版本复用时由补维调用补齐。 */
-  deep_dims_missing: number;
-  /** 预计补维调用次数（0 或 1）。 */
-  deep_fill_calls: number;
-  /** 片级调用估算（重跑片 + aux 重算 + 补维）。 */
-  estimated_calls: number | null;
-  /** 片级之外的后台增强调用（蒸馏前调查 / 维度发现）。 */
-  background_calls: number;
-  /** 片级 + 后台的总调用估算。 */
-  estimated_total_calls: number | null;
-  recommendation: string;
-}
-
 /** GET /api/projects/{id}/distill/jobs 的响应（id 降序）。 */
 export interface DistillJobListResponse {
   items: DistillJob[];

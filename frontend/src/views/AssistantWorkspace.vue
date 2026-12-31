@@ -125,7 +125,6 @@ import type {
   AssistantWebSource,
   AttachmentCleaningPreview,
   ChapterOpeningOption,
-  DistillPlanResponse,
   GenerationOut,
   GenerationSentence,
   GenrePackDraft,
@@ -1468,8 +1467,6 @@ async function consumeNotice(n: WizardNotice): Promise<void> {
   t.notice = n;
   turns.value.push(t);
   void scrollToBottom();
-  // 中断回执带「继续提炼」按钮：顺手拉一份只读预演，点之前先看到账。
-  if (n.payload.resumable) void loadResumePlan();
   try {
     await api.ackWizardNotice(projectId, n.id);
   } catch {
@@ -1486,26 +1483,6 @@ async function consumeNotice(n: WizardNotice): Promise<void> {
  */
 const resumeBusy = ref(false);
 
-/**
- * 「继续提炼」的预演数字：复用/重跑/预计调用，来自只读计划端点。
- *
- * 中断回执出现时拉一次（零模型调用），用户点按钮前就能看到这次要花多少；
- * 拉不到就不显示，绝不挡续跑本身。
- */
-const resumePlan = ref<DistillPlanResponse | null>(null);
-let resumePlanBusy = false;
-async function loadResumePlan(): Promise<void> {
-  if (resumePlanBusy) return;
-  resumePlanBusy = true;
-  try {
-    resumePlan.value = await api.previewDistillPlan(projectId);
-  } catch {
-    resumePlan.value = null;
-  } finally {
-    resumePlanBusy = false;
-  }
-}
-
 async function resumeDistill(turn: Turn): Promise<void> {
   if (resumeBusy.value) return;
   resumeBusy.value = true;
@@ -1513,7 +1490,6 @@ async function resumeDistill(turn: Turn): Promise<void> {
     await api.resumeDistill(projectId);
     // 按钮是一次性入口：提交成功就收回，进度条接手。
     if (turn.notice) turn.notice.payload.resumable = false;
-    resumePlan.value = null;
     await pollDistill();
   } catch (err) {
     const t = makeAssistantTurn();
@@ -4920,20 +4896,6 @@ onMounted(async () => {
           <div v-if="turn.notice" class="wz-notice" :class="turn.notice.kind">
             <p v-if="turn.notice.payload.next" class="wz-notice-next">
               {{ turn.notice.payload.next }}
-            </p>
-            <p
-              v-if="turn.notice.payload.resumable && resumePlan"
-              class="wz-notice-next faint"
-            >
-              这次将复用 {{ resumePlan.reusable_chunks ?? 0 }} 片、重跑
-              {{ resumePlan.pending_chunks ?? 0 }} 片，预计
-              {{ resumePlan.estimated_total_calls
-                ?? resumePlan.estimated_calls ?? 0 }} 次模型调用（片级
-              {{ resumePlan.estimated_calls ?? 0
-              }}<template v-if="resumePlan.deep_fill_calls"
-              >，含补维 {{ resumePlan.deep_dims_missing }} 项</template><template
-                v-if="resumePlan.background_calls"
-              >，后台增强 {{ resumePlan.background_calls }} 次</template>）。
             </p>
             <div class="row tight">
               <button

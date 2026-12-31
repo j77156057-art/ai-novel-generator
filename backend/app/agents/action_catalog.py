@@ -1299,21 +1299,6 @@ ACTIONS: tuple[ActionSpec, ...] = (
         triggers=("采纳维度", "拒绝维度", "启用维度", "去掉维度", "采纳候选"),
     ),
     ActionSpec(
-        key="distill_plan_preview",
-        title="续跑增量预演",
-        summary=(
-            "预览「继续提炼」会复用/重跑多少片、aux 是否重建、补维几项、"
-            "预计片级与后台调用；只读、零模型调用。"
-        ),
-        category="read",
-        policy="auto_read",
-        read_tool="preview_distill_plan",
-        triggers=(
-            "继续提炼", "续跑", "增量", "复用多少", "要重跑吗",
-            "蒸馏要花多少", "补维",
-        ),
-    ),
-    ActionSpec(
         key="distill_progress",
         title="查蒸馏进度",
         summary=(

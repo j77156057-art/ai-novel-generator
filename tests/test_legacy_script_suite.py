@@ -90,7 +90,6 @@ _PYTEST_COLLECTED = {
     "test_structure_check_reasons.py",
     "test_style_attribution.py",
     "test_style_deep_dims.py",
-    "test_style_incremental.py",
     "test_style_replay.py",
     "test_voice_cards.py",
     "test_voice_exemplars.py",

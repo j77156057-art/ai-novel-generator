@@ -98,9 +98,6 @@ ALLOWED_READ_ONLY_TOOLS: tuple[str, ...] = (
     # 文游公开投影：正文与助手只读作者已选分支，不读取秘密/未选行动。
     "get_experience_context",
     "get_style_distill_detail",
-    # 蒸馏融合（2026-12-12）：增量续跑预演，纯只读。
-    # 只算片级/补维/后台调用账，不启动任务；续跑是写动作，不在本表。
-    "preview_distill_plan",
     # 提炼任务进度（2026-12-12）：只读 DistillRun + 既有健康判断，
     # 让助手能回答「跑到哪了 / 是不是卡住了」，不启动任何任务。
     "get_distill_progress",
@@ -1065,35 +1062,6 @@ def _impl_investigate_corpus(*, db: Any, project_id: int,
         )
     except DimensionDiscoveryError as exc:
         return {"status": "error", "error": exc.message}
-
-
-def _impl_preview_distill_plan(*, db: Any, project_id: int) -> dict:
-    """预览「继续提炼」的增量口径（只读、零模型调用）。
-
-    与 `GET /api/projects/{id}/distill/plan` 同源：复用多少片、待跑多少片、
-    aux 是否重建、补维几项、预计调用数与后台增强调用。续跑本身是写动作，
-    不在助手只读工具里执行。
-    """
-    from app.models import Project
-    from app.style.incremental import incremental_summary, plan_incremental
-
-    project = db.get(Project, int(project_id))
-    if project is None:
-        return {"status": "error", "error": "项目不存在"}
-    try:
-        plan = plan_incremental(db, project)
-    except Exception as exc:  # noqa: BLE001 —— 预览失败不影响问答
-        return {"status": "error", "error": str(exc)[:200]}
-    return {
-        "status": "ok",
-        "tier": plan.get("tier"),
-        "tier_name": plan.get("tier_name"),
-        **incremental_summary(plan),
-        "note": (
-            "只读预演，不启动蒸馏；真正续跑还要加蒸馏前调查/维度发现等后台调用，"
-            "由用户在前端点「继续提炼」触发。"
-        ),
-    }
 
 
 #: 任务 kind → 人话（与 DistillRun.kind 的取值一一对应）。
@@ -2293,23 +2261,10 @@ def _operation_payload(db: Any, project: Any, key: str,
                     "不用再启动；可以直接问进度，或等它结束后再续跑。"
                 )
             }
-        try:
-            from app.style.incremental import incremental_summary, plan_incremental
-
-            incremental = incremental_summary(plan_incremental(db, project))
-        except Exception as exc:  # noqa: BLE001 —— 预演失败不影响续跑本身
-            incremental = {"plan_error": str(exc)[:200]}
-        reused = incremental.get("reusable_chunks")
-        pending = incremental.get("pending_chunks")
-        if isinstance(reused, int) and isinstance(pending, int):
-            title = f"从断点继续提炼（复用 {reused} 片 / 待跑 {pending} 片）"
-        else:
-            title = "从断点继续提炼（沿用上次进度）"
         return {
             "kind": "distill_resume",
-            "title": title,
+            "title": "从断点继续提炼（沿用上次进度）",
             "detail": {
-                **incremental,
                 "note": "后台任务，已完成的分片不会重复调用模型；只补未完成部分。",
                 "risk_hint": "会消耗模型额度；续跑不覆盖已完成的档案。",
             },
@@ -4538,16 +4493,6 @@ _DEFAULT_SPECS: tuple[ToolSpec, ...] = (
         read_only=True,
         callable=_impl_get_style_distill_detail,
         parameters=_MODEL_TOOL_PARAMETERS["get_style_distill_detail"],
-    ),
-    ToolSpec(
-        name="preview_distill_plan",
-        description=(
-            "预览「继续提炼」会复用多少片、重跑多少片、aux 是否重建、补维几项、"
-            "预计片级/后台调用数。只读、零模型调用；不启动蒸馏。"
-            "用户问「继续提炼要花多少/会重跑吗」时调用。"
-        ),
-        read_only=True,
-        callable=_impl_preview_distill_plan,
     ),
     ToolSpec(
         name="get_distill_progress",

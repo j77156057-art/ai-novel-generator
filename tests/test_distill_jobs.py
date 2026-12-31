@@ -272,7 +272,7 @@ def test_run_distill_job_success_fills_summary(db_session, stub_llm):
     done = db_session.get(DistillRun, run.id)
     assert done.status == STATUS_SUCCESS
     # 措辞在 cf9574a「界面文案全面降噪」里由「蒸馏完成」改为「提炼完成」；
-    # 增量续跑会在后面追加「｜增量：复用 N 片，重跑 M 片」，所以只锁前缀。
+    # 续跑回执后面可能追加阶段信息，所以只锁前缀。
     assert done.stage.startswith("提炼完成")
     assert done.error is None
     assert done.started_at is not None and done.finished_at is not None

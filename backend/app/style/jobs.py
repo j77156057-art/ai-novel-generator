@@ -516,7 +516,6 @@ def _terminal_payload(
     n_dimensions: int | None = None,
     failed_chunks: int = 0,
     interrupted: bool = False,
-    incremental: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """终态回执：把用户要求的数字（章/规则/维度/失败片/实际耗时）逐项写全。"""
     started = _aware(run.started_at)
@@ -551,10 +550,6 @@ def _terminal_payload(
             "new": investigation.get("new") or [],
             "dropped": investigation.get("dropped") or [],
         }
-    # 增量续跑口径（复用/重跑/补维）：让回执能解释「为什么这次这么快」。
-    if incremental:
-        payload["incremental"] = incremental
-
     if kind == "distill_done":
         bits = [f"处理 {run.n_chapters or 0} 章"]
         if n_dimensions:
@@ -562,13 +557,6 @@ def _terminal_payload(
         bits.append(f"提炼 {run.rule_count or 0} 条规则")
         if run.rejected:
             bits.append(f"拒伪 {int(run.rejected)} 条")
-        if incremental:
-            bits.append(
-                f"复用 {incremental.get('reusable_chunks', 0)} 片、"
-                f"重跑 {incremental.get('pending_chunks', 0)} 片")
-            filled = incremental.get("deep_dims_filled") or []
-            if filled:
-                bits.append(f"补维 {len(filled)} 项")
         bits.append(f"失败 {int(failed_chunks)} 片")
         bits.append(f"实际用时 {elapsed_text}")
         head = "提炼完成" if not failed_chunks else "提炼完成（部分片失败）"
@@ -878,48 +866,14 @@ def run_distill_job(
         db.commit()
 
         progress = _make_progress_writer(job_id, db)
-        incremental = None
-        empty_run = False
-        if resume and not force:
-            # 增量准备：把内容未变的旧片改挂到当前 scope，只重跑变化片；
-            # 跨版本时旧片缺的新维度由第二层补维负责。
-            try:
-                from app.style.incremental import (
-                    incremental_summary,
-                    prepare_incremental_run,
-                )
-
-                prepared = prepare_incremental_run(db, project)
-                incremental = incremental_summary(prepared["plan"])
-                run.stage = (
-                    f"增量准备：复用 {incremental['reusable_chunks']} 片，"
-                    f"待跑 {incremental['pending_chunks']} 片"
-                )
-                db.commit()
-            except Exception:  # noqa: BLE001 —— 增量失败退回普通续跑
-                logger.warning(
-                    "增量准备失败，退回普通续跑 job=%s", job_id,
-                    exc_info=True)
-        # 空跑：没有待跑片、也没有要补的维度。此时调查/维度发现拿不到
-        # 任何新输入，跳过它们，避免「无需重蒸」还烧后台调用。
-        empty_run = bool(
-            incremental
-            and incremental.get("pending_chunks") == 0
-            and incremental.get("deep_fill_calls") == 0
-        )
         # 蒸馏前调查（2026-12-07）：助理 agent 派给蒸馏 agent 的「先查再蒸」。
         # 只对叙事蒸馏做；结论落 investigation_json 留痕，不阻断蒸馏。
-        if not empty_run:
-            _run_investigation(db, run, project)
+        _run_investigation(db, run, project)
         profile = project_narrative(
             db, project, force=force, tier=tier, progress=progress,
             content_hash=content_hash,
             heartbeat=_make_heartbeat_writer(job_id, db),
             resume=resume and not force,
-            # 跨版本复用旧片时才补维：旧片不含新采纳维度，补维 1 次调用
-            # 远便宜于整本重蒸；同 scope 续跑的片本身就是当前版本产的。
-            fill_missing_dims=bool(
-                incremental and not incremental.get("scope_match")),
         )
         if not isinstance(profile, dict):
             raise ValueError("提炼未产出档案（可能是档位不合法或语料为空）")
@@ -938,17 +892,6 @@ def run_distill_job(
             "提炼完成" if not failed_chunks
             else f"提炼完成（{failed_chunks} 片语料调用失败，已跳过）"
         )
-        if incremental:
-            run.stage = (
-                f"{run.stage}｜增量：复用 {incremental['reusable_chunks']} 片，"
-                f"重跑 {incremental['pending_chunks']} 片"
-            )
-            filled = (profile.get("deep_dims") or {}).get("filled") or []
-            if filled:
-                incremental["deep_dims_filled"] = filled
-                run.stage = f"{run.stage}｜跨版本补维 {len(filled)} 项"
-        if empty_run:
-            run.stage = f"{run.stage}｜空跑：跳过调查/维度发现"
         run.n_chapters = profile.get("n_chapters")
         run.rejected = profile.get("rejected")
         run.rule_count = sum(
@@ -981,7 +924,6 @@ def run_distill_job(
                 "distill_done",
                 n_dimensions=n_dimensions,
                 failed_chunks=failed_chunks,
-                incremental=incremental,
             ),
         )
 
@@ -990,8 +932,7 @@ def run_distill_job(
         if (run.kind or "narrative") == "narrative":
             # 新档案没建卡时，生成侧【目录骨架】会降级；这里补齐（纯本地计算）。
             _auto_build_catalog(db, project)
-            if not empty_run:
-                _auto_discover_dimensions(db, project)
+            _auto_discover_dimensions(db, project)
     except Exception as exc:  # noqa: BLE001 —— 后台任务不得往外抛
         logger.exception(
             "提炼任务失败 job_id=%s project_id=%s tier=%s", job_id, project_id, tier

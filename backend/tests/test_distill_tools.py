@@ -2,7 +2,7 @@
 
 锁住三件事：
 1. 续跑动作在目录里是 `propose_write`，不混进模型可直调的只读工具集；
-2. `propose_operation` 能把服务端已知信息（增量片数）填进卡；
+2. `propose_operation` 能把服务端已知信息（已有任务、缺语料）填进卡或明确拒绝；
 3. 前置条件不成立时明确说「不做什么」，而不是提一张点了必然失败的卡。
 """
 from __future__ import annotations
@@ -129,53 +129,6 @@ def test_resume_card_ignores_model_supplied_params():
                           {"force": True, "tier": "full", "novel_id": 99})
         assert result["ok"] is True, result
         assert result["pending_action"]["body"] == {}
-    finally:
-        db.close()
-
-
-def test_propose_operation_reports_incremental_counts_in_resume_card(monkeypatch):
-    monkeypatch.setattr(
-        "app.style.incremental.plan_incremental",
-        lambda db, project: {"pending_chunks": [{}, {}, {}], "reusable_chunks": 12},
-    )
-    monkeypatch.setattr(
-        "app.style.incremental.incremental_summary",
-        lambda plan: {
-            "reusable_chunks": 12,
-            "pending_chunks": 3,
-            "estimated_calls": 7,
-            "refresh_aux": True,
-            "deep_dims_missing": 2,
-        },
-    )
-    db = SessionLocal()
-    try:
-        project = _new_project(db)
-        result = _propose(db, project.id, "distill_resume")
-        assert result["ok"] is True, result
-        card = result["pending_action"]
-        assert card["title"] == "从断点继续提炼（复用 12 片 / 待跑 3 片）"
-        assert card["detail"]["estimated_calls"] == 7
-        assert card["detail"]["refresh_aux"] is True
-        assert card["detail"]["deep_dims_missing"] == 2
-    finally:
-        db.close()
-
-
-def test_resume_card_survives_plan_failure(monkeypatch):
-    """预演失败不能让续跑卡消失：卡片仍可提，只是标题退回「沿用上次进度」。"""
-    def boom(db, project):
-        raise RuntimeError("scope 读取失败")
-
-    monkeypatch.setattr("app.style.incremental.plan_incremental", boom)
-    db = SessionLocal()
-    try:
-        project = _new_project(db)
-        result = _propose(db, project.id, "distill_resume")
-        assert result["ok"] is True, result
-        card = result["pending_action"]
-        assert card["title"] == "从断点继续提炼（沿用上次进度）"
-        assert "scope 读取失败" in card["detail"]["plan_error"]
     finally:
         db.close()
 
