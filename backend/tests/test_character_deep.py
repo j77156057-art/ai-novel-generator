@@ -172,6 +172,44 @@ def test_estimate_cost_is_deterministic():
     assert est["tokens"] == 27 * 15000
 
 
+def test_deep_map_groups_run_concurrently_and_keep_usage_context():
+    """map 组并发 + contextvars 复制（计量归属不能丢在线程池里）。"""
+    import json
+    import threading
+
+    from app.llm.metering import current_usage_context, usage_scope
+    from app.style.character_deep import _map_concurrency, _run_map_groups
+
+    barrier = threading.Barrier(2, timeout=3)
+    threads: list[str] = []
+    contexts: list[dict] = []
+
+    class BarrierProvider:
+        def chat(self, system: str, user: str) -> str:
+            threads.append(threading.current_thread().name)
+            contexts.append(dict(current_usage_context()))
+            barrier.wait()
+            return json.dumps({"observations": [
+                {"field": "行为倾向", "fact": "阿明应了一声",
+                 "quote": "阿明没吭声", "chapter": 1},
+            ]}, ensure_ascii=False)
+
+    assert _map_concurrency(4) >= 1
+    groups = [
+        [{"chapter": 1, "quote": "第1章：阿明把碗往桌上一搁，说了句得嘞。东家看了他一眼，阿明没吭声。"}],
+        [{"chapter": 2, "quote": "第2章：阿明又端来一碗，阿明没吭声。东家看了他一眼。"}],
+    ]
+    with usage_scope(project_id=7, source="deep_ctx_test"):
+        results = _run_map_groups(
+            BarrierProvider(), "阿明", groups,
+            concurrency=2, tick=lambda stage: None,
+        )
+    assert all(error is None for _, _, error in results)
+    assert len(threads) == 2 and len(set(threads)) == 2
+    assert all(ctx.get("source") == "deep_ctx_test" for ctx in contexts)
+    assert all(ctx.get("project_id") == 7 for ctx in contexts)
+
+
 def test_deep_job_runs_and_writes_status(db, monkeypatch):
     from app.style import character_deep_jobs
 

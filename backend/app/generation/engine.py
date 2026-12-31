@@ -3085,7 +3085,19 @@ def _apply_continuity_guard(
             info["check"] = check
             info["final_high"] = int(check.get("high") or 0)
 
+    policy = str(getattr(settings, "continuity_hard_conflict_policy", "block")
+                 or "block").strip().lower()
+    info["hard_conflict_policy"] = policy
     if info["enforced"] and info["final_high"] > 0:
+        if policy == "downgrade":
+            # Round69：降级保存 —— 长跑不再因为一次硬冲突（如章内时间倒退）
+            # 丢掉整章；正文仍然落库，但 quality 里留 downgraded/high 供复核。
+            info["downgraded"] = True
+            logging.getLogger(__name__).warning(
+                "continuity hard conflict downgraded（project %s chapter %s high=%s）",
+                getattr(project, "id", None), chapter, info["final_high"],
+            )
+            return text, info
         raise ContinuityBlocked(
             segment_no=segment_no, label=label, check=check,
             rewrite=info.get("rewrite"), candidate_text=text)

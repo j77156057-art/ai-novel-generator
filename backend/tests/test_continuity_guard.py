@@ -6,6 +6,8 @@ import json
 import pathlib
 import sys
 
+import pytest
+
 BACKEND = pathlib.Path(__file__).resolve().parents[1]
 if str(BACKEND) not in sys.path:
     sys.path.insert(0, str(BACKEND))
@@ -431,6 +433,53 @@ def test_guard_info_rewrite_may_be_none(monkeypatch):
     assert got == text
     assert info["rewrite"] is None
     assert ((info or {}).get("rewrite") or {}).get("applied") is None
+
+
+def test_guard_downgrade_policy_saves_text_with_flag(monkeypatch):
+    """Round69：硬冲突 policy=downgrade 时保存正文 + quality 标记，不丢整章。"""
+    from types import SimpleNamespace
+
+    from app.generation import engine
+
+    ledger, text, _ = _key_conflict_case()
+    monkeypatch.setattr(
+        engine, "_continuity_ledger", lambda *a, **k: (ledger, None))
+    monkeypatch.setattr(engine.settings, "continuity_guard_mode", "block",
+                        raising=False)
+    monkeypatch.setattr(engine.settings, "continuity_hard_conflict_policy",
+                        "downgrade", raising=False)
+    project = SimpleNamespace(id=1, plot_bible={})
+    got, info = engine._apply_continuity_guard(
+        None, project, _FakeProvider([]), text,
+        chapter=2, max_chars=3000, segment_no=2, label="第2章",
+        fast_mode=True,
+    )
+    assert got == text
+    assert info["downgraded"] is True
+    assert info["final_high"] >= 1
+    assert info["hard_conflict_policy"] == "downgrade"
+
+
+def test_guard_default_policy_still_blocks(monkeypatch):
+    """默认 policy=block 行为不变：仍有 high → 抛 ContinuityBlocked。"""
+    from types import SimpleNamespace
+
+    from app.generation import engine
+
+    ledger, text, _ = _key_conflict_case()
+    monkeypatch.setattr(
+        engine, "_continuity_ledger", lambda *a, **k: (ledger, None))
+    monkeypatch.setattr(engine.settings, "continuity_guard_mode", "block",
+                        raising=False)
+    monkeypatch.setattr(engine.settings, "continuity_hard_conflict_policy",
+                        "block", raising=False)
+    project = SimpleNamespace(id=1, plot_bible={})
+    with pytest.raises(ContinuityBlocked):
+        engine._apply_continuity_guard(
+            None, project, _FakeProvider([]), text,
+            chapter=2, max_chars=3000, segment_no=2, label="第2章",
+            fast_mode=True,
+        )
 
 
 def test_item_name_is_not_treated_as_person():

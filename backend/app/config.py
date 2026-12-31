@@ -660,6 +660,12 @@ class Settings(BaseSettings):
     recall_revision_candidates: int = Field(default=4, ge=1, le=4)
     continuity_guard_prompt_enabled: bool = True
     continuity_guard_mode: str = "rewrite"  # report | rewrite | block
+    #: 硬连续性冲突（high）在 rewrite 后仍未消除时怎么处置（Round69）：
+    #: - `block`（默认，沿用旧行为）：抛 `ContinuityBlocked`，本章不落库；
+    #: - `downgrade`：保存正文，把 `quality_json.continuity_guard.downgraded`
+    #:   置 true，供人工复核/后续修订；长跑不再因为一次时间倒退丢掉整章。
+    #: 只对 `_apply_continuity_guard` 的最终 high 生效；`mode=report` 不受影响。
+    continuity_hard_conflict_policy: str = "block"  # block | downgrade
     #: 跨章审校「拿不到可验证结论」时是否降级放行（2026-12-30，Round47）。
     #:
     #: 背景：`plot_fulfillment._compare` 的引文定位失败/模型 invalid_response

@@ -14,9 +14,12 @@ jobs/UI 用 `depth` 区分。调用量 = 角色数 × (分组数 + 1)（无额�
 from __future__ import annotations
 
 import hashlib
+import contextvars
 import logging
+import os
 import re
 from dataclasses import dataclass, field
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -32,6 +35,10 @@ log = logging.getLogger(__name__)
 #: 每个角色最多分几组（每组一次 map 调用）。
 MAX_GROUPS_DEFAULT = 8
 MAX_GROUPS_LIMIT = 16
+#: map 并发（Round69）：窗口组并行跑，缩短深度画像墙钟。
+#: 可用环境变量 `CHARACTER_DEEP_MAP_CONCURRENCY` 覆盖（1–6）。
+DEFAULT_MAP_CONCURRENCY = 3
+MAX_MAP_CONCURRENCY = 6
 #: 每组目标字数。
 GROUP_CHARS = 16000
 #: 每个角色最多送入窗口数。
@@ -201,6 +208,52 @@ def _group_windows(windows: list[dict], *, max_groups: int) -> list[list[dict]]:
     return groups
 
 
+def _map_concurrency(group_count: int, override: int | None = None) -> int:
+    """本次 map 并发数：环境变量/显式参数 → clamp 到 [1, 6] 且不超过组数。"""
+    raw = os.environ.get("CHARACTER_DEEP_MAP_CONCURRENCY")
+    try:
+        workers = int(override if override is not None
+                      else (raw if raw not in (None, "") else DEFAULT_MAP_CONCURRENCY))
+    except (TypeError, ValueError):
+        workers = DEFAULT_MAP_CONCURRENCY
+    return max(1, min(workers, MAX_MAP_CONCURRENCY, max(1, int(group_count))))
+
+
+def _run_map_groups(
+    provider, name: str, groups: list[list[dict]], *,
+    concurrency: int, tick,
+) -> list[tuple[list[dict], int, str | None]]:
+    """并发跑 map 组；返回按组序排列的 (accepted, rejected, error)。
+
+    每个任务用 `contextvars.copy_context()` 包一层：provider 计量依赖
+    contextvar 里的 project/source，不复制上下文的话线程池里的调用会
+    记成 NULL 来源（R63/R64 刚修过的计费归属会再次丢失）。
+    """
+    results: dict[int, tuple[list[dict], int, str | None]] = {}
+
+    def work(index: int, group: list[dict]) -> tuple[list[dict], int]:
+        raw = provider.chat(*_map_prompt(name, group))
+        parsed = _parse_json(raw)
+        accepted, bad = _verify_observations(parsed, group, name)
+        return accepted, bad
+
+    with ThreadPoolExecutor(max_workers=max(1, concurrency)) as pool:
+        futures: dict = {}
+        for index, group in enumerate(groups, start=1):
+            ctx = contextvars.copy_context()
+            futures[pool.submit(ctx.run, work, index, group)] = index
+        for future in as_completed(futures):
+            index = futures[future]
+            try:
+                accepted, bad = future.result()
+            except Exception as exc:  # noqa: BLE001 - 单组失败继续
+                results[index] = ([], 0, f"{name} map {index}: {type(exc).__name__}")
+            else:
+                results[index] = (accepted, bad, None)
+            tick(f"{name}: map {index}/{len(groups)}")
+    return [results[index] for index in sorted(results)]
+
+
 MAP_SYSTEM = (
     "你是小说审读员。下面给出一个角色在若干章节的原文窗口。\n"
     "只做**观察抽取**，不要写性格结论、不要评价、不要总结。\n"
@@ -310,7 +363,7 @@ def run_character_deep(
     db: Session, novel_id: int, *, characters: list[str] | None = None,
     max_characters: int = MAX_CHARACTERS_DEFAULT,
     max_groups: int = MAX_GROUPS_DEFAULT,
-    provider=None, progress=None,
+    provider=None, progress=None, map_concurrency: int | None = None,
 ) -> dict:
     """执行深度画像（同步；调用方负责后台线程）。返回 DeepResult 字典。"""
     novel = db.get(RawNovel, novel_id)
@@ -364,15 +417,13 @@ def run_character_deep(
             continue
         observations: list[dict] = []
         rejected = 0
-        for index, group in enumerate(groups, start=1):
-            tick(f"{name}: map {index}/{len(groups)}")
-            try:
-                raw = provider.chat(*_map_prompt(name, group))
-            except Exception as exc:  # noqa: BLE001 - 单组失败继续
-                result.errors.append(f"{name} map {index}: {type(exc).__name__}")
+        concurrency = _map_concurrency(len(groups), map_concurrency)
+        for accepted, bad, error in _run_map_groups(
+            provider, name, groups, concurrency=concurrency, tick=tick,
+        ):
+            if error:
+                result.errors.append(error)
                 continue
-            parsed = _parse_json(raw)
-            accepted, bad = _verify_observations(parsed, group, name)
             observations.extend(accepted)
             rejected += bad
             result.calls += 1
