@@ -24,6 +24,16 @@
 - 旧代码（`style/narrative.py` 等）、43 个旧测试、旧只读端点、旧表删除/归档后清理；
 - 导出/审计/草稿/复用库/模板最终去留；5/6/7 迁移或永久 legacy。
 
+### Phase 4B：旧引擎数据清空（2026-12-31，用户要求）
+
+- `style_distills` 11→0、旧任务（narrative/narrative_lens）31→0、distill_artifacts 12→0、
+  distill_chunks 676→0、character_templates 1→0、有 `style_narrative` 项目 11→0；
+- 保留 book_digest 3、character_deep 2、新引擎表与正文数据；
+- 备份 `D:/Temp/r74-gold/novel_dev-before-wipe.db`（清空前 SHA `002260D9…4FAF`）；
+- VACUUM 后主库 464,977,920 bytes，SHA `358804018DBC81433B9556697530FC5A3A730104CD2D543B34514456B54C47E4`；
+- 51/52/53 仍 ready/预检 pass/档案 2,759 字；5/6/10/11/47/50 旧档案已无，需新引擎重做；
+- 代码未整文件删除（共享 provider/tier/book_digest 仍被新引擎 import）；旧写入口保持 409 冻结。
+
 ## Round 73：Phase 3 —— 旧引擎冻结（写入口 409 + UI 收起）（2026-12-31，未发版）
 
 ### 变更

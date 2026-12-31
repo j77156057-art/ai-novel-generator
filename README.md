@@ -555,7 +555,8 @@ docker-compose.yml   单容器 + SQLite（可选 postgres profile）
 - **旧数据只读归档**：7 个文件 / **52,011,080 bytes**（projects 53、style_distills 11、旧任务 36、模板 1、摘要 1、artifacts 12、chunks 676）；`manifest.json` 含逐文件 SHA-256；源库 SHA `002260D9…4FAF`。**数据库未删行/表**。
 - **旧 UI 删除**：`ProjectWorkspace.vue` 删除整个「旧版文风提炼」块（-78 行）；前端 typecheck/build 通过。
 - **Agent 旧动作过滤**：`legacy_engine_frozen=true` 时 `narrative_rebuild` / `style_narrative_repair` / `character_template_apply|clear` 不再出现在目录/匹配。
-- **完整删除仍阻塞**：6 个项目仍引用 5/6/7（无新引擎产物），11 个项目仍依赖 `style_narrative`；删旧代码会直接破坏它们。代码/43 个旧测试/旧表删除留到 Phase 4B（5/6/7 迁移/永久冻结、观察期之后）。
+- **代码删除仍阻塞**：6 个项目仍引用 5/6/7（无新引擎产物），旧代码被新引擎共享工具 import；43 个旧测试/共享模块待拆分后再删。
+- **Phase 4B 数据清空（用户要求）**：旧引擎数据已删除——`style_distills` 11→0、旧任务 31→0、artifacts 12→0、chunks 676→0、模板 1→0、有 `style_narrative` 项目 11→0；保留 book_digest 3、character_deep 2 与新引擎表/正文。VACUUM 后库 652MB→**465MB**，SHA `35880401…47E4`；清空前备份 `D:/Temp/r74-gold/novel_dev-before-wipe.db`。51/52/53 仍 ready/pass；5/6/10/11/47/50 需用新引擎重做。代码未整文件删除（provider/tier/book_digest 等共享工具仍被新引擎 import），旧写入口保持 409。
 - 验证：全量门禁 **tests=7158 failures=0 errors=0 skipped=0，1395.876s（23m16s）**（+1；XML SHA-256 `41B4CB19…1F02`）；CI `52928202415` **success**。
 
 ---
