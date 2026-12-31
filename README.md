@@ -581,6 +581,13 @@ docker-compose.yml   单容器 + SQLite（可选 postgres profile）
 - 验证：后端定向 7 文件 71 条、`import app.main`、前端 `vue-tsc --noEmit`/`vite build`/**72 文件 630 条 vitest** 全过；全量门禁 **tests=7147 failures=0 errors=0 skipped=0，1583.598s（26m24s）**（R76 7149，-2；XML SHA-256 `F276A42F…3C85`）；CI `52986549819` **success**；代码 `7c073ab` + 前端用例修复 `f446cab`。
 - 仍待 step 4：旧镜头任务 `lens_jobs.py` + `/lenses` + 前端镜头卡；增量/审计/导出资料链；`style/narrative.py`（8,690 行）/`jobs.py` 旧执行体；38 app / 47 tests 仍 import narrative。
 
+### Round 78：删除旧镜头任务链（代码收口 step 4，2026-12-31，未发版）
+
+- **删除整条旧功能链**：`style/lens_jobs.py`（335 行）+ 只被它使用的 `eval/evolution.py`（281）、`eval/consolidation.py`（305）、`eval/lens_registry.py`（131）；`POST /distill` 的 `kind=narrative_lens` 分支与 `GET /projects/{id}/lenses` 端点（projects.py 净 -63）、engine 旧镜头预检/JSON 渲染/JSON 反馈（净 -73）、助手 lens 动作/卡片/只读工具（净 -153）、jobs 自动排镜头 + incremental 估算 + config 开关（净 -96）、前端镜头面板/API/类型（净 -202）、旧测试（净 -670）；合计 **26 文件、-2,366 / +58（净 -2,308 行）**。
+- 依据：真实库实测 53 项目 `narrative_lenses` 非空 **0**、`distill_runs` 无 `narrative_lens` 行；新引擎镜头已改为书级产物（`style_narrative_lenses` + `lens_library`），与旧项目级 JSON 无重叠。`projects.narrative_lenses` 列保留为项目战绩 overlay，历史 kind 标签保留。
+- 验证：后端定向 13 文件 143 条、`import app.main`、前端 `vue-tsc --noEmit`/`vite build`/**72 文件 628 条 vitest** 全过；CI 首轮抓到跨本地月时间炸弹（`test_llm_metering` 月度预核算例读真实时钟），`8013eb2` 只钉时钟不改断言修复；全量门禁 **tests=7123 failures=0 errors=0 skipped=0，1671.692s（27m52s）**（R77 7147，-24；XML SHA-256 `439438D5…AEB`）；CI `53000250693` **success**；代码 `c75eb69` + `8013eb2`。
+- 仍待 step 5：增量/审计/导出资料链（`incremental.py`、`audit_narrative.py` 等）；`style/narrative.py`（8,690 行）/`jobs.py` 旧执行体；38 app / 47 tests 仍 import narrative。
+
 ---
 
 ## 测试与质量

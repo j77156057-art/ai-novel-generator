@@ -3,6 +3,35 @@
 格式：`## 版本（YYYY-MM-DD）` + 分组条目（新增 / 变更 / 修复 / 安全）。
 版本号与根目录 `VERSION` 一致，`/healthz` 的 `version` 字段就是它。
 
+## Round 78：删除旧镜头任务链（代码收口 step 4，2026-12-31，未发版）
+
+### 删除
+
+- `backend/app/style/lens_jobs.py`（335 行）、`backend/app/eval/evolution.py`（281）、`backend/app/eval/consolidation.py`（305）、`backend/app/eval/lens_registry.py`（131）；
+- `POST /projects/{id}/distill` 的 `kind=narrative_lens` 分支与 `GET /projects/{id}/lenses` 端点（projects.py 净 -63 行）；
+- engine 旧镜头预检放行、旧 JSON 渲染分支、旧 JSON 反馈分支（净 -73 行）；
+- 助手动作 `lens_distill_start` 与只读工具 `get_lens_archive` / 动作 `lens_archive`（净 -153 行）；
+- `style/jobs.py` 自动排镜头、`incremental.py` 镜头后台调用估算、`config.auto_lens_distill`（净 -96 行）；
+- 前端镜头档案面板、`api.lensArchive`、`LensArchive*` 类型、`lens_distill_start` 附签（净 -202 行）；
+- 旧测试 24 条（eval 镜头 7 / 自进化镜头 8 / 蒸馏工具镜头卡 7 / 预检镜头 2）。
+
+### 说明
+
+- 合计 **26 文件、-2,366 / +58（净 -2,308 行）**；代码提交 `c75eb69`。
+- CI 首轮抓到跨本地月边界时间炸弹 `test_llm_metering` 月度预核算例（`pre_call_guard` 读真实时钟），`8013eb2` 只钉测试时钟、断言不变。
+- 保留 `projects.narrative_lenses` 列（项目战绩 overlay）、书级镜头表与 `lens_library`、历史 kind 标签。
+- 依据：真实库 `narrative_lenses` 非空 0、无 `narrative_lens` 任务行；旧写入口已冻结。
+
+### 验证
+
+- 后端定向 13 文件 143 条全过；`import app.main` 通过；
+- 前端 `vue-tsc --noEmit`、`vite build`、完整 vitest **72 文件 628 条**全过；
+- 全量门禁 **tests=7123 failures=0 errors=0 skipped=0，1671.692s（27m52s）**（R77 7147，-24；XML SHA-256 `439438D5CCAE9DD245091F060A0B7738EF5D41DC2C1C7C3164869E1608C89AEB`）；CI `53000250693` **success**（首轮 `52996880925` backend 因跨月时间炸弹失败，`8013eb2` 修复）。
+
+### 未完成
+
+- 增量/审计/导出资料链、`style/narrative.py`/`jobs.py` 旧执行体；38 app / 47 tests 仍 import narrative。
+
 ## Round 77：删除旧人物模板链（代码收口 step 3，2026-12-31，未发版）
 
 ### 删除
