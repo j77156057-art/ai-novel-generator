@@ -3,6 +3,21 @@
 格式：`## 版本（YYYY-MM-DD）` + 分组条目（新增 / 变更 / 修复 / 安全）。
 版本号与根目录 `VERSION` 一致，`/healthz` 的 `version` 字段就是它。
 
+## Round 69：结构参考 A/B + 连续性降级 + map 并发（2026-12-31，未发版）
+
+### 新增 / 变更
+
+- **结构参考大纲 A/B（实验）**：副本库 `build_plot_structure_for_novel` 生成 5 卡/4 统计（1 次调用）；同一 outline 两次 `plan_nodes_with_llm`（带/不带 `structure_block`）：节点都 5，with beats 3/397 字/结构二元组重合 3，without beats 4/435 字/重合 0；复制检查 clean。结论：结构参考进入规划提示并改变输出（最后节点不提前写结局），单样本不证明质量提升。
+- **连续性硬冲突降级**（`backend/app/config.py` + `generation/engine.py`）：`CONTINUITY_HARD_CONFLICT_POLICY=block|downgrade`（默认 block 不变）；downgrade 保存正文并写 `downgraded=true`/`final_high`，不再整章丢弃。
+- **深画像 map 并发**（`style/character_deep.py`）：`CHARACTER_DEEP_MAP_CONCURRENCY`（1–6，默认 3）；ThreadPoolExecutor + `contextvars.copy_context()` 保留计量归属；结果按组序合并。
+
+### 测试
+
+- `test_character_deep.py` +1（Barrier 证明 2 组并行 + 线程内 usage context 保留）；
+- `test_continuity_guard.py` +2（downgrade 保存/默认 block 仍抛）；
+- 全量门禁 **tests=7140 failures=0 errors=0 skipped=0，1427.576s（23m48s）**（+3；XML SHA-256 `D98B82F682F6AE473E31188F81265121AED446527F4B6002406761C70033E861`）；
+- 代码提交 `740f48e`，CI `52895521820` **success**。
+
 ## Round 66–68：deep 盲评 + 角色对话 A/B + AI 预判（2026-12-31，未发版）
 
 ### 新增

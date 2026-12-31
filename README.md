@@ -503,6 +503,14 @@ docker-compose.yml   单容器 + SQLite（可选 postgres profile）
 - 验证：定向测试通过；全量门禁 **tests=7137 failures=0 errors=0 skipped=0，1429.945s（23m50s）**（R64 7135，+2；XML SHA-256 `DE37ECEE…254A`）；代码提交 `d4a4de7`，CI `52850487464` **success**。
 - 待人工：R66 章节包（6 篇，15–20 分钟）与 R67 对话包（3 对，5–10 分钟）仍未判；人工结果为准，届时再定 deep 默认与否。
 
+### Round 69：结构参考 A/B + 连续性降级 + map 并发（2026-12-31，未发版）
+
+- **结构参考大纲 A/B**（`740f48e`）：副本库为 novel 10 建结构产物（5 卡/4 统计，1 次调用），结构块 300 字（6 候选→3 条）；同一 outline 两次规划，节点都 5；with 版 beats 3/397 字/与结构块二元组重合 3，without 版 beats 4/435 字/重合 0；结构规则复制检查 clean。结论：结构参考**确实进入提示并改变规划**（主要是最后节点不再提前写结局），但 1 组样本不能证明整体质量提升。
+- **连续性硬冲突降级**：新增 `CONTINUITY_HARD_CONFLICT_POLICY=block|downgrade`（默认 block，旧行为不变）；downgrade 时保存正文并在 `quality_json.continuity_guard` 标 `downgraded=true`/`final_high`，长跑不再因一次硬冲突丢整章；+2 单测覆盖两条路径。
+- **深画像 map 并发**：`CHARACTER_DEEP_MAP_CONCURRENCY`（1–6，默认 3）+ 线程池；每个任务 `copy_context` 保留 project/source 计量；+1 Barrier 单测证明真并行且上下文不丢；未测真实墙钟。
+- 验证：全量门禁 **tests=7140 failures=0 errors=0 skipped=0，1427.576s（23m48s）**（+3；XML SHA-256 `D98B82F6…E861`）；代码提交 `740f48e`，CI `52895521820` **success**。
+- 仍待：更多结构 A/B 样本、连续性长跑复现、deep 人工盲评。
+
 ---
 
 ## 测试与质量
