@@ -3,6 +3,25 @@
 格式：`## 版本（YYYY-MM-DD）` + 分组条目（新增 / 变更 / 修复 / 安全）。
 版本号与根目录 `VERSION` 一致，`/healthz` 的 `version` 字段就是它。
 
+## Round 73：Phase 3 —— 旧引擎冻结（写入口 409 + UI 收起）（2026-12-31，未发版）
+
+### 变更
+
+- **冻结配置**（`backend/app/config.py`）：`legacy_engine_frozen`（env `LEGACY_ENGINE_FROZEN`，默认 false）。
+- **写入口 409**（`backend/app/routers/projects.py`）：FastAPI 依赖 `_legacy_engine_guard` 加在 distill/resume、build-narrative、artifacts rework、style-distills apply、character-template(+apply)、persona save/complete、style-narrative repair；`_maybe_auto_distill` 冻结时跳过。
+- **UI**（`frontend`）：`StyleEngineStatus.legacy_frozen`；`ProjectWorkspace` 隐藏旧版文风提炼并提示。
+
+### 测试 / 验证
+
+- 新增 `backend/tests/test_legacy_engine_freeze.py` 3 条；定向 17 passed；`vue-tsc` exit 0、`vite build` 8.39s。
+- 全量门禁 **tests=7157 failures=0 errors=0 skipped=0，1429.503s（23m50s）**（R72 7153，+4；XML SHA-256 `8CA578FAA17518E7CA61E91B855F1BC45A7DD13B8F6D5D3F59B26B80A030883D`）；
+- 代码提交 `7142376`；CI `52922827797` **success**；
+- 真实服务：`/healthz` 200、项目 51 `legacy_frozen=true`、`POST /distill` 409、`GET /distill/jobs` 200；主库 SHA `002260D9…4FAF`。
+
+### 未做（Phase 4）
+
+- 删除旧代码/43 个旧测试/旧数据表；导出/审计/草稿/复用库/模板最终去留；5/6/7 永久 legacy 决策。
+
 ## Round 72：Phase 2 —— 规则质量门 / story_map 复核 / 映射 / roleplay 声纹（2026-12-31，未发版）
 
 ### 变更

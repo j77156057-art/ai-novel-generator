@@ -541,6 +541,15 @@ docker-compose.yml   单容器 + SQLite（可选 postgres profile）
 - 真实库：51/52/53 映射写入后 SHA-256 `0602649…04E6`；Phase1 前备份仍在 `D:/Temp/r71-gold/novel_dev-before-phase1.db`。
 - 仍待：Phase 3（旧引擎下线前的 final 取舍/删除、5/6/7 迁移决策、导出/审计新实现与否）。
 
+### Round 73：Phase 3 —— 旧引擎冻结（写入口 409 + UI 收起）（2026-12-31，未发版）
+
+- **旧引擎写入口冻结**（`7142376`）：`legacy_engine_frozen`（env `LEGACY_ENGINE_FROZEN`）；distill / resume / build-narrative / artifacts rework / style-distills apply / character-template / template apply / persona save+complete / style-narrative repair → **409**；新选参考语料也不再自动排队旧 distill。
+- **UI**：`style-engine/status` 透出 `legacy_frozen`；工作台隐藏「旧版文风提炼」并显示冻结提示。
+- **保留**：历史 `style_narrative`/`style_distills`/旧任务只读（jobs、conflicts、personas 列表等 GET 仍 200）；旧项目仍可用已有档案生成。
+- 灰度：代码默认 false；真实 `backend/.env` 已设 `LEGACY_ENGINE_FROZEN=1`（本地，不提交），回滚只需改回 0。
+- 验证：全量门禁 **tests=7157 failures=0 errors=0 skipped=0，1429.503s（23m50s）**（+4；XML SHA-256 `8CA578FA…883D`）；CI `52922827797` **success**；真实服务 `POST /distill` 409、`GET /distill/jobs` 200；主库 SHA `002260D9…4FAF`。
+- 未做（Phase 4）：代码/旧测试/数据表删除、导出/审计/草稿/复用库/模板的最终去留、5/6/7 永久 legacy 决策。
+
 ---
 
 ## 测试与质量
