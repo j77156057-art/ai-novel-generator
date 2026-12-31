@@ -6590,6 +6590,8 @@ export interface StyleEngineStatus {
   novel_ids: number[];
   /** 生成预检看的就绪标记：至少一本书分析完成且有 active 卡。 */
   engine_ready: boolean;
+  /** Phase 3：旧蒸馏引擎是否已冻结（历史档案仍可读，旧写入口 409）。 */
+  legacy_frozen: boolean;
   /** 项目人物 → 参考书角色 的手动映射（空对象 = 不映射）。 */
   character_map: Record<string, string>;
   novels: StyleEngineBook[];

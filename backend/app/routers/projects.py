@@ -67,6 +67,27 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/projects", tags=["projects"])
 
 
+def _reject_legacy_write(action: str) -> None:
+    """Phase 3：旧引擎冻结时拒绝新的旧产物写入口（历史读取不受影响）。"""
+    try:
+        from app.config import settings
+
+        frozen = bool(getattr(settings, "legacy_engine_frozen", False))
+    except Exception:  # noqa: BLE001 —— 配置不可读时按未冻结
+        frozen = False
+    if frozen:
+        raise HTTPException(
+            status_code=409,
+            detail=(f"旧蒸馏引擎已冻结（{action}）：历史档案仍可读；"
+                    "新项目请用「参考书分析」（corpus_pipeline）再生成。"),
+        )
+
+
+def _legacy_engine_guard() -> None:
+    """FastAPI 依赖版本：旧引擎写入口统一 409（Phase 3 冻结）。"""
+    _reject_legacy_write("旧引擎写入口")
+
+
 class DistillStartRequest(StrictRequest):
     """`POST /api/projects/{id}/distill` 的请求体。
 
@@ -431,7 +452,8 @@ def list_assistant_reviews(
     }
 
 
-@router.post("/{project_id}/artifacts/rework")
+@router.post("/{project_id}/artifacts/rework",
+             dependencies=[Depends(_legacy_engine_guard)])
 def rework_distill_artifact(
     project_id: int,
     body: ArtifactReworkRequest,
@@ -950,6 +972,7 @@ def style_engine_status(
     """
     from app.style.corpus_pipeline import corpus_engine_ready, pipeline_status
     from app.style.rule_cards import BOOK_CARD_PROJECT_ID
+    from app.config import settings
 
     project = db.get(Project, project_id)
     if project is None:
@@ -1050,6 +1073,7 @@ def style_engine_status(
         "project_id": project.id,
         "novel_ids": ids,
         "engine_ready": corpus_engine_ready(db, project),
+        "legacy_frozen": bool(getattr(settings, "legacy_engine_frozen", False)),
         "character_map": (
             dict(project.character_map)
             if isinstance(project.character_map, dict) else {}
@@ -1111,7 +1135,8 @@ def style_engine_run(
 # 在线程池里跑（见 app/style/jobs.py）。
 
 
-@router.post("/{project_id}/distill")
+@router.post("/{project_id}/distill",
+             dependencies=[Depends(_legacy_engine_guard)])
 def start_distill(
     project_id: int,
     body: DistillStartRequest,
@@ -1233,7 +1258,8 @@ def start_distill(
     }
 
 
-@router.post("/{project_id}/distill/resume")
+@router.post("/{project_id}/distill/resume",
+             dependencies=[Depends(_legacy_engine_guard)])
 def resume_distill(
     project_id: int,
     background_tasks: BackgroundTasks,
@@ -1540,7 +1566,8 @@ def archive_style_distill(distill_id: int, db: Session = Depends(get_db)) -> dic
     return _sd_summary(row)
 
 
-@router.post("/{project_id}/style-distills/apply", response_model=ProjectOut)
+@router.post("/{project_id}/style-distills/apply", response_model=ProjectOut,
+             dependencies=[Depends(_legacy_engine_guard)])
 def apply_style_distill(
     project_id: int,
     body: StyleDistillApplyRequest,
@@ -1902,6 +1929,8 @@ def _maybe_auto_distill(db: Session, proj: Project, updates: dict,
     """
     from app.config import settings
 
+    if bool(getattr(settings, "legacy_engine_frozen", False)):
+        return
     if not bool(getattr(settings, "auto_distill_on_reference", True)):
         return
     if "reference_novel_ids" not in updates:
@@ -2204,7 +2233,8 @@ def build_kg(
     return build_graph(db, project_id, novel_id, all_corpora=all_corpora)
 
 
-@router.post("/{project_id}/build-narrative")
+@router.post("/{project_id}/build-narrative",
+             dependencies=[Depends(_legacy_engine_guard)])
 def build_narrative(
     project_id: int,
     force: bool = Query(default=False),
@@ -2639,7 +2669,8 @@ def character_deep_status(project_id: int, db: Session = Depends(get_db)) -> dic
     }
 
 
-@router.post("/{project_id}/character-template")
+@router.post("/{project_id}/character-template",
+             dependencies=[Depends(_legacy_engine_guard)])
 def start_character_template(
     project_id: int,
     body: CharacterTemplateRequest,
@@ -2698,7 +2729,8 @@ def start_character_template(
     }
 
 
-@router.post("/{project_id}/character-templates/apply", response_model=ProjectOut)
+@router.post("/{project_id}/character-templates/apply", response_model=ProjectOut,
+             dependencies=[Depends(_legacy_engine_guard)])
 def apply_character_template(
     project_id: int,
     body: CharacterTemplateApplyRequest,
@@ -3674,7 +3706,8 @@ def list_personas(project_id: int, db: Session = Depends(get_db)) -> dict:
     return {"items": payload["items"], "has_bible": payload["has_bible"]}
 
 
-@router.post("/{project_id}/style-narrative/personas")
+@router.post("/{project_id}/style-narrative/personas",
+             dependencies=[Depends(_legacy_engine_guard)])
 def save_persona(
     project_id: int, body: PersonaSaveRequest, db: Session = Depends(get_db)
 ) -> dict:
@@ -3693,7 +3726,8 @@ def save_persona(
     return {"ok": True, "name": body.name, "persona": saved}
 
 
-@router.post("/{project_id}/style-narrative/personas/complete")
+@router.post("/{project_id}/style-narrative/personas/complete",
+             dependencies=[Depends(_legacy_engine_guard)])
 def complete_persona(
     project_id: int, body: PersonaCompleteRequest, db: Session = Depends(get_db)
 ) -> dict:
@@ -3746,7 +3780,8 @@ def style_narrative_conflicts(project_id: int, db: Session = Depends(get_db)) ->
     return analyze_project_conflicts(proj)
 
 
-@router.post("/{project_id}/style-narrative/repair")
+@router.post("/{project_id}/style-narrative/repair",
+             dependencies=[Depends(_legacy_engine_guard)])
 def repair_style_narrative(
     project_id: int,
     body: StyleNarrativeRepairRequest,

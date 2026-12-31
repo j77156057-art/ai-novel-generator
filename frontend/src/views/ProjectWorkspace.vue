@@ -5814,8 +5814,11 @@ onUnmounted(() => {
       </template>
     </div>
 
-    <!-- ============ 旧版文风提炼（高级，默认折叠） ============ -->
-    <details class="tier-block legacy-distill">
+    <!-- ============ 旧版文风提炼（高级，默认折叠；Phase 3 冻结时隐藏） ============ -->
+    <div v-if="engineStatus?.legacy_frozen" class="notice info distill-inline">
+      旧版文风提炼已冻结：历史档案仍可查看，新分析请用上方「参考书分析」。
+    </div>
+    <details v-if="!engineStatus?.legacy_frozen" class="tier-block legacy-distill">
       <summary style="cursor: pointer; font-size: var(--fs-sm)">
         旧版文风提炼（高级 · 仅在需要旧文风档案 / L2 人物声纹时展开）
       </summary>

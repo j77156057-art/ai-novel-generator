@@ -670,6 +670,10 @@ class Settings(BaseSettings):
     #: 生成预检与旧档案块让位给新引擎（即使项目还留着旧 style_narrative）。
     #: 默认 false = 旧行为逐字节不变；只在「书 pipeline done + 新卡」的项目生效。
     prefer_corpus_engine: bool = False
+    #: 旧蒸馏引擎冻结（Phase 3）：开启后旧写入口（distill/resume/build-narrative/
+    #: 人物模板/旧文风库应用/旧 persona 写/旧返修）返回 409；历史产物仍可读。
+    #: 默认 false = 旧行为不变；只在灰度环境/真实 .env 打开。
+    legacy_engine_frozen: bool = False
     #: 跨章审校「拿不到可验证结论」时是否降级放行（2026-12-30，Round47）。
     #:
     #: 背景：`plot_fulfillment._compare` 的引文定位失败/模型 invalid_response
