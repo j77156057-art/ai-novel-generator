@@ -3,6 +3,33 @@
 格式：`## 版本（YYYY-MM-DD）` + 分组条目（新增 / 变更 / 修复 / 安全）。
 版本号与根目录 `VERSION` 一致，`/healthz` 的 `version` 字段就是它。
 
+## Round 79：删除旧增量预演/续跑辅助链（代码收口 step 5，2026-12-31，未发版）
+
+### 删除
+
+- `backend/app/style/incremental.py`（357 行：`plan_incremental` / `incremental_summary` / `prepare_incremental_run` / aux 失效与改挂）；
+- `GET /projects/{id}/distill/plan` 端点与 `POST /distill/resume` 的 `incremental` 响应字段（projects.py -41 行）；
+- 助手 `preview_distill_plan` 只读工具、`distill_plan_preview` 动作与续跑卡增量数字（registry -55 / action_catalog -15 行）；
+- `jobs.py` 增量准备块、`empty_run` 空跑、stage/回执里的复用/重跑/补维字段（净 -59 行）；
+- 前端 `api.previewDistillPlan`、`DistillPlanResponse` 类型与助手中断回执预算段落（净 -73 行）；
+- 旧测试 14 条（`test_style_incremental.py` 11 + 蒸馏工具 2 + legacy 脚本清单 1）。
+
+### 说明
+
+- 合计 **12 文件、-920 / +5（净 -915 行）**；代码提交 `eff9dde`。
+- 续跑端点保留：`project_narrative(resume=True)` 自身复用 `distill_chunks`，删掉的只是「提前算预算」与旧 scope 改挂。
+
+### 验证
+
+- 后端定向 9 文件 343 条全过；`import app.main` 通过；
+- 前端 `vue-tsc --noEmit`、`vite build`、完整 vitest 全过；
+- 全量门禁 **tests=7110 failures=0 errors=0 skipped=0，1504.093s（25m04s）**（R78 7123，-13；XML SHA-256 `97EC87C8B8DE4B7C23E9AAAEBAA30D6180BE4A6BE32C910B7836AC385275D2E0`）；CI `53011651043` **success**。
+
+### 未完成
+
+- 旧档案审计链（`audit_narrative.py`/`prompt_audit.py`/工序链两步/体检端点）；
+- `style/narrative.py`/`jobs.py` 旧执行体；38 app / 47 tests 仍 import narrative。
+
 ## Round 78：删除旧镜头任务链（代码收口 step 4，2026-12-31，未发版）
 
 ### 删除

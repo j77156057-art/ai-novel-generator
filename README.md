@@ -588,6 +588,13 @@ docker-compose.yml   单容器 + SQLite（可选 postgres profile）
 - 验证：后端定向 13 文件 143 条、`import app.main`、前端 `vue-tsc --noEmit`/`vite build`/**72 文件 628 条 vitest** 全过；CI 首轮抓到跨本地月时间炸弹（`test_llm_metering` 月度预核算例读真实时钟），`8013eb2` 只钉时钟不改断言修复；全量门禁 **tests=7123 failures=0 errors=0 skipped=0，1671.692s（27m52s）**（R77 7147，-24；XML SHA-256 `439438D5…AEB`）；CI `53000250693` **success**；代码 `c75eb69` + `8013eb2`。
 - 仍待 step 5：增量/审计/导出资料链（`incremental.py`、`audit_narrative.py` 等）；`style/narrative.py`（8,690 行）/`jobs.py` 旧执行体；38 app / 47 tests 仍 import narrative。
 
+### Round 79：删除旧增量预演/续跑辅助链（代码收口 step 5，2026-12-31，未发版）
+
+- **删除整条辅助链**：`style/incremental.py`（357 行）、`GET /projects/{id}/distill/plan` 与 resume 的 `incremental` 字段（projects.py -41）、助手 `preview_distill_plan` 工具/动作 + 续跑卡数字（registry -55 / catalog -15）、`jobs.py` 增量准备/empty_run/阶段与回执字段（净 -59）、前端预算面板与 API/类型（净 -73）、旧测试 14 条（净 -315）；合计 **12 文件、-920 / +5（净 -915 行）**。
+- 依据：该链只服务旧叙事蒸馏的片级断点预算；续跑本身由 `project_narrative(resume=True)` 复用 `distill_chunks`，旧任务与旧数据已冻结/清空。
+- 验证：后端定向 9 文件 343 条、`import app.main`、前端 `vue-tsc --noEmit`/`vite build`/完整 vitest 全过；全量门禁 **tests=7110 failures=0 errors=0 skipped=0，1504.093s（25m04s）**（R78 7123，-13；XML SHA-256 `97EC87C8…D2E0`）；CI `53011651043` **success**；代码 `eff9dde`。
+- 仍待 step 6：旧档案审计链（`audit_narrative.py`/`prompt_audit.py`/工序链两步/体检端点）；`style/narrative.py`（8,690 行）/`jobs.py` 旧执行体；38 app / 47 tests 仍 import narrative。
+
 ---
 
 ## 测试与质量
