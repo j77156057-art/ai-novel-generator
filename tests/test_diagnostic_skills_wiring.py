@@ -87,8 +87,8 @@ def test_list_diagnostic_skills_discovers_and_does_not_authorize():
     assert "历史版本" in result["hidden_versions_note"]
 
     skills = {s["id"]: s for s in result["skills"]}
-    # 每个技能只暴露最新版：8 组技能 → 8 条；历史版本不主动列出。
-    assert len(skills) == 8
+    # 每个技能只暴露最新版：7 组技能 → 7 条；历史版本不主动列出。
+    assert len(skills) == 7
     assert skills["closed_inventory"]["latest_version"] == 8
     assert skills["closed_inventory"]["superseded_versions"] == [1, 2, 3, 4, 5, 6, 7]
     assert skills["planning_review"]["latest_version"] == 2
