@@ -3,6 +3,29 @@
 格式：`## 版本（YYYY-MM-DD）` + 分组条目（新增 / 变更 / 修复 / 安全）。
 版本号与根目录 `VERSION` 一致，`/healthz` 的 `version` 字段就是它。
 
+## Round 81：抽离叙事维度与档位配置共享层（代码收口 step 7a，2026-12-31，未发版）
+
+### 变更
+
+- 新增 `backend/app/style/narrative_dimensions.py`（161 行）：`NARRATIVE_DIMENSIONS`、`BUILTIN_DIM_DEFINITIONS`、`CHARACTER_VOICE_DIMENSION`、`DEPRECATED_DIMENSIONS`、`FORBIDDEN_DIMENSIONS`、`FORBIDDEN_SECTION_MARKER`、`RENDERABLE_LEGACY_DIMENSIONS`、`_DEDICATED_PROMPT_DIMS`、`_PLOT_BEARING_DIMS`、`_VOICE_NAME_PREFIX_RE`；
+- 新增 `backend/app/style/tier_config.py`（235 行）：`SAMPLE_RATIO`/`MIN_SAMPLE_CHARS`、`TIER_*`/`DEFAULT_TIER`、`NarrativeTier`、`TIER_REGISTRY`、`resolve_tier`、`tier_with_sampling`、`list_tiers`、`_tier_signature`；
+- `style/narrative.py` 改为从两个新模块 import，删除对应定义块（8,688→8,328，净 -360 行）；17 个 app 文件改 import 位置（dimension_registry / rule_cards / rule_induction / narrative_conflicts / character_card_gen / roleplay / wizard_facts / wizard_actions / projects / assistant_wizard / workflow_stages / jobs / engine / diagnostic / rework 等）。
+
+### 说明
+
+- 合计 **19 文件、+457/-427（净 +30）**；代码提交 `2d5ed9c`。行数净增是「定义搬家 + 新模块文件头」效应。
+- 新模块不 import 旧 `style.narrative`，无循环依赖；旧测试的 `from app.style.narrative import ...` 仍可用（re-export）。
+
+### 验证
+
+- `python -m compileall app` 通过；`import app.main` 通过；
+- 定向 20 文件 268 条全过（档位/采样 106 + 规则/摘要/声音/工序 162）；
+- 全量门禁 **tests=7088 failures=0 errors=0 skipped=0，1502.470s（25m02s）**（与 R80 同数；XML SHA-256 `3593422DC61DF2AC7D2B9A47B5553129D9077E301E043ED135A939590FF1C86B`）；CI `53037768680` **success**。
+
+### 未完成
+
+- step 7b：抽 `prose_features` / `content_hash` / `llm_json` / `rule_scoring`，迁移 `digest` / `forbidden_library` / `character_profile_store` / `consistency`；仍 19 个 app 文件 import narrative。
+
 ## Round 80：删除旧档案审查/提示词体检链（代码收口 step 6，2026-12-31，未发版）
 
 ### 删除

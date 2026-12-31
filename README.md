@@ -602,6 +602,13 @@ docker-compose.yml   单容器 + SQLite（可选 postgres profile）
 - 验证：后端定向 10 文件 157 条、`import app.main`、persona/workflow 单文件全过；工序列表面板 11 步→9 步；全量门禁 **tests=7088 failures=0 errors=0 skipped=0，1505.766s（25m06s）**（R79 7110，-22；XML SHA-256 `E1456631…B9AA`）；CI `53021832981` **success**；代码 `b79228d` + 口径修复 `25d24f1`。
 - 仍待 step 7：`style/narrative.py`（8,690 行）/`jobs.py` 旧执行体与旧文风档案库/应用链；38 app / 47 tests 仍 import narrative。
 
+### Round 81：抽离叙事维度与档位配置共享层（代码收口 step 7a，2026-12-31，未发版）
+
+- **把公共契约从旧执行体拆出**：新增 `style/narrative_dimensions.py`（161 行：维度白名单/内置维度定义/声音维度/反向禁忌/声音名正则）与 `style/tier_config.py`（235 行：三档配置、`resolve_tier`/`list_tiers`/`tier_with_sampling`、档位指纹哈希）；`style/narrative.py` 8,688→**8,328 行**（净 -360），改为从新模块 import；更新 17 个 app 文件 import 位置。合计 **19 文件、+457/-427（净 +30，搬家效应）**。
+- 依据：档位是 API/指纹/成本的配置契约，维度清单是产品定义，都不该依赖 8 千行旧蒸馏执行体；拆完 narrative 剩余依赖集中在旧提炼/旧渲染/规则反馈/内容 hash。
+- 验证：`compileall app`、`import app.main` 通过；定向 20 文件 268 条全过；全量门禁 **tests=7088 failures=0 errors=0 skipped=0，1502.470s（25m02s）**（与 R80 同数；XML SHA-256 `3593422D…C86B`）；CI `53037768680` **success**；代码 `2d5ed9c`。
+- 仍待 step 7b：抽 `prose_features`/`content_hash`/`llm_json`/`rule_scoring`，迁移 `digest`/`forbidden_library`/`character_profile_store`/`consistency` 剩余依赖；仍 19 个 app 文件 import narrative（7 新引擎/保留 + 12 旧执行体/渲染）。
+
 ---
 
 ## 测试与质量
