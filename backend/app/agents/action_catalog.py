@@ -1655,6 +1655,15 @@ def list_actions(
 
     `query` 非空时复用 `match_actions` 的命中逻辑；为空则返回目录全集。
     """
+    def _frozen() -> bool:
+        try:
+            from app.config import settings
+            return bool(getattr(settings, "legacy_engine_frozen", False))
+        except Exception:  # noqa: BLE001
+            return False
+
+    legacy_keys = {"narrative_rebuild", "style_narrative_repair",
+                   "character_template_apply", "character_template_clear"}
     if query and query.strip():
         specs = match_actions(query, limit=len(ACTIONS))
         if category:
@@ -1663,6 +1672,8 @@ def list_actions(
             specs = [s for s in specs if s.policy == policy]
     else:
         specs = _iter_actions(category=category, policy=policy)
+    if _frozen():
+        specs = [s for s in specs if s.key not in legacy_keys]
     return [spec.to_dict() for spec in specs]
 
 
@@ -1677,7 +1688,16 @@ def match_actions(query: str, *, limit: int = 4) -> list[ActionSpec]:
         return []
 
     scored: list[tuple[int, int, ActionSpec]] = []
+    try:
+        from app.config import settings
+        frozen = bool(getattr(settings, "legacy_engine_frozen", False))
+    except Exception:  # noqa: BLE001
+        frozen = False
+    legacy_keys = {"narrative_rebuild", "style_narrative_repair",
+                   "character_template_apply", "character_template_clear"}
     for spec in ACTIONS:
+        if frozen and spec.key in legacy_keys:
+            continue
         hits = [t for t in spec.triggers if t and t.lower() in text]
         if not hits:
             continue

@@ -167,3 +167,19 @@ def test_narrative_rebuild_points_users_to_the_background_job():
     # summary 必须说清它与「启动文风提炼」是同一件事，否则助手会当成两个功能。
     assert "文风提炼" in spec.summary, spec.summary
     assert "后台" in spec.summary, spec.summary
+
+
+def test_legacy_actions_hidden_when_engine_frozen(monkeypatch):
+    """Phase 4：旧引擎冻结时目录不再向助手暴露旧写动作。"""
+    from app.config import settings
+
+    old = {"narrative_rebuild", "style_narrative_repair",
+           "character_template_apply", "character_template_clear"}
+    monkeypatch.setattr(settings, "legacy_engine_frozen", False, raising=False)
+    keys = {item["key"] for item in list_actions()}
+    assert old <= keys
+    monkeypatch.setattr(settings, "legacy_engine_frozen", True, raising=False)
+    keys_frozen = {item["key"] for item in list_actions()}
+    assert not (old & keys_frozen)
+    for item in match_actions("重建文风档案"):
+        assert item.key not in old
