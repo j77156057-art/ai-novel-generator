@@ -3173,43 +3173,6 @@ def _operation_payload(db: Any, project: Any, key: str,
             "path_params": {"project_id": pid},
         }
 
-    if key == "character_template_apply":
-        template_id = str(params.get("template_id") or "").strip()
-        if not template_id:
-            return {"note": "要应用哪一份人物模板？请给出模板 id（人物模板页能看到）"}
-        from app.models import CharacterTemplate
-
-        row = db.get(CharacterTemplate, template_id)
-        if row is None:
-            return {"note": "这份人物模板不存在；请刷新人物模板页后重选"}
-        return {
-            "kind": "character_template_apply",
-            "title": f"应用人物模板 {row.id}（{row.tier} 档）",
-            "detail": {
-                "template_id": row.id,
-                "tier": row.tier,
-                "n_chunks": row.n_chunks,
-                "risk_hint": "只记引用，不改正文；之后的生成会套用这份模板。",
-            },
-            "body": {"template_id": row.id},
-            "path_params": {"project_id": pid},
-        }
-
-    if key == "character_template_clear":
-        current = str(getattr(project, "character_template_id", "") or "").strip()
-        if not current:
-            return {"note": "本项目当前没有应用人物模板，不需要取消"}
-        return {
-            "kind": "character_template_clear",
-            "title": "取消应用人物模板",
-            "detail": {
-                "template_id": current,
-                "risk_hint": "只清项目引用；模板库产物与正文都不动。",
-            },
-            "body": {},
-            "path_params": {"project_id": pid},
-        }
-
     if key == "character_card_save":
         from app.generation.character_card import normalize_card
 
@@ -4320,11 +4283,10 @@ _MODEL_TOOL_PARAMETERS: dict[str, dict] = {
                     },
                     "fields": {"type": "object"},
                     "enabled": {"type": "boolean"},
-                    # 力量体系 / 副本结构 / 人物模板
+                    # 力量体系 / 副本结构
                     "systems": {"type": "array", "items": {"type": "object"}},
                     "tiers": {"type": "array", "items": {"type": "object"}},
                     "dungeons": {"type": "array", "items": {"type": "object"}},
-                    "template_id": {"type": "string"},
                     # 角色卡 / 全书摘要 / 流派方法包
                     "card": {"type": "object"},
                     "mode": {"type": "string", "enum": ["auto", "whole", "retrieval"]},
@@ -5148,7 +5110,7 @@ _DEFAULT_SPECS: tuple[ToolSpec, ...] = (
             "快照回滚、版本恢复、应用提案、启动/应用文风提炼、重建图谱、"
             "批抽重排/恢复/补抽、撤销图谱豁免、删除角色、清洗语料、研究流派、"
             "改章纲、素材包与设定卡增改删、力量体系/副本结构保存与清空、"
-            "人物模板应用与取消、角色卡保存、全书摘要、流派方法包保存/启停/删除。"
+            "角色卡保存、全书摘要、流派方法包保存/启停/删除。"
             "用法：先调 list_actions 看本次问题命中的操作与它们的 params_schema，"
             "再把 action_key 与 params 传给本工具。"
             "policy=frontend_only 的操作（模型密钥、播种演示数据）会被拒绝并告知页面入口。"

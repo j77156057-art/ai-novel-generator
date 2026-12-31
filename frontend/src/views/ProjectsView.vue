@@ -340,7 +340,7 @@ function stateClass(book: ProjectSummary) {
     </dialog>
     <dialog ref="removal" aria-labelledby="delete-title" @cancel="deleteBusy && $event.preventDefault()" @close="closeDelete">
       <h2 id="delete-title">删除《{{ deleteTarget?.title }}》？</h2>
-      <p>正文、草稿、知识图谱、素材与助手会话将永久删除，无法恢复。公共文风档案与人物模板会保留。</p>
+      <p>正文、草稿、知识图谱、素材与助手会话将永久删除，无法恢复。公共文风档案与角色卡会保留。</p>
       <div v-if="deleteErr" class="notice err" role="alert">{{ deleteErr }}</div>
       <div class="row">
         <button class="btn ghost" autofocus :disabled="deleteBusy" @click="closeDelete">取消</button>

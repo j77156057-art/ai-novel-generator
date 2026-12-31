@@ -61,7 +61,6 @@ def test_legacy_write_endpoints_return_409_when_frozen(client, db, monkeypatch):
     cases = [
         ("post", f"/api/projects/{pid}/distill", {"tier": "fast"}),
         ("post", f"/api/projects/{pid}/build-narrative", None),
-        ("post", f"/api/projects/{pid}/character-template", {"tier": "fast"}),
         ("post", f"/api/projects/{pid}/style-narrative/personas",
          {"name": "阿明", "persona": {"性格": "冷静"}}),
         ("post", f"/api/projects/{pid}/style-narrative/repair",

@@ -140,13 +140,6 @@ const routes = [
     meta: { title: "全书摘要", idx: "02" },
   },
   {
-    // 人物塑造模板：库里按档位存多份，应用后才进入本项目生成提示。
-    path: "/projects/:id/templates",
-    name: "character-template",
-    component: () => import("@/views/CharacterTemplateView.vue"),
-    meta: { title: "人物模板", idx: "02" },
-  },
-  {
     // 角色卡：身份 / 能力 / 声纹 / 关系的静态档案（与角色状态分开）。
     path: "/projects/:id/cards",
     name: "character-cards",
@@ -182,7 +175,7 @@ const routes = [
     meta: { title: "素材包", idx: "02" },
   },
   {
-    // 项目资产：摘要 / 人物模板 / 角色卡 / 力量体系的统一入口，
+    // 项目资产：摘要 / 角色卡 / 力量体系的统一入口，
     // 不再把四个按钮直接堆在项目工作台头部。
     path: "/projects/:id/assets",
     name: "project-assets",

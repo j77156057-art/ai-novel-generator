@@ -173,8 +173,7 @@ def test_legacy_actions_hidden_when_engine_frozen(monkeypatch):
     """Phase 4：旧引擎冻结时目录不再向助手暴露旧写动作。"""
     from app.config import settings
 
-    old = {"narrative_rebuild", "style_narrative_repair",
-           "character_template_apply", "character_template_clear"}
+    old = {"narrative_rebuild", "style_narrative_repair"}
     monkeypatch.setattr(settings, "legacy_engine_frozen", False, raising=False)
     keys = {item["key"] for item in list_actions()}
     assert old <= keys

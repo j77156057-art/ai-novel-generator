@@ -137,9 +137,8 @@ class Project(Base):
     # 空 = 没设 = 沿用档位自带的采样策略。生成链路核对指纹时带着范围，
     # 两边口径不一致 ⇒ 每次生成都重蒸一遍。
     narrative_scope = Column(JSON, nullable=True)
-    # 本项目**应用**的「人物塑造模板」产物 id（character_templates.id，
-    # 形如 full:9a3f1166f4e6:1f2a3b4c）。空 = 还没提炼过；
-    # 档位与项目当前档位不一致时不注入。
+    # 历史列：旧人物模板链已在 Phase 4 删除，列保留只为兼容旧库与 ProjectOut。
+    # 新代码不再写入，也不会再注入生成提示。
     character_template_id = Column(String(96), nullable=True)
     # 参考语料的**可见边界**（JSON）：每本书允许被参考到第几章。
     # 空 = 未设边界（与加列前行为一致）。
@@ -1631,8 +1630,9 @@ class DistillRun(Base):
     # 这一行记的是「这次实际按哪档算的」，历史任务不该随偏好变化而变化。
     tier = Column(String(16), nullable=True)
     # 这次跑的是**哪种产物**："narrative"（叙事档案，整本蒸馏）/
-    # "character_template"（人物塑造模板，独立产物）/"book_digest"（全书压缩摘要）。
-    # 三者共用同一张任务表，进度条与轮询逻辑完全一样。
+    # "book_digest"（全书压缩摘要）。历史行里还可能有 "character_template"
+    # （旧人物模板任务，Phase 4 后不再新写入）。
+    # 它们共用同一张任务表，进度条与轮询逻辑完全一样。
     kind = Column(String(24), nullable=False, default="narrative")
     # 本次蒸馏的**范围**（JSON，见 app.style.scope.DistillScope）。
     # 范围决定「这一轮读的是哪几章」，是任务输入之一；同时是并发防重键的一部分。
@@ -2550,6 +2550,9 @@ class BookDigest(Base):
 
 class CharacterTemplate(Base):
     """**人物塑造模板库**：按档位分开存放的「怎么塑造一个人物」方法论。
+
+    **历史空壳**：提炼/应用代码已在 Phase 4 删除，表保留只为兼容旧库
+    （迁移完整性测试与历史数据仍依赖这张表）。
 
     ## 为什么独立一张表（而不是塞进叙事档案）
 

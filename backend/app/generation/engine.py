@@ -2129,22 +2129,6 @@ def _foreshadow_ledger_block(
     )
 
 
-def _character_template_block(db, project: Project) -> str:
-    """已应用的人物塑造模板 → 可注入文本（按项目当前叙事档位取）。
-
-    模板是按档位抽样的；项目切档后旧模板不再注入（见 `applied_template_rules`
-    的档位一致性纪律）。取不到就空串，不阻断生成。
-    """
-    try:
-        from app.style.character_template import applied_template_block
-        from app.style.narrative import resolve_tier
-
-        tier = resolve_tier(getattr(project, "narrative_tier", None)).key
-        return applied_template_block(db, project, tier)
-    except Exception:  # noqa: BLE001 —— 模板是增强，失败不注入
-        return ""
-
-
 def _era_guard_block(project: Project) -> tuple[str, dict]:
     """算时代越界的静态约束块。
 
@@ -9371,7 +9355,6 @@ def _prepare_generation(
         chapter=chapter,
         chapter_context=chapter_context or None,
         appeared_names=appeared_names,
-        character_template_block=_character_template_block(db, project),
         narrative_entity_names=_narrative_entity_names(db, project),
         author_habit_block=_author_habit_block(db, project),
         method_pack_block=_method_pack_block(db, project, "draft"),
@@ -12434,7 +12417,6 @@ def _build_generation_prompts(
         chapter=chapter,
         chapter_context=chapter_context,
         appeared_names=appeared_names,
-        character_template_block=_character_template_block(db, project),
         narrative_entity_names=_narrative_entity_names(db, project),
         author_habit_block=_author_habit_block(db, project),
         method_pack_block=_method_pack_block(db, project, "draft"),

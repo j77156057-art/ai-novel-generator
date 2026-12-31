@@ -83,7 +83,6 @@ PROFILE_RULES: dict[str, dict] = {
         # 角色声音词典不进（它讲的是参考书角色）
         "include_voice": False,
         # 改成「人物塑造模板」——从参考语料归纳的方法论，不含任何专名台词
-        "include_character_template": True,
         # 角色与世界观：只能来自用户（plot_bible / outline / premise）
         "characters_from": "user",
         "world_from": "user",
@@ -98,7 +97,6 @@ PROFILE_RULES: dict[str, dict] = {
         "style_exemplars": "raw",
         "narrative_dims": METHOD_DIMS,
         "include_voice": True,
-        "include_character_template": False,
         "characters_from": "reference",
         "world_from": "reference",
         "kg_from_generated": True,
@@ -125,7 +123,6 @@ PROFILE_RULES: dict[str, dict] = {
         "style_exemplars": "single_character_lines",
         "narrative_dims": (),
         "include_voice": True,          # 只取被扮演的那一条（上游过滤）
-        "include_character_template": False,
         "characters_from": "single",
         # 世界观不给：角色不知道自己是小说人物，也不需要背设定文档
         "world_from": None,

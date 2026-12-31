@@ -79,10 +79,6 @@ import type {
   CharacterCardListResponse,
   CharacterCardsBatchResponse,
   CharacterDetail,
-  CharacterTemplateDetail,
-  CharacterTemplateListResponse,
-  CharacterTemplateStartRequest,
-  CharacterTemplateStartResponse,
   ChunkOut,
   CultivationPlanResponse,
   CultivationProfile,
@@ -1105,43 +1101,6 @@ export const api = {
   /** 指定版本的摘要详情（含正文），供历史对比。 */
   getBookDigestVersion: (novelId: number, digestId: number) =>
     request<BookDigest>(`/books/${novelId}/digests/${digestId}`),
-
-  // ---------- 人物塑造模板 ----------
-
-  /** 模板库列表（跨项目复用；id 自带档位）。 */
-  listCharacterTemplates: (limit = 50) =>
-    request<CharacterTemplateListResponse>(
-      `/projects/character-templates?limit=${encodeURIComponent(String(limit))}`,
-    ),
-
-  /** 单条模板详情（含规则全文；列表只有条数）。 */
-  getCharacterTemplate: (templateId: string) =>
-    request<CharacterTemplateDetail>(
-      `/projects/character-templates/${encodeURIComponent(templateId)}`,
-    ),
-
-  /** 提炼人物塑造模板：立即返回 job_id，抽取在后台跑；同档同语料会复用库里的产物。 */
-  startCharacterTemplate: (
-    projectId: number,
-    body: CharacterTemplateStartRequest = {},
-  ) =>
-    request<CharacterTemplateStartResponse>(
-      `/projects/${projectId}/character-template`,
-      jsonInit("POST", body),
-    ),
-
-  /** 把库里某条模板应用到本项目（只记引用，不改正文）。 */
-  applyCharacterTemplate: (projectId: number, templateId: string) =>
-    request<ProjectOut>(
-      `/projects/${projectId}/character-templates/apply`,
-      jsonInit("POST", { template_id: templateId }),
-    ),
-
-  /** 取消应用人物模板：只清项目引用，不动模板库产物与正文。 */
-  clearCharacterTemplate: (projectId: number) =>
-    request<ProjectOut>(`/projects/${projectId}/character-template`, {
-      method: "DELETE",
-    }),
 
   // ---------- 角色卡（身份 / 能力 / 声纹 / 关系） ----------
 

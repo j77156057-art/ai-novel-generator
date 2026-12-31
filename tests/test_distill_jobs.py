@@ -509,7 +509,7 @@ def test_api_shape_matches_frontend_distill_job_contract(db_session):
         "progress_total", "n_chapters", "rule_count", "rejected", "error",
         "created_at", "started_at", "finished_at",
         # —— 产物种类（989aed6 全书摘要批 4 新增，前端 types.ts 已声明）——
-        # narrative / character_template / book_digest；按书产物带 novel_id。
+        # narrative / book_digest（character_template 是历史值）；按书产物带 novel_id。
         "kind", "novel_id",
         # —— 看护字段（前端 DistillJob 契约的一部分）——
         "progress_at", "expected_minutes", "elapsed_minutes", "health",

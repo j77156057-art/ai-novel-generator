@@ -2561,13 +2561,11 @@ export type AssistantPendingActionKind =
   | "story_card_add"
   | "story_card_update"
   | "story_card_delete"
-  // 力量体系 / 副本结构 / 人物模板（2026-12-08 收敛项目资产第二段）
+  // 力量体系 / 副本结构（2026-12-08 收敛项目资产第二段）
   | "power_system_save"
   | "power_system_clear"
   | "dungeons_save"
   | "dungeons_clear"
-  | "character_template_apply"
-  | "character_template_clear"
   // 角色卡 / 全书摘要 / 流派方法包（2026-12-09 收敛剩余隐藏页）
   | "character_card_save"
   | "book_digest_start"
@@ -3370,7 +3368,7 @@ export interface DistillJob {
   /**
    * 任务产物种类（新后端字段）：
    * narrative（叙事档案）/ narrative_lens（并行镜头档案）/
-   * character_template（人物模板）/ book_digest（全书摘要）。
+   * book_digest（全书摘要）等历史任务。
    * 旧后端不返回 → undefined，按旧行为处理。
    */
   kind?: string | null;
@@ -3646,52 +3644,6 @@ export type BookDigestSummary = Omit<BookDigest, "payload" | "text">;
 /** GET /api/books/{novel_id}/digests（新的在前，含 active / archived）。 */
 export interface BookDigestListResponse {
   items: BookDigestSummary[];
-}
-
-// ---------- 人物塑造模板 ----------
-
-/** GET /api/projects/character-templates 的列表项（新的在前）。 */
-export interface CharacterTemplateItem {
-  /** 形如 `full:9a3f1166f4e6:1f2a3b4c`，自带档位。 */
-  id: string;
-  tier: string;
-  tier_signature: string;
-  source_ids: number[] | null;
-  content_hash: string;
-  rule_count: number;
-  n_chunks: number;
-  rejected: number | null;
-  created_at: string | null;
-  applied_at: string | null;
-}
-
-export interface CharacterTemplateListResponse {
-  items: CharacterTemplateItem[];
-}
-
-/** 单条模板详情（列表只在点开时取它，避免一次传几十条规则）。 */
-export interface CharacterTemplateDetail extends CharacterTemplateItem {
-  rules: string[];
-}
-
-/** POST /api/projects/{id}/character-template 的请求体。 */
-export interface CharacterTemplateStartRequest {
-  /** 档位 key；不传 = 沿用项目已存的 narrative_tier / 默认档。 */
-  tier?: string | null;
-  /** true = 同档位也强制重抽。 */
-  force?: boolean;
-}
-
-/** POST /api/projects/{id}/character-template 的响应（后台任务）。 */
-export interface CharacterTemplateStartResponse {
-  job_id: number;
-  status: DistillStatus;
-  tier: string;
-  kind: string;
-  reused: boolean;
-  /** true = 库里已有同档同语料模板，本次直接复用。 */
-  from_cache: boolean;
-  cache_source: "library" | null;
 }
 
 // ---------- 文风蒸馏库（跨项目复用） ----------

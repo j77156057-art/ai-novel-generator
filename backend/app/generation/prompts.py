@@ -1515,7 +1515,6 @@ def build_system_prompt(
     chapter: int | None = None,
     chapter_context: str | None = None,
     appeared_names: set[str] | None = None,
-    character_template_block: str = "",
     narrative_entity_names: set[str] | None = None,
     author_habit_block: str = "",
     method_pack_block: str = "",
@@ -1745,7 +1744,6 @@ def build_system_prompt(
         f"{opening}。当前创作项目：《{project_title}》。\n\n"
         f"{roster_header}"
         f"{char_lines}\n\n"
-        f"{character_template_block}"
         f"{foreshadow_section}"
         f"{_inline_block(era_constraint)}"
         f"{_inline_block(power_constraint)}"

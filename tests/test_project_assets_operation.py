@@ -14,7 +14,7 @@ import pytest
 
 from app.agents.registry import invoke_tool
 from app.db import Base, SessionLocal, engine
-from app.models import CharacterTemplate, Project
+from app.models import Project
 
 
 @pytest.fixture(autouse=True)
@@ -45,22 +45,6 @@ def _propose(db, project_id: int, key: str, params: dict | None = None) -> dict:
         "propose_operation", db=db, project_id=project_id,
         action_key=key, params=params or {},
     )
-
-
-def _template(db) -> CharacterTemplate:
-    row = CharacterTemplate(
-        id="full:9a3f1166f4e6:1f2a3b4c",
-        tier="full",
-        tier_signature="sig",
-        source_ids=[1],
-        source_ids_hash="source-hash",
-        content_hash="content-hash",
-        rules=["先给角色一个具体的处境，再让他在处境里做选择。"],
-        n_chunks=12,
-    )
-    db.add(row)
-    db.commit()
-    return row
 
 
 def test_power_system_save_builds_card():
@@ -193,52 +177,3 @@ def test_dungeons_clear_is_destructive():
     assert card["kind"] == "dungeons_clear"
     assert card["detail"]["destructive"] is True
     assert card["body"] == {"dungeons": []}
-
-
-def test_character_template_apply_and_clear():
-    db = SessionLocal()
-    try:
-        proj = _project(db)
-        row = _template(db)
-        applied = _propose(db, proj.id, "character_template_apply", {
-            "template_id": row.id,
-        })
-        unknown = _propose(db, proj.id, "character_template_apply", {
-            "template_id": "full:nope:00000000",
-        })
-    finally:
-        db.close()
-
-    assert applied["ok"] is True, applied
-    card = applied["pending_action"]
-    assert card["method"] == "POST"
-    assert card["endpoint"] == (
-        f"/api/projects/{proj.id}/character-templates/apply"
-    )
-    assert card["body"] == {"template_id": row.id}
-    assert card["detail"]["tier"] == "full"
-
-    assert unknown["ok"] is False
-    assert "不存在" in unknown["note"]
-
-
-def test_character_template_clear_requires_applied_template():
-    db = SessionLocal()
-    try:
-        plain = _project(db)
-        rejected = _propose(db, plain.id, "character_template_clear")
-
-        proj = _project(db, character_template_id="full:9a3f1166f4e6:1f2a3b4c")
-        res = _propose(db, proj.id, "character_template_clear")
-    finally:
-        db.close()
-
-    assert rejected["ok"] is False
-    assert res["ok"] is True, res
-    card = res["pending_action"]
-    assert card["kind"] == "character_template_clear"
-    assert card["method"] == "DELETE"
-    assert card["endpoint"] == f"/api/projects/{proj.id}/character-template"
-    assert card["detail"]["template_id"] == "full:9a3f1166f4e6:1f2a3b4c"
-    # 取消应用只清引用，不是破坏性动作。
-    assert "destructive" not in card["detail"]

@@ -34,7 +34,7 @@ from app.generation import (
     generate_loop,
     generate_next_segment,
 )
-from app.generation.engine import _apply_gate_limits, _catalog_skeleton, _character_template_block, _narrative_entity_names, _style_info, _style_narrative, _style_profile, _style_source_ids, _next_segment_no, current_node_prompt, is_short_project, short_part_sizes, preflight_timeline_gate, _timeline_progress, _chapter_ordinal, _authorial_prompt_block, _authorial_gate_waiver
+from app.generation.engine import _apply_gate_limits, _catalog_skeleton, _narrative_entity_names, _style_info, _style_narrative, _style_profile, _style_source_ids, _next_segment_no, current_node_prompt, is_short_project, short_part_sizes, preflight_timeline_gate, _timeline_progress, _chapter_ordinal, _authorial_prompt_block, _authorial_gate_waiver
 from app.generation.continuity_guard import ContinuityBlocked
 from app.generation.narrative_runtime import NarrativeRuntimeBlocked
 from app.generation.length_guard import LengthBlocked
@@ -991,7 +991,6 @@ def generate_plan(body: GeneratePlanBody, db: Session = Depends(get_db)) -> dict
         is_opening=not ctx["prior_blocks"] and not ctx["prior_summaries"],
         catalog_skeleton=None if short else _catalog_skeleton(db, proj),
         max_chars=short_max,
-        character_template_block=_character_template_block(db, proj),
         narrative_entity_names=_narrative_entity_names(db, proj),
         work_type=getattr(proj, "work_type", "serial"),
         short_part=(short_idx + 1, short_total) if short else None,

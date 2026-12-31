@@ -3793,8 +3793,6 @@ const OPERATION_DONE_LABELS: Partial<Record<AssistantPendingAction["kind"], stri
   power_system_clear: "已清空力量体系与档位分层",
   dungeons_save: "已保存副本结构",
   dungeons_clear: "已清空副本结构",
-  character_template_apply: "已应用这份人物模板",
-  character_template_clear: "已取消应用人物模板",
   character_card_save: "已保存角色卡",
   book_digest_start: "已提交全书摘要任务；这是后台任务，进度可在对话里问",
   genre_pack_save: "已保存流派方法包",

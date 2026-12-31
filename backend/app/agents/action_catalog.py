@@ -499,8 +499,8 @@ ACTIONS: tuple[ActionSpec, ...] = (
                   "删张卡"),
         requires_confirmation=True,
     ),
-    # ---- 力量体系 / 副本结构 / 人物模板（2026-12-08 收敛项目资产的第二段）----
-    # 三者都是「整表保存」端点：卡片里给的是**保存后的完整结构**，
+    # ---- 力量体系 / 副本结构（2026-12-08 收敛项目资产的第二段）----
+    # 两者都是「整表保存」端点：卡片里给的是**保存后的完整结构**，
     # 服务端会先读现状把没点名的部分补齐，避免只改分层却清空体系。
     ActionSpec(
         key="power_system_save",
@@ -585,38 +585,6 @@ ACTIONS: tuple[ActionSpec, ...] = (
         frontend_entry="项目资产 → 副本结构（或交给助手提卡）",
         params_schema={},
         triggers=("清空副本", "删掉副本", "删除副本", "副本全删", "不要副本了"),
-        requires_confirmation=True,
-    ),
-    ActionSpec(
-        key="character_template_apply",
-        title="应用人物塑造模板",
-        summary="把模板库里某一份人物模板应用到本项目；只记引用，不改正文。",
-        category="write",
-        policy="propose_write",
-        endpoint="/api/projects/{project_id}/character-templates/apply",
-        method="POST",
-        frontend_entry="项目资产 → 人物模板「应用」（或交给助手提卡）",
-        params_schema={
-            "template_id": {
-                "type": "string",
-                "description": "模板产物 id（形如 full:9a3f1166f4e6:1f2a3b4c，人物模板页能看到）",
-            },
-        },
-        triggers=("应用人物模板", "换人物模板", "套用人物模板", "人物塑造模板",
-                  "用这个模板"),
-        requires_confirmation=True,
-    ),
-    ActionSpec(
-        key="character_template_clear",
-        title="取消应用人物模板",
-        summary="只清掉项目上的模板引用；模板库产物与正文都不动。",
-        category="write",
-        policy="propose_write",
-        endpoint="/api/projects/{project_id}/character-template",
-        method="DELETE",
-        frontend_entry="项目资产 → 人物模板「取消应用」（或交给助手提卡）",
-        params_schema={},
-        triggers=("取消人物模板", "清掉人物模板", "移除人物模板", "不用人物模板"),
         requires_confirmation=True,
     ),
     ActionSpec(
@@ -1662,8 +1630,7 @@ def list_actions(
         except Exception:  # noqa: BLE001
             return False
 
-    legacy_keys = {"narrative_rebuild", "style_narrative_repair",
-                   "character_template_apply", "character_template_clear"}
+    legacy_keys = {"narrative_rebuild", "style_narrative_repair"}
     if query and query.strip():
         specs = match_actions(query, limit=len(ACTIONS))
         if category:
@@ -1693,8 +1660,7 @@ def match_actions(query: str, *, limit: int = 4) -> list[ActionSpec]:
         frozen = bool(getattr(settings, "legacy_engine_frozen", False))
     except Exception:  # noqa: BLE001
         frozen = False
-    legacy_keys = {"narrative_rebuild", "style_narrative_repair",
-                   "character_template_apply", "character_template_clear"}
+    legacy_keys = {"narrative_rebuild", "style_narrative_repair"}
     for spec in ACTIONS:
         if frozen and spec.key in legacy_keys:
             continue

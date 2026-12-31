@@ -403,7 +403,7 @@ def _migrate_sqlite_columns(target_engine=None) -> None:  # noqa: ANN001
         ("projects", "reference_cutoffs", "JSON"),
         ("projects", "story_authority", "VARCHAR(32) NOT NULL DEFAULT 'generated_branch'"),
         ("projects", "continuation_start_chapter", "INTEGER"),
-        # distill_runs.kind 区分 narrative / character_template / book_digest 三种产物；
+        # distill_runs.kind 区分叙事档案 / 全书摘要等产物（character_template 为历史值）；
         # 老行补 'narrative' = 与加列前的唯一行为一致（当时只有叙事蒸馏）。
         ("distill_runs", "kind", "VARCHAR(24) NOT NULL DEFAULT 'narrative'"),
         ("distill_runs", "scope_json", "JSON"),

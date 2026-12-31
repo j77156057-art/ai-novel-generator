@@ -237,7 +237,7 @@ def distill_run_to_dict(run: DistillRun) -> dict[str, Any]:
     return {
         "id": run.id,
         "project_id": run.project_id,
-        # 产物种类（narrative / narrative_lens / character_template / book_digest）：
+        # 产物种类（narrative / narrative_lens / book_digest）：
         # 同表不同产物，前端据此区分「这次任务是什么」，不必靠 tier 猜。
         "kind": run.kind,
         # 按书产物（全书摘要）对应的书；叙事提炼为 null。
@@ -929,97 +929,80 @@ def run_distill_job(
         progress = _make_progress_writer(job_id, db)
         incremental = None
         empty_run = False
-        if (run.kind or "narrative") == "character_template":
-            # 批 5 前置：人物塑造模板是独立产物（每片一次调用，约 1/8 的量），
-            # 抽它不必重蒸整本档案，旧档案照旧有效。
-            from app.style.narrative import extract_character_template
-
-            row = extract_character_template(
-                db, project, list(project.reference_novel_ids or []),
-                tier=tier, progress=progress,
-            )
-            rules: dict = {}
-            failed_chunks = 0
-            run.status = STATUS_SUCCESS
-            run.stage = "人物塑造模板已就绪"
-            run.n_chapters = getattr(row, "n_chunks", None)
-            run.rejected = getattr(row, "rejected", None)
-            run.rule_count = len(getattr(row, "rules", None) or [])
-        else:
-            if resume and not force:
-                # 增量准备：把内容未变的旧片改挂到当前 scope，只重跑变化片；
-                # 跨版本时旧片缺的新维度由第二层补维负责。
-                try:
-                    from app.style.incremental import (
-                        incremental_summary,
-                        prepare_incremental_run,
-                    )
-
-                    prepared = prepare_incremental_run(db, project)
-                    incremental = incremental_summary(prepared["plan"])
-                    run.stage = (
-                        f"增量准备：复用 {incremental['reusable_chunks']} 片，"
-                        f"待跑 {incremental['pending_chunks']} 片"
-                    )
-                    db.commit()
-                except Exception:  # noqa: BLE001 —— 增量失败退回普通续跑
-                    logger.warning(
-                        "增量准备失败，退回普通续跑 job=%s", job_id,
-                        exc_info=True)
-            # 空跑：没有待跑片、也没有要补的维度。此时调查/维度发现拿不到
-            # 任何新输入，跳过它们，避免「无需重蒸」还烧后台调用。
-            empty_run = bool(
-                incremental
-                and incremental.get("pending_chunks") == 0
-                and incremental.get("deep_fill_calls") == 0
-            )
-            # 蒸馏前调查（2026-12-07）：助理 agent 派给蒸馏 agent 的「先查再蒸」。
-            # 只对叙事蒸馏做；结论落 investigation_json 留痕，不阻断蒸馏。
-            if not empty_run:
-                _run_investigation(db, run, project)
-            profile = project_narrative(
-                db, project, force=force, tier=tier, progress=progress,
-                content_hash=content_hash,
-                heartbeat=_make_heartbeat_writer(job_id, db),
-                resume=resume and not force,
-                # 跨版本复用旧片时才补维：旧片不含新采纳维度，补维 1 次调用
-                # 远便宜于整本重蒸；同 scope 续跑的片本身就是当前版本产的。
-                fill_missing_dims=bool(
-                    incremental and not incremental.get("scope_match")),
-            )
-            if not isinstance(profile, dict):
-                raise ValueError("提炼未产出档案（可能是档位不合法或语料为空）")
-
-            rules = profile.get("rules") or {}
-            # 部分片失败（LLM 超时/限流被跳过）：任务算成功，但如实写进 stage——
-            # 「蒸馏完成」和「蒸馏完成（有片被跳过）」对用户是两件事。
-            failed_chunks = int(profile.get("failed_chunks") or 0)
-            if failed_chunks:
-                logger.warning(
-                    "提炼任务部分片失败 job_id=%s project_id=%s failed_chunks=%s",
-                    job_id, project_id, failed_chunks,
+        if resume and not force:
+            # 增量准备：把内容未变的旧片改挂到当前 scope，只重跑变化片；
+            # 跨版本时旧片缺的新维度由第二层补维负责。
+            try:
+                from app.style.incremental import (
+                    incremental_summary,
+                    prepare_incremental_run,
                 )
-            run.status = STATUS_SUCCESS
-            run.stage = (
-                "提炼完成" if not failed_chunks
-                else f"提炼完成（{failed_chunks} 片语料调用失败，已跳过）"
-            )
-            if incremental:
+
+                prepared = prepare_incremental_run(db, project)
+                incremental = incremental_summary(prepared["plan"])
                 run.stage = (
-                    f"{run.stage}｜增量：复用 {incremental['reusable_chunks']} 片，"
-                    f"重跑 {incremental['pending_chunks']} 片"
+                    f"增量准备：复用 {incremental['reusable_chunks']} 片，"
+                    f"待跑 {incremental['pending_chunks']} 片"
                 )
-                filled = (profile.get("deep_dims") or {}).get("filled") or []
-                if filled:
-                    incremental["deep_dims_filled"] = filled
-                    run.stage = f"{run.stage}｜跨版本补维 {len(filled)} 项"
-            if empty_run:
-                run.stage = f"{run.stage}｜空跑：跳过调查/维度发现"
-            run.n_chapters = profile.get("n_chapters")
-            run.rejected = profile.get("rejected")
-            run.rule_count = sum(
-                len(v) for v in rules.values() if isinstance(v, list)
+                db.commit()
+            except Exception:  # noqa: BLE001 —— 增量失败退回普通续跑
+                logger.warning(
+                    "增量准备失败，退回普通续跑 job=%s", job_id,
+                    exc_info=True)
+        # 空跑：没有待跑片、也没有要补的维度。此时调查/维度发现拿不到
+        # 任何新输入，跳过它们，避免「无需重蒸」还烧后台调用。
+        empty_run = bool(
+            incremental
+            and incremental.get("pending_chunks") == 0
+            and incremental.get("deep_fill_calls") == 0
+        )
+        # 蒸馏前调查（2026-12-07）：助理 agent 派给蒸馏 agent 的「先查再蒸」。
+        # 只对叙事蒸馏做；结论落 investigation_json 留痕，不阻断蒸馏。
+        if not empty_run:
+            _run_investigation(db, run, project)
+        profile = project_narrative(
+            db, project, force=force, tier=tier, progress=progress,
+            content_hash=content_hash,
+            heartbeat=_make_heartbeat_writer(job_id, db),
+            resume=resume and not force,
+            # 跨版本复用旧片时才补维：旧片不含新采纳维度，补维 1 次调用
+            # 远便宜于整本重蒸；同 scope 续跑的片本身就是当前版本产的。
+            fill_missing_dims=bool(
+                incremental and not incremental.get("scope_match")),
+        )
+        if not isinstance(profile, dict):
+            raise ValueError("提炼未产出档案（可能是档位不合法或语料为空）")
+
+        rules = profile.get("rules") or {}
+        # 部分片失败（LLM 超时/限流被跳过）：任务算成功，但如实写进 stage——
+        # 「蒸馏完成」和「蒸馏完成（有片被跳过）」对用户是两件事。
+        failed_chunks = int(profile.get("failed_chunks") or 0)
+        if failed_chunks:
+            logger.warning(
+                "提炼任务部分片失败 job_id=%s project_id=%s failed_chunks=%s",
+                job_id, project_id, failed_chunks,
             )
+        run.status = STATUS_SUCCESS
+        run.stage = (
+            "提炼完成" if not failed_chunks
+            else f"提炼完成（{failed_chunks} 片语料调用失败，已跳过）"
+        )
+        if incremental:
+            run.stage = (
+                f"{run.stage}｜增量：复用 {incremental['reusable_chunks']} 片，"
+                f"重跑 {incremental['pending_chunks']} 片"
+            )
+            filled = (profile.get("deep_dims") or {}).get("filled") or []
+            if filled:
+                incremental["deep_dims_filled"] = filled
+                run.stage = f"{run.stage}｜跨版本补维 {len(filled)} 项"
+        if empty_run:
+            run.stage = f"{run.stage}｜空跑：跳过调查/维度发现"
+        run.n_chapters = profile.get("n_chapters")
+        run.rejected = profile.get("rejected")
+        run.rule_count = sum(
+            len(v) for v in rules.values() if isinstance(v, list)
+        )
         # 收尾对齐：命中缓存时进度是 (1,1)，正常跑完时 total 可能大于 current
         # （估算法会把未探明的余量算进去），统一收成 100% 免得显示 97% 却成功。
         if not run.progress_total or run.progress_current < run.progress_total:

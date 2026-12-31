@@ -1571,65 +1571,7 @@ def apply_style_distill(
 
 
 # 注意路由顺序：`/{project_id}` 是动态段，会吞掉后面定义的静态路径
-# （`/character-templates` 曾被它匹配成 project_id="character-templates" 而 422）。
 # 所以所有 `/projects/<静态名>` 的集合路由都必须定义在 `/{project_id}` 之前。
-@router.get("/character-templates")
-def list_character_templates(
-    limit: int = Query(default=50, ge=1, le=200),
-    db: Session = Depends(get_db),
-) -> dict:
-    """列出库里的**人物塑造模板**产物（新的在前）。
-
-    每条产物的 `id` 自带档位（`full:9a3f1166f4e6:1f2a3b4c`）：
-    哪一档、哪次档位配置、哪一版语料 —— 一眼就看出来，不用再翻表。
-    """
-    from app.style.character_template import list_templates
-    items = []
-    for row in list_templates(db, limit=limit):
-        items.append({
-            "id": row.id,
-            "tier": row.tier,
-            "tier_signature": row.tier_signature,
-            "source_ids": row.source_ids,
-            "content_hash": row.content_hash,
-            "rule_count": len(row.rules or []),
-            "n_chunks": row.n_chunks,
-            "rejected": row.rejected,
-            "created_at": row.created_at.isoformat() if row.created_at else None,
-            "applied_at": row.applied_at.isoformat() if row.applied_at else None,
-        })
-    return {"items": items}
-
-
-@router.get("/character-templates/{template_id}")
-def get_character_template(
-    template_id: str, db: Session = Depends(get_db)
-) -> dict:
-    """单条人物模板详情（含规则全文）。
-
-    列表只给条数（列表页不需要几十条规则）；点开某条时再取详情。
-    `template_id` 里的 `:` 是合法的路径字符，前端做 URL 编码即可。
-    """
-    from app.models import CharacterTemplate
-
-    row = db.get(CharacterTemplate, template_id)
-    if row is None:
-        raise HTTPException(status_code=404, detail="模板产物不存在")
-    return {
-        "id": row.id,
-        "tier": row.tier,
-        "tier_signature": row.tier_signature,
-        "source_ids": row.source_ids,
-        "content_hash": row.content_hash,
-        "rule_count": len(row.rules or []),
-        "n_chunks": row.n_chunks,
-        "rejected": row.rejected,
-        "created_at": row.created_at.isoformat() if row.created_at else None,
-        "applied_at": row.applied_at.isoformat() if row.applied_at else None,
-        "rules": [str(r) for r in (row.rules or []) if str(r).strip()],
-    }
-
-
 @router.get("/{project_id}", response_model=ProjectOut)
 def get_project(project_id: int, db: Session = Depends(get_db)) -> Project:
     proj = db.get(Project, project_id)
@@ -1935,12 +1877,10 @@ def _maybe_auto_distill(db: Session, proj: Project, updates: dict,
 #:
 #: - `style_distills.created_by_project_id`：文风档案库是跨项目复用的，
 #:   删掉创建它的项目不该让别的项目失去可复用档案。
-#: - `character_templates.created_by_project_id`：同上。
 #: - `edit_proposals` / `versions` / `ai_flavor_memories` / `retrieval_logs`：
 #:   project_id 可空，是审计/日志类记录，保留供追溯。
 _KEEP_ON_PROJECT_DELETE = frozenset({
     "style_distills",
-    "character_templates",
     "edit_proposals",
     "versions",
     "ai_flavor_memories",
@@ -1978,7 +1918,7 @@ def delete_project(project_id: int, db: Session = Depends(get_db)) -> dict:
     ## 清理范围
 
     反射 `Base.metadata` 里所有带 `project_id` 的表，逐张按 project_id 删。
-    跨项目复用的产物（文风档案库 / 人物模板库 / 审计日志）**保留**，
+    跨项目复用的产物（文风档案库 / 审计日志）**保留**，
     见 `_KEEP_ON_PROJECT_DELETE`。
 
     ## 不可撤销
@@ -2431,27 +2371,6 @@ def export_book(
 # 来源：freeze/main-cb05a45:backend/app/routers/projects.py
 # ====================================================================
 
-# ====================================================================
-# 人物塑造模板（独立产物，按档位分开存放）
-# ====================================================================
-
-
-class CharacterTemplateRequest(StrictRequest):
-    """`POST /api/projects/{id}/character-template` 的请求体。"""
-
-    #: 档位 key（full/balanced/fast）。不给则沿用项目上已存的 `narrative_tier`。
-    tier: str | None = None
-    #: True = 同档位也强制重抽（忽略「库里已有」的复用）。
-    force: bool = False
-
-
-class CharacterTemplateApplyRequest(StrictRequest):
-    """`POST /api/projects/{id}/character-templates/apply` 的请求体。"""
-
-    #: 要应用的模板产物 id（形如 `full:9a3f1166f4e6:1f2a3b4c`，**自带档位**）。
-    template_id: str
-
-
 def _project_characters_for_map(db: Session, project: Project) -> list[str]:
     bible = project.plot_bible if isinstance(project.plot_bible, dict) else {}
     names = []
@@ -2628,104 +2547,6 @@ def character_deep_status(project_id: int, db: Session = Depends(get_db)) -> dic
         "profiles": {"lite": lite, "deep": deep},
         "job": distill_run_to_dict(latest) if latest is not None else None,
     }
-
-
-@router.post("/{project_id}/character-template",
-             dependencies=[Depends(_legacy_engine_guard)])
-def start_character_template(
-    project_id: int,
-    body: CharacterTemplateRequest,
-    background_tasks: BackgroundTasks,
-    db: Session = Depends(get_db),
-) -> dict:
-    """提炼**人物塑造模板**：**立即返回** job_id，抽取在后台跑。
-
-    与叙事提炼分开的原因：叙事档案一次完整档要 42 分钟，而模板只要每片
-    一次调用（约 1/8 的量）。**抽模板不必重蒸整本档案** —— 旧档案照旧有效。
-
-    库里已有同一档的模板产物时直接复用（`from_cache: True`），不重抽。
-    """
-    proj = db.get(Project, project_id)
-    if proj is None:
-        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
-    if not (proj.reference_novel_ids or []):
-        raise HTTPException(status_code=409, detail="项目未选参考语料，无法提炼模板")
-
-    from app.style.narrative import resolve_tier
-    try:
-        cfg = resolve_tier(body.tier or getattr(proj, "narrative_tier", None))
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-    # 复用预测：库里已有这一档的模板吗？
-    from_cache = False
-    if not body.force:
-        from app.style.narrative import (_source_ids_hash, _tier_signature,
-                                        corpus_content_hash)
-        from app.style.character_template import find_template
-        ids = [int(i) for i in (proj.reference_novel_ids or [])]
-        content_hash = corpus_content_hash(ids, db)
-        existing = find_template(
-            db, tier=cfg.key, tier_signature=_tier_signature(cfg),
-            content_hash=content_hash)
-        from_cache = existing is not None
-
-    if not body.force:
-        active = find_active_run(db, project_id, kind="character_template")
-        if active is not None and active.tier == cfg.key:
-            return {"job_id": active.id, "status": active.status, "tier": active.tier,
-                    "kind": "character_template", "reused": True,
-                    "from_cache": from_cache, "cache_source": "library" if from_cache else None}
-
-    run = create_distill_run(db, project_id, cfg.key, kind="character_template")
-    background_tasks.add_task(run_distill_job, run.id, project_id, cfg.key, body.force)
-    return {
-        "job_id": run.id,
-        "status": run.status,
-        "tier": run.tier,
-        "kind": "character_template",
-        "reused": False,
-        "from_cache": from_cache,
-        "cache_source": "library" if from_cache else None,
-    }
-
-
-@router.post("/{project_id}/character-templates/apply", response_model=ProjectOut,
-             dependencies=[Depends(_legacy_engine_guard)])
-def apply_character_template(
-    project_id: int,
-    body: CharacterTemplateApplyRequest,
-    db: Session = Depends(get_db),
-) -> Project:
-    """把库里某条**人物塑造模板**应用到本项目（只记引用，不改正文）。"""
-    from app.models import CharacterTemplate
-    from app.style.character_template import apply_template
-    proj = db.get(Project, project_id)
-    if proj is None:
-        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
-    row = db.get(CharacterTemplate, body.template_id)
-    if row is None:
-        raise HTTPException(status_code=404, detail="模板产物不存在")
-    apply_template(db, proj, row)
-    return proj
-
-
-@router.delete("/{project_id}/character-template", response_model=ProjectOut)
-def clear_character_template(
-    project_id: int, db: Session = Depends(get_db)
-) -> Project:
-    """取消应用人物模板：只清项目引用，**不删模板库产物、不改正文**。
-
-    与 apply 对称：应用只是记了一个引用，取消应用同样只清引用。
-    没有这个入口时，用户想换一档只能直接改库（界面只能再应用另一条）。
-    """
-    proj = db.get(Project, project_id)
-    if proj is None:
-        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
-    proj.character_template_id = None
-    db.commit()
-    db.refresh(proj)
-    return proj
 
 
 # ====================================================================

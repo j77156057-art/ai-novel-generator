@@ -95,13 +95,11 @@ PENDING_ACTION_KINDS: tuple[str, ...] = (
     "story_card_add",
     "story_card_update",
     "story_card_delete",
-    # 力量体系 / 副本结构 / 人物模板（2026-12-08 收敛项目资产的第二段）。
+    # 力量体系 / 副本结构（2026-12-08 收敛项目资产的第二段）。
     "power_system_save",
     "power_system_clear",
     "dungeons_save",
     "dungeons_clear",
-    "character_template_apply",
-    "character_template_clear",
     # 角色卡 / 全书摘要 / 流派方法包（2026-12-09 收敛剩余隐藏页）。
     "character_card_save",
     "book_digest_start",
@@ -160,9 +158,6 @@ _ENDPOINT_BY_KIND: Mapping[str, str] = {
     "power_system_clear": "/api/projects/{project_id}/power-system",
     "dungeons_save": "/api/projects/{project_id}/dungeons",
     "dungeons_clear": "/api/projects/{project_id}/dungeons",
-    # 人物模板：应用 POST / 取消应用 DELETE（都只动项目引用，不删模板库）。
-    "character_template_apply": "/api/projects/{project_id}/character-templates/apply",
-    "character_template_clear": "/api/projects/{project_id}/character-template",
     # 角色卡：整张卡保存（端点按角色名 upsert）。
     "character_card_save": "/api/projects/{project_id}/character-cards",
     # 全书摘要：提交后台任务（立即返回 job_id）。
@@ -213,8 +208,6 @@ _METHOD_BY_KIND: Mapping[str, str] = {
     "power_system_clear": "POST",
     "dungeons_save": "POST",
     "dungeons_clear": "POST",
-    "character_template_apply": "POST",
-    "character_template_clear": "DELETE",
     "character_card_save": "POST",
     "book_digest_start": "POST",
     "genre_pack_save": "POST",

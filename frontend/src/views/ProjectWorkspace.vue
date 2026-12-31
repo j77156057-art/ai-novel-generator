@@ -252,7 +252,7 @@ const maxStep = ref(1);
  * `.more-pages` 的 `<details>` 块即可下线，不需要动路由。
  *
  * 2026-12-09 再收敛：只留「章纲 / 知识图谱 / 项目资产」三条。
- * 摘要、人物模板、角色卡、力量体系、副本、方法包、素材包都从「项目资产」
+ * 摘要、角色卡、力量体系、副本、方法包、素材包都从「项目资产」
  * 进——那里本来就是它们的统一入口，不必在菜单里再铺一遍。
  */
 const MORE_PAGES = [
@@ -5388,11 +5388,6 @@ onUnmounted(() => {
             class="more-pages-item"
             @click="askAssistant('往副本结构里加一个副本：')"
           >加副本</button>
-          <button
-            type="button"
-            class="more-pages-item"
-            @click="askAssistant('帮我换人物模板：')"
-          >换人物模板</button>
           <button
             type="button"
             class="more-pages-item"

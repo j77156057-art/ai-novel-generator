@@ -40,7 +40,6 @@ def test_new_kinds_are_registered():
         "story_card_add", "story_card_update", "story_card_delete",
         "power_system_save", "power_system_clear",
         "dungeons_save", "dungeons_clear",
-        "character_template_apply", "character_template_clear",
         "character_card_save", "book_digest_start",
         "genre_pack_save", "genre_pack_toggle", "genre_pack_delete",
     ):
@@ -213,19 +212,6 @@ def test_project_asset_endpoints_and_methods():
     )
     assert dungeons_clear["detail"]["destructive"] is True
     assert dungeons_clear["detail"]["confirm_phrase"]
-
-    apply = _card(
-        "character_template_apply",
-        body={"template_id": "full:abc:12345678"},
-        path_params={"project_id": 7},
-    )
-    assert apply["endpoint"] == "/api/projects/7/character-templates/apply"
-    assert apply["method"] == "POST"
-
-    clear = _card("character_template_clear", path_params={"project_id": 7})
-    assert clear["endpoint"] == "/api/projects/7/character-template"
-    assert clear["method"] == "DELETE"
-
 
 def test_character_card_digest_genre_pack_endpoints():
     """角色卡 POST / 全书摘要 POST / 方法包：保存 POST、启停 PATCH、删除 DELETE。"""
