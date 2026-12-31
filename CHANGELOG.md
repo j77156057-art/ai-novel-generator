@@ -3,6 +3,33 @@
 格式：`## 版本（YYYY-MM-DD）` + 分组条目（新增 / 变更 / 修复 / 安全）。
 版本号与根目录 `VERSION` 一致，`/healthz` 的 `version` 字段就是它。
 
+## Round 80：删除旧档案审查/提示词体检链（代码收口 step 6，2026-12-31，未发版）
+
+### 删除
+
+- `backend/app/agents/audit_narrative.py`（274 行）与 `backend/app/agents/prompt_audit.py`（297 行）；
+- `backend/app/agents/skills/prompt_health_audit/v1.json`（50 行）；
+- 工序链 `review_narrative` / `review_prompt`：`STEPS`、`_CRITERIA_ORDER`、`_CRITERIA`、`STEP_WRITE_KINDS`、两个判据函数、生成闸门里的提示词体检拦截（净 -66 行）；
+- 诊断能力 `inspect_prompt_health` 与任务类型 `prompt_health_audit`（diagnostic / diagnostic_skills / registry，净 -17 行）；
+- 修复端点落库后的重跑体检与响应 `audit` 字段（projects.py 净 -25 行）；
+- `claim_guard` 的 `audit_narrative` 工具名与 narrative 两处注释；
+- 旧测试 20 条（审计 7、提示词体检参数化 11、warn 1、skill 能力 1）。
+
+### 说明
+
+- 合计 **16 文件、-972 / +38（净 -934 行）**；代码提交 `b79228d`。
+- 保留修档案端点 `POST /style-narrative/repair` 与其动作（依赖 `narrative_conflicts`/`forbidden_usage`，未删）；只读冲突体检端点保留。
+- 活跃 skill 目录 8→7 份；`skills_archive` 未动。
+
+### 验证
+
+- 后端定向 10 文件 157 条全过；`import app.main` 通过；persona/voice 与 workflow 单文件全过；
+- 全量门禁 **tests=7088 failures=0 errors=0 skipped=0，1505.766s（25m06s）**（R79 7110，-22；XML SHA-256 `E14566317D36AF27879157F470F06C37E76781D33266AF4BFEE86BC26523B9AA`）；CI `53021832981` **success**（首轮 `53020044000` 因 skill 目录断言 8→7 失败，`25d24f1` 修复）。
+
+### 未完成
+
+- `style/narrative.py`/`jobs.py` 旧执行体与旧文风档案库/应用链；38 app / 47 tests 仍 import narrative。
+
 ## Round 79：删除旧增量预演/续跑辅助链（代码收口 step 5，2026-12-31，未发版）
 
 ### 删除

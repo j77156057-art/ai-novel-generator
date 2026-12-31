@@ -595,6 +595,13 @@ docker-compose.yml   单容器 + SQLite（可选 postgres profile）
 - 验证：后端定向 9 文件 343 条、`import app.main`、前端 `vue-tsc --noEmit`/`vite build`/完整 vitest 全过；全量门禁 **tests=7110 failures=0 errors=0 skipped=0，1504.093s（25m04s）**（R78 7123，-13；XML SHA-256 `97EC87C8…D2E0`）；CI `53011651043` **success**；代码 `eff9dde`。
 - 仍待 step 6：旧档案审计链（`audit_narrative.py`/`prompt_audit.py`/工序链两步/体检端点）；`style/narrative.py`（8,690 行）/`jobs.py` 旧执行体；38 app / 47 tests 仍 import narrative。
 
+### Round 80：删除旧档案审查/提示词体检链（代码收口 step 6，2026-12-31，未发版）
+
+- **删除整条审计链**：`agents/audit_narrative.py`（274 行）、`agents/prompt_audit.py`（297 行）、`skills/prompt_health_audit/v1.json`（50 行）、工序链 `review_narrative`/`review_prompt` 两步（净 -66）、诊断 `inspect_prompt_health`/`prompt_health_audit`（净 -17）、修复端点自证体检（净 -25）、claim/narrative 注释（-3）、旧测试 20 条（净 -202）；合计 **16 文件、-972 / +38（净 -934 行）**。
+- 依据：两个模块审的都是旧项目级 `style_narrative` JSON，旧数据已清空、写入口冻结；新引擎对应能力是书级规则卡/forbidden 库/guardrails。保留「修档案」端点（它依赖 `narrative_conflicts`，只删了自证体检）与只读冲突体检端点。
+- 验证：后端定向 10 文件 157 条、`import app.main`、persona/workflow 单文件全过；工序列表面板 11 步→9 步；全量门禁 **tests=7088 failures=0 errors=0 skipped=0，1505.766s（25m06s）**（R79 7110，-22；XML SHA-256 `E1456631…B9AA`）；CI `53021832981` **success**；代码 `b79228d` + 口径修复 `25d24f1`。
+- 仍待 step 7：`style/narrative.py`（8,690 行）/`jobs.py` 旧执行体与旧文风档案库/应用链；38 app / 47 tests 仍 import narrative。
+
 ---
 
 ## 测试与质量
