@@ -3,6 +3,25 @@
 格式：`## 版本（YYYY-MM-DD）` + 分组条目（新增 / 变更 / 修复 / 安全）。
 版本号与根目录 `VERSION` 一致，`/healthz` 的 `version` 字段就是它。
 
+## Round 72：Phase 2 —— 规则质量门 / story_map 复核 / 映射 / roleplay 声纹（2026-12-31，未发版）
+
+### 变更
+
+- **规则质量门**（`backend/app/style/corpus_pipeline.py`）：`MIN_RULE_PRECISION=0.3`；`corpus_engine_ready` 读取 `pipeline_json.rules.precision`，低于阈值直接判不就绪。novel12（0.044）实测 `ready=false`。
+- **roleplay 声纹**（`backend/app/roleplay/chat.py`）：`_new_voice_block` 从 `StyleVoiceCard` 取角色说话习惯 + 3 条样本，支持 `character_map` 与 `scope.aliases`；`build_system`/`run_chat` 注入；旧 `_voice_block` 保留。
+- 测试：`test_prefer_corpus_engine.py` +1（低精度不就绪）、`test_roleplay_new_voice.py` 4 条、`tests/test_roleplay.py` system 注入断言。
+
+### 数据 / 决策
+
+- 真实库 51/52/53 设 `character_map`（程野→刘十三、许南→程霜、外婆→王莺莺）；人物档案块 0→2,759 字；声纹块 125 字。
+- `story_map` 复核：append-only 版本历史（v1/v2），读取取最新，**不是重复 bug**（更正 R71）。
+- 导出/审计/返修/草稿/复用库/人物模板 **不新建**，保持旧引擎只读 legacy；5/6/7 **冻结**不跑新 pipeline。
+
+### 验证
+
+- 全量门禁 **tests=7153 failures=0 errors=0 skipped=0，1423.706s（23m44s）**（R71 7147，+6；XML SHA-256 `4AFA7092B643D0FCC164C06F497F2D7597626F3A6017ADD6EF8FD26D064940D5`）；
+- 代码提交 `20fbad1`；CI `52917079322` **success**；真实库 SHA `0602649…04E6`。
+
 ## Round 71：Phase 1 新引擎补全 + 「新引擎优先」灰度（2026-12-31，未发版）
 
 ### 变更

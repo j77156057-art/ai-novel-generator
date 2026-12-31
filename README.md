@@ -530,6 +530,17 @@ docker-compose.yml   单容器 + SQLite（可选 postgres profile）
 - Phase 1 前备份 `D:/Temp/r71-gold/novel_dev-before-phase1.db`（SHA `75353F0B…95BD`）；收尾主库 SHA `782186B9…5FD9`。
 - 仍待 Phase 2：roleplay 声纹/导出/审计/草稿/复用库/模板；12 重建；story_map 去重；5/6/7 迁移或冻结。
 
+### Round 72：Phase 2 —— 规则质量门 / story_map 复核 / 映射 / roleplay 声纹（2026-12-31，未发版）
+
+- **规则质量门**（`20fbad1`）：`MIN_RULE_PRECISION=0.3`，`corpus_engine_ready` 拒绝 precision<0.3 的书；novel12（precision 0.044）实测 `ready=false`（无项目引用，不重建）。
+- **story_map 复核**：R71 说的「重复行」实为 append-only 版本历史（v1/v2，`load_story_map` 取最新）；**不需要清理**。
+- **character_map**：真实库 51/52/53 设 `程野→刘十三、许南→程霜、外婆→王莺莺`；人物档案块 0→**2,759 字**（含「对应参考角色」），声纹块 125 字。
+- **roleplay 声纹**：`roleplay/chat.py` 注入新 `StyleVoiceCard`（说话习惯+3 条样本，支持 character_map/别名）；+4 测试；旧块保留。
+- **消费侧取舍**：导出包/审计/返修/草稿/复用库/人物模板 Phase 2 **不新建**，保持旧引擎只读 legacy，Phase 3 最终取舍；**5/6/7 冻结**（不跑新 pipeline，成本未测）。
+- 验证：全量门禁 **tests=7153 failures=0 errors=0 skipped=0，1423.706s（23m44s）**（+6；XML SHA-256 `4AFA7092…40D5`）；CI `52917079322` **success**。
+- 真实库：51/52/53 映射写入后 SHA-256 `0602649…04E6`；Phase1 前备份仍在 `D:/Temp/r71-gold/novel_dev-before-phase1.db`。
+- 仍待：Phase 3（旧引擎下线前的 final 取舍/删除、5/6/7 迁移决策、导出/审计新实现与否）。
+
 ---
 
 ## 测试与质量
