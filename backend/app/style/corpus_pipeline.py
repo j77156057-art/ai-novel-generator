@@ -237,7 +237,7 @@ def _run_corpus_pipeline_body(
         return {**state, "status": "skipped", "reason": "already_running"}
 
     if provider is None:
-        from app.style.narrative import resolve_distill_provider
+        from app.llm.routing import resolve_distill_provider
 
         provider = resolve_distill_provider()
 

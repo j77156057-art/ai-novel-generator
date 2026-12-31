@@ -616,12 +616,12 @@ def run_discovery_for_novels(
 ) -> dict:
     """从给定语料自由发现候选维度（不依赖项目；语料自动流水线用）。"""
     from app.style.dimension_registry import active_dimensions
-    from app.style.narrative import (
+    from app.style.chapter_sampling import (
         _load_novel_chapters,
         _sample_chapters,
         _source_ids_hash,
-        resolve_distill_provider,
     )
+    from app.llm.routing import resolve_distill_provider
 
     ids = [int(i) for i in (novel_ids or []) if int(i) > 0]
     if not ids:
@@ -681,11 +681,8 @@ def run_verification(
     db: Session, candidate_id: int, *, retries: int = 3, provider=None,
 ) -> dict:
     """对一个候选跑双对比验证，更新候选行状态并返回最新数据。"""
-    from app.style.narrative import (
-        _load_novel_chapters,
-        _sample_chapters,
-        resolve_distill_provider,
-    )
+    from app.style.chapter_sampling import _load_novel_chapters, _sample_chapters
+    from app.llm.routing import resolve_distill_provider
 
     row = db.get(StyleDimensionCandidate, int(candidate_id))
     if row is None:
@@ -1016,11 +1013,8 @@ def run_investigation(
     """
     from app.models import Project
     from app.style.dimension_registry import active_dimensions
-    from app.style.narrative import (
-        _load_novel_chapters,
-        _sample_chapters,
-        resolve_distill_provider,
-    )
+    from app.style.chapter_sampling import _load_novel_chapters, _sample_chapters
+    from app.llm.routing import resolve_distill_provider
 
     proj = db.get(Project, int(project_id))
     if proj is None:

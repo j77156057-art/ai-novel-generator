@@ -826,46 +826,17 @@ def _merge_rows_into_chapters(rows) -> list[tuple[int, str]]:
 
 
 def _load_novel_chapters(db: Session, novel_id: int) -> list[tuple[int, str]]:
-    """加载一本语料的全部章节，返回 [(chapter_no, text), ...]，按章节号排序。
+    """兼容 wrapper：实现已拆到 `app.style.chapter_sampling`。"""
+    from app.style.chapter_sampling import _load_novel_chapters as _impl
 
-    ``novel_chunks.idx`` 是**章内片序号**（每章从 0 重数），不能单独作为全书
-    排序键；这里按 ``(chapter_no, idx)`` 排序后，再把同一章的片拼回整章。
-    这样返回的每个元素才是一章完整正文，采样、漂移首尾章与 ``chapter_range``
-    都以真实章节为单位。
-    """
-    from app.models import NovelChunk
-
-    rows = db.scalars(
-        select(NovelChunk)
-        .where(NovelChunk.novel_id == novel_id)
-        .order_by(
-            func.coalesce(NovelChunk.chapter_no, NovelChunk.idx),
-            NovelChunk.idx,
-            NovelChunk.id,
-        )
-    ).all()
-    return _merge_rows_into_chapters(rows)
+    return _impl(db, novel_id)
 
 
-def _sample_chapters(
-    chapters: list[tuple[int, str]],
-    max_chapters: int = 180,  # v6: 默认 30% × 600 章 ≈ 180
-) -> list[tuple[int, str]]:
-    """从全部章节中均匀采样代表性章节。
+def _sample_chapters(chapters: list[tuple[int, str]], max_chapters: int = 180) -> list[tuple[int, str]]:
+    """兼容 wrapper：实现已拆到 `app.style.chapter_sampling`。"""
+    from app.style.chapter_sampling import _sample_chapters as _impl
 
-    优先取后半部分（成熟期文风），避免早期文风漂移问题。
-    采样量不足时全部返回。
-    """
-    if len(chapters) <= max_chapters:
-        return chapters
-    # 取后 2/3（避开早期稚嫩期），再均匀采样
-    start = len(chapters) // 3
-    pool = chapters[start:]
-    if len(pool) <= max_chapters:
-        return pool
-    step = len(pool) / max_chapters
-    picks = sorted({int(i * step) for i in range(max_chapters)})
-    return [pool[i] for i in picks]
+    return _impl(chapters, max_chapters)
 
 
 def build_deterministic_features(chunk_text: str) -> dict:
@@ -3549,106 +3520,10 @@ def _format_drift_metrics(early_feats: dict, late_feats: dict) -> str:
 
 
 def resolve_distill_provider():
-    """提炼链路用哪个 provider：**优先 distiller 角色**，没配则回落 Writer。
+    """兼容 wrapper：实现已拆到 `app.llm.routing.resolve_distill_provider`。"""
+    from app.llm.routing import resolve_distill_provider as _impl
 
-    ## 为什么优先 distiller
-
-    用户在「模型设置」里给提炼单独配了一个角色（第三条轨道），意图是
-    「提炼文风用一个更便宜/更适合长文的模型，生成用另一个」。但提炼链路之前
-    取的是 Writer 的 `get_llm_provider()` —— 那个 distiller 角色配了等于没配，
-    界面上的「提炼模型」是个摆设。这里把它接上。
-
-    ## 为什么必须有回落（老用户行为零变化）
-
-    `build_distiller_provider()` 在**两种**情况下会返回 `LocalFallbackLLMProvider`：
-    没填 provider、或没填 api_key。而从未配过 distiller 的用户就落在这两种里。
-    这时若直接用兜底模型去提炼，产出会从「用户配的 Writer 模型」退化成
-    本地模板 —— 一个**静默的质量倒退**（不报错，只是结果变差）。
-
-    所以判定条件是「解析出来的是不是 LocalFallback」：是 → 说明用户压根没配
-    distiller，沿用改动前的 `get_llm_provider()`，行为逐字节不变；
-    不是 → 说明用户真的配了，用它。
-
-    ## 为什么不在模块顶层 import
-
-    `app.llm` 依赖 `app.config`，而 config 会在 settings 变更时热重建；
-    函数内 import 保证每次调用都拿到最新的工厂，也避免 `app.style` 与
-    `app.llm` 之间出现顶层循环导入。
-    """
-    from app.llm import get_distiller_provider
-    from app.llm.provider import LocalFallbackLLMProvider, get_llm_provider
-
-    try:
-        candidate = get_distiller_provider()
-    except Exception as exc:  # noqa: BLE001 —— 配置异常不该让提炼链路整个炸掉
-        logging.getLogger(__name__).warning(
-            "distiller provider 解析失败，回落 Writer provider：%s: %s",
-            type(exc).__name__, exc,
-        )
-        candidate = None
-
-    # LocalFallback = 没配 distiller（见 docstring），此时绝不能"用了个兜底模型"，
-    # 而是要走改动前的那条路。
-    if candidate is not None and not isinstance(candidate, LocalFallbackLLMProvider):
-        return candidate
-    return get_llm_provider()
-
-
-# ====================================================================
-# 蒸馏失败的归因（把「全部调用失败」拆成用户能动手的几类）
-# ====================================================================
-#
-# 修复前：所有片都失败时统一报「API key 无效 / 已限流 / 网络不通？」。
-# 实测很大一部分失败既不是 key 也不是网络，而是**模型返回的内容不满足蒸馏的
-# JSON 协议**：没配 key 时的本地兜底模板、thinking 模型吃满 max_tokens 后被截断
-# 的半截 JSON。用户照着提示去查 key 和网络，永远查不到根因。
-#
-# 归因桶：
-#   no_key          —— 没有真实模型可用，拿到的是本地兜底模板
-#   auth            —— 401 / 403，key 无效或无权限
-#   rate_limit      —— 429 / 配额用尽
-#   model_not_found —— 404，模型名不存在
-#   network         —— 超时 / 连接被拒 / DNS
-#   truncated       —— 输出像 JSON 但不完整（典型：被 max_tokens 截断）
-#   protocol        —— 有返回，但既不是 JSON 也没有任何预期维度
-#   unknown         —— 其余异常（保留原始信息，交给日志）
-
-#: 失败桶 → 人话标签。
-_FAILURE_LABELS: dict[str, str] = {
-    "no_key": "没有可用的模型 API key（现在用的是本地模板）",
-    "auth": "API key 无效或无权限",
-    "rate_limit": "模型限流 / 配额用尽",
-    "model_not_found": "模型名不存在",
-    "network": "网络不可达 / 超时",
-    "truncated": "模型输出被截断（JSON 不完整）",
-    "protocol": "模型返回的不是约定格式的 JSON",
-    "unknown": "未归类的调用失败",
-}
-
-#: 失败桶 → 可执行的下一步（报错里逐条附上，不再让用户猜）。
-_FAILURE_NEXT_STEPS: dict[str, str] = {
-    "no_key": "在 .env 配置 WRITER_API_KEY 或 DISTILLER_API_KEY，或在「模型设置」里"
-              "给提炼单独选一个模型；本地模板只产出占位文本，不产出提炼规则。",
-    "auth": "核对 distiller / writer 的 api_key 与 base_url 是否配套（换渠道后 key "
-            "也要换），并确认该 key 未被禁用。",
-    "rate_limit": "稍后重试或换一个模型 / 账号；免费档的日限额按账号计，"
-                  "同渠道换其它免费模型无效。",
-    "model_not_found": "核对 config/providers.yaml 与 .env 里的模型名（含大小写与"
-                       "后缀），换成该渠道确实提供的模型。",
-    "network": "检查 base_url 是否可达（curl 一下），确认代理 / 防火墙 / DNS；"
-               "自建服务确认端口已启动。",
-    "truncated": "调高 distiller.max_tokens（providers.yaml 或 DISTILLER_MAX_TOKENS），"
-                 "或换一个不把思维链写进 content 的模型。",
-    "protocol": "换一个指令遵循更好的模型，并确认它没把推理过程混进 content；"
-                "提示词要求纯 JSON，返回散文 / 模板即属此类。",
-    "unknown": "看运行日志里的原始异常（日志会打出模型渠道的具体报错），据此再定位。",
-}
-
-#: 报错里列桶的固定顺序（保证同一组失败每次输出一致）。
-_FAILURE_ORDER: tuple[str, ...] = (
-    "no_key", "auth", "rate_limit", "model_not_found",
-    "network", "truncated", "protocol", "unknown",
-)
+    return _impl()
 
 
 def _classify_provider_error(exc: Exception) -> str:
@@ -5266,12 +5141,10 @@ def narrative_fingerprint(
 
 
 def _source_ids_hash(source_ids: list[int]) -> str:
-    """参考语料集合的稳定哈希（顺序归一），用于文风档案库的复用查找键。"""
-    import hashlib
+    """兼容 wrapper：实现已拆到 `app.style.chapter_sampling`。"""
+    from app.style.chapter_sampling import _source_ids_hash as _impl
 
-    return hashlib.sha256(
-        ",".join(str(i) for i in sorted(int(x) for x in source_ids)).encode("utf-8")
-    ).hexdigest()
+    return _impl(source_ids)
 
 
 def corpus_content_hash(source_ids: list[int], db: Session) -> str:

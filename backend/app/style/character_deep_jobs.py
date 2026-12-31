@@ -13,7 +13,7 @@ from app.models import DistillRun, Project, RawNovel
 from app.style.character_deep import (
     MAX_CHARACTERS_DEFAULT, MAX_GROUPS_DEFAULT, run_character_deep,
 )
-from app.style.jobs import STATUS_FAILED, STATUS_RUNNING, STATUS_SUCCESS
+from app.style.run_status import STATUS_FAILED, STATUS_RUNNING, STATUS_SUCCESS
 
 logger = logging.getLogger(__name__)
 
@@ -56,7 +56,7 @@ def run_character_deep_job(job_id: int) -> None:
         max_groups = int(scope.get("max_groups") or MAX_GROUPS_DEFAULT)
 
         from app.llm.metering import usage_scope
-        from app.style.narrative import resolve_distill_provider
+        from app.llm.routing import resolve_distill_provider
 
         provider = resolve_distill_provider()
         # Round64：计量按 **job** 归属，而不是按书归属。
@@ -103,11 +103,16 @@ def run_character_deep_job(job_id: int) -> None:
         run.scope_json = scope
         db.commit()
 
-        from app.style.jobs import _terminal_payload, emit_notice
+        from app.style.notices import emit_notice
 
         try:
-            notice = _terminal_payload(db, run, "distill_done")
-            notice["message"] = run.stage
+            notice = {
+                "job_id": run.id,
+                "kind": "distill_done",
+                "message": run.stage,
+                "profiles": int(result.get("profiles") or 0),
+                "observations": int(result.get("observations") or 0),
+            }
             emit_notice(db, run, "distill_done", notice)
         except Exception:  # noqa: BLE001 - 通知失败不影响任务结果
             logger.warning("深度画像通知写入失败 job_id=%s", job_id, exc_info=True)

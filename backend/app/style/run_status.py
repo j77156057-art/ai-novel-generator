@@ -1,0 +1,8 @@
+"""后台任务状态常量（从旧 `style.jobs` 拆出，新引擎可直接依赖）。"""
+STATUS_PENDING = "pending"
+STATUS_RUNNING = "running"
+STATUS_SUCCESS = "success"
+STATUS_FAILED = "failed"
+
+TERMINAL_STATUSES = (STATUS_SUCCESS, STATUS_FAILED)
+ACTIVE_STATUSES = (STATUS_PENDING, STATUS_RUNNING)

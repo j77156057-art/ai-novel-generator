@@ -227,7 +227,7 @@ def test_deep_job_runs_and_writes_status(db, monkeypatch):
     db.commit()
     provider = DeepProvider()
     monkeypatch.setattr(
-        "app.style.narrative.resolve_distill_provider", lambda: provider)
+        "app.llm.routing.resolve_distill_provider", lambda: provider)
     character_deep_jobs.run_character_deep_job(row.id)
     db.expire_all()
     row = db.get(DistillRun, row.id)
@@ -270,7 +270,7 @@ def test_deep_job_scopes_metering_by_job_and_project(db, monkeypatch):
     db.commit()
     provider = DeepProvider()
     monkeypatch.setattr(
-        "app.style.narrative.resolve_distill_provider", lambda: provider)
+        "app.llm.routing.resolve_distill_provider", lambda: provider)
 
     captured: dict = {}
 

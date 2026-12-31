@@ -372,7 +372,7 @@ def run_character_deep(
     max_characters = max(1, min(int(max_characters), MAX_CHARACTERS_LIMIT))
     max_groups = max(1, min(int(max_groups), MAX_GROUPS_LIMIT))
     if provider is None:
-        from app.style.narrative import resolve_distill_provider
+        from app.llm.routing import resolve_distill_provider
 
         provider = resolve_distill_provider()
     selected, invalid = select_characters(

@@ -39,16 +39,16 @@ from app.models import AssistantWizardSession, DistillRun, Project, WizardNotice
 
 logger = logging.getLogger(__name__)
 
-#: 任务状态取值域（与 `DistillRun.status` 注释里的状态机一一对应）。
-STATUS_PENDING = "pending"
-STATUS_RUNNING = "running"
-STATUS_SUCCESS = "success"
-STATUS_FAILED = "failed"
+from app.style.run_status import (  # shared: 新引擎任务也依赖
+    ACTIVE_STATUSES,
+    STATUS_FAILED,
+    STATUS_PENDING,
+    STATUS_RUNNING,
+    STATUS_SUCCESS,
+    TERMINAL_STATUSES,
+)
+from app.style.notices import emit_notice  # shared: 深度画像/摘要复用
 
-#: 终态：轮询到此二者即可停表。
-TERMINAL_STATUSES = (STATUS_SUCCESS, STATUS_FAILED)
-#: 未终态：前端「恢复显示正在跑的任务」时认这两种。
-ACTIVE_STATUSES = (STATUS_PENDING, STATUS_RUNNING)
 
 # ---------------------------------------------------------------------------
 # 看护判据（全部是**具体分钟数**，不写「一段时间」）
@@ -612,59 +612,6 @@ def _terminal_payload(
 
     payload["next"] = _next_prompt(db, run.project_id)
     return payload
-
-
-def emit_notice(
-    db: Session, run: DistillRun, kind: str, payload: dict[str, Any]
-) -> WizardNotice | None:
-    """写一条通知（同一任务同一 type 只写一次）。失败不往外抛。
-
-    去重靠 `(job_id, kind)` 唯一约束 + 先查后插；重复调用返回已有行。
-    """
-    try:
-        existing = db.scalar(
-            select(WizardNotice).where(
-                WizardNotice.job_id == run.id, WizardNotice.kind == kind
-            )
-        )
-        if existing is not None:
-            return existing
-        row = WizardNotice(
-            project_id=run.project_id,
-            job_id=run.id,
-            kind=kind,
-            payload=payload,
-            created_at=_utcnow(),
-        )
-        db.add(row)
-        db.commit()
-        db.refresh(row)
-        # 同时进对话历史：用户关掉页面再回来，回执仍在对话流里（不是只活在前端内存）。
-        # 幂等键用 notice:{id}，重复投递不会写第二条。
-        try:
-            from app.assistant_store import record_message
-
-            record_message(
-                db,
-                row.project_id,
-                role="assistant",
-                kind="notice",
-                text=str(payload.get("message") or ""),
-                # notice_id / notice_kind 让前端在回放历史时能识别「这条回执
-                # 已经出现过」，从而不把它再当作未消费通知补一遍。
-                payload=dict(payload or {}, notice_id=row.id, notice_kind=kind),
-                dedupe_key=f"notice:{row.id}",
-            )
-        except Exception:  # noqa: BLE001 —— 历史是增强，不能影响通知投递
-            logger.warning("通知同步进对话历史失败 notice_id=%s", row.id)
-        return row
-    except Exception:  # noqa: BLE001 —— 通知写失败不该让任务本身失败
-        logger.exception("提炼通知写入失败 job_id=%s kind=%s", run.id, kind)
-        try:
-            db.rollback()
-        except Exception:  # noqa: BLE001
-            pass
-        return None
 
 
 def _mark_failed(db: Session, job_id: int, exc: BaseException) -> None:
