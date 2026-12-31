@@ -3526,6 +3526,63 @@ def resolve_distill_provider():
     return _impl()
 
 
+# ====================================================================
+# 蒸馏失败的归因（把「全部调用失败」拆成用户能动手的几类）
+# ====================================================================
+#
+# 修复前：所有片都失败时统一报「API key 无效 / 已限流 / 网络不通？」。
+# 实测很大一部分失败既不是 key 也不是网络，而是**模型返回的内容不满足蒸馏的
+# JSON 协议**：没配 key 时的本地兜底模板、thinking 模型吃满 max_tokens 后被截断
+# 的半截 JSON。用户照着提示去查 key 和网络，永远查不到根因。
+#
+# 归因桶：
+#   no_key          —— 没有真实模型可用，拿到的是本地兜底模板
+#   auth            —— 401 / 403，key 无效或无权限
+#   rate_limit      —— 429 / 配额用尽
+#   model_not_found —— 404，模型名不存在
+#   network         —— 超时 / 连接被拒 / DNS
+#   truncated       —— 输出像 JSON 但不完整（典型：被 max_tokens 截断）
+#   protocol        —— 有返回，但既不是 JSON 也没有任何预期维度
+#   unknown         —— 其余异常（保留原始信息，交给日志）
+
+#: 失败桶 → 人话标签。
+_FAILURE_LABELS: dict[str, str] = {
+    "no_key": "没有可用的模型 API key（现在用的是本地模板）",
+    "auth": "API key 无效或无权限",
+    "rate_limit": "模型限流 / 配额用尽",
+    "model_not_found": "模型名不存在",
+    "network": "网络不可达 / 超时",
+    "truncated": "模型输出被截断（JSON 不完整）",
+    "protocol": "模型返回的不是约定格式的 JSON",
+    "unknown": "未归类的调用失败",
+}
+
+#: 失败桶 → 可执行的下一步（报错里逐条附上，不再让用户猜）。
+_FAILURE_NEXT_STEPS: dict[str, str] = {
+    "no_key": "在 .env 配置 WRITER_API_KEY 或 DISTILLER_API_KEY，或在「模型设置」里"
+              "给提炼单独选一个模型；本地模板只产出占位文本，不产出提炼规则。",
+    "auth": "核对 distiller / writer 的 api_key 与 base_url 是否配套（换渠道后 key "
+            "也要换），并确认该 key 未被禁用。",
+    "rate_limit": "稍后重试或换一个模型 / 账号；免费档的日限额按账号计，"
+                  "同渠道换其它免费模型无效。",
+    "model_not_found": "核对 config/providers.yaml 与 .env 里的模型名（含大小写与"
+                       "后缀），换成该渠道确实提供的模型。",
+    "network": "检查 base_url 是否可达（curl 一下），确认代理 / 防火墙 / DNS；"
+               "自建服务确认端口已启动。",
+    "truncated": "调高 distiller.max_tokens（providers.yaml 或 DISTILLER_MAX_TOKENS），"
+                 "或换一个不把思维链写进 content 的模型。",
+    "protocol": "换一个指令遵循更好的模型，并确认它没把推理过程混进 content；"
+                "提示词要求纯 JSON，返回散文 / 模板即属此类。",
+    "unknown": "看运行日志里的原始异常（日志会打出模型渠道的具体报错），据此再定位。",
+}
+
+#: 报错里列桶的固定顺序（保证同一组失败每次输出一致）。
+_FAILURE_ORDER: tuple[str, ...] = (
+    "no_key", "auth", "rate_limit", "model_not_found",
+    "network", "truncated", "protocol", "unknown",
+)
+
+
 def _classify_provider_error(exc: Exception) -> str:
     """把一个 provider 调用异常归到可操作的桶里。
 
