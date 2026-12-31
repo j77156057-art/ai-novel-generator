@@ -39,6 +39,9 @@ logger = logging.getLogger(__name__)
 
 #: 流水线版本；口径变化时递增，旧语料会被视为「需要重跑」。
 PIPELINE_VERSION = "corpus-pipeline-1"
+#: 就绪的最低规则精度（Phase 2）：低于该值的书即使 status=done 也不可用。
+#: R71 实测 novel 12 precision=0.044（45 条只过 2 条），必须挡在生成之外。
+MIN_RULE_PRECISION = 0.3
 
 #: 这些状态视为「已排队/正在跑」，非 force 不重复启动。
 BUSY_STATUSES = ("queued", "running")
@@ -647,8 +650,17 @@ def corpus_engine_ready(db: Session, project) -> bool:
         if novel is None:
             continue
         state = novel.pipeline_json if isinstance(novel.pipeline_json, dict) else {}
-        if str(state.get("status") or "") in ("done", "skipped"):
-            ready_books.add(nid)
+        if str(state.get("status") or "") not in ("done", "skipped"):
+            continue
+        # Phase 2：规则精度太低的书不算就绪（R71 novel 12 0.044）。
+        precision = (state.get("rules") or {}).get("precision") \
+            if isinstance(state.get("rules"), dict) else None
+        try:
+            if precision is not None and float(precision) < MIN_RULE_PRECISION:
+                continue
+        except (TypeError, ValueError):
+            pass
+        ready_books.add(nid)
     if not ready_books:
         return False
     cards = db.scalars(

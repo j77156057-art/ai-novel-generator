@@ -81,6 +81,26 @@ def test_preferred_requires_flag_and_corpus_ready(db, ready_project, monkeypatch
     assert corpus_engine_preferred(db, empty) is False
 
 
+def test_ready_rejects_low_rule_precision(db, ready_project, monkeypatch):
+    """Phase 2：precision < 0.3 的书即使 pipeline done 也不算就绪（novel 12）。"""
+    from app.style.corpus_pipeline import corpus_engine_preferred, corpus_engine_ready
+
+    project, novel = ready_project
+    novel.pipeline_json = {"status": "done", "fingerprint": "fp",
+                           "rules": {"precision": 0.044, "passed": 2,
+                                     "written": 45}}
+    db.commit()
+    assert corpus_engine_ready(db, project) is False
+    _set_prefer(monkeypatch, True)
+    assert corpus_engine_preferred(db, project) is False
+
+    novel.pipeline_json = {"status": "done", "fingerprint": "fp",
+                           "rules": {"precision": 0.64, "passed": 16,
+                                     "written": 25}}
+    db.commit()
+    assert corpus_engine_ready(db, project) is True
+
+
 def test_style_narrative_returns_none_when_preferred(db, ready_project, monkeypatch):
     from app.generation import engine
 

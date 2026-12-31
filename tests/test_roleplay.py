@@ -81,9 +81,12 @@ def test_build_system_injects_new_engine_profile_block():
     injected = build_system(
         project, "刘十三",
         new_profile_block="【参考书人物档案：刘十三（只借行为逻辑）】\n- 刘十三：嘴硬心软",
+        new_voice_block="【参考书角色声纹（只借说话方式）】\n- 说话习惯：短句、爱反问",
     )
     assert "【参考书人物档案：刘十三" in injected
     assert "嘴硬心软" in injected
+    assert "【参考书角色声纹" in injected
+    assert "爱反问" in injected
 
 
 # ── 档案裁剪（死规则复活） ──────────────────────────────────────────────

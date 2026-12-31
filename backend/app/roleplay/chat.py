@@ -107,10 +107,77 @@ def _voice_block(style_narrative: dict | None, character: str) -> str:
     return ""
 
 
+def _new_voice_block(db, project, character: str) -> str:
+    """新引擎角色的**声纹卡**块（Phase 2）：说话习惯 + 少量原句样本。
+
+    旧 `_voice_block` 只读 `style_narrative.characters`；新引擎的声音在
+    `StyleVoiceCard`。角色对话原先拿不到新卡，这里补上（按角色名/映射筛）。
+    """
+    name = str(character or "").strip()
+    if not name:
+        return ""
+    ids = []
+    for raw in (getattr(project, "reference_novel_ids", None) or []):
+        try:
+            ids.append(int(raw))
+        except (TypeError, ValueError):
+            continue
+    if not ids:
+        return ""
+    # 项目角色名 → 参考角色名（character_map 方向是 项目 → 参考）
+    ref_name = name
+    mapping = getattr(project, "character_map", None)
+    if isinstance(mapping, dict):
+        mapped = str(mapping.get(name) or "").strip()
+        if mapped:
+            ref_name = mapped
+    try:
+        from sqlalchemy import select
+
+        from app.models import StyleVoiceCard
+
+        cards = db.scalars(select(StyleVoiceCard).where(
+            StyleVoiceCard.novel_id.in_(ids),
+            StyleVoiceCard.status == "active",
+        ).order_by(StyleVoiceCard.id)).all()
+    except Exception:  # noqa: BLE001 —— 声纹是增强，不阻断对话
+        return ""
+    card = None
+    for item in cards:
+        if str(item.name or "").strip() == ref_name:
+            card = item
+            break
+    if card is None:
+        # 别名匹配（声纹卡 scope.aliases）
+        for item in cards:
+            scope = item.scope if isinstance(item.scope, dict) else {}
+            aliases = [str(a).strip() for a in (scope.get("aliases") or [])]
+            if ref_name in aliases:
+                card = item
+                break
+    if card is None:
+        return ""
+    habits = str(card.habits or "").strip()
+    samples: list[str] = []
+    for item in (card.lines or []):
+        text = str(item.get("text") if isinstance(item, dict) else item or "").strip()
+        if text and len(text) <= 120:
+            samples.append(text)
+        if len(samples) >= 3:
+            break
+    block = ["【参考书角色声纹（只借说话方式，不照搬原句）】"]
+    if habits:
+        block.append(f"- 说话习惯：{habits[:220]}")
+    if samples:
+        block.append("  语气样本：" + " / ".join(f"“{text}”" for text in samples))
+    return "\n".join(block)
+
+
 SYSTEM_TEMPLATE = """你现在扮演《{book_title}》里的{character}。
 
 {profile_block}
 {new_profile_block}
+{new_voice_block}
 {voice_block}
 {digest_block}
 【你说话的方式】
@@ -149,6 +216,7 @@ def build_system(
     timeline_block: str = "",
     digest_block: str = "",
     new_profile_block: str = "",
+    new_voice_block: str = "",
 ) -> str:
     """角色扮演的 system 提示（稳定部分 ⇒ 进 system，不击穿缓存）。
 
@@ -164,6 +232,7 @@ def build_system(
         character=character,
         profile_block=("【你是谁】\n" + profile) if profile else "",
         new_profile_block=new_profile_block,
+        new_voice_block=new_voice_block,
         voice_block=("\n" + timeline_block) if timeline_block else "",
         digest_block=("\n" + digest_block) if digest_block else "",
         voice=voice or "（没有这个角色的说话方式参考 —— 用你自己的日常口吻说话。）",
@@ -322,11 +391,18 @@ def run_chat(
         new_profile_block = render_reference_character_block(db, project, name)
     except Exception as exc:  # noqa: BLE001 —— 档案是增强，不阻断对话
         logger.warning("角色对话人物档案注入失败: %s", exc)
+    # —— 新引擎声纹卡注入（Phase 2）——
+    new_voice_block = ""
+    try:
+        new_voice_block = _new_voice_block(db, project, name)
+    except Exception as exc:  # noqa: BLE001 —— 声纹是增强，不阻断对话
+        logger.warning("角色对话声纹注入失败: %s", exc)
     system = build_system(
         project, name, style_narrative=style_narrative,
         timeline_block=timeline_block,
         digest_block=digest_block,
         new_profile_block=new_profile_block,
+        new_voice_block=new_voice_block,
     )
     user = build_user(question, evidence_block)
 
