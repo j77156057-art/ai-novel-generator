@@ -367,7 +367,10 @@ def test_pre_call_guard_is_noop_when_no_budget(db):
     metering.pre_call_guard("writer")  # 不抛即通过
 
 
-def test_monthly_payload_message_names_month_scope(db):
+def test_monthly_payload_message_names_month_scope(db, monkeypatch):
+    # 与 daily 用例同理：`pre_call_guard` 读真实时钟，必须钉到数据所在那一天。
+    # 否则跨本地月边界（东八区跨年）时月口径查不到 2026-12 的行 → 不抛（已真踩）。
+    monkeypatch.setattr(metering, "_utcnow", lambda: NOW)
     _set_pricing(db)
     metering.save_usage_config(db, {"monthly_limit_cny": 1.0, "enforce": True})
     _record(db, now=datetime(2026, 12, 10, 4, 0, 0, tzinfo=timezone.utc))
