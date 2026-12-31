@@ -651,7 +651,8 @@ def test_engine_wires_texture_block_into_first_draft_and_regenerate_prompts():
         assert 'world_state=(theatre_context or {}).get("world_state")' in src
     # 重生成同源（E1）：合同 / 镜头 / 目录 / 叙事规则 used 记录补进 system。
     assert "lens_block=_lens_prompt_block(db, project, lens_used," in build_src
-    assert "prose_contract_block=_prose_contract_block(project)" in build_src
+    # Phase 1：合同块多了 db 参数（新引擎优先时跳过旧合同）。
+    assert "prose_contract_block=_prose_contract_block(project, db)" in build_src
     assert "catalog_skeleton=None if short else _catalog_skeleton(db, project)" in build_src
     assert "narrative_used_rules=narrative_used_rules" in build_src
     assert 'runtime_context_out["narrative_used_rules"] = narrative_used_rules' in build_src
