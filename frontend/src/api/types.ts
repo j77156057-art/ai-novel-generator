@@ -342,7 +342,7 @@ export interface ProjectOut {
   narrative_tier: string | null;
   /** 已落库文风档案（蒸馏库「应用」写入的单槽缓存）；null = 尚未蒸馏/应用。 */
   style_narrative?: Record<string, unknown> | null;
-  /** 并行镜头档案（模式卡 + 跨书镜头）；null = 尚未生成。 */
+  /** 历史列：旧项目级镜头档案 JSON；新引擎镜头是书级产物，此列仅兼容旧库。 */
   narrative_lenses?: Record<string, unknown> | null;
   /** 事实来源书（NULL = 未指定，读侧不按书过滤）。 */
   active_novel_id: number | null;
@@ -2537,7 +2537,6 @@ export type AssistantPendingActionKind =
   | "proposal_apply_selected"
   | "distill_start"
   | "distill_resume"
-  | "lens_distill_start"
   | "rule_induction_start"
   | "persona_save"
   | "voice_cards_build"
@@ -3367,8 +3366,8 @@ export interface DistillJob {
   project_id: number;
   /**
    * 任务产物种类（新后端字段）：
-   * narrative（叙事档案）/ narrative_lens（并行镜头档案）/
-   * book_digest（全书摘要）等历史任务。
+   * narrative（叙事档案）/ book_digest（全书摘要）等；历史行可能为
+   * narrative_lens（旧镜头任务，已下线）。
    * 旧后端不返回 → undefined，按旧行为处理。
    */
   kind?: string | null;
@@ -3423,7 +3422,7 @@ export interface DistillStartResponse {
   job_id: number;
   status: DistillStatus;
   tier: string | null;
-  /** 产物种类（narrative / narrative_lens）。旧后端不返回。 */
+  /** 产物种类（narrative；历史值 narrative_lens）。旧后端不返回。 */
   kind?: string | null;
   /**
    * true = 复用了该项目正在跑的同档位任务，没有新起一条。
@@ -3468,43 +3467,11 @@ export interface DistillPlanResponse {
   deep_fill_calls: number;
   /** 片级调用估算（重跑片 + aux 重算 + 补维）。 */
   estimated_calls: number | null;
-  /** 片级之外的后台增强调用（蒸馏前调查 / 维度发现 / 镜头档案）。 */
+  /** 片级之外的后台增强调用（蒸馏前调查 / 维度发现）。 */
   background_calls: number;
   /** 片级 + 后台的总调用估算。 */
   estimated_total_calls: number | null;
   recommendation: string;
-}
-
-/** 镜头档案里单个镜头/模式卡的形状（后端原样返回）。 */
-export interface LensArchiveItem {
-  id?: string;
-  name?: string;
-  status?: string;
-  meta_level?: string;
-  question?: string;
-  signals?: string[];
-  examples?: string[];
-  counterexamples?: string[];
-  rationale?: string;
-  source_book?: string;
-  coverage?: number;
-  usage?: number;
-  win_rate?: number;
-  chapters?: number;
-  patterns?: number;
-  lenses?: number;
-  [key: string]: unknown;
-}
-
-/** GET /api/projects/{id}/lenses 的响应（只读、零调用）。 */
-export interface LensArchiveResponse {
-  version: string | null;
-  built_at: string | null;
-  tier: string | null;
-  books: LensArchiveItem[];
-  patterns: LensArchiveItem[];
-  lenses: LensArchiveItem[];
-  active: LensArchiveItem[];
 }
 
 /** GET /api/projects/{id}/distill/jobs 的响应（id 降序）。 */

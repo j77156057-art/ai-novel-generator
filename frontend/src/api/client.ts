@@ -87,7 +87,6 @@ import type {
   DistillJobListResponse,
   DistillPlanResponse,
   DistillStartResponse,
-  LensArchiveResponse,
   ExpertQuestions,
   ForeshadowCreateRequest,
   ForeshadowEntry,
@@ -934,15 +933,10 @@ export const api = {
    * 不用 `buildNarrative` 之类的同步端点：完整档在 833 章语料上实测 42 分钟，
    * 同步请求必然超时；而且同步端点一断线就没进度了，谈不上「离开页面继续跑」。
    */
-  startDistill: (
-    projectId: number,
-    tier?: string | null,
-    force = false,
-    kind: "narrative" | "narrative_lens" = "narrative",
-  ) =>
+  startDistill: (projectId: number, tier?: string | null, force = false) =>
     request<DistillStartResponse>(
       `/projects/${projectId}/distill`,
-      jsonInit("POST", { tier: tier ?? null, force, kind }),
+      jsonInit("POST", { tier: tier ?? null, force }),
     ),
 
   /**
@@ -961,10 +955,6 @@ export const api = {
   /** 预览「继续提炼」的增量口径（只读、零模型调用）。 */
   previewDistillPlan: (projectId: number) =>
     request<DistillPlanResponse>(`/projects/${projectId}/distill/plan`),
-
-  /** 读项目的镜头档案（并行产物，只读、零模型调用）。 */
-  lensArchive: (projectId: number) =>
-    request<LensArchiveResponse>(`/projects/${projectId}/lenses`),
 
   /**
    * 该项目最近的蒸馏任务（id 降序）。

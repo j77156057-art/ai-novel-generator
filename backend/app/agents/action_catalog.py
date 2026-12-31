@@ -966,29 +966,6 @@ ACTIONS: tuple[ActionSpec, ...] = (
         touches_config=True,
     ),
     ActionSpec(
-        key="lens_distill_start",
-        title="启动镜头蒸馏",
-        summary=(
-            "从参考语料提炼「叙事镜头」档案（问题/信号/胜率/模式卡）。"
-            "与文风提炼并行、写不同字段、互不覆盖；后台任务，会消耗模型额度。"
-        ),
-        category="write",
-        policy="propose_write",
-        endpoint="/api/projects/{project_id}/distill",
-        method="POST",
-        frontend_entry="项目页镜头档案面板的「提炼镜头」按钮",
-        params_schema={
-            "tier": {"type": "string", "enum": ["full", "balanced", "fast"],
-                     "description": "提炼档位；不传沿用项目当前档位"},
-            "force": {"type": "boolean",
-                      "description": "True = 同档位也强制重算，忽略缓存"},
-        },
-        triggers=("镜头蒸馏", "提炼镜头", "生成镜头", "重建镜头", "镜头档案",
-                  "观察镜头"),
-        requires_confirmation=True,
-        touches_config=True,
-    ),
-    ActionSpec(
         key="rule_induction_start",
         title="从参考书归纳写作规则",
         summary=(
@@ -1337,29 +1314,17 @@ ACTIONS: tuple[ActionSpec, ...] = (
         ),
     ),
     ActionSpec(
-        key="lens_archive",
-        title="看镜头档案",
-        summary=(
-            "列出 active 镜头的问题/信号/胜率/使用次数与模式卡数量；"
-            "只读、零模型调用。"
-        ),
-        category="read",
-        policy="auto_read",
-        read_tool="get_lens_archive",
-        triggers=("镜头", "镜头档案", "观察镜头", "胜率", "模式卡"),
-    ),
-    ActionSpec(
         key="distill_progress",
         title="查蒸馏进度",
         summary=(
-            "查看最近几次文风提炼 / 镜头蒸馏 / 全书摘要任务的状态、当前阶段、"
+            "查看最近几次文风提炼 / 全书摘要任务的状态、当前阶段、"
             "片级进度与健康判断（是否卡住）；只读、零模型调用。"
         ),
         category="read",
         policy="auto_read",
         read_tool="get_distill_progress",
         triggers=(
-            "提炼进度", "蒸馏进度", "镜头蒸馏进度", "跑到哪", "提炼到哪",
+            "提炼进度", "蒸馏进度", "跑到哪", "提炼到哪",
             "还在跑吗", "还在提炼", "提炼完成了吗", "蒸馏完成了吗",
             "任务进度", "任务状态", "卡住了吗", "蒸馏卡住",
         ),

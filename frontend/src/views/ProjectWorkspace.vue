@@ -71,8 +71,6 @@ import type {
   KgRebuildResult,
   KgCharacterRenameResult,
   KgStatus,
-  LensArchiveItem,
-  LensArchiveResponse,
   LlmConfig,
   NarrativeTier,
   StyleEngineBook,
@@ -2737,26 +2735,6 @@ const distillDismissed = ref(false);
  * 真正重新调用模型。默认不勾 —— 命中缓存秒级返回才是预期行为，不该被当成 bug。
  */
 const forceRedistill = ref(false);
-/** 镜头档案（并行产物）的提交态；与旧蒸馏分开，避免按钮互相禁用。 */
-const lensSubmitting = ref(false);
-const lensNotice = ref<string | null>(null);
-const lensErr = ref<string | null>(null);
-/** 已生成的镜头档案（active 镜头 + 模式卡）；只读，失败静默。 */
-const lensArchive = ref<LensArchiveResponse | null>(null);
-
-async function loadLensArchive(): Promise<void> {
-  try {
-    lensArchive.value = await api.lensArchive(projectId);
-  } catch {
-    lensArchive.value = null;
-  }
-}
-
-/** 镜头胜率的人话展示（0–1 → 百分比；没有数字就显示 —）。 */
-function lensPercent(lens: LensArchiveItem): string {
-  const value = Number(lens.win_rate);
-  return Number.isFinite(value) ? `${Math.round(value * 100)}%` : "—";
-}
 /** 轮询定时器句柄；组件卸载时必须清掉，否则会在已销毁的组件上写 ref。 */
 let distillTimer: ReturnType<typeof setInterval> | null = null;
 
@@ -3019,10 +2997,6 @@ async function pollDistill(jobId: number) {
     distillJob.value = job;
     if (job.status !== "pending" && job.status !== "running") {
       stopDistillPolling(); // 终态：停表，不再空转
-      // 镜头任务刚跑完：刷新档案列表，用户不用手动刷新页面。
-      if (job.kind === "narrative_lens" && job.status === "success") {
-        void loadLensArchive();
-      }
     }
   } catch (err) {
     // 轮询失败**不**打断主流程、也不弹窗：下一 tick 会再试。
@@ -3253,10 +3227,7 @@ async function skipRefs() {
  *
  * @returns true = 真的发起了任务；false = 条件不满足（未选语料），已给出说明。
  */
-async function submitDistill(
-  force = false,
-  kind: "narrative" | "narrative_lens" = "narrative",
-): Promise<boolean> {
+async function submitDistill(force = false): Promise<boolean> {
   if (!selectedRefs.value.length) {
     distillNotice.value = "未选参考语料 → 本次为自由生成，不发起提炼。";
     stopDistillPolling();
@@ -3264,7 +3235,7 @@ async function submitDistill(
     return false;
   }
   const r = await api.startDistill(
-    projectId, effectiveTier.value || null, force, kind);
+    projectId, effectiveTier.value || null, force);
   // 一旦真正发起了任务，立刻清掉强制开关：后台运行已在跑，复选框的使命结束。
   // 否则运行期间再点一次「保存并开始蒸馏」会带着 force=true 又起一条强制任务，
   // 等于把同一份语料烧两遍 LLM。下一轮若还想强制重算，用户重新勾即可。
@@ -3300,33 +3271,10 @@ async function submitDistill(
     ? "该产物的提炼已在运行中，已切到那条任务的进度。"
     : r.from_cache
       ? `${cacheNote} 如需重新提炼，请勾选「强制重新提炼」后再点一次。`
-      : kind === "narrative_lens"
-        ? "镜头档案已提交，后台运行中 —— 进度显示在下方蒸馏任务区。"
-        : "已提交，提炼后台运行中 —— 可继续下一步，进度不会丢。";
+      : "已提交，提炼后台运行中 —— 可继续下一步，进度不会丢。";
   startDistillPolling(r.job_id);
   void pollDistill(r.job_id); // 立刻拉一次，不等第一个 tick
   return true;
-}
-
-/** 提交并行的镜头档案蒸馏（不替换旧文风档案）。 */
-async function startLensDistillAndStay() {
-  if (lensSubmitting.value) return;
-  lensSubmitting.value = true;
-  lensNotice.value = null;
-  lensErr.value = null;
-  try {
-    await saveRefs();
-    const started = await submitDistill(
-      forceRedistill.value, "narrative_lens");
-    if (started) {
-      lensNotice.value =
-        "镜头档案已提交；下方进度条跟踪的是这次任务，旧文风档案不受影响。";
-    }
-  } catch (err) {
-    lensErr.value = err instanceof Error ? err.message : String(err);
-  } finally {
-    lensSubmitting.value = false;
-  }
 }
 
 async function nextFromGenre() {
@@ -5241,7 +5189,6 @@ async function initialize() {
     void loadReviewHistory();
     void resumeDistillJob();
     void loadStyleDistills();
-    void loadLensArchive();
     void api.getLlmConfig()
       .then((config) => { llmConfig.value = config; })
       .catch(() => { /* 模型徽标缺失不阻塞工作台。 */ });
@@ -5810,76 +5757,6 @@ onUnmounted(() => {
     </div>
 
     <!-- Phase 4：旧版文风提炼 UI 已删除；旧档案只读，新分析走上方的参考书分析 -->
-
-    <!-- ============ 镜头档案（并行产物，不替换文风档案） ============ -->
-    <div class="tier-block">
-      <div class="card-title" style="font-size: var(--fs-md)">
-        镜头档案<span class="hint">并行产物 · 不替换文风档案</span>
-      </div>
-      <p class="muted" style="font-size: var(--fs-sm); margin-bottom: var(--gap)">
-        从参考书挖出<strong>模式卡</strong>和<strong>跨书镜头</strong>，生成时作为独立的
-        【镜头档案】块注入；旧文风档案继续提供统计、角色声音和禁忌词。
-        首次运行会调用模型，耗时随所选档位变化。
-      </p>
-      <div class="row" style="align-items: center; gap: 12px; flex-wrap: wrap">
-        <button
-          class="btn"
-          :disabled="lensSubmitting || !selectedRefs.length"
-          @click="startLensDistillAndStay"
-        >{{ lensSubmitting ? "提交中…" : "生成镜头档案" }}</button>
-        <span v-if="!selectedRefs.length" class="faint" style="font-size: var(--fs-xs)">
-          先选择参考语料
-        </span>
-      </div>
-      <p v-if="lensNotice" class="notice info distill-inline">{{ lensNotice }}</p>
-      <p v-if="lensErr" class="notice err distill-inline">{{ lensErr }}</p>
-
-      <!-- 已生成的镜头档案：active 镜头 + 模式卡数量（只读，零调用） -->
-      <div v-if="lensArchive && lensArchive.active.length" style="margin-top: var(--gap)">
-        <p class="faint" style="font-size: var(--fs-xs)">
-          已生效 {{ lensArchive.active.length }} 个镜头 ·
-          {{ lensArchive.patterns.length }} 张模式卡
-          <template v-if="lensArchive.built_at">
-            · 生成于 {{ fmtDateTimeShared(lensArchive.built_at) }}
-          </template>
-        </p>
-        <ul class="lib-list">
-          <li
-            v-for="lens in lensArchive.active"
-            :key="lens.id || lens.name"
-            class="lib-item"
-          >
-            <div class="lib-meta">
-              <strong>{{ lens.name }}</strong>
-              <span class="faint">
-                胜率 {{ lensPercent(lens) }} · 使用 {{ lens.usage ?? 0 }} 次
-              </span>
-            </div>
-            <p
-              v-if="lens.question"
-              class="muted"
-              style="font-size: var(--fs-sm); margin: 4px 0 0"
-            >
-              {{ lens.question }}
-            </p>
-            <p
-              v-if="lens.signals?.length"
-              class="faint"
-              style="font-size: var(--fs-xs); margin: 4px 0 0"
-            >
-              信号：{{ lens.signals.slice(0, 3).join("；") }}
-            </p>
-          </li>
-        </ul>
-      </div>
-      <div
-        v-else-if="lensArchive"
-        class="empty"
-        style="margin-top: var(--gap)"
-      >
-        还没有 active 镜头；点上面的「生成镜头档案」跑一次。
-      </div>
-    </div>
 
     <!-- ============ 文风蒸馏库（跨项目复用） ============ -->
     <div class="library-block">

@@ -197,23 +197,8 @@ describe("批次二：写操作卡片的人话标签与风险说明", () => {
 });
 
 describe("蒸馏工具卡片的人话标签与风险说明", () => {
-  it("续跑与镜头蒸馏各有自己的名字", () => {
+  it("续跑有自己的名字", () => {
     expect(pendingActionKindLabel("distill_resume")).toBe("从断点继续提炼");
-    expect(pendingActionKindLabel("lens_distill_start")).toBe("启动镜头蒸馏");
-  });
-
-  it("镜头蒸馏说「需确认」，并原样带出服务端风险说明", () => {
-    const meta = pendingActionRiskMeta({
-      kind: "lens_distill_start",
-      title: "启动镜头蒸馏（full）",
-      detail: { risk_hint: "会消耗模型额度；新结果会替换镜头档案。" },
-      endpoint: "/api/projects/1/distill",
-      method: "POST",
-      body: { kind: "narrative_lens" },
-    });
-    expect(meta.tag).toBe("warn");
-    expect(meta.label).toContain("启动镜头蒸馏");
-    expect(meta.hint).toBe("会消耗模型额度；新结果会替换镜头档案。");
   });
 
   it("续跑卡片不说成「新写一段正文」", () => {

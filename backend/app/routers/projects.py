@@ -100,9 +100,6 @@ class DistillStartRequest(StrictRequest):
     tier: str | None = None
     #: True = 同档位也强制重算（忽略指纹缓存）。
     force: bool = False
-    #: 产物种类：narrative=旧叙事档案（默认）；narrative_lens=并行镜头档案。
-    #: 两者共用 DistillRun / 进度 / 回执，但写不同字段、互不覆盖。
-    kind: str = "narrative"
 
 
 class StyleDistillApplyRequest(StrictRequest):
@@ -1124,13 +1121,6 @@ def start_distill(
     if proj is None:
         raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
 
-    kind = (body.kind or "narrative").strip()
-    if kind not in ("narrative", "narrative_lens"):
-        raise HTTPException(
-            status_code=400,
-            detail="kind 只能是 narrative 或 narrative_lens",
-        )
-
     from app.style.narrative import resolve_tier, tier_with_sampling
 
     # 档位优先级：本次显式传的 > 项目已存的偏好 > 默认完整档。
@@ -1144,8 +1134,7 @@ def start_distill(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     # 选档是旧叙事蒸馏的项目级偏好：存下来，之后不带 tier 的调用也按它来。
-    # 镜头蒸馏不写这个偏好，避免「跑一次镜头把旧蒸馏档位改了」。
-    if kind == "narrative" and proj.narrative_tier != cfg.key:
+    if proj.narrative_tier != cfg.key:
         proj.narrative_tier = cfg.key
         db.commit()
 
@@ -1158,7 +1147,7 @@ def start_distill(
     from_cache = False
     cache_source = None
     content_hash = None
-    if not body.force and kind == "narrative":
+    if not body.force:
         ids = [int(i) for i in (proj.reference_novel_ids or [])]
         if ids:
             from app.style.narrative import (
@@ -1185,7 +1174,7 @@ def start_distill(
         # 并发防重：项目上已有未终态任务就直接复用它的 job_id（不分档位）。
         # 同档位才复用是旧契约——换档位放行会让两个后台线程共写
         # project.style_narrative 互相覆盖 + 写锁竞争（P2-1 修复）。
-        active = find_active_run(db, project_id, kind=kind)
+        active = find_active_run(db, project_id, kind="narrative")
         if active is not None:
             return {
                 "job_id": active.id,
@@ -1197,17 +1186,10 @@ def start_distill(
                 "cache_source": None,
             }
 
-    run = create_distill_run(db, project_id, cfg.key, kind=kind)
-    if kind == "narrative_lens":
-        from app.style.lens_jobs import run_lens_distill_job
-
-        background_tasks.add_task(
-            run_lens_distill_job, run.id, project_id, cfg.key, body.force
-        )
-    else:
-        background_tasks.add_task(
-            run_distill_job, run.id, project_id, cfg.key, body.force, content_hash
-        )
+    run = create_distill_run(db, project_id, cfg.key)
+    background_tasks.add_task(
+        run_distill_job, run.id, project_id, cfg.key, body.force, content_hash
+    )
     return {
         "job_id": run.id,
         "status": run.status,
@@ -1316,51 +1298,6 @@ def preview_distill_plan(project_id: int, db: Session = Depends(get_db)) -> dict
         "tier": cfg.key,
         "tier_name": cfg.name,
         **incremental_summary(plan_incremental(db, proj)),
-    }
-
-
-@router.get("/{project_id}/lenses")
-def get_lens_archive(project_id: int, db: Session = Depends(get_db)) -> dict:
-    """读项目的镜头档案（并行产物）；没跑过时返回空结构。
-
-    只读、零模型调用：前端用它渲染 active 镜头、问题/信号、胜率与模式卡。
-    """
-    proj = db.get(Project, project_id)
-    if proj is None:
-        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
-
-    payload = proj.narrative_lenses if isinstance(proj.narrative_lenses, dict) else {}
-    lenses = [
-        {
-            key: item.get(key) for key in (
-                "id", "name", "status", "meta_level", "question", "signals",
-                "source_book", "coverage", "usage", "win_rate",
-            )
-        }
-        for item in (payload.get("lenses") or [])
-        if isinstance(item, dict)
-    ]
-    # 模式卡只回摘要：证据/例句是蒸馏侧留痕，列表页用不上，全量返回会把
-    # 响应撑到几十 KB（项目 6 实测 46.8KB）。
-    patterns = [
-        {
-            key: item.get(key) for key in (
-                "id", "name", "function", "status", "source_book", "coverage",
-            )
-        }
-        for item in (payload.get("patterns") or [])
-        if isinstance(item, dict)
-    ]
-    return {
-        "version": payload.get("version"),
-        "built_at": payload.get("built_at"),
-        "tier": payload.get("tier"),
-        "books": payload.get("books") or [],
-        "patterns": patterns,
-        "lenses": lenses,
-        "active": [
-            item for item in lenses if item.get("status") == "active"
-        ],
     }
 
 

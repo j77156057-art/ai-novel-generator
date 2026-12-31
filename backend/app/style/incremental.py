@@ -68,14 +68,10 @@ def _background_calls(project, cfg, *, empty_run: bool = False) -> int:
 
     - 蒸馏前调查 1 次（`distill_investigation`）；
     - 蒸馏后维度发现 1 次（`auto_discover_dimensions`）；
-    - 镜头档案：每本书 `选章数 + 1 次归纳 + 镜头数 × 3 对验证`，多书再加 1 次
-      跨书归纳；镜头指纹命中或快速档不计。
 
     `empty_run=True`（无待跑片、无补维）时调查/发现拿不到新输入，任务会跳过，
     这里也不计。估算失败就报 0——宁可少报，也不让预览接口因为估算挂掉。
     """
-    from app.style.narrative import TIER_FAST
-
     calls = 0
     try:
         from app.config import settings
@@ -85,17 +81,6 @@ def _background_calls(project, cfg, *, empty_run: bool = False) -> int:
                 calls += 1
             if bool(getattr(settings, "auto_discover_dimensions", True)):
                 calls += 1
-        if (cfg.key != TIER_FAST
-                and bool(getattr(settings, "auto_lens_distill", True))):
-            from app.style.lens_jobs import TIER_LIMITS, lens_profile_matches
-
-            if not lens_profile_matches(project):
-                limits = TIER_LIMITS.get(cfg.key, TIER_LIMITS["full"])
-                books = max(1, len(project.reference_novel_ids or []))
-                calls += books * (
-                    limits["key_limit"] + 1 + limits["max_lenses"] * 3)
-                if books > 1:
-                    calls += 1
     except Exception:  # noqa: BLE001 —— 估算失败就不报后台数
         return 0
     return calls

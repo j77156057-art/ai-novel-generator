@@ -825,55 +825,6 @@ def _auto_build_catalog(db: Session, project: Project) -> None:
         )
 
 
-def _auto_start_lens_distill(db: Session, project: Project, tier: str) -> None:
-    """叙事蒸馏成功后自动排一个镜头档案任务（自进化闭环的数据来源）。
-
-    镜头是并行产物（`kind=narrative_lens`），与叙事档案互不覆盖：
-
-    - 快速档只验证管线，不跑镜头（成本不值）；
-    - 镜头指纹命中（参考书集合 + 版本未变）就不重复烧；
-    - 项目已有未终态的镜头任务则跳过；
-    - 用独立线程跑，避免把叙事任务的完成回执拖到镜头蒸馏之后。
-
-    任何失败只记日志——自动镜头是增强，不影响已成功的叙事蒸馏。
-    """
-    try:
-        from app.config import settings
-
-        if not bool(getattr(settings, "auto_lens_distill", True)):
-            return
-        if tier == "fast":
-            return
-        from app.style.lens_jobs import lens_profile_matches, run_lens_distill_job
-
-        if lens_profile_matches(project):
-            return
-        if find_active_run(db, project.id, kind="narrative_lens") is not None:
-            return
-        run = create_distill_run(db, project.id, tier, kind="narrative_lens")
-        import threading
-
-        threading.Thread(
-            target=run_lens_distill_job,
-            args=(run.id, project.id, tier, False),
-            daemon=True,
-            name=f"auto-lens-{project.id}",
-        ).start()
-        logger.info(
-            "叙事蒸馏完成后已自动排队镜头档案 project=%s job=%s",
-            project.id, run.id,
-        )
-    except Exception:  # noqa: BLE001 —— 自动镜头是增强，失败不阻断
-        logger.warning(
-            "自动排队镜头档案失败 project=%s",
-            getattr(project, "id", None), exc_info=True,
-        )
-        try:
-            db.rollback()
-        except Exception:  # noqa: BLE001
-            pass
-
-
 def run_distill_job(
     job_id: int, project_id: int, tier: str, force: bool = False,
     content_hash: str | None = None, resume: bool = True,
@@ -1041,9 +992,6 @@ def run_distill_job(
             _auto_build_catalog(db, project)
             if not empty_run:
                 _auto_discover_dimensions(db, project)
-            # 镜头档案是自进化闭环的数据来源：叙事蒸馏成功后自动排一次。
-            # 空跑也按缓存判断——镜头没跑过时仍会补跑。
-            _auto_start_lens_distill(db, project, tier)
     except Exception as exc:  # noqa: BLE001 —— 后台任务不得往外抛
         logger.exception(
             "提炼任务失败 job_id=%s project_id=%s tier=%s", job_id, project_id, tier

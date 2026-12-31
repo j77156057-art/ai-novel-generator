@@ -92,10 +92,10 @@ class Project(Base):
     # 失效逻辑、验收方法都不同。独立缓存键：source_ids + narrative_version。
     # 空表示「自由生成」（未选参考语料）或尚未提炼。
     style_narrative = Column(JSON, nullable=True)
-    # 镜头档案（自适应叙事管线）：从参考语料挖出的模式卡 + 跨书验证通过的镜头。
-    # 与 style_narrative 并行、互不覆盖：旧档案继续提供统计/角色声音/禁忌词，
-    # 本字段只提供「该用哪些观察角度审场景」，生成时作为独立的【镜头档案】块注入。
-    # 空表示「尚未跑过镜头蒸馏」，此时生成行为与加这一列之前逐字一致。
+    # 镜头档案：旧引擎的项目级 JSON 产物已停止生成（旧镜头任务链已删）；
+    # 新引擎镜头是书级表 `style_narrative_lenses`，本列现在只存**项目级战绩
+    # overlay**（usage / win_rate / status，由 lens_library.apply_lens_usage 写）。
+    # 空 = 未用过任何镜头。
     narrative_lenses = Column(JSON, nullable=True)
     #: 项目人物 → 参考书角色 的手动映射（`{"项目角色": "参考角色"}`）。
     #: 不同名时声纹卡/人物档案默认不注入；有映射后按映射借写法，只借说话/行为
@@ -345,7 +345,7 @@ class StyleNarrativeLens(Base):
 
     项目级战绩（usage / win_rate / status）不写本表：写回
     `projects.narrative_lenses` 作为 overlay，见
-    `app.style.lens_library.apply_lens_overlay`。
+    `app.style.lens_library.apply_lens_usage`。
     """
 
     __tablename__ = "style_narrative_lenses"

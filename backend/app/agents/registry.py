@@ -98,11 +98,9 @@ ALLOWED_READ_ONLY_TOOLS: tuple[str, ...] = (
     # 文游公开投影：正文与助手只读作者已选分支，不读取秘密/未选行动。
     "get_experience_context",
     "get_style_distill_detail",
-    # 蒸馏融合（2026-12-12）：增量续跑预演 + 镜头档案读取。
-    # 两者都是纯只读：预演只算片级/补维/后台调用账，不启动任务；
-    # 镜头档案只读 `narrative_lenses`。续跑/生成镜头都是写动作，不在本表。
+    # 蒸馏融合（2026-12-12）：增量续跑预演，纯只读。
+    # 只算片级/补维/后台调用账，不启动任务；续跑是写动作，不在本表。
     "preview_distill_plan",
-    "get_lens_archive",
     # 提炼任务进度（2026-12-12）：只读 DistillRun + 既有健康判断，
     # 让助手能回答「跑到哪了 / 是不是卡住了」，不启动任何任务。
     "get_distill_progress",
@@ -1094,51 +1092,6 @@ def _impl_preview_distill_plan(*, db: Any, project_id: int) -> dict:
         "note": (
             "只读预演，不启动蒸馏；真正续跑还要加蒸馏前调查/维度发现等后台调用，"
             "由用户在前端点「继续提炼」触发。"
-        ),
-    }
-
-
-def _impl_get_lens_archive(*, db: Any, project_id: int,
-                           status: str = "active") -> dict:
-    """读项目镜头档案（只读、零模型调用）。"""
-    from app.models import Project
-
-    project = db.get(Project, int(project_id))
-    if project is None:
-        return {"status": "error", "error": "项目不存在"}
-    payload = (
-        project.narrative_lenses
-        if isinstance(project.narrative_lenses, dict) else {}
-    )
-    lenses = [
-        item for item in (payload.get("lenses") or [])
-        if isinstance(item, dict)
-    ]
-    wanted = str(status or "active")
-    selected = [
-        item for item in lenses
-        if wanted == "all" or str(item.get("status") or "") == wanted
-    ]
-    return {
-        "status": "ok",
-        "built_at": payload.get("built_at"),
-        "tier": payload.get("tier"),
-        "count": len(selected),
-        "active_count": sum(
-            1 for item in lenses if item.get("status") == "active"),
-        "pattern_count": len(payload.get("patterns") or []),
-        "lenses": [
-            {
-                key: item.get(key) for key in (
-                    "id", "name", "status", "meta_level", "question",
-                    "signals", "usage", "win_rate", "source_book", "coverage",
-                )
-            }
-            for item in selected
-        ],
-        "note": (
-            "镜头只注入生成提示词；生成后按闸门结果自动更新 usage/win_rate，"
-            "低胜率镜头会被自动 retired。"
         ),
     }
 
@@ -2361,53 +2314,6 @@ def _operation_payload(db: Any, project: Any, key: str,
                 "risk_hint": "会消耗模型额度；续跑不覆盖已完成的档案。",
             },
             "body": {},
-            "path_params": {"project_id": pid},
-        }
-
-    if key == "lens_distill_start":
-        tier = params.get("tier")
-        if tier is not None and tier not in ("full", "balanced", "fast"):
-            return {"note": "档位只能是 full / balanced / fast"}
-        force = bool(params.get("force") or False)
-        if not (getattr(project, "reference_novel_ids", None) or []):
-            return {"note": "这个项目还没选参考语料，无法提炼镜头档案"}
-        from app.style.jobs import find_active_run as _find_active_distill
-
-        active = _find_active_distill(db, pid, kind="narrative_lens")
-        if active is not None:
-            return {
-                "note": (
-                    f"已有镜头蒸馏任务在跑（#{active.id}，{active.status}），"
-                    "不用再启动；可以直接问进度。"
-                )
-            }
-        payload = (
-            project.narrative_lenses
-            if isinstance(project.narrative_lenses, dict) else {}
-        )
-        lenses = [
-            item for item in (payload.get("lenses") or [])
-            if isinstance(item, dict)
-        ]
-        active_lenses = sum(
-            1 for item in lenses if item.get("status") == "active")
-        return {
-            "kind": "lens_distill_start",
-            "title": f"启动镜头蒸馏（{tier or '项目当前档位'}）",
-            "detail": {
-                "tier": tier,
-                "force": force,
-                "existing_lenses": len(lenses),
-                "active_lenses": active_lenses,
-                "note": (
-                    "后台任务；与文风提炼并行，写镜头档案，不覆盖文风档案。"
-                ),
-                "risk_hint": (
-                    "会消耗模型额度；新结果会替换镜头档案，"
-                    "已有镜头的 usage / 胜率会按同 id 继承。"
-                ),
-            },
-            "body": {"kind": "narrative_lens", "tier": tier, "force": force},
             "path_params": {"project_id": pid},
         }
 
@@ -3850,16 +3756,6 @@ _MODEL_TOOL_PARAMETERS: dict[str, dict] = {
         }
     ),
     "get_text_gate_no_generation": _obj(),
-    "get_lens_archive": _obj(
-        {
-            "status": {
-                "type": "string",
-                "enum": ["active", "all", "rejected"],
-                "default": "active",
-                "description": "默认只看 active 镜头；all 含 rejected",
-            },
-        }
-    ),
     "get_distill_progress": _obj(
         {
             "job_id": {
@@ -4654,19 +4550,9 @@ _DEFAULT_SPECS: tuple[ToolSpec, ...] = (
         callable=_impl_preview_distill_plan,
     ),
     ToolSpec(
-        name="get_lens_archive",
-        description=(
-            "读项目的镜头档案：active 镜头的问题/信号/胜率/使用次数与模式卡数量。"
-            "只读、零模型调用。用户问「镜头档案里有什么/哪些镜头生效」时调用。"
-        ),
-        read_only=True,
-        callable=_impl_get_lens_archive,
-        parameters=_MODEL_TOOL_PARAMETERS["get_lens_archive"],
-    ),
-    ToolSpec(
         name="get_distill_progress",
         description=(
-            "查蒸馏任务进度：最近几次文风提炼 / 镜头蒸馏 / 全书摘要任务的"
+            "查蒸馏任务进度：最近几次文风提炼 / 全书摘要任务的"
             "状态、当前阶段、片级进度（含 percent）与健康判断（是否卡住）。"
             "只读、零模型调用；不启动也不续跑。用户问「跑到哪了/还在跑吗/"
             "是不是卡住了」时调用。"

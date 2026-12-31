@@ -2280,15 +2280,6 @@ def _require_distill_ready(db, project) -> None:
     cfg = resolve_tier(getattr(project, "narrative_tier", None))
     if reusable_narrative(db, project, ids, cfg) is not None:
         return  # 项目缓存（含来源超集）或文风档案库命中；生成链路会直接复用
-    # 新全本管线（kind=narrative_lens）：模式卡 + 镜头档案也是就绪产物，
-    # 不再要求必须先跑旧 narrative 蒸馏（旧档案仍可用时优先走上面）。
-    try:
-        from app.style.lens_jobs import lens_profile_ready
-
-        if lens_profile_ready(project):
-            return
-    except Exception:  # noqa: BLE001 —— 新档案判定失败退回旧预检错误
-        pass
     # 新蒸馏引擎（corpus_pipeline）：书级规则卡 + pipeline done 也可放行。
     try:
         from app.style.corpus_pipeline import corpus_engine_ready
@@ -2298,9 +2289,9 @@ def _require_distill_ready(db, project) -> None:
     except Exception:  # noqa: BLE001 —— 判定失败退回旧预检错误
         pass
     raise ValueError(
-        f"项目尚未提炼文风档案、镜头档案或蒸馏引擎规则卡（当前档位：{cfg.name}）。"
+        f"项目尚未提炼文风档案或蒸馏引擎规则卡（当前档位：{cfg.name}）。"
         "请先上传参考语料等待自动蒸馏完成，或调用 "
-        f"POST /api/projects/{project.id}/distill（旧叙事档案 / kind=narrative_lens）"
+        f"POST /api/projects/{project.id}/distill（旧叙事档案）"
         "后再生成——"
         "直接生成会同步触发分钟级提炼，请求必然超时。"
     )
@@ -4931,36 +4922,20 @@ def _style_narrative(db, project: Project) -> dict | None:
 def _lens_prompt_block(db, project: Project,
                        used_lenses: list[dict] | None = None,
                        *, outline: str = "") -> str:
-    """镜头档案块：旧项目读 `project.narrative_lenses`；新引擎读**书级**档案。
+    """镜头档案块：读**书级**档案（`StyleNarrativeLens`），由 lens_library 动态渲染。
 
-    与 `_style_narrative` 完全独立：旧档案是 None/损坏都不影响本块；
-    本块为空时返回 ""，提示词与加这一块之前逐字节一致。
-
-    2026-12-30（Round46）：新引擎的镜头改存书级表 `StyleNarrativeLens`，
-    由 `lens_library.render_lens_block_for_project` 按本章大纲动态挑 2+3 条；
-    旧项目（JSON 里有 lenses）仍走原渲染，行为不变。
+    本块为空时返回 ""，提示词与加这一块之前逐字节一致。旧项目 JSON 档案的
+    渲染分支已随旧镜头链在 Phase 4 删除；历史 `projects.narrative_lenses`
+    仅作为数据列保留。
     """
-    payload = getattr(project, "narrative_lenses", None)
-    # overlay 是「本项目用过哪些镜头」的战绩，不是完整档案：仍走书级渲染，
-    # 否则第二段起会把镜头降级成只剩名字与胜率（真实 E2E 已踩到）。
-    is_overlay = isinstance(payload, dict) and payload.get("library") == "book_overlay"
-    if (is_overlay or not isinstance(payload, dict)
-            or not (payload.get("lenses") or payload.get("patterns"))):
-        try:
-            from app.style.lens_library import render_lens_block_for_project
-
-            return render_lens_block_for_project(
-                db, project, outline=outline, used_lenses=used_lenses,
-            )
-        except Exception as exc:  # noqa: BLE001 —— 镜头块是增强，不阻断生成
-            logging.getLogger(__name__).warning("书级镜头档案渲染失败: %s", exc)
-            return ""
     try:
-        from app.eval.injection import render_lens_block
+        from app.style.lens_library import render_lens_block_for_project
 
-        return render_lens_block(payload, used_lenses=used_lenses)
+        return render_lens_block_for_project(
+            db, project, outline=outline, used_lenses=used_lenses,
+        )
     except Exception as exc:  # noqa: BLE001 —— 镜头块是增强，不阻断生成
-        logging.getLogger(__name__).warning("镜头档案渲染失败: %s", exc)
+        logging.getLogger(__name__).warning("书级镜头档案渲染失败: %s", exc)
         return ""
 
 
@@ -11261,61 +11236,13 @@ def _apply_lens_feedback(db, project, quality, lens_used) -> int:
         ]
         failed = bool(hits)
 
-    payload = getattr(project, "narrative_lenses", None)
-    if not isinstance(payload, dict):
-        payload = {}
-    lenses = payload.get("lenses")
-    if not isinstance(lenses, list) or not lenses:
-        # 新引擎项目：镜头是书级产物，战绩写项目 overlay（书级不按项目写胜率）。
-        try:
-            from app.style.lens_library import apply_lens_usage
+    try:
+        from app.style.lens_library import apply_lens_usage
 
-            return apply_lens_usage(db, project, lens_used, failed=failed)
-        except Exception:  # noqa: BLE001 - 反馈是增强，不阻断落库后的簿记
-            logging.getLogger(__name__).warning("镜头 overlay 反馈失败", exc_info=True)
-            return 0
-
-    used_ids = {
-        str(item.get("id") or "")
-        for item in lens_used if isinstance(item, dict)
-    }
-    used_names = {
-        str(item.get("name") or "")
-        for item in lens_used if isinstance(item, dict)
-    }
-    updated = 0
-    new_lenses: list[dict] = []
-    for item in lenses:
-        if not isinstance(item, dict):
-            continue
-        # 不能在原地改 item：它与 SQLAlchemy 记录的「已提交值」是同一个 dict，
-        # 改完再赋回去，脏检查会认为值没变，整轮更新静默丢失（真机已踩）。
-        row = dict(item)
-        matched = (
-            str(item.get("id") or "") in used_ids
-            or str(item.get("name") or "") in used_names
-        )
-        if matched:
-            usage = int(row.get("usage") or 0) + 1
-            row["usage"] = usage
-            # 只在失败时动 win_rate：通过时保持原值，不把「本章本来就好」
-            # 误记成「镜头起作用」。
-            if failed:
-                old = float(row.get("win_rate") or 0.0)
-                row["win_rate"] = round(0.8 * old, 4)
-            if (
-                usage >= 5
-                and float(row["win_rate"] or 0.0) < 0.35
-                and row.get("status") == "active"
-            ):
-                row["status"] = "retired"
-            updated += 1
-        new_lenses.append(row)
-    if updated:
-        # JSON 列必须赋一个**内容确实变化的新对象**才会被标记 dirty。
-        project.narrative_lenses = {**payload, "lenses": new_lenses}
-        db.commit()
-    return updated
+        return apply_lens_usage(db, project, lens_used, failed=failed)
+    except Exception:  # noqa: BLE001 - 反馈是增强，不阻断落库后的簿记
+        logging.getLogger(__name__).warning("镜头 overlay 反馈失败", exc_info=True)
+        return 0
 
 
 def _after_commit(

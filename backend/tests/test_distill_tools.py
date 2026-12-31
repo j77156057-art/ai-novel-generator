@@ -1,11 +1,9 @@
-"""蒸馏能力工具化：续跑 / 镜头蒸馏必须走「助手提卡 + 用户确认」。
+"""蒸馏能力工具化：续跑必须走「助手提卡 + 用户确认」。
 
-锁住五件事：
-1. 两条动作在目录里是 `propose_write`，不混进模型可直调的只读工具集；
-2. 「提炼镜头」这类写意图在匹配时排在只读的镜头档案前面；
-3. `propose_operation` 能把服务端已知信息（增量片数、已有镜头数）填进卡；
-4. 档位 / force 原样透传，两类任务各自的未终态行互不阻塞；
-5. 前置条件不成立时明确说「不做什么」，而不是提一张点了必然失败的卡。
+锁住三件事：
+1. 续跑动作在目录里是 `propose_write`，不混进模型可直调的只读工具集；
+2. `propose_operation` 能把服务端已知信息（增量片数）填进卡；
+3. 前置条件不成立时明确说「不做什么」，而不是提一张点了必然失败的卡。
 """
 from __future__ import annotations
 
@@ -61,21 +59,8 @@ def test_distill_write_actions_are_proposable_not_model_tools():
     assert resume.method == "POST"
     assert resume.requires_confirmation is True
 
-    lens = _spec("lens_distill_start")
-    assert lens.policy == "propose_write"
-    assert lens.category == "write"
-    assert lens.endpoint == "/api/projects/{project_id}/distill"
-    assert lens.method == "POST"
-    assert lens.params_schema["tier"]["enum"] == ["full", "balanced", "fast"]
-
     names = model_tool_names()
     assert "distill_resume" not in names
-    assert "lens_distill_start" not in names
-
-
-def test_match_actions_prefers_lens_distill_for_write_intent():
-    keys = [spec.key for spec in match_actions("提炼镜头", limit=3)]
-    assert keys[0] == "lens_distill_start"
 
 
 def test_list_actions_exposes_new_actions_as_propose_write():
@@ -93,16 +78,15 @@ def test_list_actions_exposes_new_actions_as_propose_write():
 
 
 def test_actions_prompt_block_states_confirmation_boundary():
-    block = actions_prompt_block("重新做一次镜头蒸馏")
-    assert "启动镜头蒸馏" in block
+    block = actions_prompt_block("重建图谱")
+    assert "重建图谱" in block
     assert "用户点确认卡片后才执行" in block
     # 不能把写操作说成「可直接执行」。
-    assert "可直接执行" not in block.split("启动镜头蒸馏", 1)[1].split("\n", 1)[0]
+    assert "可直接执行" not in block.split("重建图谱", 1)[1].split("\n", 1)[0]
 
 
 def test_pending_action_contract_registers_new_kinds():
     assert "distill_resume" in PENDING_ACTION_KINDS
-    assert "lens_distill_start" in PENDING_ACTION_KINDS
 
     resume = build_operation_card(
         kind="distill_resume",
@@ -114,15 +98,6 @@ def test_pending_action_contract_registers_new_kinds():
     assert resume["endpoint"] == "/api/projects/7/distill/resume"
     assert resume["method"] == "POST"
 
-    lens = build_operation_card(
-        kind="lens_distill_start",
-        title="启动镜头蒸馏",
-        detail={},
-        body={"kind": "narrative_lens"},
-        path_params={"project_id": 7},
-    )
-    assert lens["endpoint"] == "/api/projects/7/distill"
-    assert lens["method"] == "POST"
 
 
 # ── 续跑卡 ──────────────────────────────────────────────────────────
@@ -216,23 +191,6 @@ def test_propose_operation_rejects_resume_without_corpus():
         db.close()
 
 
-def test_lens_task_does_not_block_resume():
-    """续跑与镜头蒸馏是两种产物，各自的未终态任务互不阻塞。"""
-    db = SessionLocal()
-    try:
-        project = _new_project(db)
-        db.add(DistillRun(
-            project_id=project.id, tier="fast", kind="narrative_lens",
-            status="running",
-        ))
-        db.commit()
-        result = _propose(db, project.id, "distill_resume")
-        assert result["ok"] is True, result
-        assert result["pending_action"]["kind"] == "distill_resume"
-    finally:
-        db.close()
-
-
 def test_propose_operation_blocks_resume_while_task_active():
     db = SessionLocal()
     try:
@@ -245,95 +203,6 @@ def test_propose_operation_blocks_resume_while_task_active():
         result = _propose(db, project.id, "distill_resume")
         assert result["ok"] is False
         assert "已有提炼任务在跑" in result["note"]
-    finally:
-        db.close()
-
-
-# ── 镜头蒸馏卡 ──────────────────────────────────────────────────────
-
-
-def test_propose_operation_builds_lens_card_with_kind():
-    db = SessionLocal()
-    try:
-        project = _new_project(db)
-        project.narrative_lenses = {
-            "lenses": [
-                {"id": "a", "status": "active"},
-                {"id": "b", "status": "active"},
-                {"id": "c", "status": "rejected"},
-            ],
-            "patterns": [{"id": "p1"}],
-        }
-        db.commit()
-
-        result = _propose(db, project.id, "lens_distill_start",
-                          {"tier": "balanced"})
-        assert result["ok"] is True, result
-        card = result["pending_action"]
-        assert card["kind"] == "lens_distill_start"
-        assert card["endpoint"] == f"/api/projects/{project.id}/distill"
-        assert card["body"]["kind"] == "narrative_lens"
-        assert card["body"]["tier"] == "balanced"
-        assert card["body"]["force"] is False
-        assert card["detail"]["active_lenses"] == 2
-        assert card["detail"]["existing_lenses"] == 3
-    finally:
-        db.close()
-
-
-def test_propose_operation_lens_card_defaults_to_project_tier():
-    db = SessionLocal()
-    try:
-        project = _new_project(db)
-        result = _propose(db, project.id, "lens_distill_start")
-        assert result["ok"] is True, result
-        card = result["pending_action"]
-        assert card["body"] == {
-            "kind": "narrative_lens", "tier": None, "force": False,
-        }
-        assert "项目当前档位" in card["title"]
-    finally:
-        db.close()
-
-
-def test_propose_operation_passes_lens_force_through():
-    db = SessionLocal()
-    try:
-        project = _new_project(db)
-        result = _propose(db, project.id, "lens_distill_start",
-                          {"tier": "full", "force": True})
-        assert result["ok"] is True, result
-        body = result["pending_action"]["body"]
-        assert body == {"kind": "narrative_lens", "tier": "full", "force": True}
-        assert result["pending_action"]["detail"]["force"] is True
-    finally:
-        db.close()
-
-
-def test_propose_operation_rejects_invalid_lens_tier():
-    db = SessionLocal()
-    try:
-        project = _new_project(db)
-        result = _propose(db, project.id, "lens_distill_start",
-                          {"tier": "ultra"})
-        assert result["ok"] is False
-        assert "档位" in result["note"]
-    finally:
-        db.close()
-
-
-def test_propose_operation_blocks_lens_while_lens_task_active():
-    db = SessionLocal()
-    try:
-        project = _new_project(db)
-        db.add(DistillRun(
-            project_id=project.id, tier="fast", kind="narrative_lens",
-            status="pending",
-        ))
-        db.commit()
-        result = _propose(db, project.id, "lens_distill_start")
-        assert result["ok"] is False
-        assert "已有镜头蒸馏任务在跑" in result["note"]
     finally:
         db.close()
 

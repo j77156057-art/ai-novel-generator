@@ -591,13 +591,6 @@ class Settings(BaseSettings):
     #: （只落候选，不自动采纳；采纳仍要人/agent 显式决定）。
     #: 失败只记日志，绝不影响已成功的蒸馏。env: AUTO_DISCOVER_DIMENSIONS。
     auto_discover_dimensions: bool = True
-    #: 叙事蒸馏**成功后自动排一个镜头档案任务**（2026-12-12，kind=narrative_lens）。
-    #:
-    #: 镜头档案是自进化闭环的数据来源：注入后按闸门结果更新 usage/win_rate，
-    #: 持续低胜率的镜头自动 retired。默认开；快速档只验证管线不跑镜头；
-    #: 镜头指纹命中（参考书集合 + 版本未变）不重复烧。失败只记日志。
-    #: env: AUTO_LENS_DISTILL。
-    auto_lens_distill: bool = True
     #: 叙事蒸馏**成功后自动为新档案建检索卡片索引**（2026-12-12）。
     #:
     #: 生成侧的【目录骨架】块依赖 `catalog_store` 里的卡表；新蒸馏档案不建卡

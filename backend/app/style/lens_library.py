@@ -336,8 +336,9 @@ def render_lens_block_for_project(
 ) -> str:
     """新引擎镜头块：书级档案 + 项目 overlay，按本章大纲动态挑条目。
 
-    旧项目（`projects.narrative_lenses` 有完整 payload）不走这里——
-    它们仍由 `_lens_prompt_block` 的旧路径渲染，行为不变。
+    历史遗留的完整项目级 JSON 档案（`projects.narrative_lenses` 里带
+    `fingerprint`）已不再生成，也不会走这里；本函数只把该书级档案与
+    项目战绩 overlay 合并渲染。
     """
     payloads = _load_payloads(db, project)
     if not payloads:
