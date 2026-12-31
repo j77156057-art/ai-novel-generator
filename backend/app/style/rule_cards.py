@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 
 from app.models import Project, StyleRuleCard
 from app.retrieval.bm25 import bm25_scores
-from app.style.narrative import CHARACTER_VOICE_DIMENSION, DEPRECATED_DIMENSIONS
+from app.style.narrative_dimensions import CHARACTER_VOICE_DIMENSION, DEPRECATED_DIMENSIONS
 
 #: 书级规则卡的 `project_id`：P2 归纳卡按参考书共享，不再绑在跑归纳的项目上。
 #: 生成时按项目 `reference_novel_ids` 过滤，只有引用该书的项目才检索得到。

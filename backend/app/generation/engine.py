@@ -2275,7 +2275,8 @@ def _require_distill_ready(db, project) -> None:
             return
     except Exception:  # noqa: BLE001 —— 判定失败退回旧流程
         pass
-    from app.style.narrative import reusable_narrative, resolve_tier
+    from app.style.narrative import reusable_narrative
+    from app.style.tier_config import resolve_tier
 
     cfg = resolve_tier(getattr(project, "narrative_tier", None))
     if reusable_narrative(db, project, ids, cfg) is not None:

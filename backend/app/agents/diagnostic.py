@@ -108,7 +108,8 @@ def read_capability(db, project_id: int, capability_id: str, scope: dict) -> dic
             coverage.update(source='Project.plot_timeline', complete=True)
         elif cap.binding == 'binding':
             from app.style.narrative import (corpus_content_hash, narrative_fingerprint,
-                resolve_tier, find_style_distill, NARRATIVE_VERSION)
+                find_style_distill, NARRATIVE_VERSION)
+            from app.style.tier_config import resolve_tier
             # Cache identity applies to the full project's references; a narrowed scope
             # cannot be used to diagnose a different cache identity.
             if set(ids) != set(project.reference_novel_ids or []):

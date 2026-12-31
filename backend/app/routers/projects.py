@@ -525,7 +525,7 @@ def narrative_tiers() -> dict:
     **必须声明在 `/{project_id}` 之前**：FastAPI 按声明顺序匹配路由，
     `project_id: int` 会把 "narrative-tiers" 拒成 422，静态段就永远匹配不到。
     """
-    from app.style.narrative import DEFAULT_TIER, list_tiers
+    from app.style.tier_config import DEFAULT_TIER, list_tiers
 
     return {"default": DEFAULT_TIER, "tiers": list_tiers()}
 
@@ -1121,7 +1121,7 @@ def start_distill(
     if proj is None:
         raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
 
-    from app.style.narrative import resolve_tier, tier_with_sampling
+    from app.style.tier_config import resolve_tier, tier_with_sampling
 
     # 档位优先级：本次显式传的 > 项目已存的偏好 > 默认完整档。
     # 非法档位在这里就 400 —— 不让它变成一个跑 40 分钟才失败的后台任务。
@@ -1226,7 +1226,7 @@ def resume_distill(
     if not (proj.reference_novel_ids or []):
         raise HTTPException(status_code=400, detail="项目未选参考语料，无法续跑")
 
-    from app.style.narrative import resolve_tier, tier_with_sampling
+    from app.style.tier_config import resolve_tier, tier_with_sampling
 
     try:
         cfg = resolve_tier(getattr(proj, "narrative_tier", None))
@@ -1341,7 +1341,7 @@ def _tier_name(key: str | None) -> str | None:
     if not key:
         return None
     try:
-        from app.style.narrative import resolve_tier
+        from app.style.tier_config import resolve_tier
 
         return resolve_tier(key).name
     except Exception:
@@ -1446,7 +1446,8 @@ def apply_style_distill(
     if entry is None or entry.status != "active":
         raise HTTPException(status_code=404, detail="文风档案库条目不存在或已归档")
 
-    from app.style.narrative import narrative_fingerprint, resolve_tier
+    from app.style.narrative import narrative_fingerprint
+    from app.style.tier_config import resolve_tier
 
     cfg = resolve_tier(entry.tier)
     ids = [int(i) for i in (proj.reference_novel_ids or [])]
@@ -1660,7 +1661,7 @@ def patch_project(
             )
         updates["work_type"] = value
     if "narrative_tier" in updates:
-        from app.style.narrative import resolve_tier
+        from app.style.tier_config import resolve_tier
 
         tier = updates["narrative_tier"]
         # null = 清空偏好（回到默认完整档），不是非法值，必须放行。
@@ -1744,7 +1745,7 @@ def _maybe_auto_distill(db: Session, proj: Project, updates: dict,
         return
     try:
         from app.style.jobs import create_distill_run, find_active_run, run_distill_job
-        from app.style.narrative import resolve_tier, tier_with_sampling
+        from app.style.tier_config import resolve_tier, tier_with_sampling
 
         if find_active_run(db, proj.id) is not None:
             return
@@ -2068,7 +2069,8 @@ def build_narrative(
     if not ids:
         raise HTTPException(status_code=400, detail="项目未选参考语料，无法提炼叙事档案")
 
-    from app.style.narrative import project_narrative, resolve_tier
+    from app.style.narrative import project_narrative
+    from app.style.tier_config import resolve_tier
 
     if tier:
         try:

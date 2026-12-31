@@ -23,14 +23,8 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.style.narrative import (
-    FORBIDDEN_DIMENSIONS,
-    NARRATIVE_DIMENSIONS,
-    SAMPLE_RATIO,
-    TIER_REGISTRY,
-    NarrativeTier,
-    resolve_tier,
-)
+from app.style.narrative_dimensions import FORBIDDEN_DIMENSIONS, NARRATIVE_DIMENSIONS
+from app.style.tier_config import SAMPLE_RATIO, TIER_REGISTRY, NarrativeTier, resolve_tier
 
 #: 文档里唯一一次带计时的实测点。**不要**把它当成「833 章 = 42 分钟」。
 #:
@@ -141,7 +135,7 @@ def tier_facts(
         if tier is None:
             continue
         if override is not None and tier.sampling_mode == "percentage":
-            from app.style.narrative import tier_with_sampling
+            from app.style.tier_config import tier_with_sampling
 
             tier = tier_with_sampling(tier, int(override))
         sampled = sampled_chapters_for(tier, total_chapters)

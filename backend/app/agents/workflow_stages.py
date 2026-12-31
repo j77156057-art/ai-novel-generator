@@ -199,7 +199,7 @@ def _tier_label(key: str) -> str:
     if not key:
         return ""
     try:
-        from app.style.narrative import resolve_tier
+        from app.style.tier_config import resolve_tier
 
         return resolve_tier(key).name
     except Exception:  # noqa: BLE001 —— 档位表读不到就不显示档位

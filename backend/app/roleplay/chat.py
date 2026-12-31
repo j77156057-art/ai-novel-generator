@@ -86,7 +86,7 @@ def _voice_block(style_narrative: dict | None, character: str) -> str:
         return ""
     try:
         from app.style.layers import method_rules
-        from app.style.narrative import (
+        from app.style.narrative_dimensions import (
             CHARACTER_VOICE_DIMENSION,
             _VOICE_NAME_PREFIX_RE,
         )

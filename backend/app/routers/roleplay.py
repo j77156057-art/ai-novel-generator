@@ -91,7 +91,7 @@ def list_characters(project_id: int, db: Session = Depends(get_db)) -> dict:
     # ① 参考书里的角色（声音词典，每条以「名字：」开头）
     try:
         from app.style.layers import method_rules
-        from app.style.narrative import CHARACTER_VOICE_DIMENSION, _VOICE_NAME_PREFIX_RE
+        from app.style.narrative_dimensions import CHARACTER_VOICE_DIMENSION, _VOICE_NAME_PREFIX_RE
 
         rules = method_rules(project.style_narrative or {})
         for item in (rules.get(CHARACTER_VOICE_DIMENSION) or []):

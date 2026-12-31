@@ -390,7 +390,7 @@ def style_reference(profile: dict | None, *, max_chars: int = _STYLE_REF_CHARS) 
         return ""
     try:
         from app.style.layers import method_rules, normalize_layers
-        from app.style.narrative import CHARACTER_VOICE_DIMENSION
+        from app.style.narrative_dimensions import CHARACTER_VOICE_DIMENSION
     except Exception:  # noqa: BLE001 —— 拿不到档案不该阻断建卡
         return ""
 

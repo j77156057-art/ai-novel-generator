@@ -860,7 +860,7 @@ DIMENSION_LOW_SCORE = 1
 
 def _dimension_definition(db: Session, name: str) -> str:
     """维度定义：内置定义优先，其次已采纳候选的定义。"""
-    from app.style.narrative import BUILTIN_DIM_DEFINITIONS
+    from app.style.narrative_dimensions import BUILTIN_DIM_DEFINITIONS
 
     if name in BUILTIN_DIM_DEFINITIONS:
         return BUILTIN_DIM_DEFINITIONS[name]

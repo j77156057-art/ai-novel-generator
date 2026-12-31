@@ -431,7 +431,7 @@ def _estimate_expected_minutes(
     """
     try:
         from app import wizard_facts as facts
-        from app.style.narrative import resolve_tier, tier_with_sampling
+        from app.style.tier_config import resolve_tier, tier_with_sampling
 
         ids = [int(i) for i in (project.reference_novel_ids or [])]
         if not ids:
@@ -484,12 +484,8 @@ def _resume_progress(db: Session, run: DistillRun) -> tuple[int, int]:
     因为算不出来而发不出回执不行。
     """
     try:
-        from app.style.narrative import (
-            count_done_chunks,
-            distill_resume_scope,
-            resolve_tier,
-            tier_with_sampling,
-        )
+        from app.style.narrative import count_done_chunks, distill_resume_scope
+        from app.style.tier_config import resolve_tier, tier_with_sampling
 
         project = db.get(Project, run.project_id)
         if project is None:
@@ -523,7 +519,7 @@ def _terminal_payload(
     seconds = (finished - started).total_seconds() if started else 0
     elapsed_text = format_duration(seconds)
 
-    from app.style.narrative import TIER_REGISTRY
+    from app.style.tier_config import TIER_REGISTRY
 
     tier_cfg = TIER_REGISTRY.get(run.tier or "")
     payload: dict[str, Any] = {

@@ -46,6 +46,34 @@ from sqlalchemy.orm import Session
 #: 切句口径的唯一真源在 `stylometry.split_sentences`（R16）。
 from app.config import settings
 from app.style import stylometry
+from app.style.narrative_dimensions import (
+    BUILTIN_DIM_DEFINITIONS,
+    CHARACTER_VOICE_DIMENSION,
+    DEPRECATED_DIMENSIONS,
+    FORBIDDEN_DIMENSIONS,
+    FORBIDDEN_SECTION_MARKER,
+    NARRATIVE_DIMENSIONS,
+    RENDERABLE_LEGACY_DIMENSIONS,
+    _DEDICATED_PROMPT_DIMS,
+    _PLOT_BEARING_DIMS,
+    _VOICE_NAME_PREFIX_RE,
+)
+from app.style.tier_config import (
+    DEFAULT_TIER,
+    MIN_SAMPLE_CHARS,
+    NarrativeTier,
+    SAMPLE_RATIO,
+    TIER_BALANCED,
+    TIER_FAST,
+    TIER_FULL,
+    TIER_REGISTRY,
+    _COST_HINTS,
+    _FAST_TIER_DROP_DIMENSIONS,
+    _tier_signature,
+    list_tiers,
+    resolve_tier,
+    tier_with_sampling,
+)
 
 #: 进度回调签名：`(阶段人话文本, 已完成数, 总数)`。
 #:
@@ -73,29 +101,8 @@ HeartbeatCallback = Callable[[int, int, str], None]
 #: 管不到「档案长什么样」。加字段时老档案不会自动失效，前端拿到的摘要会永远少一片。
 NARRATIVE_VERSION = 9
 
-#: 采样比例：从全文章节中采样的百分比。
-#: 603 章 × 30% = 181 章。原为 15%，2026-10-19 提高到 30%——
-#: 理由是 15% 下长篇语料切出的留出单元太少（网文参考书甲 588 万字 15% → 958 章但
-#: 按 bucket 切分后 short/medium/long 留出数仍不足 20），percentile 不可用；
-#: 30% 让留出样本量翻倍，同时覆盖面更充分。成本随之翻倍。
-SAMPLE_RATIO = 0.30
-
-#: 采样的字数下限：短篇/短语料若按比例采样会砍掉过多对白，
-#: 导致角色声音维度失效（实测：10 章语料只提得出 1 个角色声音）。
-#: 采样结果若低于此字数，则扩容到达到下限；若全量仍不足，则全取。
-#: 30 万字 ≈ 100+ 章网文，足够覆盖角色对白与场景多样性。
-MIN_SAMPLE_CHARS = 300_000
-
-#: 采样的字数下限：短篇/短语料若按比例采样会砍掉过多对白，
-#: 导致角色声音维度失效（实测：10 章语料只提得出 1 个角色声音）。
-#: 采样结果若低于此字数，则扩容到达到下限；若全量仍不足，则全取。
-#: 30 万字 ≈ 100+ 章网文，足够覆盖角色对白与场景多样性。
-MIN_SAMPLE_CHARS = 300_000
-
 #: 每片最少章节数（太少提炼不出模式）
 MIN_CHAPTERS_PER_CHUNK = 5
-
-FORBIDDEN_SECTION_MARKER = "【反向禁忌"
 
 #: 每个蒸馏片的目标字数（保守兜底值，不含渠道覆盖）。
 #: 按字数而不是章数：不同书章长差 3-5 倍，固定章数会让片大小失真。
@@ -177,155 +184,6 @@ SCENE_KEYWORDS = {
 #: **已停用**的维度：不再提取，但历史档案里的行原样保留、仍可读可回查。
 #:
 #: 高频场景模板（2026-11-13 停用，**有意为之，不是丢数据**）：
-#: 档案里 3,448 条中标题唯一的有 3,371 条（97.8%），实际是逐章剧情摘要而不是
-#: 「反复出现的场景模板」；建卡硬过滤只淘汰 53 条（全是模糊词），说明它不是被
-#: 过滤掉的，而是**本身就没有可复用的信号**。渲染侧每轮只取 1 条，而
-#: `chunk_meta.summary` + `scene_labels` 已覆盖同一用途。停用后每片少 1 次调用。
-#:
-#: 下一个看到维度清单少一项的人，先看这条，别当成漏抽。
-DEPRECATED_DIMENSIONS = ("高频场景模板",)
-
-#: 叙事档案要覆盖的维度（与 writer-novel-style-distiller 的维度设计对齐）。
-#: 已停用的维度不在此列，见 `DEPRECATED_DIMENSIONS`。
-NARRATIVE_DIMENSIONS = [
-    "人物描写手法",
-    "对白风格",
-    "段落编排",
-    "场景构建",
-    "情绪表达",
-    "节奏控制",
-    "世界观呈现",
-    # —— v3 新增维度 ——
-    "剧情编排模式",
-    "角色声音词典",
-    "伏笔与悬念设计",
-    "文笔量化审计",
-    # —— v5 新增维度 ——
-    "节拍序列",
-    "潜台词模式",
-    # —— v8 新增维度（2026-12-07）——
-    # 搞怪/幽默手法：语料里的笑点怎么造（内心吐槽/荒诞比喻/错位反应）。
-    # 为什么必须单独成维：13 维里没有任何一维回答「怎么让人笑」，搞怪基调
-    # 只能靠手写提示词硬塞；而参考语料（《修真聊天群》）的笑点密度是
-    # 0.97/千字，这些手法本来就该从语料里提炼出来。
-    "幽默手法",
-    # —— v9 新增维度（2026-12-07，对齐 StylePrism 28 维的缺口）——
-    # 对照 StylePrism（arXiv:2611.27211）的 7 大类 28 个文风维度，现有 14 维
-    # 真正缺的是这 4 个。其余（句长/段落结构/跨任务漂移）已被「文笔量化审计」
-    # 「段落编排」「文风漂移分析」覆盖，不重复造轮子。
-    "比喻与修辞",   # P4：明喻/暗喻/通感/借代，文风指纹的核心
-    "用词偏好",     # L1–L5：爱用/回避哪些词、领域词、强调词、模糊语
-    "段落过渡",     # D1–D3：怎么起段、怎么收段、怎么衔接
-    "语气正式度",   # P1/P2/P5：口语 vs 书面、礼貌策略、确定性
-]
-
-#: v9 新增维度的定义（供通用提炼 prompt 使用）。
-#:
-#: 这 4 维没有专用 prompt 构造器（不像幽默手法那样有专门的分析方向），
-#: 用 `_build_dynamic_dimension_prompt` 通用模板 + 这里的定义即可。
-#: 定义写得越具体，模型提炼出的规则越可执行。
-BUILTIN_DIM_DEFINITIONS: dict[str, str] = {
-    "节拍序列": (
-        "一场冲突/高潮的 5–7 步结构：铺垫（什么细节暗示冲突）、升温（怎么加压）、"
-        "爆发（顶点怎么处理）、余波（怎么收束）、新钩子（怎么引出下一场）。"
-        "重点是每步用什么写法推进，不是总结剧情。"
-    ),
-    "比喻与修辞": (
-        "作者怎么打比方、用修辞：明喻（像/如同）、暗喻（是/成了）、"
-        "通感（声音有颜色）、借代、夸张、排比。重点看比喻的**取材来源**"
-        "（生活化/古典/现代/荒诞）和**密度**，不是复述比喻内容。"
-    ),
-    "用词偏好": (
-        "作者的用词指纹：偏爱哪些动词/形容词/语气词，回避哪些词，"
-        "是否爱用四字词、方言词、网络词、行业词；"
-        "强调程度（很/极/特别 vs 克制不用程度副词）。"
-    ),
-    "段落过渡": (
-        "段落之间怎么衔接：怎么起段（时间/动作/对白/环境起头）、"
-        "怎么收段（动作收/物件收/留白收）、段与段之间靠什么过渡"
-        "（时间词/空间移动/话题转折/情绪延续）。"
-    ),
-    "语气正式度": (
-        "叙述与对白的正式程度：口语化还是书面化，"
-        "是否用礼貌/委婉说法，语气确定还是留有余地（大概/也许/似乎）。"
-    ),
-}
-
-#: 有**专用提炼 prompt** 的维度：不再走通用动态模板，否则同一维每片发两次调用。
-#: 这里必须与 `extract_narrative_profile` 里专用 prompt 的分支保持同步。
-_DEDICATED_PROMPT_DIMS = frozenset({"节拍序列"})
-
-
-def chunk_call_count(cfg, db, *, first_chunk: bool = False) -> int:
-    """一个片会发多少条 LLM 调用（与片内 prompt 构造同源，供增量预估）。
-
-    `first_chunk=True` 时多一条反向禁忌调用（只有全书第一片跑）。
-    估算逻辑刻意与 `extract_narrative_profile` 的分支一一对应，
-    两边改一处必须同时改另一处。
-    """
-    from app.style.dimension_registry import active_dimensions
-
-    all_dims = active_dimensions(db)
-    tier_dims = [
-        dim for dim in all_dims
-        if dim in getattr(cfg, "dimensions", tuple(NARRATIVE_DIMENSIONS))
-    ]
-    if getattr(cfg, "key", "") != TIER_FAST:
-        for dim in all_dims:
-            if dim not in NARRATIVE_DIMENSIONS and dim not in tier_dims:
-                tier_dims.append(dim)
-    has_dim = set(tier_dims)
-
-    count = 0
-    if has_dim & {"人物描写手法", "对白风格", CHARACTER_VOICE_DIMENSION}:
-        count += 1
-    if has_dim & {
-        "段落编排", "场景构建", "情绪表达", "节奏控制",
-        "世界观呈现", "剧情编排模式", "伏笔与悬念设计",
-    }:
-        count += 1
-    if first_chunk:
-        count += 1
-    for name in ("节拍序列", "高频场景模板", "潜台词模式", "幽默手法"):
-        if name in has_dim:
-            count += 1
-    count += sum(
-        1 for name in BUILTIN_DIM_DEFINITIONS
-        if name in has_dim and name not in _DEDICATED_PROMPT_DIMS
-    )
-    count += sum(
-        1 for name in all_dims
-        if name not in NARRATIVE_DIMENSIONS and name in has_dim
-    )
-    return max(1, count)
-
-
-#: 本版不再蒸馏、但历史/跨版本档案里存在的维度（来自 main 的标签体系）。
-#: 渲染时**保留**它们：规则已经花过蒸馏额度，静默丢弃会让体检与生成
-#: 都看不见这些规则（`describe_narrative` 只遍历白名单，未知维度直接跳过）。
-#: 注意：它们**不进** `NARRATIVE_DIMENSIONS`，不改变档位维度数与蒸馏口径。
-RENDERABLE_LEGACY_DIMENSIONS = ("语序编排",)
-
-#: 角色声音提取：从图谱取高频角色名，单独分析说话风格。
-#: 这些角色的「口头禅/自称/敬语/句长」直接影响生成时角色是否「像本人」。
-CHARACTER_VOICE_DIMENSION = "角色声音词典"
-
-#: 「情节承载」维度：这几维讲的是**情节怎么走**，不是文风怎么落笔。
-#: 生成与规则反馈用它们区分「文风维度」与「情节维度」的证据要求，
-#: 两者的处置不同（前者挡生成，后者只提示补蒸馏）。
-_PLOT_BEARING_DIMS = {"节拍序列", "高频场景模板", "潜台词模式"}
-
-#: 反向禁忌维度：作者**从不使用**的表达模式。这是防 AI 腔的关键——
-#: LLM 更容易遵循具体的「不要用 X」而不是通用的「忌 AI 腔」。
-#: 参考 writer-novel-style-distiller 的「反向禁忌清单」设计 [调研结论]。
-FORBIDDEN_DIMENSIONS = [
-    "禁用转折词",      # 如「就在这时」「突然」
-    "禁用情绪直陈",    # 如「心中充满了」「眼中闪过一丝」
-    "禁用段尾拔高",    # 如「他知道」「她明白」+ 总结句
-    "禁用解释性对白",  # 如对话交代世界观/设定
-]
-
-
 # ====================================================================
 # 蒸馏档位（tier）
 # ====================================================================
@@ -346,223 +204,6 @@ FORBIDDEN_DIMENSIONS = [
 #
 # Writer 生成路径、audit 规则、log_audit 规则一概不读 tier——本模块之外的任何
 # 代码都不得引入 tier 分支。
-
-
-#: 第一档（完整）：生产用。百分比采样 + 全维度 + 语料自证的角色名归一化。
-TIER_FULL = "full"
-#: 第二档（平衡）：试跑/中篇。固定 30 章 + 全维度，不做角色名归一化。
-TIER_BALANCED = "balanced"
-#: 第三档（快速）：冒烟/短篇。固定 30 章 + 精简维度，清洗全关。
-TIER_FAST = "fast"
-
-#: 默认档位。**必须是完整档**——不传 tier 时行为与引入档位之前逐字节一致
-#: （SAMPLE_RATIO=0.15 / 全维度 / 开归一化），不破坏已验证过的产出。
-DEFAULT_TIER = TIER_FULL
-
-
-#: 各档的**相对**耗时档位提示。
-#:
-#: ## 为什么三档都不给「约 N 分钟」
-#:
-#: 设计记录全文只有**一处**计时（第 81 行）：
-#!
-#:     语料 2《网文参考书丙》833 章 → 采样 764 章 → 耗时 42 分钟
-#:
-#: 也就是说：唯一有实测支撑的耗时是**语料 2（833 章）**的 42 分钟。
-#! 语料 1（603 章）那段**从头到尾没有任何计时记录**，「64 分钟」在 docs 里
-#! 零命中（grep 到的 64 都是 764 / 2644 / 421 这类别的数字）。
-#:
-#: 曾一度把完整档写成「实测 603 章语料约 64 分钟」——那是把 brief 里的二手
-#: 分钟数配上 docs 里语料 1 的章数拼出来的组合，仓库里查不到出处，而且
-#: **603 章 64 分钟比 833 章 42 分钟还慢**，与docs 唯一的计时直接矛盾。
-#! 界面上的耗时提示是给用户的时间承诺，不能挂在一个自相矛盾的数上。
-#:
-#: 相对档位（最高/中等/最低）是从**配置事实**推导的（采样量 + 维度数 +
-#: 角色声音调用次数），不会撒谎。将来有了某一档某一语料的真实计时，
-#: 再往这里补「约 N 分钟（语料 X，N 章，实测）」并注明出处。
-#:
-#: 键是档位 key，新增档位时必须在这里补一项，否则 `to_public_dict` 会抛 KeyError
-#: ——宁可响亮地失败，也不要静默给错提示。
-_COST_HINTS: dict[str, str] = {
-    TIER_FULL: "最高（完整提炼：读全本、全维度、含角色名归一化）",
-    TIER_BALANCED: "中等（固定 30 章，维度齐全，省掉角色名归一化）",
-    TIER_FAST: "最低（固定 30 章 + 精简维度，只验证管线）",
-}
-
-
-@dataclass(frozen=True)
-class NarrativeTier:
-    """一个提炼档位的完整配置。
-
-    刻意做成**显式注册表**而不是散落的 if/else 常量：档位是要展示给用户选的
-    （前端拿 name + description 直接渲染），也是要被测试逐项断言的
-    （"三档真的不同" 不能只比对标签）。散落的 if/else 没法列举、没法渲染。
-    """
-
-    key: str
-    name: str
-    description: str
-    #: "percentage" → 按 `sample_ratio` 采样；"fixed_chapters" → 固定 `fixed_chapters` 章
-    sampling_mode: str
-    #: sampling_mode == "percentage" 时生效
-    sample_ratio: float | None = None
-    #: sampling_mode == "fixed_chapters" 时生效
-    fixed_chapters: int | None = None
-    #: 本档要提炼的维度白名单（**子集**，不是全集——全集就是"没做子集"）
-    dimensions: tuple[str, ...] = ()
-    #: 是否启用「语料词频自证」的角色名归一化（小落→安小落、宫爵→南宫爵）
-    normalize_character_names: bool = False
-    #: 伪角色清洗强度："full"（虚词黑名单 + 频率自证）/ "partial"（仅黑名单）/ "none"
-    fake_character_cleaning: str = "none"
-    #: 角色声音提取方式："targeted"（主要角色逐个 + 配角分批）/ "single_batch"（单批浅层）
-    voice_mode: str = "targeted"
-    #: 采样章数的**显式覆盖**（None = 用档位原本的采样口径）。
-    #:
-    #: 语义：0 = 全本（整本语料全部灌进去）；N > 0 = 最多取 N 章。
-    #: 这是「助理按用户要求改采样量」的唯一入口——它必须进指纹，
-    #: 否则把 833 章改成 200 章后仍会命中旧档案（静默返回旧结果）。
-    sample_cap: int | None = None
-
-    @property
-    def dimension_count(self) -> int:
-        """本档维度数（测试断言用，避免各处硬编码数字）。"""
-        return len(self.dimensions)
-
-    def fingerprint_payload(self) -> dict[str, Any]:
-        """进入指纹的**有效配置**——改任一项都必须让旧缓存失效。"""
-        return {
-            "tier": self.key,
-            "sampling_mode": self.sampling_mode,
-            "sample_ratio": self.sample_ratio,
-            "fixed_chapters": self.fixed_chapters,
-            "dimensions": list(self.dimensions),
-            "normalize_character_names": self.normalize_character_names,
-            "fake_character_cleaning": self.fake_character_cleaning,
-            "voice_mode": self.voice_mode,
-            "sample_cap": self.sample_cap,
-        }
-
-    def to_public_dict(self) -> dict[str, Any]:
-        """给 API / 前端展示用的形状（不含内部实现细节）。"""
-        return {
-            "key": self.key,
-            "name": self.name,
-            "description": self.description,
-            "sampling_mode": self.sampling_mode,
-            "sample_ratio": self.sample_ratio,
-            "fixed_chapters": self.fixed_chapters,
-            "dimension_count": self.dimension_count,
-            "dimensions": list(self.dimensions),
-            "normalize_character_names": self.normalize_character_names,
-            "fake_character_cleaning": self.fake_character_cleaning,
-            # 采样覆盖：0 = 全本；None = 按档位默认口径
-            "sample_cap": self.sample_cap,
-            # 相对耗时档位（非实测分钟数，理由见 _COST_HINTS 注释）
-            "cost_hint": _COST_HINTS[self.key],
-        }
-
-
-#: 快速档砍掉的维度（都在 v5/v8 引入的增量能力里）。砍这些 = 每片少几次
-#: LLM 调用，维度数 14 → 11（与停用「高频场景模板」之前的快速档同为 11 维）。
-_FAST_TIER_DROP_DIMENSIONS = (
-    "节拍序列", "潜台词模式", "幽默手法",
-    # v9 缺口维度同样不进快速档：快速档只验证管线，维度越少越快。
-    "比喻与修辞", "用词偏好", "段落过渡", "语气正式度",
-)
-
-
-TIER_REGISTRY: dict[str, NarrativeTier] = {
-    TIER_FULL: NarrativeTier(
-        key=TIER_FULL,
-        name="完整",
-        description="生产用。读全本（全书每一章），全维度，含语料自证的角色名归一化与全量伪角色清洗。最准也最慢。",
-        sampling_mode="percentage",
-        # 1.0 = 全本。完整档不再按 30% 抽样——抽样只能看到每个故事弧的片段，
-        # 长篇的铺垫/回收经常隔着几百章，抽掉一半就断链。比例轴保留是为了
-        # 让 sample_cap / 其它档位仍能复用它；完整档固定取满。
-        sample_ratio=1.0,
-        dimensions=tuple(NARRATIVE_DIMENSIONS),
-        normalize_character_names=True,
-        fake_character_cleaning="full",
-        voice_mode="targeted",
-    ),
-    TIER_BALANCED: NarrativeTier(
-        key=TIER_BALANCED,
-        name="平衡",
-        description="试跑 / 中篇用。固定 30 章，维度与完整档齐，不做角色名归一化（简称可能有噪声）。",
-        sampling_mode="fixed_chapters",
-        fixed_chapters=30,
-        dimensions=tuple(NARRATIVE_DIMENSIONS),
-        normalize_character_names=False,
-        fake_character_cleaning="partial",
-        voice_mode="targeted",
-    ),
-    TIER_FAST: NarrativeTier(
-        key=TIER_FAST,
-        name="快速",
-        description="冒烟 / 短篇用。固定 30 章，精简维度，角色名不归一化也不清洗。只验证管线通不通。",
-        sampling_mode="fixed_chapters",
-        fixed_chapters=30,
-        dimensions=tuple(
-            d for d in NARRATIVE_DIMENSIONS if d not in _FAST_TIER_DROP_DIMENSIONS
-        ),
-        normalize_character_names=False,
-        fake_character_cleaning="none",
-        voice_mode="single_batch",
-    ),
-}
-
-
-def resolve_tier(tier: str | None) -> NarrativeTier:
-    """把用户传的档位 key 解析成配置对象。
-
-    Args:
-        tier: 档位 key；None / 空串 → 默认档（完整档）。
-
-    Returns:
-        对应的 NarrativeTier。
-
-    Raises:
-        ValueError: 未知档位 key。**不静默回落默认档**——用户选了「快速」却
-            悄悄跑成完整档，是本项目已经踩过两次的同类坑（静默返回错结果）。
-    """
-    if not tier:
-        return TIER_REGISTRY[DEFAULT_TIER]
-    key = str(tier).strip().lower()
-    if key not in TIER_REGISTRY:
-        valid = "、".join(sorted(TIER_REGISTRY))
-        raise ValueError(f"未知提炼档位 {tier!r}，可选：{valid}")
-    return TIER_REGISTRY[key]
-
-
-def tier_with_sampling(tier: NarrativeTier, sample_cap: int | None) -> NarrativeTier:
-    """给档位叠加「采样章数覆盖」。
-
-    ``sample_cap`` 语义：``0`` = 全本（整本语料全部灌进去）；``N > 0`` = 最多
-    取 N 章；``None`` = 不改。覆盖值会进指纹，改完必须重跑提炼才会生效。
-    """
-    if sample_cap is None:
-        return tier
-    cap = int(sample_cap)
-    if cap < 0:
-        raise ValueError("采样章数不能为负（0 表示全本）")
-    return replace(tier, sample_cap=cap)
-
-
-def list_tiers() -> list[dict[str, Any]]:
-    """按「完整 → 平衡 → 快速」的顺序列出全部档位（前端选档用）。"""
-    order = [TIER_FULL, TIER_BALANCED, TIER_FAST]
-    return [TIER_REGISTRY[k].to_public_dict() for k in order if k in TIER_REGISTRY]
-
-
-def _tier_signature(tier: NarrativeTier) -> str:
-    """档位配置的稳定短哈希。
-
-    进指纹用：改了某档的维度白名单 / 采样章数 / 清洗强度，旧缓存必须失效
-    （配置变了却复用旧结果 = 又一次静默返回旧结果）。
-    """
-    blob = json.dumps(tier.fingerprint_payload(), sort_keys=True, ensure_ascii=False)
-    return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:12]
 
 
 # ====================================================================
@@ -7814,7 +7455,6 @@ def resolve_render_preset(mode: str | None) -> RenderPreset:
 
 #: 角色声音条目的「名字：」前缀（`老周：自称多省略…`）。
 #: 角色名册与角色对话按它取「这条是谁的声音」。批 8 前置：`routers/roleplay.py` 直接读它。
-_VOICE_NAME_PREFIX_RE = re.compile(r"^[^\s：:]{1,8}\s*[：:]\s*")
 
 
 def _voice_item_name(item) -> str:

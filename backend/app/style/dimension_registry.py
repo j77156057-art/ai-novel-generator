@@ -35,7 +35,7 @@ logger = logging.getLogger(__name__)
 
 def builtin_dimensions() -> list[str]:
     """内置维度（代码常量，纯函数，不碰数据库）。"""
-    from app.style.narrative import NARRATIVE_DIMENSIONS
+    from app.style.narrative_dimensions import NARRATIVE_DIMENSIONS
 
     return list(NARRATIVE_DIMENSIONS)
 

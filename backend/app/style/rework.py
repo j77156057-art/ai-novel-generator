@@ -17,12 +17,12 @@ from datetime import datetime, timezone
 
 from app.models import Project
 from app.style.narrative import (
-    NARRATIVE_DIMENSIONS,
     ensure_rule_scores,
     extract_narrative_profile,
     resolve_distill_provider,
-    resolve_tier,
 )
+from app.style.narrative_dimensions import NARRATIVE_DIMENSIONS
+from app.style.tier_config import resolve_tier
 
 
 def rerun_narrative_dimensions(

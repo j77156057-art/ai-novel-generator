@@ -56,7 +56,7 @@ from app.style.jobs import (
     distill_run_to_dict,
     emit_notice,
 )
-from app.style.narrative import DEFAULT_TIER, list_tiers
+from app.style.tier_config import DEFAULT_TIER, list_tiers
 
 router = APIRouter(prefix="/api/assistant/wizard", tags=["assistant-wizard"])
 

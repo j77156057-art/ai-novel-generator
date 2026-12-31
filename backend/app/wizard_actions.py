@@ -502,7 +502,7 @@ def apply(
         chars = int(ctx.get("corpus_total_chars") or 0)
         # 采样覆盖只对按比例采样的档位生效：按当前偏好档位（没选过就是完整档）
         # 算“实际会蒸馏多少字”，再折算耗时。
-        from app.style.narrative import tier_with_sampling
+        from app.style.tier_config import tier_with_sampling
 
         cfg = facts.tier_by_key(getattr(project, "narrative_tier", None) or "full")
         if cfg.sampling_mode == "percentage":

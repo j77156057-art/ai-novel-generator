@@ -18,7 +18,7 @@ def analyze_project_conflicts(project: Any) -> dict:
     """
     from app.generation.prompts import _narrative_block
     from app.style.forbidden_usage import analyze
-    from app.style.narrative import FORBIDDEN_SECTION_MARKER
+    from app.style.narrative_dimensions import FORBIDDEN_SECTION_MARKER
 
     narrative = getattr(project, "style_narrative", None)
     if not isinstance(narrative, dict) or not narrative:
