@@ -3,6 +3,22 @@
 格式：`## 版本（YYYY-MM-DD）` + 分组条目（新增 / 变更 / 修复 / 安全）。
 版本号与根目录 `VERSION` 一致，`/healthz` 的 `version` 字段就是它。
 
+## Round 70：旧蒸馏引擎下线评估（2026-12-31，未发版）
+
+### 评估结论
+
+- 真实库只读审计（`audit.py`）：53 项目、11 个仍有 `style_narrative`、9 个有参考语料项目全部 old-only；被引用的 5/6/7/10 四本书新 pipeline `status=done` **0/4**；5/6/7 无任何新引擎产物；新引擎 3 故事底图 / 39 场景类型 / 24 声纹 / 2 人物档案 / 0 镜头 / 0 结构。
+- 预检仍旧优先（`_require_distill_ready`: reusable_narrative → lens → corpus）；旧档案存在时新人物档案/guardrails/规划结构被跳过；消费侧缺 roleplay 声纹、导出包、审计/返修、草稿助手、旧档案复用库、人物模板 6 项；`book_digest` 独立于本下线目标。
+- 下线条件 C1–C7 全部未满足（`out/retirement_checklist.json`），结论：**不能下线**。
+
+### 建议
+
+- Phase 1：10/11/12 跑完 corpus_pipeline 并置 done + 灰度「新引擎优先」；
+- Phase 2：补 roleplay 声纹（最小缺口），再评估其余消费侧；
+- Phase 3+：迁移/冻结 5/6/7 项目，再冻旧任务、弃用端点、删除与归档。
+
+- 本轮无代码改动、不跑门禁（引用 R69 的 `tests=7140`）；证据 `docs/evidence/round70-old-engine-retirement-20261231/`。
+
 ## Round 69：结构参考 A/B + 连续性降级 + map 并发（2026-12-31，未发版）
 
 ### 新增 / 变更

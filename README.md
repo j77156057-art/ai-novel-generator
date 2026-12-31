@@ -511,6 +511,14 @@ docker-compose.yml   单容器 + SQLite（可选 postgres profile）
 - 验证：全量门禁 **tests=7140 failures=0 errors=0 skipped=0，1427.576s（23m48s）**（+3；XML SHA-256 `D98B82F6…E861`）；代码提交 `740f48e`，CI `52895521820` **success**。
 - 仍待：更多结构 A/B 样本、连续性长跑复现、deep 人工盲评。
 
+### Round 70：旧蒸馏引擎下线评估（2026-12-31，未发版）
+
+- **结论：现在不能下线。** 真实库只读审计（HEAD `9181cfb`）：53 项目中 11 个仍有旧 `style_narrative`，9 个有参考语料项目**全部 old-only**；被引用的 5/6/7/10 四本书 `pipeline_json.status=done` **0/4**，5/6/7 没有任何新引擎产物；新引擎仅 3 故事底图 / 39 场景类型 / 24 声纹 / 2 人物档案 / 0 镜头 / 0 结构。
+- **切换顺序仍是旧优先**：预检 `reusable_narrative → lens → corpus`；旧档案存在时新人物档案/guardrails/规划结构被主动跳过（`engine.py:2264/4882/5055/5075`、`plot_structure.py:230`、`guardrails.py:217`）。
+- **消费侧缺 6 项**：roleplay 声纹、导出包、审计/返修、草稿助手、旧档案复用库、人物模板；`book_digest` 是独立功能需单独决策。
+- **下线条件 C1–C7 全部未满足**（`out/retirement_checklist.json`）；建议先做 Phase 1：把 10/11/12 的新 pipeline 跑到 done，并灰度「新引擎就绪时新优先」；再补 roleplay 声纹。
+- 本轮无代码改动、不跑门禁（引用 R69 的 `tests=7140`）。
+
 ---
 
 ## 测试与质量
