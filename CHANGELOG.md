@@ -3,6 +3,30 @@
 格式：`## 版本（YYYY-MM-DD）` + 分组条目（新增 / 变更 / 修复 / 安全）。
 版本号与根目录 `VERSION` 一致，`/healthz` 的 `version` 字段就是它。
 
+## Round 86：删除旧蒸馏同步构建/自动排队/重建动作（代码收口 step 7f-1，2026-12-31，未发版）
+
+### 删除
+
+- `POST /projects/{id}/build-narrative` 同步构建端点（projects.py -70 行）；
+- `_maybe_auto_distill` 自动排队与调用（-56 行）及 `config.auto_distill_on_reference`（-5 行）；
+- 助手动作 `narrative_rebuild`（catalog -20 行）；
+- 旧测试：`narrative_rebuild` 用例、自动排队冻结用例、build-narrative 409 断言（-38 行）。
+
+### 说明
+
+- 合计 **6 文件、+8/-196（净 -188 行）**；代码提交 `be4f09a`。
+- `build-narrative` 注释自证「全仓零调用方」；自动排队只对旧引擎生效；新引擎入库时已自动跑 `corpus_pipeline`。
+
+### 验证
+
+- `compileall app` 通过；`import app.main` 通过；定向 4 文件全过；
+- 全量门禁 **tests=7073 failures=0 errors=0 skipped=0，1476.042s（24m36s）**（R85 7075，-2；XML SHA-256 `6FA2065CB55B7EFF6DF9C44A44F68CCC2D2DE135643C236FE78E2471AF58C0A8`）；CI `53107696276` **success**。
+
+### 未完成
+
+- step 7f-2：直接端点 `/distill`、`/distill/resume`、旧蒸馏面板/进度、向导/助手启动动作；
+- 再删 `style/jobs.py` 旧执行体与旧档案渲染块，最后删 `style/narrative.py`；仍 9 个 app 文件 import narrative。
+
 ## Round 85：删除旧文风档案库浏览/应用链（代码收口 step 7e，2026-12-31，未发版）
 
 ### 删除

@@ -697,3 +697,9 @@ npm run build
 ---
 
 <sub>如果这个项目对你有帮助，欢迎 Star、试用反馈或提交 Issue；也欢迎把你在真实长篇里遇到的问题带回来。</sub>
+
+### Round 86：删除旧蒸馏同步构建/自动排队/重建动作（代码收口 step 7f-1，2026-12-31，未发版）
+
+- **删除 3 个非直接写入口**：`POST /projects/{id}/build-narrative`（同步 42 分钟端点，注释明写「全仓零调用方」）、`_maybe_auto_distill`（选参考语料后自动排队旧 distill）与 `auto_distill_on_reference` 配置、助手动作 `narrative_rebuild`；旧测试同步删除。合计 **6 文件、+8/-196（净 -188 行）**。
+- 验证：`compileall app`、`import app.main` 通过；定向 4 文件全过；全量门禁 **tests=7073 failures=0 errors=0 skipped=0，1476.042s（24m36s）**（R85 7075，-2；XML SHA-256 `6FA2065C…0A8`）；CI `53107696276` **success**；代码 `be4f09a`。
+- 仍待 step 7f-2：直接端点 `/distill`、`/distill/resume` + 旧蒸馏档位面板/进度 + 向导/助手启动动作；再删 `style/jobs.py` 旧执行体与旧档案渲染块，最后删 `style/narrative.py`。
