@@ -1,9 +1,10 @@
-"""蒸馏取证：人名歧义、证据定位、主语归属、内心独白不进台词。
+"""蒸馏取证：证据定位、主语归属、内心独白不进台词。
 
-搬自 main（批 11b）。`test_candidate_requires_person_evidence_and_disambiguation`
-依赖 `narrative._l2_candidate_reason` —— 它是 L2 角色档案抽取链的准入判据，
-2026-11-18 已随 `_extract_character_profiles` 一起移植（产物落在档案顶层
-`characters`，供 writer 提示词与角色扮演消费）。
+搬自 main（批 11b）。2027-01-01 旧文风蒸馏引擎彻底删除：
+`narrative._normalize_character_name` 与 `narrative._l2_candidate_reason`
+（L2 角色档案抽取链的准入判据）随 `app.style.narrative` 整文件消失，
+对应两条用例（人名歧义归并、候选准入判据）删除；其余用例只测
+`app/style/character_profile.py`（保留模块）的取证/渲染，保持不变。
 """
 import sys
 from pathlib import Path
@@ -11,24 +12,11 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'backend'))
-from app.style import narrative as n  # noqa: E402
 from app.style.character_profile import (
     build_character_profile_prompt,
     normalize_character_profile,
     render_character_profile,
 )
-
-
-def test_ambiguous_alias_never_picks_arbitrary_full_name():
-    assert n._normalize_character_name('欧阳', [('欧阳明', 8), ('欧阳青', 5)], {}) is None
-    assert n._normalize_character_name('欧阳', [('欧阳明', 8), ('欧阳青', 5)], {'欧阳': '欧阳明'}) is None
-
-
-def test_candidate_requires_person_evidence_and_disambiguation():
-    chapters = [(1, '欧阳明说道：“走吧。”欧阳青摇头。欧阳家族齐聚。')]
-    assert n._l2_candidate_reason('欧阳', chapters, ['欧阳明', '欧阳青']) == 'ambiguous_reference'
-    assert n._l2_candidate_reason('欧阳明', chapters, ['欧阳明', '欧阳青']) is None
-    assert n._l2_candidate_reason('苍山', [(1, '苍山门派坐落苍山之巅。')], ['苍山']) == 'no_person_evidence'
 
 
 def test_claims_only_located_observed_extracts_enter_facts():

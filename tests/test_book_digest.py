@@ -725,7 +725,7 @@ def test_digest_endpoints_lifecycle(db_session, monkeypatch):
     proj = _make_project(db_session, nid)
     provider = WholeProvider()
     monkeypatch.setattr(
-        "app.style.narrative.resolve_distill_provider", lambda: provider
+        "app.llm.routing.resolve_distill_provider", lambda: provider
     )
     client = TestClient(fastapi_app)
     r = client.post(f"/api/projects/{proj.id}/digests", json={"novel_id": nid})
@@ -870,10 +870,10 @@ def test_plan_key_changes_with_target_ratio(db_session):
 
 def _digest_job(monkeypatch, db_session, provider, nid, proj, **kwargs):
     """跑一次后台摘要任务（provider 换成假的那份），返回任务行。"""
-    from app.style import narrative as narrative_mod
+    from app.llm import routing as routing_mod
     from app.style.jobs import create_distill_run, run_book_digest_job
 
-    monkeypatch.setattr(narrative_mod, "resolve_distill_provider", lambda: provider)
+    monkeypatch.setattr(routing_mod, "resolve_distill_provider", lambda: provider)
     run = create_distill_run(db_session, proj.id, "full", kind="book_digest", novel_id=nid)
     db_session.commit()
     run_book_digest_job(run.id, proj.id, nid, **kwargs)

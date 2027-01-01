@@ -12,8 +12,14 @@
   C1  续写分支写入后 `reference_novel_ids` 含续写书，且不动用户已有的参考书。
   C2  重复提交幂等（不重复追加）。
   C3  续写书没有语料 → 409 + 可操作提示，且不写任何字段。
-  C4  档案读取路径（`_style_source_ids` + `_narrative_block`）能按续写书取到
-      数据源，且别的书的角色规则不会混进 system prompt。
+  C4  档案读取路径的**来源范围**（`_style_source_ids`）能按续写书收窄到本书。
+
+## 2027-01-01 旧文风蒸馏引擎删除后收缩
+
+`_narrative_block` 恒返回空串（旧档案渲染退役）、`project_narrative_safe` /
+`reusable_narrative` / `corpus_content_hash` 预检分支随 `app.style.narrative`
+消失，故「渲染侧过滤跨书规则」「超集档案放行」「预检与取档共用 reusable_narrative
+判据」三组用例删除；预检现在只认新引擎判据（corpus_pipeline done + 书级规则卡）。
 """
 
 from __future__ import annotations
@@ -30,7 +36,6 @@ from fastapi import BackgroundTasks, HTTPException  # noqa: E402
 
 from app.db import Base, SessionLocal, engine  # noqa: E402
 from app.generation.engine import _style_source_ids  # noqa: E402
-from app.generation.prompts import _narrative_block  # noqa: E402
 from app.models import (  # noqa: E402
     AssistantWizardSession, NovelChunk, Project, RawNovel, StyleRuleCard,
 )
@@ -133,56 +138,17 @@ def test_continuation_without_corpus_is_rejected_with_actionable_message(db):
     assert project.reference_novel_ids == [999], "校验失败却改了参考书"
 
 
-def _voice(novel_id: int, name: str) -> dict:
-    return {
-        "novel_id": novel_id,
-        "rule": (
-            f"{name}：自称「我」，口头禅「罢了」，句长中短，语气克制，"
-            "节奏偏快，关系动态：与同伴互相信任，代表台词：「走吧。」"
-        ),
-    }
-
-
 def test_read_path_scopes_narrative_to_continuation_book(db):
-    """C4：档案读取路径只取续写书来源的规则。"""
+    """C4：来源范围（`_style_source_ids`）按续写书收窄。"""
     source = _novel(db, "续写书", chunks=2)
     other = _novel(db, "另一本参考书", chunks=2)
     project = _project(db)
     _commit(db, project, _session(db, project, source.id), BackgroundTasks())
     db.refresh(project)
 
-    narrative = {
-        "rules": {
-            "角色声音词典": [_voice(source.id, "许七安"), _voice(other.id, "宫爵")],
-            # 规则必须带「证据：」+ 章号才过硬过滤（`narrative._HARD_FILTER_MASK`：
-            # 无证据 / 无章号的规则不会被渲染）。本用例钉的是来源隔离，不是证据门槛，
-            # 所以 fixture 要满足蒸馏产出的真实形状，否则整维会被清空。
-            "人物描写手法": [
-                {
-                    "novel_id": source.id, "chapter_no": 3,
-                    "rule": "先写环境再写人（续写书规则）（证据：“他站在廊下，雨丝斜斜落进来，先看见的是灯，再看见人。”）",
-                },
-                {
-                    "novel_id": other.id, "chapter_no": 7,
-                    "rule": "先写奢侈品再写人（另一本书规则）（证据：“她进门先看见的是那盏水晶灯，灯下才坐着人。”）",
-                },
-            ],
-        }
-    }
-
     allowed = _style_source_ids(project)
     assert allowed == {source.id}, f"续写项目的档案来源没收窄到续写书：{allowed}"
-
-    # 续写项目按续写口径渲染：角色声音只在 continuation 预设里出现
-    # （原创 voice_count=0，见 backend/tests/test_narrative_render_safety.py）。
-    block = _narrative_block(
-        narrative, allowed, mode="continuation",
-        timeline={"current_chapter": 1, "events": []},
-    )
-    assert "许七安" in block and "续写书规则" in block
-    assert "宫爵" not in block and "另一本书规则" not in block, (
-        "别的参考书的角色/手法混进了续写项目的 system prompt"
-    )
+    assert other.id not in (allowed or set())
 
 
 def test_original_project_scopes_to_reference_books(db):
@@ -214,52 +180,11 @@ def test_resolve_profile_treats_continuation_book_as_anchored(db):
     assert resolve_profile(project, None) == "original"
 
 
-def test_generation_path_keeps_archive_when_refs_narrowed(db):
-    """refs 从 [5, 6] 收窄到 [5] 后，生成路径仍复用「来源是超集」的档案。
-
-    指纹要求 source_ids 完全相等时，收窄 refs 会让整份档案消失（比跨书规则
-    更糟）。生成路径应当继续读这份档案，由渲染侧的来源过滤去掉别的书。
-    """
-    from app.style.narrative import project_narrative_safe  # noqa: PLC0415
-
-    project = _project(db, refs=[5])
-    project.style_narrative = {
-        "fingerprint": {"source_ids": [5, 6], "tier": "balanced"},
-        "rules": {
-            "角色声音词典": [
-                _voice(5, "许七安"),
-                _voice(6, "宫爵"),
-            ],
-            # 原创口径不渲染角色声音（voice_count=0），所以来源过滤用
-            # 人物描写手法来钉：两本书各一条，只有 5 的那条该留下。
-            "人物描写手法": [
-                {
-                    "novel_id": 5, "chapter_no": 3,
-                    "rule": "先写环境再写人（证据：“他站在廊下，雨丝斜斜落进来，先看见的是灯，再看见人。”）",
-                },
-                {
-                    "novel_id": 6, "chapter_no": 7,
-                    "rule": "先写奢侈品再写人（证据：“她进门先看见的是那盏水晶灯，灯下才坐着人。”）",
-                },
-            ],
-        },
-        "forbidden": {},
-    }
-    db.commit()
-
-    got = project_narrative_safe(db, project, persist_library=False)
-    assert got is not None, "refs 收窄后生成路径把整份档案丢了"
-    block = _narrative_block(got, _style_source_ids(project))
-    assert "先写环境再写人" in block
-    assert "先写奢侈品" not in block, "超集档案里的跨书条目没有被渲染侧过滤"
-
-
 # ====================================================================
 # 预检与取档必须共用同一份判据（2026-11-12）
 #
-# 缺陷：取档侧已放宽到「档案来源覆盖当前参考书即可复用」，预检
-# `_require_distill_ready` 却仍要求指纹完全相等。项目 5 收窄到 [5] 后
-# 预检先 raise，生成直接 500，放宽的代码永远走不到。
+# 现状：预检只认新引擎判据（`corpus_pipeline` done + 书级规则卡）；
+# 旧档案复用/指纹比较已随 `app.style.narrative` 删除。
 # ====================================================================
 
 
@@ -275,22 +200,6 @@ def _archive(source_ids: list[int]) -> dict:
     }
 
 
-def test_precheck_accepts_superset_archive_without_distill(db, monkeypatch):
-    """超集放行：缓存是 [5,6]、项目要 [5] → 就绪，且一次 hash 都不算。"""
-    from app.generation.engine import _require_distill_ready  # noqa: PLC0415
-    import app.style.narrative as narrative_mod  # noqa: PLC0415
-
-    def _no_hash(*a, **k):
-        raise AssertionError("缓存超集命中不应计算 corpus_content_hash")
-
-    monkeypatch.setattr(narrative_mod, "corpus_content_hash", _no_hash)
-    project = _project(db, refs=[5])
-    project.style_narrative = _archive([5, 6])
-    db.commit()
-
-    _require_distill_ready(db, project)  # 不抛异常即通过
-
-
 def test_precheck_rejects_when_archive_does_not_cover_project(db, monkeypatch):
     """反向拒绝：档案只覆盖 [5]、项目要 [5,6] → 仍要求先蒸馏。"""
     from app.generation.engine import _require_distill_ready  # noqa: PLC0415
@@ -303,32 +212,12 @@ def test_precheck_rejects_when_archive_does_not_cover_project(db, monkeypatch):
         _require_distill_ready(db, project)
 
 
-def test_precheck_and_retrieval_share_one_criterion(db, monkeypatch):
-    """判据只有一份：预检直接问 `reusable_narrative`，改它的返回值即可翻转结论。"""
-    from app.generation.engine import _require_distill_ready  # noqa: PLC0415
-    import app.style.narrative as narrative_mod  # noqa: PLC0415
-
-    project = _project(db, refs=[5])
-    project.style_narrative = _archive([5])
-
-    monkeypatch.setattr(narrative_mod, "reusable_narrative", lambda *a, **k: None)
-    with pytest.raises(ValueError, match="尚未提炼"):
-        _require_distill_ready(db, project)
-
-    monkeypatch.setattr(
-        narrative_mod, "reusable_narrative", lambda *a, **k: _archive([5])
-    )
-    _require_distill_ready(db, project)  # 不抛 → 预检读的就是这个 helper
-
-
 def test_precheck_accepts_corpus_engine_ready_without_old_narrative(
-    db, monkeypatch,
+    db,
 ):
     """新蒸馏引擎产出书级规则卡 + pipeline done 时，同样可放行生成预检。"""
     from app.generation.engine import _require_distill_ready  # noqa: PLC0415
-    import app.style.narrative as narrative_mod  # noqa: PLC0415
 
-    monkeypatch.setattr(narrative_mod, "reusable_narrative", lambda *a, **k: None)
     novel = _novel(db, "蒸馏引擎参考书", 2)
     novel.pipeline_json = {"status": "done"}
     db.commit()

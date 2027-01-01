@@ -1,4 +1,4 @@
-﻿"""助理 agent 的工序链：状态评估 + API + 只读工具。
+"""助理 agent 的工序链：状态评估 + API + 只读工具。
 
 要验的不是「函数返回了个 dict」，而是**判据真的按库里的事实说话**：
   - 没有参考语料 → 语料侧工序不适用（skipped），不是「通过」；
@@ -272,7 +272,7 @@ def test_distill_step_points_at_the_reusable_archive_when_it_is_not_applied():
     """蒸馏库里有这份语料的档案、但还没应用 → 提示**去应用**，不是「还没跑过蒸馏」。"""
     from app.agents.workflow import evaluate
     from app.models import StyleDistill
-    from app.style.narrative import _source_ids_hash
+    from app.style.chapter_sampling import _source_ids_hash
     db, p = fixture()
     novel = _seed_corpus(db, p, chunks=['这一段有句号。'])
     db.add(StyleDistill(

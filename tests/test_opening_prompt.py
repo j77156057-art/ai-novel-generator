@@ -6,9 +6,11 @@
    「未写够就写【本节完】/总结句收束」；
 2. 首段 user prompt 不注入 full relationships 表、三条伏笔、synopsis、direction；
    这些整篇走向延后到第 2 节，首段只给本节能切入的冲突；
-3. 首段角色卡遮蔽「幕后人物 / 推动 X 计划」这类底牌；叙事档案剔除压缩趋势
-   并加「篇幅与完整性优先于简洁倾向」；
+3. 首段角色卡遮蔽「幕后人物 / 推动 X 计划」这类底牌；
 4. `total_segments` 在目标字数小于单段预算时不再退化为「全书 1 段」。
+
+（原第 3 条后半「叙事档案剔除压缩趋势」随旧档案渲染 `describe_narrative` 删除，
+对应用例已移除；见文件下方 2027-01-01 注记。）
 """
 
 from __future__ import annotations
@@ -25,7 +27,8 @@ from app.generation.prompts import (  # noqa: E402
     build_system_prompt,
     build_user_prompt,
 )
-from app.style.narrative import describe_narrative  # noqa: E402
+# 2027-01-01 旧文风蒸馏引擎删除：`describe_narrative`（旧档案渲染）已随
+# `app.style.narrative` 消失；开篇提示词的其余断言不依赖它。
 
 BIBLE = {
     "characters": [
@@ -128,37 +131,6 @@ def test_opening_masks_character_spoilers_only_for_first_segment():
     assert "归墟计划" in later
     for item in BIBLE["foreshadowing"]:
         assert item in later
-
-
-NARRATIVE = {
-    "rules": {
-        "文风漂移分析": [
-            {"rule": "整体趋势：句式逐渐精简，描写减少细节，叙事结构紧凑"},
-            {"rule": "整体趋势：作者偏爱多视角并进"},
-        ],
-        # 段落编排走四层选条，无「证据：」/无章号的条目会被硬过滤（2026-11-14 起），
-        # 故按生产档案的形态补上证据与章号；断言点不变，仍校验该条不被误删。
-        "段落编排": [{
-            "rule": "短段切对话节奏（证据：“他把话头掐断，屋里静了一瞬。”）",
-            "chapter_no": 3,
-        }],
-    },
-    "forbidden": {},
-}
-
-
-def test_opening_drops_compression_trends_of_narrative():
-    opening = describe_narrative(NARRATIVE, opening=True)
-    later = describe_narrative(NARRATIVE, opening=False)
-
-    assert "句式逐渐精简" not in opening
-    assert "篇幅与完整性优先于简洁倾向" in opening
-    # 非趋势维度不误删
-    assert "短段切对话节奏" in opening
-    assert "作者偏爱多视角并进" in opening
-
-    assert "句式逐渐精简" in later
-    assert "篇幅与完整性优先于简洁倾向" not in later
 
 
 class _FakeProject:

@@ -17,7 +17,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from app.style.narrative import (  # noqa: E402
+from app.style.character_names import (  # noqa: E402
     _enhance_names_with_corpus,
     _expand_names_backward,
 )

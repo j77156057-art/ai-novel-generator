@@ -1,9 +1,15 @@
-"""人物个性 / 声纹卡 / 文风冲突的工具化。
+"""人物个性 / 声纹卡的工具化。
 
-覆盖：
-1. 三条只读工具（角色个性、声纹卡、档案冲突）能被模型看到并返回项目数据；
-2. 两个写动作（保存个性、构建声纹卡）提卡前校验角色 / 参考书归属；
-3. 修复文风档案冲突只允许修「体检报出来的词」，不允许凭空改档案。
+2027-01-01 旧文风蒸馏引擎彻底删除：档案冲突体检/修复链
+（`GET /style-narrative/conflicts`、`POST /style-narrative/repair`、
+动作键 `style_conflicts` / `style_narrative_repair`、工具
+`get_style_conflicts`、`app/style/narrative_conflicts.py`）全部消失，
+原第 3 组「文风冲突只读 + 修复提卡」4 条用例与其 `_fake_conflicts`
+辅助函数一并删除。
+
+保留覆盖：
+1. 两条只读工具（角色个性、声纹卡）能被模型看到并返回项目数据；
+2. 两个写动作（保存个性、构建声纹卡）提卡前校验角色 / 参考书归属。
 """
 from __future__ import annotations
 
@@ -12,7 +18,22 @@ from app.agents.registry import get_tool_registry
 from app.db import Base, SessionLocal, engine
 from app.models import Project, RawNovel, StyleVoiceCard
 
+import pytest
+
 Base.metadata.create_all(bind=engine)
+
+
+@pytest.fixture(autouse=True)
+def _ensure_tables():
+    """本文件直接用全局 engine（进程内共享同一临时库），不做 per-test 清库。
+
+    别的测试模块的 autouse 清理可能在收集期之后 `drop_all`，此时仅靠 import 期
+    的 `create_all` 会撞「no such table: projects」（跨模块顺序相关，实测复现）。
+    这里每条用例前重建表结构（已有表时是 no-op），用例仍按 project_id 隔离自己的
+    数据，断言口径不变。
+    """
+    Base.metadata.create_all(bind=engine)
+    yield
 
 
 def _spec(key: str):
@@ -55,7 +76,6 @@ def test_persona_tools_are_model_visible():
     for key, tool in (
         ("persona_list", "list_project_personas"),
         ("voice_cards_list", "list_voice_cards"),
-        ("style_conflicts", "get_style_conflicts"),
     ):
         assert _spec(key).policy == "auto_read"
         assert _spec(key).read_tool == tool
@@ -161,104 +181,5 @@ def test_voice_cards_build_requires_corpus():
         result = _propose(db, project.id, "voice_cards_build", {})
         assert result["ok"] is False
         assert "参考语料" in result["note"]
-    finally:
-        db.close()
-
-
-# ── 文风档案冲突 / 修复 ──────────────────────────────────────────────
-
-
-def test_style_conflicts_read_without_archive():
-    db = SessionLocal()
-    try:
-        project = _project(db)
-        result = _read(db, "get_style_conflicts", project.id)
-        assert result["status"] == "ok"
-        assert result["has_archive"] is False
-        assert result["can_generate"] is True
-        assert result["conflicts"] == []
-    finally:
-        db.close()
-
-
-def _fake_conflicts(project) -> dict:
-    return {
-        "has_archive": True,
-        "conflicts": [{
-            "word": "然而", "dimension": "转折", "rule_dimension": "节奏",
-            "context": "然而", "rule_text": "不要用然而",
-        }],
-        "attributive": [{
-            "word": "其实", "dimension": "转折", "rule_dimension": "节奏",
-            "context": "其实", "rule_text": "其实不然",
-        }],
-        "can_generate": False,
-        "note": "档案正文在教模型用禁用清单里的转折词 —— 生成会被挡住。",
-    }
-
-
-def test_style_conflicts_read_uses_shared_analysis(monkeypatch):
-    monkeypatch.setattr(
-        "app.style.narrative_conflicts.analyze_project_conflicts",
-        _fake_conflicts,
-    )
-    db = SessionLocal()
-    try:
-        project = _project(db)
-        result = _read(db, "get_style_conflicts", project.id)
-        assert result["can_generate"] is False
-        assert result["conflicts"][0]["word"] == "然而"
-        assert result["attributive"][0]["word"] == "其实"
-    finally:
-        db.close()
-
-
-def test_repair_card_only_accepts_reported_words(monkeypatch):
-    monkeypatch.setattr(
-        "app.style.narrative_conflicts.analyze_project_conflicts",
-        _fake_conflicts,
-    )
-    db = SessionLocal()
-    try:
-        project = _project(db)
-        denied = _propose(db, project.id, "style_narrative_repair",
-                          {"word": "但是"})
-        assert denied["ok"] is False
-        assert "不在当前冲突清单" in denied["note"]
-
-        bad_mode = _propose(db, project.id, "style_narrative_repair",
-                            {"word": "然而", "mode": "delete_everything"})
-        assert bad_mode["ok"] is False
-        assert "mode" in bad_mode["note"]
-
-        result = _propose(db, project.id, "style_narrative_repair", {
-            "word": "然而", "mode": "remove_word",
-        })
-        assert result["ok"] is True, result
-        card = result["pending_action"]
-        assert card["body"] == {
-            "word": "然而", "mode": "remove_word", "preview": False,
-        }
-        assert card["detail"]["in_error_conflicts"] is True
-        assert card["detail"]["can_generate_before"] is False
-    finally:
-        db.close()
-
-
-def test_repair_card_requires_archive(monkeypatch):
-    monkeypatch.setattr(
-        "app.style.narrative_conflicts.analyze_project_conflicts",
-        lambda project: {
-            "has_archive": False, "conflicts": [], "attributive": [],
-            "can_generate": True, "note": "没有档案",
-        },
-    )
-    db = SessionLocal()
-    try:
-        project = _project(db)
-        result = _propose(db, project.id, "style_narrative_repair",
-                          {"word": "然而"})
-        assert result["ok"] is False
-        assert "没有文风档案" in result["note"]
     finally:
         db.close()

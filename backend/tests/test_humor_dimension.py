@@ -17,11 +17,8 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 from app.generation.engine import _humor_rewrite_reason
-from app.style.narrative import (
-    NARRATIVE_DIMENSIONS,
-    _build_humor_prompt,
-    build_deterministic_features,
-)
+from app.style.narrative_dimensions import NARRATIVE_DIMENSIONS
+from app.style.prose_features import build_deterministic_features
 
 
 # ── 维度注册 ─────────────────────────────────────────────────────────
@@ -31,21 +28,11 @@ def test_humor_is_a_narrative_dimension():
     assert "幽默手法" in NARRATIVE_DIMENSIONS
 
 
-def test_humor_prompt_asks_for_landing_spot():
-    """提炼 prompt 必须要求写清「落点」（叙述/对白）——参考语料 56% 在叙述。"""
-    system, user = _build_humor_prompt("正文片段", "语料7 第1-3章")
-    assert "幽默手法" in system
-    assert "落点" in system
-    assert "内心吐槽" in system
-    assert "荒诞比喻" in system
-    assert "证据" in system
-    assert "正文片段" in user
-
-
-def test_humor_prompt_allows_empty_result():
-    """没有笑点的片段要允许返回空数组，不能硬凑。"""
-    system, _ = _build_humor_prompt("正文", "标签")
-    assert "空数组" in system
+# 2027-01-01 旧文风蒸馏引擎删除：`_build_humor_prompt`（旧蒸馏的幽默维度提炼
+# prompt 构造器）随 `app.style.narrative` 整文件消失，新引擎改用
+# `app/style/forbidden_library.py::humor_rules_for_project` 从书级
+# `dim=幽默手法` 卡取规则；原「提炼 prompt 文案」两条用例（落点/允许空数组）
+# 测的行为已不存在，一并删除。
 
 
 # ── 语料基准 ─────────────────────────────────────────────────────────

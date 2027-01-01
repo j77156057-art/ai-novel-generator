@@ -99,10 +99,10 @@ _PYTEST_COLLECTED = {
     "test_deslop_rounds.py",
     "test_deslop_restore.py",
     "test_qa_core3_deslop.py",
-    # 2026-12-26：这两个是 pytest 风格（有 test_* 函数、已被根 pytest 收集），
-    # 却漏在白名单外 → 被当 legacy 脚本又跑一遍；CI 缺语料时退出码 1。
-    "test_evidence_quotes.py",
-    "test_stat_evidence.py",
+    # 2027-01-01 旧文风蒸馏引擎彻底删除：`test_evidence_quotes.py` /
+    # `test_stat_evidence.py` 只测已删的 `app.style.narrative._validate_evidence`
+    # 与 `_is_statistical_evidence`，整文件删除，白名单同步去掉，否则会因
+    # 文件不存在在 `_discover()` 里静默少跑而不报（且 pytest 收集直接报错）。
 }
 
 #: 已知有缺陷的老脚本：**仍然跑**（让真实库守卫覆盖到它），但不作为通过条件。

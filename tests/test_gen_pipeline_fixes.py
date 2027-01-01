@@ -9,9 +9,12 @@
 2. **无缓存档案时生成必须明确拒绝**：项目有参考语料但叙事档案既不在项目缓存
    也不在蒸馏库时，generate_next_segment* 会**同步**触发全量蒸馏（分钟级），
    HTTP 240s 必超时（live 验证实测复现）。必须在调用 LLM 之前明确 raise，
-   提示先去蒸馏。有缓存（项目级或蒸馏库命中）时必须放行——防过度拦截。
+   提示先去蒸馏。
 
-另有一个防回归对照：profile 已缓存时生成正常进行（不能被误拦）。
+2027-01-01 旧文风蒸馏引擎彻底删除：旧蒸馏执行体（`project_narrative` /
+`extract_narrative_profile`）已不存在，「先蒸馏建缓存再放行」的对照用例
+`test_generate_proceeds_when_profile_cached` 无缓存可建，随执行体一并删除；
+无语料自由生成的防过度拦截对照仍在。
 """
 from __future__ import annotations
 
@@ -32,10 +35,8 @@ from app.db import Base, SessionLocal, engine  # noqa: E402
 from app.generation.engine import generate_next_segment  # noqa: E402
 from app.kg.build import merge_graph_from_text  # noqa: E402
 from app.models import Fact, KgNode, NovelChunk, Project, RawNovel  # noqa: E402
-from app.style.narrative import (  # noqa: E402
-    TIER_FAST,
-    project_narrative,
-)
+# 2027-01-01 旧文风蒸馏引擎删除：`project_narrative` / `TIER_FAST` 不再从这里取。
+# 需要档位常量的新用例请用 `app.style.tier_config`。
 
 
 @pytest.fixture(autouse=True)
@@ -196,23 +197,6 @@ def test_generate_requires_distill_first(db_session, monkeypatch):
     assert stub.chat_calls == 0, (
         f"preflight 之后还调了 {stub.chat_calls} 次 LLM——拦截点不在 LLM 之前"
     )
-
-
-def test_generate_proceeds_when_profile_cached(db_session, monkeypatch):
-    """防过度拦截：项目缓存命中蒸馏档案时必须放行，正常生成。"""
-    stub = GenStubProvider()
-    _stub_distill_chain(monkeypatch, stub)
-    nid = _make_corpus(db_session)
-    proj = _make_project(db_session, nid, tier=TIER_FAST)
-
-    # 先蒸馏建缓存（fast 档，stub provider）
-    profile = project_narrative(db_session, proj, tier=TIER_FAST)
-    assert profile and profile.get("fingerprint")
-
-    calls_before = stub.chat_calls
-    result = generate_next_segment(db_session, proj, provider=stub)
-    assert result.get("text"), "缓存命中却被拦截或没生成——过度拦截"
-    assert stub.chat_calls > calls_before, "缓存命中却没调生成 LLM——没真生成"
 
 
 def test_generate_proceeds_without_reference_corpus(db_session, monkeypatch):

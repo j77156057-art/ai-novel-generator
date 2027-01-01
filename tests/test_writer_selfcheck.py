@@ -35,8 +35,8 @@ from app.generation.engine import (  # noqa: E402
     generate_next_segment,
     generate_next_segment_stream,
 )
-from app.models import Fact, NovelChunk, Project, RawNovel  # noqa: E402
-from app.style.narrative import TIER_FAST, TIER_FULL, project_narrative  # noqa: E402
+from app.models import Fact, NovelChunk, Project, RawNovel, StyleRuleCard  # noqa: E402
+from app.style.tier_config import TIER_FAST, TIER_FULL  # noqa: E402
 
 
 # ---------------------------------------------------------------------------
@@ -147,6 +147,24 @@ def _make_project(db, novel_id: int, tier: str) -> Project:
     return proj
 
 
+def _mark_corpus_ready(db, novel_id: int) -> None:
+    """让新引擎预检放行（`_require_distill_ready` 的真实判据）。
+
+    2027-01-01 旧文风蒸馏引擎删除：原先用 `project_narrative(...)` 建旧档案缓存
+    来放行 preflight，旧执行体已不存在。现在预检只认
+    `corpus_pipeline` status=done + 书级 `project_id=0` active 规则卡；
+    本文件测的是重写提示词的原文对照，与档案来源无关，夹具换成新判据即可。
+    """
+    novel = db.get(RawNovel, novel_id)
+    novel.pipeline_json = {"status": "done", "rules": {"precision": 0.9}}
+    db.add(StyleRuleCard(
+        project_id=0, card_id=f"ind_{novel_id}", dim="narrative",
+        text="出场先写环境再写人", source={"novel_id": novel_id},
+        status="active",
+    ))
+    db.commit()
+
+
 def _stub_distill_chain(monkeypatch, stub):
     """蒸馏链路换成 JSON stub、Writer 链路换成正文 stub（两者返回物不同，必须分开）。"""
     # 本文件全部用例以「AI 腔触发整章重写」为前提（T1 验重写提示带证据、T3 验熔断）。
@@ -223,7 +241,7 @@ def test_full_tier_rewrite_prompt_includes_finding_evidence(db_session, monkeypa
     _stub_distill_chain(monkeypatch, stub)
     nid = _make_corpus(db_session)
     proj = _make_project(db_session, nid, tier=TIER_FULL)
-    project_narrative(db_session, proj, tier=TIER_FULL)  # 建档案缓存，放行 preflight
+    _mark_corpus_ready(db_session, nid)  # 新引擎就绪，放行 preflight
     _add_finding(db_session, proj.id)
 
     result = generate_next_segment(db_session, proj, provider=stub)
@@ -263,7 +281,7 @@ def test_fast_tier_does_not_gather_evidence(db_session, monkeypatch):
     _stub_distill_chain(monkeypatch, stub)
     nid = _make_corpus(db_session)
     proj = _make_project(db_session, nid, tier=TIER_FAST)
-    project_narrative(db_session, proj, tier=TIER_FAST)
+    _mark_corpus_ready(db_session, nid)
     _add_finding(db_session, proj.id)  # 即使库里有 findings 也不该被读进 prompt
 
     result = generate_next_segment(db_session, proj, provider=stub)
@@ -298,7 +316,7 @@ def test_retrieval_failure_is_tripped_not_fatal(db_session, monkeypatch):
     _stub_distill_chain(monkeypatch, stub)
     nid = _make_corpus(db_session)
     proj = _make_project(db_session, nid, tier=TIER_FULL)
-    project_narrative(db_session, proj, tier=TIER_FULL)
+    _mark_corpus_ready(db_session, nid)
     _add_finding(db_session, proj.id)
 
     # 不能抛异常
@@ -338,7 +356,7 @@ def test_no_evidence_falls_back_to_legacy_prompt(db_session, monkeypatch):
     _stub_distill_chain(monkeypatch, stub)
     nid = _make_corpus(db_session)
     proj = _make_project(db_session, nid, tier=TIER_FULL)
-    project_narrative(db_session, proj, tier=TIER_FULL)
+    _mark_corpus_ready(db_session, nid)
     # 不写任何 findings
 
     result = generate_next_segment(db_session, proj, provider=stub)
@@ -368,7 +386,7 @@ def test_stream_entry_also_gets_evidence(db_session, monkeypatch):
     _stub_distill_chain(monkeypatch, stub)
     nid = _make_corpus(db_session)
     proj = _make_project(db_session, nid, tier=TIER_FULL)
-    project_narrative(db_session, proj, tier=TIER_FULL)
+    _mark_corpus_ready(db_session, nid)
     _add_finding(db_session, proj.id)
 
     events = list(generate_next_segment_stream(db_session, proj, provider=stub))

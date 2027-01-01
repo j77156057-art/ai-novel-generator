@@ -58,12 +58,13 @@ def test_legacy_write_endpoints_return_409_when_frozen(client, db, monkeypatch):
     project = _project(db)
     monkeypatch.setattr(settings, "legacy_engine_frozen", True, raising=False)
     pid = project.id
+    # 2027-01-01 旧文风蒸馏引擎彻底删除：`POST /distill` 与
+    # `POST /style-narrative/repair` 两条路由已从 projects 路由移除
+    # （现在是 404，不再是 guard 的 409），故只保留仍存在且仍受
+    # `legacy_engine_frozen` 保护的口径写入端点。
     cases = [
-        ("post", f"/api/projects/{pid}/distill", {"tier": "fast"}),
         ("post", f"/api/projects/{pid}/style-narrative/personas",
          {"name": "阿明", "persona": {"性格": "冷静"}}),
-        ("post", f"/api/projects/{pid}/style-narrative/repair",
-         {"word": "然而"}),
     ]
     for method, url, body in cases:
         resp = getattr(client, method)(url, json=body) if body is not None \

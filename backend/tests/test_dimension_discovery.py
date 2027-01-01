@@ -231,7 +231,7 @@ def test_v9_gap_dimensions_registered():
 
 def test_v9_gap_dimensions_have_definitions():
     """4 个缺口维度必须有定义——它们走通用 prompt，没定义模型不知道提炼什么。"""
-    from app.style.narrative import BUILTIN_DIM_DEFINITIONS
+    from app.style.narrative_dimensions import BUILTIN_DIM_DEFINITIONS
 
     for name in ("比喻与修辞", "用词偏好", "段落过渡", "语气正式度"):
         assert BUILTIN_DIM_DEFINITIONS.get(name), f"{name} 缺定义"
@@ -239,19 +239,16 @@ def test_v9_gap_dimensions_have_definitions():
 
 def test_v9_gap_dimensions_not_in_fast_tier():
     """快速档只验证管线，缺口维度不该进。"""
-    from app.style.narrative import _FAST_TIER_DROP_DIMENSIONS
+    from app.style.tier_config import _FAST_TIER_DROP_DIMENSIONS
 
     for name in ("比喻与修辞", "用词偏好", "段落过渡", "语气正式度"):
         assert name in _FAST_TIER_DROP_DIMENSIONS
 
 
-def test_v9_gap_dimensions_have_render_quota():
-    """缺口维度必须有渲染配额，否则蒸馏出来也进不了提示词。"""
-    from app.style.narrative import RENDER_MODE_ORIGINAL, RENDER_PRESETS
-
-    preset = RENDER_PRESETS[RENDER_MODE_ORIGINAL]
-    for name in ("比喻与修辞", "用词偏好", "段落过渡", "语气正式度"):
-        assert preset.limit_for(name) > 0, f"{name} 没有渲染配额"
+# 2027-01-01 旧文风蒸馏引擎删除：`RENDER_PRESETS` / `RENDER_MODE_ORIGINAL`
+# 随 `app.style.narrative` 消失（旧档案渲染层整体删除），原用例
+# `test_v9_gap_dimensions_have_render_quota` 断言的「渲染配额」已不存在，
+# 故删除该用例；维度白名单/定义/快档剔除仍在（见上面两条）。
 
 
 # ── agent 接入（2026-12-07：从独立页面改为 agent 提供）────────────────
@@ -501,7 +498,7 @@ def test_adopted_dimensions_fingerprint_changes_after_adopt():
 
 def test_narrative_fingerprint_includes_adopted_dims():
     from app.style.dimension_discovery import decide_candidate
-    from app.style.narrative import narrative_fingerprint
+    from app.style.content_hash import narrative_fingerprint
 
     session, row = _session_with_candidate("verified")
     try:

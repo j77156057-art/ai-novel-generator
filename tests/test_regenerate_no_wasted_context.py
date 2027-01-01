@@ -484,8 +484,13 @@ def test_only_style_fit_touches_chunks_not_whole_rows(db_session):
     整文加载），**禁止**整行加载（`novel_chunks.id,` 与 `novel_chunks.text` 同时出现，
     那是 `hybrid_search` / `sample_style_exemplars` 的特征形状）。
 
-    夹具：2 本语料 + `style_narrative` 指纹**自然命中**（不 patch
-    `_require_distill_ready`，让它走真实判据）+ `style_profile` 冷（必然触发拟合）。
+    夹具：2 本语料 + 新引擎就绪（不 patch `_require_distill_ready`，让它走真实
+    判据）+ `style_profile` 冷（必然触发拟合）。
+
+    2027-01-01 旧文风蒸馏引擎删除：预检里「旧 `style_narrative` 指纹命中即放行」
+    的分支已随旧引擎消失，`_require_distill_ready` 现在只认新引擎判据
+    （`corpus_pipeline` status=done + 书级 `project_id=0` 规则卡）。夹具按新判据
+    补齐（两本书都标 done，任一本有 active 卡即可），断言口径不变。
     """
     proj, novel_ids = _fixture(db_session, title="档案边界")
     assert len(novel_ids) == 2, "本用例要 2 本语料，才能让档案加载与整行加载都可辨"
@@ -500,15 +505,17 @@ def test_only_style_fit_touches_chunks_not_whole_rows(db_session):
     ))
     db_session.commit()
 
-    from app.style.narrative import narrative_fingerprint
+    # 新引擎就绪夹具：pipeline done + 书级 active 规则卡，让预检走真实判据放行。
+    from app.models import StyleRuleCard
 
-    # 叙事档案：写入与 `_require_distill_ready` / `project_narrative` 完全一致的指纹，
-    # 于是「预检放行」与「档案缓存命中」都走**真实**代码路径，不靠 patch。
-    proj.style_narrative = {
-        "fingerprint": narrative_fingerprint(novel_ids),
-        "rules": {"人物描写手法": [{"rule": "出场先写环境再写人（证据：她抬起头）"}]},
-        "forbidden": {"禁用转折词": ["就在这时"]},
-    }
+    for nid in novel_ids:
+        novel = db_session.get(RawNovel, nid)
+        novel.pipeline_json = {"status": "done", "rules": {"precision": 0.9}}
+    db_session.add(StyleRuleCard(
+        project_id=0, card_id=f"ind_{novel_ids[0]}", dim="narrative",
+        text="出场先写环境再写人", source={"novel_id": novel_ids[0]},
+        status="active",
+    ))
     db_session.commit()
 
     statements: list[str] = []
@@ -591,15 +598,16 @@ def test_only_style_fit_touches_chunks_not_whole_rows(db_session):
 
 
 def test_regenerate_works_with_zero_kg_events(db_session, monkeypatch):
-    """KG 空项目（零事件）重生成必须成功，且提示写明「尚无已抽取剧情」。
+    """KG 空项目（零事件）重生成必须成功，不因缺时间线打成 500。
 
     修复前：`engine._narrative_timeline` 在无 `KgEvent` 时返回 None，而续写
     渲染契约（`_render_kg_timeline`）要求 timeline 必填 → `describe_narrative`
     抛 ValueError → 接口 500。修复后返回最小空时间线，生成链路正常走完。
 
-    这里**必须**给一个非空叙事档案：`_narrative_block` 在档案为空时直接返回
-    ""，连时间线都不渲染——那样即使 timeline 是 None 也不会触发 ValueError，
-    测不到原来的故障路径。
+    2027-01-01 旧文风蒸馏引擎删除：`_narrative_block` 现在恒返回空串
+    （旧叙事档案提示块已退役），原来那条「system 里必须写明『尚无已抽取剧情』」
+    的渲染文案断言随之失去被测行为，删除；保留「零 KG 事件仍能走完并产出 done
+    事件」这条不变式（它锁的是收尾链路不因空时间线崩，与渲染文案无关）。
     """
     monkeypatch.setattr(engine_mod, "_require_distill_ready", lambda db, p: None)
     monkeypatch.setattr(engine_mod, "_style_profile", lambda db, p: None)
@@ -627,13 +635,8 @@ def test_regenerate_works_with_zero_kg_events(db_session, monkeypatch):
         "零事件项目重生成未产出 done 事件（很可能仍抛 ValueError 被打成 500）"
     )
     assert prov.systems, "重生成未把提示词交给 provider"
-    # 第一次 chat 是时间线节点规划（不带 constraints），真正的生成调用才带
-    # constraints；按 constraints 非空定位生成用的 system prompt。
-    gen_idx = next(i for i, c in enumerate(prov.constraints) if c is not None)
-    assert "尚无已抽取剧情" in prov.systems[gen_idx], (
-        "KG 空项目的时间线块必须写明「尚无已抽取剧情」，"
-        "不能让模型把「没有时间线」误读成可以自由编造此前事件"
-    )
+    # 真正的生成调用才带 constraints（第一次 chat 是时间线节点规划）。
+    assert any(c is not None for c in prov.constraints), "生成调用没带 constraints"
 
 
 # ---------------------------------------------------------------------------

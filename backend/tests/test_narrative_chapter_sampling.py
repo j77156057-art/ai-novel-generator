@@ -1,11 +1,16 @@
-"""验证叙事蒸馏的章节加载与采样口径（2026-11-12 采样 bug 修复）。
+"""验证章节加载与合并口径（`app/style/chapter_sampling.py`，新引擎共用层）。
+
+2027-01-01 旧文风蒸馏引擎彻底删除时收缩：旧蒸馏的档位采样
+（`sample_chapters_for_tier` / `_sample_chapters_v6` / `_sample_chapters_fixed`
+/ `MIN_CHAPTERS_PER_CHUNK`）与漂移「首/尾 5 章」口径随 `app.style.narrative`
+消失，对应 5 条用例（full 档读全本、比例采样、fixed 采样、对白章优先、
+漂移首尾）删除。保留的 `_load_novel_chapters` / `_merge_rows_into_chapters`
+仍在新引擎使用（`content_hash.py`、`digest.py`、`dimension_discovery.py`
+都从这里取语料）。
 
 覆盖：
 - `_load_novel_chapters` 按 chapter_no + idx 排序，并把同章块拼回整章
-- full 档读全本（ratio=1.0），不再做 30% 抽样
-- 蒸馏块固定 5 章一块，块间 chapter_range 严格递增且不交叉
-- fast/balanced 的「取后 2/3」按真实章节计算
-- 漂移使用的首/尾 5 条是真实前 5 章 / 后 5 章
+- chapter_no 为空时退回 idx 作章号
 """
 import os
 import sys
@@ -15,16 +20,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from sqlalchemy import Column, Integer, MetaData, Table, Text, create_engine
 from sqlalchemy.orm import Session
 
-from app.style.narrative import (
-    MIN_CHAPTERS_PER_CHUNK,
-    TIER_FULL,
-    _load_novel_chapters,
-    _merge_rows_into_chapters,
-    _sample_chapters_fixed,
-    _sample_chapters_v6,
-    resolve_tier,
-    sample_chapters_for_tier,
-)
+from app.style.chapter_sampling import _load_novel_chapters, _merge_rows_into_chapters
 
 FAILED = []
 PASSED = []
@@ -96,82 +92,9 @@ def test_merge_without_chapter_no():
     check("chapter_no 为空时退回 idx 作章号", merged == [(1, "a"), (2, "b")])
 
 
-def test_full_tier_reads_whole_book():
-    # 完整档 = 读全本：100 章全部返回，不再按 30% 抽样。
-    chapters = [(i, "文" * 12000) for i in range(1, 101)]
-    sampled = sample_chapters_for_tier(chapters, resolve_tier(TIER_FULL))
-
-    check("full 档读全本 = 100 章", len(sampled) == 100)
-    check("full 档保留整章正文", all(len(t) == 12000 for _, t in sampled))
-    check("full 档总字数 = 全书", sum(len(t) for _, t in sampled) == 1200000)
-    check("full 档章节号严格递增", [c[0] for c in sampled] == sorted(c[0] for c in sampled))
-
-
-def test_percentage_sampling_still_works():
-    # 比例轴仍保留：sample_cap / 其它档位按比例采样时行为不变。
-    chapters = [(i, "文" * 12000) for i in range(1, 101)]
-    sampled = _sample_chapters_v6(chapters, ratio=0.3)
-
-    check("比例采样 30% = 30 章", len(sampled) == 30)
-    check("比例采样保留整章正文", all(len(t) == 12000 for _, t in sampled))
-    check("比例采样总字数不含截断", sum(len(t) for _, t in sampled) == 360000)
-    check("比例采样章节号严格递增", [c[0] for c in sampled] == sorted(c[0] for c in sampled))
-
-
-def test_fixed_sampling_semantics():
-    chapters = [(i, "文" * 12000) for i in range(1, 101)]
-    sampled = _sample_chapters_fixed(chapters, 30)
-    nos = [c[0] for c in sampled]
-
-    check("balanced/fast 取 30 章", len(sampled) == 30)
-    check("balanced/fast 跳过前 1/3 章", min(nos) > 33)
-    check("balanced/fast 章节号严格递增", nos == sorted(nos))
-    check("balanced/fast 保留整章正文", all(len(t) == 12000 for _, t in sampled))
-
-
-def test_full_sampling_prefers_dialogue_chapters():
-    # 100 章 × 12000 字，总字数 120 万，30% = 30 章。
-    # 第 90 章对白密集；旧版 dialogue_ratio 误用 ASCII 引号导致全为 0，
-    # 打平后按章号取前 30 章，第 90 章会被漏掉。
-    chapters = [(i, "文" * 12000) for i in range(1, 101)]
-    chapters[89] = (90, "“嗯。”" * 2400)
-    sampled = _sample_chapters_v6(chapters)
-    check("full 采样能识别中文引号对白章", 90 in [c[0] for c in sampled])
-
-
-def test_drift_head_tail_are_real_chapters():
-    chapters = [(i, f"第{i}章") for i in range(1, 101)]
-    check("漂移头部 5 条是第 1-5 章", [c[0] for c in chapters[:5]] == [1, 2, 3, 4, 5])
-    check("漂移尾部 5 条是第 96-100 章", [c[0] for c in chapters[-5:]] == [96, 97, 98, 99, 100])
-
-
-def test_chunk_ranges_are_monotonic():
-    # 蒸馏块固定 5 章一块：100 章 → 20 块，每块 chapter_range 连续且不交叉。
-    chapters = [(i, "文" * 6000) for i in range(1, 101)]
-    sampled = sample_chapters_for_tier(chapters, resolve_tier(TIER_FULL))
-    check("蒸馏块大小固定为 5 章", MIN_CHAPTERS_PER_CHUNK == 5)
-    ranges = []
-    sizes = []
-    for i in range(0, len(sampled), MIN_CHAPTERS_PER_CHUNK):
-        chunk = sampled[i:i + MIN_CHAPTERS_PER_CHUNK]
-        ranges.append((chunk[0][0], chunk[-1][0]))
-        sizes.append(len(chunk))
-    check("100 章切成 20 块", len(ranges) == 20)
-    check("每块不超过 5 章", max(sizes) <= 5)
-    check("每块 chapter_range 起点 <= 终点", all(a <= b for a, b in ranges))
-    check("块间 chapter_range 严格递增且不交叉",
-          all(ranges[i][1] < ranges[i + 1][0] for i in range(len(ranges) - 1)))
-
-
 def main():
     test_loader_orders_and_aggregates()
     test_merge_without_chapter_no()
-    test_full_tier_reads_whole_book()
-    test_percentage_sampling_still_works()
-    test_fixed_sampling_semantics()
-    test_full_sampling_prefers_dialogue_chapters()
-    test_drift_head_tail_are_real_chapters()
-    test_chunk_ranges_are_monotonic()
 
     print(f"\n结果：{len(PASSED)}/{len(PASSED) + len(FAILED)} 通过")
     if FAILED:

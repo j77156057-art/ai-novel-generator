@@ -148,16 +148,3 @@ def test_card_control_tools_are_visible_to_model():
     assert {"list_actions", "propose_operation"} <= got
 
 
-def test_legacy_actions_hidden_when_engine_frozen(monkeypatch):
-    """Phase 4：旧引擎冻结时目录不再向助手暴露旧写动作。"""
-    from app.config import settings
-
-    old = {"style_narrative_repair"}
-    monkeypatch.setattr(settings, "legacy_engine_frozen", False, raising=False)
-    keys = {item["key"] for item in list_actions()}
-    assert old <= keys
-    monkeypatch.setattr(settings, "legacy_engine_frozen", True, raising=False)
-    keys_frozen = {item["key"] for item in list_actions()}
-    assert not (old & keys_frozen)
-    for item in match_actions("重建文风档案"):
-        assert item.key not in old

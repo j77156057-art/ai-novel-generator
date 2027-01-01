@@ -16,7 +16,7 @@ import sys
 BACKEND = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(BACKEND))
 
-from app.style.narrative import _expand_names_from_corpus, _extend_name_candidates
+from app.style.character_names import _expand_names_from_corpus, _extend_name_candidates
 
 #: 语料目录：环境变量 NOVEL_DIR → 仓库的 data/seed → 本机 Downloads。
 #: 语料不随仓库分发，找不到就由调用方跳过（不写死任何绝对路径）。

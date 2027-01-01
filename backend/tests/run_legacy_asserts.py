@@ -3,13 +3,13 @@
 """一键运行 backend/tests/ 下的脚本式断言工具（非 pytest 测试）。
 
 背景：
-    backend/tests/ 下的 5 个 test_*.py 不是 pytest 用例，而是「脚本式断言工具」——
+    backend/tests/ 下的 4 个 test_*.py 不是 pytest 用例，而是「脚本式断言工具」——
     它们没有 test_* 函数，靠 main() + sys.exit() 或模块级 sys.exit() 表达成败，
     因此 pytest 对它们收集到 0 个用例（详见同目录 README.md）。
     要验证它们，只能当作普通脚本逐个执行。
 
 本脚本做的事：
-    1. 用门禁解释器（backend/venv/Scripts/python.exe）逐个 subprocess 执行这 5 个脚本；
+    1. 用门禁解释器（backend/venv/Scripts/python.exe）逐个 subprocess 执行这 4 个脚本；
     2. 固定 cwd=backend/ 并注入 PYTHONPATH=backend/，保证从任意 cwd 调用都能 import app；
     3. 捕获各自 returncode 与末尾输出，解析通过/失败数；
     4. 汇总表格式打印；任一脚本非零退出 → 本脚本整体非零退出（便于将来挂 CI）。
@@ -17,8 +17,9 @@
 判定原则（重要）：
     * 一律以子进程 returncode 为准，不做任何「白名单/豁免/特殊 hack」。
     * test_name_normalize_probe.py 用 sys.exit(0/1) 表达成败 —— 按 returncode 判定即天然正确。
-    * test_narrative_extract.py 当前有 1 条已知红（FakeDB 缺 scalars()），
-      本脚本会如实报红，绝不为了汇总好看而排除它或改判定。
+    * 2027-01-01 旧文风蒸馏引擎删除：`test_narrative_extract.py` 只测已删的
+      旧提炼链（`describe_narrative` / `project_narrative_safe` 等），整文件删除，
+      故从本清单移除（剩余 4 个仍全量执行）。
 
 用法：
     backend/venv/Scripts/python.exe backend/tests/run_legacy_asserts.py
@@ -39,11 +40,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))            # .../backend/tests
 BACKEND_DIR = os.path.dirname(HERE)                          # .../backend
 REPO_ROOT = os.path.dirname(BACKEND_DIR)                     # 仓库根
 
-# 5 个脚本式断言工具。顺序即执行顺序；不删不减，全量执行。
+# 脚本式断言工具。顺序即执行顺序；全量执行。
 LEGACY_SCRIPTS: tuple[str, ...] = (
     "test_finale_clean.py",
     "test_name_normalize_probe.py",
-    "test_narrative_extract.py",
     "test_style_exemplar.py",
     "test_style_warning.py",
 )
