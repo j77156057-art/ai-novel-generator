@@ -355,80 +355,19 @@ def _clean_voice(cards: dict[str, dict]) -> tuple[list[dict], list[dict], list[s
     return removed, deduped, fallback
 
 
-def _rule_texts(items: Any, limit: int, width: int = 220) -> list[str]:
-    """从档案条目里取 `rule` 文本，去重后截断。"""
-    out: list[str] = []
-    seen: set[str] = set()
-    for item in items or []:
-        raw = item.get("rule") if isinstance(item, dict) else item
-        text = str(raw or "").strip()
-        if not text or text in seen:
-            continue
-        seen.add(text)
-        if len(text) > width:
-            text = text[:width].rstrip() + "…"
-        out.append(text)
-        if len(out) >= limit:
-            break
-    return out
-
-
 def style_reference(profile: dict | None, *, max_chars: int = _STYLE_REF_CHARS) -> str:
-    """把蒸馏档案里「人怎么说话」的部分压成一段参考语料。
+    """旧叙事档案里「人怎么说话」的参考块 —— 已退役，恒返回空串。
 
-    只取与角色卡直接相关的三样：
+    旧实现从 `projects.style_narrative`（旧档案渲染层）拼出【对白风格】
+    【语料里的人物声音】【语料禁用表达】三段，喂给角色卡生成。旧文风蒸馏引擎
+    与旧档案渲染层已整体删除，库内 `style_narrative` 恒为空，这里不再有任何
+    可读的档案来源。
 
-    - **对白风格**：语料里对白的节奏、称谓、停顿习惯（带原句证据）；
-    - **角色声音词典**：语料里真实角色的自称/称谓/句长；
-    - **禁用表达**：作者从不用的 AI 腔词，正好当「禁用词」的反面清单。
-
-    用户反馈（2026-11-19）：「AI 自己造的卡太 AI 感了，性格、口头禅都一股 AI 味」。
-    根因是生成时只看得见项目简介，看不见参考书里人**实际怎么说话**。
-    档案为空（没选参考语料 / 没蒸馏）时返回空串，调用方按原逻辑生成。
+    签名保留：既有调用方（向导 / 项目路由）仍按原样传 `projects.style_narrative`；
+    `style_ref` 为空时 `_build_user` 本来就不追加这一段（见 `if style_ref:`）。
     """
-    if not isinstance(profile, dict) or not profile:
-        return ""
-    try:
-        from app.style.layers import method_rules, normalize_layers
-        from app.style.narrative_dimensions import CHARACTER_VOICE_DIMENSION
-    except Exception:  # noqa: BLE001 —— 拿不到档案不该阻断建卡
-        return ""
-
-    try:
-        method = method_rules(profile)
-    except Exception:  # noqa: BLE001
-        return ""
-
-    dialogue = _rule_texts(method.get("对白风格"), 3)
-    voice = _rule_texts(method.get(CHARACTER_VOICE_DIMENSION), 4)
-
-    forbidden_map = {}
-    try:
-        forbidden_map = normalize_layers(profile).get("forbidden") or {}
-    except Exception:  # noqa: BLE001
-        forbidden_map = profile.get("forbidden") or {}
-    forbidden_lines: list[str] = []
-    for group, items in list(forbidden_map.items())[:3]:
-        # 禁用词多是「他知道，」这种带尾标点的片段，拼成清单前先收干净。
-        words = [w.rstrip("，,、。 ") for w in _rule_texts(items, 4, width=24)]
-        words = [w for w in words if w]
-        if words:
-            forbidden_lines.append(f"- {group}：{'、'.join(words)}")
-
-    parts: list[str] = []
-    if dialogue:
-        parts.append("【对白风格】\n" + "\n".join(f"- {x}" for x in dialogue))
-    if voice:
-        parts.append(
-            "【语料里的人物声音（借自称/称谓/句长的习惯，不要照搬人名与门派）】\n"
-            + "\n".join(f"- {x}" for x in voice))
-    if forbidden_lines:
-        parts.append("【语料禁用表达（写卡时不要用这些词/句式）】\n"
-                     + "\n".join(forbidden_lines))
-    text = "\n\n".join(parts)
-    if len(text) > max_chars:
-        text = text[:max_chars].rstrip() + "…"
-    return text
+    # 旧叙事档案已退役：不再读任何档案字段（对白风格/人物声音/禁用表达）。
+    return ""
 
 
 

@@ -267,25 +267,6 @@ ACTIONS: tuple[ActionSpec, ...] = (
         read_tool="query_ai_flavor_memory",
         triggers=("ai腔", "AI 腔", "机器味", "翻译腔"),
     ),
-    ActionSpec(
-        key="retrieval_trace",
-        title="查检索轨迹",
-        summary="查看最近检索的命中与空召回，判断检索是否跑偏；只读。",
-        category="read",
-        policy="auto_read",
-        read_tool="inspect_retrieval_trace",
-        triggers=("检索轨迹", "召回", "检索跑偏", "检索结果"),
-    ),
-    ActionSpec(
-        key="catalog_browse",
-        title="浏览作品目录",
-        summary="浏览分卷/章节结构；只读。",
-        category="read",
-        policy="auto_read",
-        read_tool="browse",
-        triggers=("目录", "章节列表", "分卷", "有哪些章"),
-    ),
-
     # ---------- propose_write：助手提出、用户点确认 ----------
     ActionSpec(
         key="invoke_generation",

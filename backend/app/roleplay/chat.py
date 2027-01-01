@@ -53,60 +53,6 @@ import time
 
 logger = logging.getLogger(__name__)
 
-#: 角色人设约束（来自图谱抽取）里的角色条目 → 渲染成「你是谁」。
-def _character_profile_block(style_narrative: dict | None, character: str) -> str:
-    """这个角色的档案（关系网/性格），取自叙事档案的 characters 层。"""
-    entries = ((style_narrative or {}).get("characters") or [])
-    if not entries or not character:
-        return ""
-    try:
-        from app.generation.scene_contract import select_l2_profiles
-        from app.style.character_profile import render_character_profile
-    except Exception:  # noqa: BLE001 —— 拿不到档案不该阻断对话
-        return ""
-    try:
-        sel = select_l2_profiles(
-            entries, active_names=[], roleplay_name=character, max_profiles=1,
-        )
-        if not sel:
-            return ""
-        return render_character_profile(sel[0], relation_depth="brief")
-    except Exception:  # noqa: BLE001
-        return ""
-
-
-def _voice_block(style_narrative: dict | None, character: str) -> str:
-    """这个角色**自己**的说话方式（声音词典里只取他这一条）。
-
-    几个角色的腔调一起给 ⇒ 演串味（实测），所以这里按「名字：」前缀筛。
-    feat 的 `describe_narrative` 没有按角色筛的入参，直接读声音词典那一维。
-    """
-    wanted = (character or "").strip()
-    if not style_narrative or not wanted:
-        return ""
-    try:
-        from app.style.layers import method_rules
-        from app.style.narrative_dimensions import (
-            CHARACTER_VOICE_DIMENSION,
-            _VOICE_NAME_PREFIX_RE,
-        )
-
-        items = method_rules(style_narrative).get(CHARACTER_VOICE_DIMENSION) or []
-    except Exception:  # noqa: BLE001 —— 拿不到声音词典不该阻断对话
-        return ""
-    for item in items:
-        raw = item.get("rule", "") if isinstance(item, dict) else str(item)
-        m = _VOICE_NAME_PREFIX_RE.match(raw)
-        if not m:
-            continue
-        if m.group(0).rstrip("：: ").strip() != wanted:
-            continue
-        body = _VOICE_NAME_PREFIX_RE.sub("", raw, count=1).strip()
-        if body:
-            return body
-    return ""
-
-
 def _new_voice_block(db, project, character: str) -> str:
     """新引擎角色的**声纹卡**块（Phase 2）：说话习惯 + 少量原句样本。
 
@@ -175,13 +121,10 @@ def _new_voice_block(db, project, character: str) -> str:
 
 SYSTEM_TEMPLATE = """你现在扮演《{book_title}》里的{character}。
 
-{profile_block}
 {new_profile_block}
 {new_voice_block}
 {voice_block}
 {digest_block}
-【你说话的方式】
-{voice}
 【你知道的和你只是听到的】
 下面每一段都标了来源：
 - 标「他亲历」的，可以当成你自己的经历说；
@@ -212,7 +155,6 @@ def build_system(
     character: str,
     *,
     book_title: str = "",
-    style_narrative: dict | None = None,
     timeline_block: str = "",
     digest_block: str = "",
     new_profile_block: str = "",
@@ -224,18 +166,14 @@ def build_system(
     它补的是检索补不了的那一块：检索能找到他**说过**的话，
     找不到他**面对某件事会怎么反应**。
     """
-    profile = _character_profile_block(style_narrative, character)
-    voice = _voice_block(style_narrative, character)
     title = book_title or getattr(project, "title", "") or "参考书"
     return SYSTEM_TEMPLATE.format(
         book_title=title,
         character=character,
-        profile_block=("【你是谁】\n" + profile) if profile else "",
         new_profile_block=new_profile_block,
         new_voice_block=new_voice_block,
         voice_block=("\n" + timeline_block) if timeline_block else "",
         digest_block=("\n" + digest_block) if digest_block else "",
-        voice=voice or "（没有这个角色的说话方式参考 —— 用你自己的日常口吻说话。）",
     )
 
 
@@ -368,16 +306,6 @@ def run_chat(
     except Exception:  # noqa: BLE001 —— 摘要是增强，取不到不该阻断对话
         digest_block = ""
 
-    style_narrative = getattr(project, "style_narrative", None) or {}
-    # 角色档案的证据回填：老档案没有 claim 账本 ⇒ 整个档案渲染成空串 ⇒
-    # 模型拿不到「他经历过什么」。回填走字段级事实核验（零模型调用）。
-    if style_narrative.get("characters"):
-        try:
-            from app.generation.engine import _backfill_character_evidence
-
-            style_narrative = _backfill_character_evidence(db, project, style_narrative)
-        except Exception:  # noqa: BLE001 —— 回填失败不该阻断对话
-            pass
     # —— 新引擎人物档案（lite/deep）注入 ——
     # 旧路径只认 `style_narrative.characters`（旧蒸馏产物）；新引擎项目的
     # 参考书人物档案在 `style_character_profiles` 里，不接这条线的话
@@ -398,7 +326,7 @@ def run_chat(
     except Exception as exc:  # noqa: BLE001 —— 声纹是增强，不阻断对话
         logger.warning("角色对话声纹注入失败: %s", exc)
     system = build_system(
-        project, name, style_narrative=style_narrative,
+        project, name,
         timeline_block=timeline_block,
         digest_block=digest_block,
         new_profile_block=new_profile_block,

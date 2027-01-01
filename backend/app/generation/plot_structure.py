@@ -1,20 +1,16 @@
 """规划层的「剧情结构」参考：作者**怎么搭故事**，而不只是怎么写句子。
 
-## 为什么单独一层
+## 只有一个来源
 
-蒸馏产物里有一千多条讲**故事怎么排**的规则（剧情编排模式 / 节拍序列 /
-伏笔与悬念设计）。它们以前只进**正文层**（`describe_narrative`），
-当"怎么写"用；**规划层**（剧情圣经 + 因果节点）一份也看不到。
-
-结果就是：模型写大纲时手里只有 premise + 类型套话提示 + 文风提示，
-于是产出的是**它默认的网文套路**——句子可能像作者，骨架却是通用的。
+旧叙事档案（`projects.style_narrative`，旧蒸馏产物）已随旧引擎退役：本模块
+不再从档案的「剧情编排模式 / 节拍序列 / 伏笔与悬念设计」三维挑规则，结构参考
+只读新引擎的书级产物 `app/style/structure_library.structure_rules_for_project`
+（结构统计 + 编排卡）。它是结构化/确定性的，不含参考书专名，不需要专名表。
 
 ## 三条纪律
 
 1. **只取结构维**：句子怎么写（语序/段落/对白/战斗）由正文层负责，这里不重复。
-2. **专名安全**：结构规则里可能有参考书的人名地名。**没有可用专名表就不给**
-   （fail closed）——给了等于把参考书世界观灌进用户的剧情规划。脱敏后仍带
-   占位符的规则整条丢弃：它绑定了参考书的具体卡司，不是可迁移的结构。
+2. **不含参考书卡司**：新引擎产物已脱去专名；提示词里只给骨架，不给具体情节。
 3. **按上下文挑，不全塞**：一次规划提示词不能塞上千条。按与剧情上下文的字面重合度
    每维取几条（确定性，不需要检索服务）。
 """
@@ -23,90 +19,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
-#: 结构三维：只讲「故事怎么排」，不讲「句子怎么写」。
-#:
-#: **不含「高频场景模板」**：该维度已被 `style/narrative.py` 停用
-#: （`DEPRECATED_DIMENSIONS`）——实测 3,448 条里 97.8% 是逐章剧情摘要，
-#: 没有可复用的结构信号，且专名与具体情节最密（脱敏后仅 70 条不含专名）。
-STRUCTURE_DIMS: tuple[str, ...] = (
-    "剧情编排模式",     # 情节怎么组织
-    "节拍序列",         # 一场冲突的 5~7 步推进
-    "伏笔与悬念设计",   # 钩子 / 伏笔 / 回收
-)
-
 #: 每维给规划层的条数上限。
 DEFAULT_PER_DIM = 4
-
-_EVIDENCE = re.compile(r'（证据[:：]\s*([\s\S]+?)\s*[)）]\s*$')
-
-
-def _rule_text(item: Any) -> str:
-    """规则正文：剥掉内嵌引文（视图里不该带参考书原句）。"""
-    raw = item.get("rule") if isinstance(item, dict) else str(item)
-    raw = (raw or "").strip()
-    match = _EVIDENCE.search(raw)
-    if match:
-        raw = raw[:match.start()].strip()
-    return raw
-
-
-def structure_rules(
-    profile: dict | None,
-    *,
-    redactors: dict[int, Any] | None = None,
-    fragment_patterns: dict[int, re.Pattern[str]] | None = None,
-) -> dict[str, list[str]]:
-    """从档案里取结构维的规则正文（剥引文；给了 redactors 就按来源书脱敏）。
-
-    每条规则按**自己的 `novel_id`** 选 Redactor：一个项目可以选多本参考书，
-    A 书的表管不住 B 书的人名。来源书没有可用专名表 / 规则没有来源字段 →
-    整条丢弃（fail closed），不拿别的书的表去凑。
-
-    三类规则会被丢弃：
-
-    1. 脱敏后仍带占位符 —— 写的是参考书的具体卡司（"＃N 在 ＃M 留下后手"），
-       属于抄情节而不是学结构；
-    2. 命中「判定为专名、但被当残片剔掉」的词 —— 它们不在表里，Redactor 不会
-       替换，只看占位符会漏掉（"九幽龙魔线"）；
-    3. 来源书缺表 / 无 `novel_id` —— 无法保证脱敏，不给。
-    """
-    from app.style.entities import PLACEHOLDER_MARK
-    from app.style.layers import method_rules
-
-    method = method_rules(profile)
-    out: dict[str, list[str]] = {}
-    for dim in STRUCTURE_DIMS:
-        items: list[str] = []
-        for item in (method.get(dim) or []):
-            text = _rule_text(item)
-            if not text:
-                continue
-            if redactors is not None:
-                nid = item.get("novel_id") if isinstance(item, dict) else None
-                if nid is None:
-                    continue
-                try:
-                    nid = int(nid)
-                except (TypeError, ValueError):
-                    continue
-                redactor = redactors.get(nid)
-                if redactor is None:
-                    continue
-                try:
-                    text = redactor.redact(text)
-                except Exception:  # noqa: BLE001 - 脱敏失败就不给这条
-                    continue
-                if PLACEHOLDER_MARK in text:
-                    continue
-                frag = (fragment_patterns or {}).get(nid)
-                if frag is not None and frag.search(text):
-                    continue
-            if text and text not in items:
-                items.append(text)
-        if items:
-            out[dim] = items
-    return out
-
 
 def _bigrams(text: str) -> set[str]:
     compact = re.sub(r"\s+", "", text or "")
@@ -224,69 +138,27 @@ def for_project(db, project, context: str, *,
                 per_dim: int = DEFAULT_PER_DIM) -> tuple[dict[str, list[str]], str]:
     """给规划层取结构参考。返回 (选择结果, 说明)。
 
-    没有已落库档案 / 没有结构维 / 没有可用专名表 → 一律不给（fail closed），
-    并在说明里写清原因，让调用方能把它显示出来而不是静默降级。
+    旧叙事档案已退役：`project.style_narrative` 恒为空，没有「旧档案里的结构维」
+    可读了。结构参考只走新引擎（Round46）的书级「结构统计 + 编排卡」。
+    新引擎产物也为空 → 不给（fail closed），并在说明里写清原因，
+    让调用方能把它显示出来而不是静默降级。
     """
-    profile = getattr(project, "style_narrative", None)
-    if profile:
-        try:
-            from app.style.corpus_pipeline import corpus_engine_preferred
+    # 旧叙事档案已退役：不再读 `project.style_narrative` 的结构维。
+    # 新引擎（Round46）只给书级「结构统计 + 编排卡」：结构化/确定性、不含专名，
+    # 所以不需要专名表。
+    try:
+        from app.style.structure_library import structure_rules_for_project
 
-            if corpus_engine_preferred(db, project):
-                profile = None  # Phase 1：新引擎优先，走下面的新结构路径
-        except Exception:  # noqa: BLE001 —— 判定失败保持旧路径
-            pass
-    if not profile:
-        # 新引擎（Round46）：没有旧 style_narrative，改读书级「结构统计 + 编排卡」。
-        # 这两类产物是结构化/确定性的，不含参考书专名，所以不需要专名表。
-        try:
-            from app.style.structure_library import structure_rules_for_project
-
-            rules = structure_rules_for_project(db, project)
-        except Exception:  # noqa: BLE001 —— 结构参考是增强，失败退回「不给」
-            rules = {}
-        if rules:
-            picked = select(rules, context, per_dim=per_dim)
-            total = sum(len(v) for v in rules.values())
-            given = sum(len(v) for v in picked.values())
-            return picked, (f"新引擎结构参考：{total} 条候选 → 每维取 {per_dim} 条"
-                             f"（实际给出 {given} 条）")
-        return {}, "无已落库的叙事档案（新引擎结构产物也为空）→ 不给剧情结构参考"
-    rules = structure_rules(profile)
-    if not rules:
-        return {}, "档案里没有结构维 → 不给剧情结构参考"
-    novel_ids = list(getattr(project, "reference_novel_ids", None) or [])
-    if not novel_ids:
-        return {}, "未选择参考语料 → 不给剧情结构参考"
-    from app.style.entities import Redactor
-    from app.style.entity_store import entity_entries, fragment_names, load_table
-
-    redactors = {}
-    fragment_patterns = {}
-    for raw_id in novel_ids:
-        try:
-            nid = int(raw_id)
-        except (TypeError, ValueError):
-            continue
-        table = load_table(nid)
-        if not entity_entries(table):
-            continue
-        redactors[nid] = Redactor(table)
-        # 残片名（判定为专名但被当残片剔掉）：Redactor 不替换它们，只能靠检测拦。
-        frags = sorted(fragment_names(nid, table), key=len, reverse=True)
-        if frags:
-            fragment_patterns[nid] = re.compile("|".join(re.escape(w) for w in frags))
-    if not redactors:
-        return {}, "参考语料还没有可用的专名表 → 结构规则可能含参考书专名，不给（fail closed）"
-    rules = structure_rules(
-        profile, redactors=redactors, fragment_patterns=fragment_patterns
-    )
-    if not rules:
-        return {}, "结构规则全部绑定了参考书专名（或来源书缺专名表）→ 不给"
-    picked = select(rules, context, per_dim=per_dim)
-    total = sum(len(v) for v in rules.values())
-    given = sum(len(v) for v in picked.values())
-    return picked, f"剧情结构参考：{total} 条候选 → 每维取 {per_dim} 条（实际给出 {given} 条）"
+        rules = structure_rules_for_project(db, project)
+    except Exception:  # noqa: BLE001 —— 结构参考是增强，失败退回「不给」
+        rules = {}
+    if rules:
+        picked = select(rules, context, per_dim=per_dim)
+        total = sum(len(v) for v in rules.values())
+        given = sum(len(v) for v in picked.values())
+        return picked, (f"新引擎结构参考：{total} 条候选 → 每维取 {per_dim} 条"
+                         f"（实际给出 {given} 条）")
+    return {}, "新引擎结构产物也为空 → 不给剧情结构参考"
 
 
 def structure_block(
@@ -294,8 +166,8 @@ def structure_block(
 ) -> tuple[str, str]:
     """给规划层的一段可注入文本 + 说明（取不到就空串 + 原因）。
 
-    与 `for_project` 同一套 fail-closed 口径：无档案 / 无结构维 / 无专名表
-    都不注入，避免把参考书的人物地名带进本书的结构规划。
+    与 `for_project` 同一套 fail-closed 口径：新引擎结构产物为空就不注入，
+    不拿通用套路硬塞进本书的结构规划。
     """
     picked, note = for_project(db, project, context, per_dim=per_dim)
     lines: list[str] = []

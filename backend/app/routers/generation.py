@@ -34,7 +34,7 @@ from app.generation import (
     generate_loop,
     generate_next_segment,
 )
-from app.generation.engine import _apply_gate_limits, _catalog_skeleton, _narrative_entity_names, _style_info, _style_narrative, _style_profile, _style_source_ids, _next_segment_no, current_node_prompt, is_short_project, short_part_sizes, preflight_timeline_gate, _timeline_progress, _chapter_ordinal, _authorial_prompt_block, _authorial_gate_waiver
+from app.generation.engine import _apply_gate_limits, _narrative_entity_names, _style_info, _style_narrative, _style_profile, _style_source_ids, _next_segment_no, current_node_prompt, is_short_project, short_part_sizes, preflight_timeline_gate, _timeline_progress, _chapter_ordinal, _authorial_prompt_block, _authorial_gate_waiver
 from app.generation.continuity_guard import ContinuityBlocked
 from app.generation.narrative_runtime import NarrativeRuntimeBlocked
 from app.generation.length_guard import LengthBlocked
@@ -989,7 +989,6 @@ def generate_plan(body: GeneratePlanBody, db: Session = Depends(get_db)) -> dict
         style_source_ids=_style_source_ids(proj),
         # 预检必须与真实生成同口径：首段裁剪/角色卡遮蔽/压缩趋势降权都在这里生效。
         is_opening=not ctx["prior_blocks"] and not ctx["prior_summaries"],
-        catalog_skeleton=None if short else _catalog_skeleton(db, proj),
         max_chars=short_max,
         narrative_entity_names=_narrative_entity_names(db, proj),
         work_type=getattr(proj, "work_type", "serial"),

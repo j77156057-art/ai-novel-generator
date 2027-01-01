@@ -51,8 +51,8 @@ def list_characters(project_id: int, db: Session = Depends(get_db)) -> dict:
 
     - `project` —— **这个项目里的角色**（剧情圣经 + 项目实体表里的）。数量少，
       而且通常就是用户想扮演的那几个 ⇒ 默认展示这组。
-    - `reference` —— **参考书里的角色**（叙事档案的「角色声音词典」里有全套）。
-      实测参考书甲一把就有 285 个 ⇒ 铺开一屏没法用，所以折叠 + 可搜索。
+    - `reference` —— **参考书里的角色**。旧来源是叙事档案的「角色声音词典」，
+      随旧蒸馏引擎删除后已恒为空；保留该键以兼容既有前端契约。
 
     两组都要给：只给一组，用户会觉得「书里明明有这个人却选不到」。
 
@@ -66,21 +66,20 @@ def list_characters(project_id: int, db: Session = Depends(get_db)) -> dict:
 
     ⇒ 改用 `kg_entities`（见 `app/roleplay/roster.py`）。别名折叠显示，不单独占格。
 
-    ## 参考组剔掉「作者感言」条目
+    ## 参考组已退役
 
-    声音词典里混进了**作者对读者说话**的样本（"面对读者时语气亲切随和""求月票"），
-    蒸馏时把台词里的某个词当成了角色名（「相当」「简单」…）。
-    只剔**强作者信号**（月票/请假/上架感言/订阅…）：实测零误伤。
+    旧实现从叙事档案的「角色声音词典」取参考书角色，并剔掉「作者对读者说话」
+    的样本；旧蒸馏引擎删除后该档案恒为空，参考组不再有任何来源（恒为空）。
     """
     project = _require_project(db, project_id)
     from app.generation.engine import _roleplay_character_name
-    from app.roleplay.roster import is_author_talk, project_characters
+    from app.roleplay.roster import project_characters
 
     project_chars: list[str] = []
     aliases_by_name: dict[str, list[str]] = {}
+    # 旧叙事档案已退役：参考书角色组无来源，恒为空（返回键保留，接口不变）。
     reference_chars: list[str] = []
     seen_p: set[str] = set()
-    seen_r: set[str] = set()
 
     def _add(bucket: list[str], seen: set[str], nm: str) -> None:
         nm = (nm or "").strip()
@@ -88,22 +87,8 @@ def list_characters(project_id: int, db: Session = Depends(get_db)) -> dict:
             seen.add(nm)
             bucket.append(nm)
 
-    # ① 参考书里的角色（声音词典，每条以「名字：」开头）
-    try:
-        from app.style.layers import method_rules
-        from app.style.narrative_dimensions import CHARACTER_VOICE_DIMENSION, _VOICE_NAME_PREFIX_RE
-
-        rules = method_rules(project.style_narrative or {})
-        for item in (rules.get(CHARACTER_VOICE_DIMENSION) or []):
-            raw = item.get("rule", "") if isinstance(item, dict) else str(item)
-            # 作者跟读者说话的那几条 ⇒ 不是书里的人物，剔掉
-            if is_author_talk(raw):
-                continue
-            m = _VOICE_NAME_PREFIX_RE.match(raw)
-            if m:
-                _add(reference_chars, seen_r, m.group(0).rstrip("：: ").strip())
-    except Exception:  # noqa: BLE001 —— 取不到就给下面那组
-        pass
+    # ① 旧「参考书角色组」已退役：旧叙事档案（`app/style/layers` 的角色声音
+    #    词典）随旧蒸馏引擎删除，`project.style_narrative` 恒为空，没有来源可读。
 
     # ② 剧情圣经里用户自己写的
     bible = project.plot_bible or {}
@@ -118,11 +103,6 @@ def list_characters(project_id: int, db: Session = Depends(get_db)) -> dict:
         aliases_by_name.update(aliases)
     except Exception:  # noqa: BLE001
         pass
-
-    # 两组去重：同一个角色可能两边都有（先按项目组算，参考书组里去掉重复）
-    for nm in list(project_chars):
-        if nm in seen_r:
-            reference_chars.remove(nm)
 
     current = _roleplay_character_name(project)
     return {

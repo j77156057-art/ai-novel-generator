@@ -4757,17 +4757,6 @@ def _style_info(project: Project) -> dict | None:
     return info or None
 
 
-def _catalog_skeleton(db, project: Project) -> str | None:
-    """静态目录骨架（§5.12.1）：按项目参考书找到档案 → 已缓存的骨架文本。
-
-    骨架是导航增强，不是生成前提：未建卡 / 无参考书 / 读缓存失败都返回 None，
-    由提示词层整块跳过，绝不阻断正文生成。
-    """
-    from app.retrieval.skeleton import skeleton_for_project
-
-    return skeleton_for_project(db, project)
-
-
 def _roleplay_character_name(project: Project, reminders: dict | None = None) -> str | None:
     """角色聊天时，被扮演的是哪个角色。
 
@@ -4806,55 +4795,6 @@ def _roleplay_character_name(project: Project, reminders: dict | None = None) ->
         if nm:
             return nm
     return None
-
-
-def _backfill_character_evidence(db, project: Project, narrative: dict | None) -> dict | None:
-    """给老角色档案回填证据，让它**真的能进提示词**。
-
-    ## 为什么需要
-
-    `render_character_profile` 的门禁要求
-    `evidence_status == "located_extracts_not_semantic_proof"` ——
-    这个字段只有**带 claim 账本的新档案**才有。老档案缺这个键 ⇒
-    默认值 `unverified_legacy` ⇒ **整个角色档案渲染成空串**。
-
-    实测（《参考书甲》，8 个角色）：回填前 `render_character_profile` 返回
-    **空字符串**；回填后是 **400 字/角色**（限长后），身份、说话方式、
-    行为倾向、底线、关键经历**全在**，还附上了**原文摘录**（= 配合检索）。
-
-    ## 为什么不是「直接放行」
-
-    门禁的原意是对的：没核过的声明不该进提示词。老档案的字段值是**改写过的总结**，
-    claim 级那道判据（value 必须逐字出现在摘录里）核不了。
-    ⇒ 回填走**字段级事实核验**：字段值里的事件短语能不能在**有他出场的行**里
-    定位到（详见 `style/bio_evidence.py`）。核不上的字段**丢掉**。
-
-    零模型调用；按 (novel_id, 档案指纹) 进程内缓存。
-    """
-    if not isinstance(narrative, dict):
-        return narrative
-    chars = narrative.get("characters") or []
-    if not chars:
-        return narrative
-    # 新档案自带账本 ⇒ 不需要回填
-    if all(c.get("evidence_status") == "located_extracts_not_semantic_proof"
-           for c in chars if isinstance(c, dict)):
-        return narrative
-    novel_ids = list(getattr(project, "reference_novel_ids", None) or [])
-    if not novel_ids:
-        return narrative
-    try:
-        from app.style.bio_evidence import backfill_profiles
-
-        for nid in novel_ids:
-            filled = backfill_profiles(db, nid, chars)
-            if filled:
-                narrative = dict(narrative)
-                narrative["characters"] = filled
-                break
-    except Exception as exc:  # noqa: BLE001 —— 回填失败不该阻断生成
-        logging.getLogger(__name__).warning("角色档案证据回填失败: %s", exc)
-    return narrative
 
 
 def _style_narrative(db, project: Project) -> dict | None:
@@ -9272,7 +9212,6 @@ def _prepare_generation(
                                       outline=chapter_context or ""),
         guardrails_block=_guardrails_prompt_block(db, project),
         prose_contract_block=_prose_contract_block(project, db),
-        catalog_skeleton=None if is_short else _catalog_skeleton(db, project),
         max_chars=max_chars,
         chapter=chapter,
         chapter_context=chapter_context or None,
@@ -9529,7 +9468,7 @@ def _refine_draft(
     *,
     forbidden: dict,
     gate: dict,
-    research_notes: str | None,
+    research_notes: str | None = None,
     max_chars: int,
     chapter_range: str | None,
     gate_limits_meta: dict,
@@ -11546,17 +11485,6 @@ def _generate_next_segment_once(
     rhythm = prep.rhythm
     merge_cap = prep.merge_cap
 
-    from app.generation.author_research import (
-        backfill_adoption,
-        public_summary,
-        run_author_research,
-    )
-
-    # 自查默认关闭（settings.author_research_enabled）。关闭时只落一个
-    # `status="disabled"` 的占位，不跑工具、不调模型、不写 retrieval_logs。
-    research: dict = {
-        "enabled": False, "status": "disabled", "calls": [], "notes_block": "",
-    }
     # v2.6：节点粒度根治——per-request 传 stop token（不用单例 setter，避免跨请求污染）
     # 重写/重生成是 AI 味修复，不传 stop
     # 外部素材只走「本书素材包」（materials/hook）；旧 brief 工具轮已删除
@@ -11634,26 +11562,11 @@ def _generate_next_segment_once(
         text, max_chars, gate_limits=gate_limits_meta.get("chapter_limits")
     )
 
-    # —— 写后自查（2026-11-13 v2：缺口驱动；默认关闭）——
-    # 只有开关打开且初稿没过闸门才查；查询词由失败项反推。3–8 轮工具调用，
-    # 笔记只进重写轮。默认 `author_research_enabled=False`：段 11 实测 1/58 的
-    # 自查 token 只换来与段 9 持平的闸门表现，且段落类缺口方向相反，故不默认跑。
-    if settings.author_research_enabled and not gate.get("passed"):
-        research = run_author_research(
-            db, project, provider, ctx,
-            segment_no=written + 1,
-            gate=gate,
-            max_chars=max_chars,
-            node_prompt=node_prompt,
-            skeleton=_catalog_skeleton(db, project),
-        )
-
     # 重写轮 + 确定性校正链（同步/流式共用；顺序见 _refine_draft docstring）。
     refined = _refine_draft(
         db, project, ctx, provider, text, summary,
         forbidden=forbidden,
         gate=gate,
-        research_notes=research.get("notes_block") or None,
         max_chars=max_chars,
         chapter_range=chapter_range,
         gate_limits_meta=gate_limits_meta,
@@ -11705,13 +11618,6 @@ def _generate_next_segment_once(
         merge_info=merge_info,
     )
 
-    # 段末回填「查了有没有用」：能程序判的判（规则参数是否出现在正文、anchor 原文
-    # 是否有字面重合），判不了的显式记 unjudgeable；同时把判定的 adopted_rule_ids
-    # 写回 retrieval_logs（未回填 = 未统计，不能当成「查了不用」）。
-    author_research = public_summary(
-        research, backfill_adoption(db, research, text)
-    )
-    quality["author_research"] = author_research
     quality["writer_research"] = {
         key: prep.writer_research.get(key)
         for key in ("enabled", "status", "query", "provider", "cached", "fetched_at", "error", "sources")
@@ -11770,7 +11676,6 @@ def _generate_next_segment_once(
         "card_feedback": after["card_feedback"],
         "rewrite_info": refined.rewrite_info,
         "rewrite_rounds": refined.rewrite_rounds,
-        "author_research": author_research,
         "repetition": repetition,
         "length": (quality or {}).get("length"),
         "summary_style": (quality or {}).get("summary_style"),
@@ -11906,17 +11811,6 @@ def _generate_next_segment_stream_once(
     rhythm = prep.rhythm
     merge_cap = prep.merge_cap
 
-    # —— 写后自查（与同步版同口径：缺口驱动，只查不过的项）——
-    from app.generation.author_research import (
-        backfill_adoption,
-        public_summary,
-        run_author_research,
-    )
-
-    research: dict = {
-        "enabled": False, "status": "disabled", "calls": [], "notes_block": "",
-    }
-
     # v2.6：节点粒度根治——流式版同步传 per-request stop token
     # 外部素材只走「本书素材包」（materials/hook）；旧 brief 工具轮已删除。
     brief_blocks: list[str] = []
@@ -12013,17 +11907,6 @@ def _generate_next_segment_stream_once(
         text, max_chars, gate_limits=gate_limits_meta.get("chapter_limits")
     )
 
-    # 缺口驱动自查：默认关闭（settings.author_research_enabled），关闭时不产生工具调用。
-    if settings.author_research_enabled and not gate.get("passed"):
-        research = run_author_research(
-            db, project, provider, ctx,
-            segment_no=written + 1,
-            gate=gate,
-            max_chars=max_chars,
-            node_prompt=node_prompt,
-            skeleton=_catalog_skeleton(db, project),
-        )
-
     # 重写轮 + 确定性校正链（与同步版共用实现；顺序见 _refine_draft docstring）。
     # 这一段是正文流完之后最慢的部分（普通模式会串行调多次模型），单独报阶段，
     # 让前端轨迹显示「正在校正」而不是看起来卡死。
@@ -12033,7 +11916,6 @@ def _generate_next_segment_stream_once(
         db, project, ctx, provider, text, summary,
         forbidden=forbidden,
         gate=gate,
-        research_notes=research.get("notes_block") or None,
         max_chars=max_chars,
         chapter_range=chapter_range,
         gate_limits_meta=gate_limits_meta,
@@ -12087,11 +11969,6 @@ def _generate_next_segment_stream_once(
         draft_stream_stats=draft_stream_stats,
     )
 
-    # 段末回填采纳判定（与同步版同口径、同一函数）。
-    author_research = public_summary(
-        research, backfill_adoption(db, research, text)
-    )
-    quality["author_research"] = author_research
     quality["writer_research"] = {
         key: prep.writer_research.get(key)
         for key in ("enabled", "status", "query", "provider", "cached", "fetched_at", "error", "sources")
@@ -12133,7 +12010,6 @@ def _generate_next_segment_stream_once(
         "unlisted_characters": after["unlisted"],
         "rewrite_info": refined.rewrite_info,
         "rewrite_rounds": refined.rewrite_rounds,
-        "author_research": author_research,
         # 两条护栏的自检摘要（era 默认 report；power 为体系类型 + unknown 计数）。
         "era": {**era_prompt_meta, **refined.era_meta},
         "power": after["power_meta"],
@@ -12286,7 +12162,6 @@ def _build_generation_prompts(
                                       outline=chapter_context or ""),
         guardrails_block=_guardrails_prompt_block(db, project),
         prose_contract_block=_prose_contract_block(project, db),
-        catalog_skeleton=None if short else _catalog_skeleton(db, project),
         max_chars=max_chars,
         chapter=chapter,
         chapter_context=chapter_context,

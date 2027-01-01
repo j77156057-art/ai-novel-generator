@@ -445,52 +445,6 @@ def _method_pack_block(text: str | None) -> str:
     )
 
 
-def _catalog_skeleton_block(text: str | None) -> str:
-    """目录骨架常驻块（设计稿 §5.12.1）：只给路径名 + 条数，不塞规则正文。
-
-    固定落在【文风要求】/文风硬指标之后、【续写纪律】之前：这是原创档的常驻
-    导航块，作者写正文时先看到验收口径，再看到「可以自己查什么」。骨架自身
-    已按「通用→结构→技法」排序，这里只补一句用途说明，避免模型把条数当成
-    正文素材。
-
-    **路径键映射（2026-11-13）**：骨架渲染的是中文标签，而 `browse/search`
-    的 `path/l1` 以英文键为主。工具侧已对中文标签做归一，照标签拼路径不会再
-    空转；这里仍追加一张从 `catalog_paths` 常量生成的对照表，让模型优先用
-    英文键做精确对照，不猜键名。
-    """
-    if not text:
-        return ""
-    return (
-        "\n【检索目录（导航用）】下面只列出规则分布，供你决定查哪一类；"
-        "不要把路径名或条数写进正文。\n"
-        f"{text}\n"
-        f"{_catalog_path_keys()}\n"
-    )
-
-
-def _catalog_path_keys() -> str:
-    """五级目录的「英文键=中文标签」速查（优先用左值，中文标签也可直接使用）。"""
-    try:
-        from app.retrieval.catalog_paths import (
-            L1_LABELS, L2_LABELS, L3_LABELS, L4_LABELS,
-        )
-    except Exception:  # noqa: BLE001 —— 映射表只是导航增强，缺了不影响正文
-        return ""
-    l1 = " / ".join(f"{k}={v}" for k, v in L1_LABELS.items())
-    l2 = " / ".join(f"{k}={v}" for k, v in L2_LABELS.items())
-    l3 = " / ".join(f"{k}={v}" for k, v in L3_LABELS.items())
-    l4 = " / ".join(f"{k}={v}" for k, v in L4_LABELS.items())
-    return (
-        "【路径键（优先用英文键；中文标签也会被工具归一，可直接使用）】\n"
-        f"l1：{l1}\n"
-        f"L2 场景域：{l2}\n"
-        f"L3 节拍：{l3}\n"
-        f"L4 技法：{l4}\n"
-        "层级拼法：结构卡 `style/<L2键>/<L3键>`，技法卡 `style/<L2键>/<L4键>`；"
-        "不确定就先 `browse(level=1)` → `browse(level=2, path=\"style\")` 拿真实键。"
-    )
-
-
 #: 提示词覆写（runtime override）块标题。三个标题与
 #: `app.agents.prompt_overrides.PromptKey` 的三个槽位一一对应，**落点语义沿用
 #: 该文件 :40-66 的既有定义，不自创**：
@@ -1488,7 +1442,6 @@ def build_system_prompt(
     is_opening: bool = False,
     narrative_mode: str = "original",
     narrative_timeline: dict | None = None,
-    catalog_skeleton: str | None = None,
     max_chars: int | None = None,
     chapter: int | None = None,
     chapter_context: str | None = None,
@@ -1658,7 +1611,6 @@ def build_system_prompt(
                 f"{short_language_rule}"
             )
         opening = "你是一位短篇小说写作助手"
-        skeleton_block = ""
     else:
         discipline = (
             "【续写纪律】只输出正文；保持与上一段的连贯；不要重复已写过的内容；"
@@ -1671,10 +1623,6 @@ def build_system_prompt(
             "也不要用总结句、判断句或「从此……」式句子提前结束（写意象、动作、物件收尾不受此限）。"
         )
         opening = "你是一位长篇小说续写助手"
-        skeleton_block = (
-            _catalog_skeleton_block(catalog_skeleton)
-            if narrative_mode == "original" else ""
-        )
 
     # 省略号/感叹号：默认「节制」，但参考书自己用得多时必须以档案数字为准，
     # 否则提示词会把「贴近参考文风」和「去 AI 腔」写成互相打架的两条。
@@ -1744,7 +1692,6 @@ def build_system_prompt(
         f"{_style_rules_block(style_profile, ellipsis_rule, exclaim_rule)}"
         f"{_short_length_block(max_chars) if is_short else _length_block(max_chars)}"
         f"{gate_block}"
-        f"{skeleton_block}"
         f"{discipline}"
         f"{_override_section(_OVERRIDE_CONSTRAINT_HEADER, constraint_note)}"
     )

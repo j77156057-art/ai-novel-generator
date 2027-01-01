@@ -214,13 +214,6 @@ class Settings(BaseSettings):
     # 关闭时仍可手动调 `reap_stale_runs(db)`。
     kg_reap_stale_on_startup: bool = False
 
-    # 作者 agent 的「写后定向自查」（app.generation.author_research）。
-    # 默认关闭（2026-11-13）：段 11 实测用段 9 的 1/58 自查 token 只换来与段 9
-    # 持平的闸门表现（差 3），且段落类缺口在参考语料里方向相反，检索会帮倒忙。
-    # 保留代码与开关，需要做对照实验时显式打开；关闭时 quality_json 记
-    # `author_research.status = "disabled"`。
-    author_research_enabled: bool = False
-
     # Embedding（M2 混合检索）
     embedding_provider: str = "dashscope"  # dashscope | local
     embedding_dim: int = 1536
@@ -575,27 +568,10 @@ class Settings(BaseSettings):
     #: 默认 60 字 ≈ 1–2 行：补全是**接着作者这句话写完**，不是代写一整段。
     #: 前端可传更小的值，但不能超过这里。
     draft_ghost_max_chars: int = 60
-    #: 蒸馏**完成后自动跑一次维度发现**（2026-12-07）。
-    #:
-    #: 用户口径：「蒸馏之前助理 agent 可以派发调查任务给蒸馏 agent…蒸馏出蒸馏维度」，
-    #: 以及「加自动发现钩子」。默认开：蒸馏成功 → 读少量语料发现新维度 → 落候选账本
-    #: （只落候选，不自动采纳；采纳仍要人/agent 显式决定）。
-    #: 失败只记日志，绝不影响已成功的蒸馏。env: AUTO_DISCOVER_DIMENSIONS。
-    auto_discover_dimensions: bool = True
-    #: 叙事蒸馏**成功后自动为新档案建检索卡片索引**（2026-12-12）。
-    #:
-    #: 生成侧的【目录骨架】块依赖 `catalog_store` 里的卡表；新蒸馏档案不建卡
-    #: 会降级成「无骨架」，日志报 `CatalogNotBuilt`。建卡是纯本地计算（不调模型），
-    #: 失败只记日志，不影响已成功的蒸馏。env: AUTO_BUILD_CATALOG。
-    auto_build_catalog: bool = True
     #: 语料入库后自动跑「故事底图 → 场景类型 → 维度发现/验证/采纳 → 规则卡 →
     #: 空场景补卡」。后台任务执行，不阻塞上传；同一 content_hash 不重复跑。
     #: env: AUTO_PROCESS_CORPUS。
     auto_process_corpus: bool = True
-    #: 蒸馏**开始前自动跑一次调查**（2026-12-07）：统计语料特征 + 一次模型归纳，
-    #: 结论写进 `distill_runs.investigation_json` 留痕，不阻断蒸馏。
-    #: env: DISTILL_INVESTIGATION。
-    distill_investigation: bool = True
     #: `对白字占比` 参考线（p25/p50/p75）的**退回值**（v12，非判罚）：正常路径由
     #: 参考档案的章级分位现推，换参考书自动重推；只有无参考书/有效章不足时
     #: 才用这里。留空表示不设配置覆盖，退回常量表
