@@ -613,8 +613,8 @@ docker-compose.yml   单容器 + SQLite（可选 postgres profile）
 
 - **抽 7 个工具模块**：`prose_features.py`（128，零 LLM 文体指标）、`rule_scoring.py`（212，评分配置/数字对账/规则反馈权重）、`content_hash.py`（87，版本号/档案指纹/语料 hash）、`llm_json.py`（39）、`beat_prompt.py`（39）、`forbidden_prompts.py`（31）、`character_extract.py`（23）；`style/narrative.py` 8,328→**7,828 行**（净 -500）。
 - 迁移保留模块：`consistency`、`character_profile_store`、`forbidden_library`、`digest`、`replay`、`retrieval/build_cards`、`rule_induction`；`engine`/`projects`/`diagnostic`/`action_proposals` 的 hash/评分引用也切到新模块。合计 **21 文件、+602/-547（净 +55）**。
-- 定向 `test_style_tier` 抓到一次误删（4 个旧 prompt 函数被一并切掉）→ 已从 HEAD 原样恢复，AST 函数集合对比确认只少迁移的 13 个符号。
-- 验证：`compileall app`、`import app.main` 通过；定向 15 文件全过；全量门禁 **待回填**；代码 `1b54e34`。
+- 定向 `test_style_tier` 与 CI 抓到两次误切（4 个旧 prompt 函数、`_PACING_CLAIMS`/`_EVIDENCE_SPLIT`/`strip_rule_evidence` 导出）→ `7e87e60` 已从 R81 HEAD 原样恢复，AST 集合对比确认只少有意迁移的符号。
+- 验证：`compileall app`、`import app.main` 通过；定向 15 文件全过；全量门禁 **tests=7088 failures=0 errors=0 skipped=0，1535.605s（25m36s）**（与 R81 同数；XML SHA-256 `BAADBB42…76A5`）；CI `53076559907` **success**；代码 `1b54e34` + 修复 `7e87e60`。
 - 仍待 step 7c：抽 `character_names` 解掉 `digest` 最后 3 个旧依赖；然后删旧执行体/旧渲染与旧文风档案库/应用链。仍 **11 个 app 文件** import narrative（5 保留模块旧能力 + 6 纯旧执行体）。
 
 ---

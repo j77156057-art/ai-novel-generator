@@ -16,12 +16,12 @@
 ### 说明
 
 - 合计 **21 文件、+602/-547（净 +55）**；代码提交 `1b54e34`。
-- 抽取事故：首轮误删 `_is_statistical_evidence`/`_build_subtext_prompt`/`_build_humor_prompt`/`_build_scene_template_prompt`，`test_style_tier` 报 `NameError`；已从 HEAD 原样恢复并做函数集合对比，确认只少本轮迁移的 13 个符号。
+- 抽取事故（两轮）：误删 `_is_statistical_evidence`/`_build_subtext_prompt`/`_build_humor_prompt`/`_build_scene_template_prompt`（`test_style_tier` 报 `NameError`），以及误切 `_PACING_CLAIMS`/`_EVIDENCE_SPLIT` 与 `strip_rule_evidence` 导出（CI 20 条失败）；`7e87e60` 已从 R81 HEAD 原样恢复并迁移 strip。
 
 ### 验证
 
 - `compileall app` 通过；`import app.main` 通过；定向 15 文件全过；
-- 全量门禁 **待回填**；CI **待回填**。
+- 全量门禁 **tests=7088 failures=0 errors=0 skipped=0，1535.605s（25m36s）**（与 R81 同数；XML SHA-256 `BAADBB42395F270ED4132F6C1FE5B6293A101C54F19BD0BC96CB31E1A5DF76A5`）；CI `53076559907` **success**（首轮 `53073975039` 因误切常量/`strip_rule_evidence` 导出失败，`7e87e60` 修复）。
 
 ### 未完成
 
