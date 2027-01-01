@@ -32,7 +32,7 @@ def test_new_kinds_are_registered():
     for kind in (
         "snapshot_rollback", "snapshot_rollback_group", "version_restore",
         "proposal_apply", "proposal_apply_selected", "distill_start",
-        "distill_apply", "kg_rebuild", "kg_worker_requeue",
+        "kg_rebuild", "kg_worker_requeue",
         "kg_worker_recover", "kg_worker_backfill", "kg_exemption_delete",
         "bible_character_remove", "corpus_clean", "genre_pack_research",
         "chapter_outline_put", "chapter_outline_remove",

@@ -82,7 +82,6 @@ import type {
   StoryCardKind,
   StoryCardKindSpec,
   StoryCardOut,
-  StyleDistillSummary,
   StyleRepairPlan,
   WorldBackground,
 } from "@/api/types";
@@ -2738,14 +2737,6 @@ const forceRedistill = ref(false);
 /** 轮询定时器句柄；组件卸载时必须清掉，否则会在已销毁的组件上写 ref。 */
 let distillTimer: ReturnType<typeof setInterval> | null = null;
 
-// ── 文风蒸馏库（跨项目复用）状态 ──
-const styleDistills = ref<StyleDistillSummary[]>([]);
-const styleDistillsLoading = ref(false);
-/** 正在被「应用」到本项目的库条目 id（按钮禁用 + 文案用）。 */
-const styleDistillApplying = ref<number | null>(null);
-const styleDistillMsg = ref<string | null>(null);
-const styleDistillErr = ref<string | null>(null);
-
 // ── 维度自生成（发现 → 验证 → 采纳/拒绝） ──
 const dimensionCandidates = ref<DimensionCandidate[]>([]);
 const dimensionLoading = ref(false);
@@ -3107,65 +3098,6 @@ async function saveRoleplayCutoffs(next: CutoffInputs) {
     cutoffInputs.value = next;
   } catch (err) {
     showActionError("原文边界保存失败", err);
-  }
-}
-
-// ── 文风蒸馏库（跨项目复用）──
-
-/** 加载蒸馏库列表（active 态），供「应用」面板展示。 */
-async function loadStyleDistills() {
-  styleDistillsLoading.value = true;
-  styleDistillErr.value = null;
-  try {
-    const r = await api.listStyleDistills("active");
-    styleDistills.value = r.items;
-  } catch (err) {
-    // 蒸馏库是增强项：加载失败不该阻断主流程，静默降级即可。
-    styleDistillErr.value = err instanceof Error ? err.message : String(err);
-    styleDistills.value = [];
-  } finally {
-    styleDistillsLoading.value = false;
-  }
-}
-
-/** 把蒸馏库某条目应用到本项目（复制其 style_narrative 进项目缓存）。 */
-async function applyStyleDistill(id: number) {
-  styleDistillApplying.value = id;
-  styleDistillMsg.value = null;
-  styleDistillErr.value = null;
-  try {
-    const updated = await api.applyStyleDistill(projectId, id);
-    // 把应用结果直接写回本地项目态，让界面立刻反映「本项目已有文风档案」。
-    if (project.value && updated) {
-      project.value.style_narrative = updated.style_narrative ?? null;
-      if (updated.narrative_tier != null) {
-        project.value.narrative_tier = updated.narrative_tier;
-      }
-    }
-    styleDistillMsg.value =
-      "已应用该文风档案到本项目：生成时直接套用，无需重新提炼。";
-    // 应用成功后清掉强制开关——本次「应用」已把文风档案落进项目缓存，
-    // 再点「保存并开始蒸馏」若仍带着 force=true 会无谓地重新烧一遍 LLM。
-    forceRedistill.value = false;
-    await loadStyleDistills();
-  } catch (err) {
-    styleDistillErr.value = err instanceof Error ? err.message : String(err);
-  } finally {
-    styleDistillApplying.value = null;
-  }
-}
-
-/** 归档一条蒸馏库条目（不再被复用，但保留供查阅）。 */
-async function archiveStyleDistill(id: number) {
-  styleDistillApplying.value = id;
-  styleDistillErr.value = null;
-  try {
-    await api.archiveStyleDistill(id);
-    await loadStyleDistills();
-  } catch (err) {
-    styleDistillErr.value = err instanceof Error ? err.message : String(err);
-  } finally {
-    styleDistillApplying.value = null;
   }
 }
 
@@ -5188,7 +5120,6 @@ async function initialize() {
     void loadAlerts();
     void loadReviewHistory();
     void resumeDistillJob();
-    void loadStyleDistills();
     void api.getLlmConfig()
       .then((config) => { llmConfig.value = config; })
       .catch(() => { /* 模型徽标缺失不阻塞工作台。 */ });
@@ -5757,52 +5688,6 @@ onUnmounted(() => {
     </div>
 
     <!-- Phase 4：旧版文风提炼 UI 已删除；旧档案只读，新分析走上方的参考书分析 -->
-
-    <!-- ============ 文风蒸馏库（跨项目复用） ============ -->
-    <div class="library-block">
-      <div class="card-title" style="font-size: var(--fs-md)">
-        文风档案库<span class="hint">提炼一次 · 全局共享 · 其它项目直接复用</span>
-      </div>
-      <p class="muted" style="font-size: var(--fs-sm); margin-bottom: var(--gap)">
-        已经提炼过的文风档案会存到这里，<strong>全局共享</strong>：任何项目都能应用，
-        不限创建它的项目。给别的项目选了<strong>同样的语料与档位</strong>，
-        点「应用」即可秒级套用，不必再跑一遍分钟级提炼。每条都标明了<strong>提炼档位</strong>（完整/平衡/快速）。
-      </p>
-
-      <div v-if="styleDistillsLoading" class="faint">正在加载文风档案库…</div>
-      <div v-else-if="!styleDistills.length" class="empty">
-        文风档案库还是空的。在步骤①点「保存并开始提炼」一次（真跑一遍），结果就会进库、之后可复用。
-      </div>
-      <ul v-else class="lib-list">
-        <li v-for="d in styleDistills" :key="d.id" class="lib-item">
-          <div class="lib-meta">
-            <span class="tag" :class="d.tier">{{ distillTierLabel(d) }}</span>
-            <span class="faint">语料 {{ novelTitlesOf(d.source_ids) }}</span>
-            <span class="faint">
-              提炼档位：{{ distillTierLabel(d) }}档
-              <template v-if="d.n_chapters"> · {{ d.n_chapters }} 章</template>
-              <template v-if="d.rule_count"> · {{ d.rule_count }} 条规则</template>
-            </span>
-          </div>
-          <div class="lib-actions">
-            <button
-              class="btn sm"
-              :disabled="styleDistillApplying === d.id"
-              @click="applyStyleDistill(d.id)"
-            >{{ styleDistillApplying === d.id ? "应用中…" : "应用到本项目" }}</button>
-            <button
-              v-if="d.status === 'active'"
-              class="btn sm ghost"
-              :disabled="styleDistillApplying === d.id"
-              @click="archiveStyleDistill(d.id)"
-            >归档</button>
-          </div>
-        </li>
-      </ul>
-
-      <div v-if="styleDistillMsg" class="notice info distill-inline">{{ styleDistillMsg }}</div>
-      <div v-if="styleDistillErr" class="notice err distill-inline">{{ styleDistillErr }}</div>
-    </div>
 
     <div class="library-block">
       <div class="card-title" style="font-size: var(--fs-md)">
@@ -8986,7 +8871,7 @@ button.more-pages-item {
 .distill-inline {
   margin-top: var(--gap);
 }
-/* ---------- 文风蒸馏库（跨项目复用） ---------- */
+/* ---------- 资料库列表/块（维度/声音/场景等共用） ---------- */
 .library-block {
   margin-top: calc(var(--gap) * 1.5);
   padding-top: var(--gap);

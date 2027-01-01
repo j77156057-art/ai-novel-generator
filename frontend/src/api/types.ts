@@ -2541,7 +2541,6 @@ export type AssistantPendingActionKind =
   | "persona_save"
   | "voice_cards_build"
   | "style_narrative_repair"
-  | "distill_apply"
   | "kg_rebuild"
   | "kg_worker_requeue"
   | "kg_worker_recover"
@@ -3581,60 +3580,6 @@ export type BookDigestSummary = Omit<BookDigest, "payload" | "text">;
 /** GET /api/books/{novel_id}/digests（新的在前，含 active / archived）。 */
 export interface BookDigestListResponse {
   items: BookDigestSummary[];
-}
-
-// ---------- 文风蒸馏库（跨项目复用） ----------
-
-/**
- * 蒸馏库条目的两种状态。
- *
- * - `active`：可复用（默认，出现在「可复用」列表）。
- * - `archived`：用户主动归档，不再被复用，但保留供历史查阅。
- */
-export type StyleDistillStatus = "active" | "archived";
-
-/**
- * 蒸馏库条目的摘要（GET /api/projects/style-distills 列表项）。
- *
- * 与后端 `_sd_summary()` 逐一对应。**不含** style_narrative 全文与 rules——
- * 那份 JSON 有几万字符，列表场景用不到。
- */
-export interface StyleDistillSummary {
-  id: number;
-  /** 参考语料 novel_id 列表（与项目 reference_novel_ids 同口径）。 */
-  source_ids: number[] | null;
-  tier: string;
-  /** 蒸馏程度的可读名：完整 / 平衡 / 快速（由后端按 tier key 解析）。 */
-  tier_name?: string | null;
-  tier_signature: string;
-  content_hash: string;
-  narrative_version: number;
-  status: StyleDistillStatus;
-  n_chapters: number | null;
-  rule_count: number | null;
-  rejected: number | null;
-  created_by_project_id: number | null;
-  created_at: string | null;
-  applied_at: string | null;
-}
-
-/**
- * 蒸馏库条目详情（GET /api/projects/style-distills/{id}）。
- *
- * 在摘要基础上多了 `style_narrative` 全文——应用/查看时才需要。
- */
-export interface StyleDistillDetail extends StyleDistillSummary {
-  style_narrative: Record<string, unknown> | null;
-}
-
-/** GET /api/projects/style-distills 的响应。 */
-export interface StyleDistillListResponse {
-  items: StyleDistillSummary[];
-}
-
-/** POST /api/projects/{id}/style-distills/apply 的请求体。 */
-export interface StyleDistillApplyRequest {
-  distill_id: number;
 }
 
 // ============================================================

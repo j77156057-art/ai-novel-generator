@@ -3747,7 +3747,6 @@ const OPERATION_DONE_LABELS: Partial<Record<AssistantPendingAction["kind"], stri
   persona_save: "已保存该角色个性",
   voice_cards_build: "已构建人物声纹卡",
   style_narrative_repair: "已修复该文风档案冲突",
-  distill_apply: "已把该文风档案应用到本项目",
   kg_rebuild: "已按正文重建图谱",
   kg_worker_requeue: "已重新排队批抽任务",
   kg_worker_recover: "已恢复卡住的批抽任务",

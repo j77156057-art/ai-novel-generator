@@ -76,7 +76,6 @@ def test_kg_and_distill_reads_are_wired_to_tools():
         "kg_worldview": "get_kg_worldview",
         "kg_timeline": "get_kg_timeline",
         "kg_story_context": "get_story_context",
-        "style_distill_detail": "get_style_distill_detail",
         "text_gate": "get_text_gate_no_generation",
         "project_diagnosis": "run_diagnosis",
         "diagnostic_skills": "list_diagnostic_skills",

@@ -40,7 +40,6 @@ const TOOL_LABELS: Record<string, string> = {
   get_kg_worldview: "读取世界观设定",
   get_kg_timeline: "读取图谱时间线",
   get_story_context: "读取故事上下文",
-  get_style_distill_detail: "读取文风档案",
   get_text_gate_no_generation: "查缺正文的段",
   run_diagnosis: "运行诊断",
   list_diagnostic_skills: "列出诊断项",

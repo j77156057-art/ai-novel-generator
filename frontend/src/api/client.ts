@@ -170,11 +170,8 @@ import type {
   RoleplayCharactersResponse,
   RoleplayChatResult,
   RoleplayMessage,
-  StyleDistillApplyRequest,
-  StyleDistillDetail,
   StyleNarrativeConflictsResponse,
   TierGenerateResponse,
-  StyleDistillListResponse,
   StyleRepairPlan,
   SearchHit,
   StoryCardCreateRequest,
@@ -1189,33 +1186,6 @@ export const api = {
       `/projects/${projectId}/cultivation/plan`,
       jsonInit("POST", { name, note, profile, systems }),
     ),
-
-  // ---------- 文风蒸馏库（跨项目复用） ----------
-
-  /**
-   * 列出蒸馏库里可复用的文风档案（默认 active）。列表**不含** style_narrative 全文。
-   *
-   * 复用入口：项目 A 蒸馏完入库，项目 B 在这里看到 A 的档案，点「应用」即可，
-   * 省掉 B 自己的 42 分钟 LLM。
-   */
-  listStyleDistills: (status: "active" | "archived" | "all" = "active", limit = 50) =>
-    request<StyleDistillListResponse>(
-      `/projects/style-distills?status=${encodeURIComponent(status)}&limit=${encodeURIComponent(String(limit))}`,
-    ),
-
-  /** 归档一条蒸馏库条目（不再被复用，但保留供查阅）。 */
-  archiveStyleDistill: (distillId: number) =>
-    request<StyleDistillListResponse["items"][number]>(
-      `/projects/style-distills/${distillId}/archive`,
-      jsonInit("POST"),
-    ),
-
-  /** 把蒸馏库某条目应用到本项目（复制其 style_narrative 进项目缓存）。 */
-  applyStyleDistill: (projectId: number, distillId: number) =>
-    request<ProjectOut>(`/projects/${projectId}/style-distills/apply`, {
-      ...jsonInit("POST"),
-      body: JSON.stringify({ distill_id: distillId } satisfies StyleDistillApplyRequest),
-    }),
 
   getKg: (
     projectId: number,

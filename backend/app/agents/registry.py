@@ -97,7 +97,6 @@ ALLOWED_READ_ONLY_TOOLS: tuple[str, ...] = (
     "get_story_context",
     # 文游公开投影：正文与助手只读作者已选分支，不读取秘密/未选行动。
     "get_experience_context",
-    "get_style_distill_detail",
     # 提炼任务进度（2026-12-12）：只读 DistillRun + 既有健康判断，
     # 让助手能回答「跑到哪了 / 是不是卡住了」，不启动任何任务。
     "get_distill_progress",
@@ -926,44 +925,6 @@ def _impl_get_experience_context(*, db: Any, project_id: int,
 #: 风格），避免一次调用把上下文撑到几万字符、拖慢整轮问答。
 #: 其余工具结果仍不截断——它们通常是列表/结构化数据，截断会让 agent 看不到完整条目。
 _DISTILL_TOOL_MAX_CHARS = 8000
-
-
-def _impl_get_style_distill_detail(*, db: Any, project_id: int,
-                                   distill_id: int | None = None) -> dict:
-    """单份文风提炼档案的摘要 + style_narrative（超长截断并标记）。
-
-    不传 `distill_id` 时返回最近 5 条可用档案的摘要，供模型先选 id——
-    否则模型无从得知档案 id，这个工具就永远调不到「详情」。
-    """
-    from sqlalchemy import select
-
-    from app.models import StyleDistill
-    from app.routers.projects import _sd_summary
-
-    if not distill_id:
-        rows = list(db.scalars(
-            select(StyleDistill)
-            .where(StyleDistill.status == "active")
-            .order_by(StyleDistill.id.desc())
-            .limit(5)
-        ).all())
-        return {
-            "items": [_sd_summary(r) for r in rows],
-            "note": "没有指定是哪一份文风档案，先返回最近 5 条；要看全文请带上档案编号再查。",
-        }
-    row: StyleDistill | None = db.get(StyleDistill, int(distill_id))
-    if row is None:
-        return {"error": "这份文风档案不存在（可能已被删除）"}
-    detail = _sd_summary(row)
-    raw = row.style_narrative
-    text = raw if isinstance(raw, str) else json.dumps(
-        raw, ensure_ascii=False, default=str
-    )
-    if _DISTILL_TOOL_MAX_CHARS > 0 and len(text) > _DISTILL_TOOL_MAX_CHARS:
-        detail["style_narrative_truncated"] = True
-        text = text[:_DISTILL_TOOL_MAX_CHARS] + "…（已截断）"
-    detail["style_narrative"] = text
-    return detail
 
 
 def _impl_get_text_gate_no_generation(*, db: Any, project_id: int) -> dict:
@@ -2493,19 +2454,6 @@ def _operation_payload(db: Any, project: Any, key: str,
             "path_params": {"project_id": pid},
         }
 
-    if key == "distill_apply":
-        distill_id = params.get("distill_id")
-        if distill_id is None:
-            return {"note": "要应用哪一份文风档案？请给出 distill_id（在文风档案库里能看到）"}
-        return {
-            "kind": "distill_apply",
-            "title": f"把文风档案 #{distill_id} 应用到本项目",
-            "detail": {"distill_id": int(distill_id),
-                       "risk_hint": "会覆盖项目当前生效的文风档案与档位；之后生成直接套用。"},
-            "body": {"distill_id": int(distill_id)},
-            "path_params": {"project_id": pid},
-        }
-
     if key == "kg_rebuild":
         from sqlalchemy import func, select
 
@@ -3702,14 +3650,6 @@ _MODEL_TOOL_PARAMETERS: dict[str, dict] = {
             },
         }
     ),
-    "get_style_distill_detail": _obj(
-        {
-            "distill_id": {
-                "type": "integer",
-                "description": "文风档案条目 id；不传则先返回最近 5 条摘要",
-            },
-        }
-    ),
     "get_text_gate_no_generation": _obj(),
     "get_distill_progress": _obj(
         {
@@ -4482,17 +4422,6 @@ _DEFAULT_SPECS: tuple[ToolSpec, ...] = (
         read_only=True,
         callable=_impl_get_experience_context,
         parameters=_MODEL_TOOL_PARAMETERS["get_experience_context"],
-    ),
-    ToolSpec(
-        name="get_style_distill_detail",
-        description=(
-            "读单份文风提炼档案：档位、章数、规则数 + style_narrative 全文"
-            "（超长会截断并标记；前端档案面板可看完整版）。"
-            "不传 distill_id 时先给最近 5 条摘要。"
-        ),
-        read_only=True,
-        callable=_impl_get_style_distill_detail,
-        parameters=_MODEL_TOOL_PARAMETERS["get_style_distill_detail"],
     ),
     ToolSpec(
         name="get_distill_progress",

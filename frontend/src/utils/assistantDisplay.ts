@@ -23,7 +23,6 @@ const OPERATION_KIND_LABELS: Record<string, string> = {
   persona_save: "保存角色个性",
   voice_cards_build: "构建人物声纹卡",
   style_narrative_repair: "修复文风档案",
-  distill_apply: "应用文风档案",
   kg_rebuild: "重建图谱",
   kg_worker_requeue: "批抽重排",
   kg_worker_recover: "批抽恢复",

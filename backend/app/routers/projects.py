@@ -40,7 +40,6 @@ from app.models import (
     OutlineRun,
     Project,
     RawNovel,
-    StyleDistill,
     StyleCharacterProfile,
     StyleNarrativeLens,
     StylePlotStructure,
@@ -100,18 +99,6 @@ class DistillStartRequest(StrictRequest):
     tier: str | None = None
     #: True = 同档位也强制重算（忽略指纹缓存）。
     force: bool = False
-
-
-class StyleDistillApplyRequest(StrictRequest):
-
-    """`POST /api/projects/{id}/style-distills/apply` 的请求体。
-
-    把文风档案库里某条已提炼档案**应用到本项目**。继承 `StrictRequest`：拼错字段名会被
-    立刻 422，而不是静默当成「空 body」把 distill_id 当 0 去查。
-    """
-
-    #: 要应用的蒸馏库条目 id（来自 `GET /api/projects/style-distills` 列表）。
-    distill_id: int
 
 
 class StyleEngineRunRequest(StrictRequest):
@@ -1316,152 +1303,6 @@ def list_project_tool_invocations(
     return list_invocations(
         db, project_id, run_id=run_id, tool_name=tool_name, limit=limit,
     )
-
-
-# ====================================================================
-# 文风蒸馏库（跨项目复用）
-# ====================================================================
-#
-# 为什么整块声明在 `/{project_id}` 之前：与上面的蒸馏三端点同理由 ——
-# FastAPI 按声明顺序匹配，静态子段路由压在裸 `/{project_id}` 之前最省心，
-# 不会出现「被 int 路径参数吞掉」的遮蔽。
-#
-# 复用判据见 app.style.narrative.find_style_distill / _persist_style_distill 的注释：
-# 四键 (source_ids_hash, tier, tier_signature, content_hash) + active 态。
-
-
-def _tier_name(key: str | None) -> str | None:
-    """档位 key → 可读名（完整 / 平衡 / 快速），用于文风档案库里「标清楚提炼档位」。
-
-    库行只存 tier key，展示时再解析；解析失败（未知 key）回落原 key，不报错。
-    """
-    if not key:
-        return None
-    try:
-        from app.style.tier_config import resolve_tier
-
-        return resolve_tier(key).name
-    except Exception:
-        return key
-
-
-def _sd_summary(row: StyleDistill) -> dict:
-    """文风档案库条目 → 列表用的摘要（**不含** style_narrative 全文与 rules）。"""
-    return {
-        "id": row.id,
-        "source_ids": row.source_ids,
-        "tier": row.tier,
-        # 蒸馏程度的可读名：完整 / 平衡 / 快速。前端直接展示，不必再映射。
-        "tier_name": _tier_name(row.tier),
-        "tier_signature": row.tier_signature,
-        "content_hash": row.content_hash,
-        "narrative_version": row.narrative_version,
-        "status": row.status,
-        "n_chapters": row.n_chapters,
-        "rule_count": row.rule_count,
-        "rejected": row.rejected,
-        "created_by_project_id": row.created_by_project_id,
-        "created_at": row.created_at.isoformat() if row.created_at else None,
-        "applied_at": row.applied_at.isoformat() if row.applied_at else None,
-    }
-
-
-def _sd_detail(row: StyleDistill) -> dict:
-    """文风档案库条目 → 详情（含 style_narrative 全文）。"""
-    d = _sd_summary(row)
-    d["style_narrative"] = row.style_narrative
-    return d
-
-
-@router.get("/style-distills")
-def list_style_distills(
-    status: str = Query(default="active", pattern="^(active|archived|all)$"),
-    limit: int = Query(default=50, ge=1, le=200),
-    db: Session = Depends(get_db),
-) -> dict:
-    """列出文风档案库里**可复用**的文风档案（默认只给 active）。
-
-    列表**省略** style_narrative 全文与 rules：那份 JSON 有几万字符，列表场景用不到，
-    只在 `GET /style-distills/{id}` 详情里返回。前端据此渲染「已有提炼档案」列表 + 应用按钮。
-    """
-    stmt = select(StyleDistill)
-    if status == "active":
-        stmt = stmt.where(StyleDistill.status == "active")
-    elif status == "archived":
-        stmt = stmt.where(StyleDistill.status == "archived")
-    rows = db.scalars(
-        stmt.order_by(StyleDistill.id.desc()).limit(limit)
-    ).all()
-    return {"items": [_sd_summary(r) for r in rows]}
-
-
-@router.get("/style-distills/{distill_id}")
-def get_style_distill(distill_id: int, db: Session = Depends(get_db)) -> dict:
-    """单条文风档案库条目详情（含 style_narrative 全文）。"""
-    row = db.get(StyleDistill, distill_id)
-    if row is None:
-        raise HTTPException(status_code=404, detail="文风档案库条目不存在")
-    return _sd_detail(row)
-
-
-@router.post("/style-distills/{distill_id}/archive")
-def archive_style_distill(distill_id: int, db: Session = Depends(get_db)) -> dict:
-    """归档一条文风档案库条目：不再出现在「可复用」列表，但保留供历史查阅。
-
-    归档后同输入再提炼会新建一行（而非悄悄覆盖），保证用户「我想重新提炼」的意图生效。
-    """
-    row = db.get(StyleDistill, distill_id)
-    if row is None:
-        raise HTTPException(status_code=404, detail="文风档案库条目不存在")
-    if row.status == "archived":
-        return _sd_summary(row)  # 幂等：已是 archived 直接返回
-    row.status = "archived"
-    db.commit()
-    return _sd_summary(row)
-
-
-@router.post("/{project_id}/style-distills/apply", response_model=ProjectOut,
-             dependencies=[Depends(_legacy_engine_guard)])
-def apply_style_distill(
-    project_id: int,
-    body: StyleDistillApplyRequest,
-    db: Session = Depends(get_db),
-) -> Project:
-    """把文风档案库里某条已提炼档案**应用到本项目**。
-
-    应用 = 把条目的 style_narrative 复制进 `project.style_narrative`（生成链路用的单槽缓存），
-    并把项目的 `narrative_tier` 同步成该条目所用档位，使「指纹」对齐、应用后不会立刻被
-    `project_narrative` 当成失效而重写。条目的 `applied_at` 同步刷新（命中复用也算一次使用）。
-
-    这是「提炼一次、多个项目复用」的落点：项目 A 提炼完入库，项目 B 在「文风档案库」里点一下
-    应用，立刻拿到 A 的文风档案，省掉 B 自己的 42 分钟 LLM。
-    """
-    proj = db.get(Project, project_id)
-    if proj is None:
-        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
-    entry = db.get(StyleDistill, body.distill_id)
-    if entry is None or entry.status != "active":
-        raise HTTPException(status_code=404, detail="文风档案库条目不存在或已归档")
-
-    from app.style.content_hash import narrative_fingerprint
-    from app.style.tier_config import resolve_tier
-
-    cfg = resolve_tier(entry.tier)
-    ids = [int(i) for i in (proj.reference_novel_ids or [])]
-    # 指纹按「本项目当前语料 + 该条目档位」算，确保应用后对本项目保持 sticky，
-    # 不会在下次生成时被 project_narrative 判失效而重算。
-    fp = narrative_fingerprint(ids, cfg, db) if ids else {
-        "source_ids": [], "narrative_version": entry.narrative_version,
-        "tier": cfg.key, "tier_signature": entry.tier_signature,
-    }
-    applied = dict(entry.style_narrative) if isinstance(entry.style_narrative, dict) else {}
-    applied["fingerprint"] = fp
-    proj.style_narrative = applied
-    proj.narrative_tier = cfg.key
-    entry.applied_at = datetime.now(timezone.utc)
-    db.commit()
-    db.refresh(proj)
-    return proj
 
 
 # 注意路由顺序：`/{project_id}` 是动态段，会吞掉后面定义的静态路径

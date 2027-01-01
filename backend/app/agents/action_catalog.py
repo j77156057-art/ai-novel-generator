@@ -1067,20 +1067,6 @@ ACTIONS: tuple[ActionSpec, ...] = (
         requires_confirmation=True,
     ),
     ActionSpec(
-        key="distill_apply",
-        title="应用提炼风格",
-        summary="把某份提炼结果应用到项目；改生成配置。",
-        category="write",
-        policy="propose_write",
-        endpoint="/api/projects/{project_id}/style-distills/apply",
-        method="POST",
-        frontend_entry="项目页文风档案库的「应用」按钮",
-        params_schema={"distill_id": {"type": "integer", "minimum": 1}},
-        triggers=("应用风格", "应用提炼", "应用蒸馏"),
-        requires_confirmation=True,
-        touches_config=True,
-    ),
-    ActionSpec(
         key="genre_pack_research",
         title="研究新流派并生成方法包",
         summary=(
@@ -1243,15 +1229,6 @@ ACTIONS: tuple[ActionSpec, ...] = (
         policy="auto_read",
         read_tool="get_text_gate_no_generation",
         triggers=("没有正文", "缺正文", "未生成章节"),
-    ),
-    ActionSpec(
-        key="style_distill_detail",
-        title="提炼详情",
-        summary="查看单份提炼档案的档位/章数/规则数与文风全文；只读。",
-        category="read",
-        policy="auto_read",
-        read_tool="get_style_distill_detail",
-        triggers=("提炼详情", "提炼结果", "蒸馏详情", "蒸馏结果"),
     ),
     # ---------- 文风维度自发现（2026-12-07：从页面改为 agent 提供）----------
     # 这四个只动候选账本，不改正文/语料/配置；采纳只在下一次蒸馏时生效。
