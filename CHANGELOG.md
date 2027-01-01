@@ -3,6 +3,28 @@
 格式：`## 版本（YYYY-MM-DD）` + 分组条目（新增 / 变更 / 修复 / 安全）。
 版本号与根目录 `VERSION` 一致，`/healthz` 的 `version` 字段就是它。
 
+## Round 90：数据库/本地数据收尾 + 新引擎端到端验收 + 旧轨迹清理（2027-01-02，未发版）
+
+### 删除/变更
+
+- 删 `StyleDistill` / `RetrievalLog` / `RuleQualityStat` 模型与 `Project.style_narrative` 列（models.py -194 行）；`db.py` 旧迁移项与 `retrieval_logs` 索引兜底（-43/+7）；schemas 的 `ProjectOut.style_narrative`；
+- 27 个 app 文件清掉旧档案读取：`engine`（authority snapshot / forbidden / character profile / prose contract / humor 判据）、`agents/{diagnostic,text_quality,workflow,workflow_stages}`、`style/{rule_cards,rule_scoring,warning_store,guardrails,dimension_discovery,digest}`、`routers/{assistant,assistant_wizard,auto_repair,kg_v3,projects,style_repair}`、`wizard_facts`、`kg/corpus_ingest`；
+- `agents/workflow._distill` 改为只认 `corpus_engine_ready`；`capability_inventory` 改盘点 `style_rule_cards`；`_KEEP_ON_PROJECT_DELETE` 去掉 `style_distills`/`retrieval_logs`；
+- 新增迁移脚本 `backend/scripts/drop_legacy_schema.py`（dry-run/备份/DROP 3 表 + DROP 1 列/rebuild 兜底/integrity/幂等/默认拒绝真实库）；**真实库未执行**；
+- 清旧检索轨迹形参：`ToolRegistry.invoke` / `invoke_tool` 的 `trace`、`assistant` 5 个函数的 `trace_ctx` 与构造；`tool_trace` 保留；
+- 修复 `rule_induction._json` 只认 JSON 对象的既存 bug（模型顶层数组/包裹数组），并新增 215 行解析回归测试；
+- 删除 `backend/data/catalog/` 30 个陈旧 JSON（本地、gitignored）。
+
+### 说明
+
+- 合计 **49 文件、+1190/-1061（净 +129 行）**；提交 `694e489` + `258a10b` + `39155b4`。
+- **E2E 验收未通过**（真实负结论）：`glm-4-flash` 验证 precision 0.067 < 0.3 → `corpus_engine_ready=False` → 生成被预检拒绝；累计 233 次调用 / 854,455 tokens / 约 51 分钟；历史成功口径为 `opencodego/deepseek-v4.1-flash`，需确认 key/额度后复跑。
+
+### 验证
+
+- `compileall`/`import app.main` 通过；`--collect-only` 476 文件 / 6854 用例；前端 typecheck/vitest（72 文件 / 621 条）全过；后端定向 20+ 文件全过；
+- 全量门禁（`39155b4`，隔离 worktree）：**tests=6854 failures=0 errors=0 skipped=0，1489.504s（24m49s）**（XML SHA-256 `BE074BEB26CA0B1E86A88EBBA71BE8282667062A4A489FA358CC8ED272FFFE95`）。
+
 ## Round 89：删除旧检索目录链、作者自查回路与旧档案角色读取（代码收口 step 7f-4，2027-01-01，未发版）
 
 ### 删除

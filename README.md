@@ -642,9 +642,9 @@ docker-compose.yml   单容器 + SQLite（可选 postgres profile）
 
 ## 测试与质量
 
-仓库以“可复现的验证”为一等公民。最近一次全量门禁（2027-01-01，隔离 worktree，HEAD `97989a1`）：
+仓库以“可复现的验证”为一等公民。最近一次全量门禁（2027-01-02，隔离 worktree，HEAD `39155b4`）：
 
-- **后端**：6,844 条 pytest 用例通过（0 failed / 0 errors / 0 skipped；1607.541s / 26m47s；XML SHA-256 `6A4D567AF1200483EC7B97380084BA9E7C63E6117D513C7BB15EEDBDBC8E58F0`）
+- **后端**：6,854 条 pytest 用例通过（0 failed / 0 errors / 0 skipped；1489.504s（24m49s）；XML SHA-256 `BE074BEB26CA0B1E86A88EBBA71BE8282667062A4A489FA358CC8ED272FFFE95`）
 - **前端**：72 个测试文件 / 621 条用例通过；`vue-tsc --noEmit` 与生产构建通过（构建后已清理 `dist`）
 - **端到端**：关键链路另有真实浏览器 E2E 验证（创作工坊、章节视图、设定面板、写作面板清单、引擎工坊隔离门禁与审批等）
 
@@ -726,3 +726,13 @@ npm run build
 - **死配置清理**：`auto_build_catalog` / `auto_discover_dimensions` / `distill_investigation`（全仓零消费）删除；前端 `AssistantDataDetail` 删 6 个工具标签。
 - 合计 **32 文件、+62/−6025（净 −5963 行）**，删除 14 个后端文件；保留 `retrieval/bm25` / `search` / `strategies` / `views` / `brief`（新引擎与联网搜索仍在用）。
 - 验证：`compileall app`、`import app.main` 通过；`--collect-only` 475 文件 / 6844 用例（R88 6854，−10）；前端 `vue-tsc` exit 0、`vite build` exit 0（12.49s）、完整 vitest 72 文件 / 621 条全过；后端定向两批 34 文件全过；全量门禁首轮 `6100515` 抓到 legacy 并发压测的 SQLite 写锁（旧轨迹写库删除后长事务暴露），`97989a1` 在 QA 建 run 后显式 commit 修复（压测 20/20、耗时 6.0s→1.38s），重跑全量门禁 **tests=6844 failures=0 errors=0 skipped=0，1607.541s（26m47s）**（首轮 `6100515` 1 条并发写锁失败，`97989a1` 修复后重跑全绿；XML SHA-256 `6A4D567A…58F0`）；代码提交 `835e09a` + `6100515` + `97989a1`。
+
+### Round 90：数据库/本地数据收尾 + 新引擎端到端验收 + 旧轨迹清理（2027-01-02，未发版）
+
+- **删旧模型/列/表并清掉全部读取**：`StyleDistill` / `RetrievalLog` / `RuleQualityStat` 三个模型（models.py −194 行）与 `Project.style_narrative` 列；`db.py` 旧迁移项与 `retrieval_logs` 索引兜底（−43/+7）；27 个 app 文件的读取路径（engine 的档案/合同/笑点判据、workflow 判据改为 `corpus_engine_ready`、capability_inventory 改盘点规则卡等）。
+- **交付独立迁移脚本** `backend/scripts/drop_legacy_schema.py`（435 行）：dry-run 默认、`VACUUM INTO` 备份 + SHA、DROP 3 表 + DROP 1 列、SQLite<3.35 rebuild 兜底、`integrity_check`、幂等、默认拒绝真实库。**在真实库副本上演练通过**（72→69 表、`projects` 35→34 列、关键表行数一致、`integrity ok`、迁移后 `ensure_schema` 不重建旧表）；真实库**未执行**，命令序列见报告。
+- **新引擎端到端验收（真实负结论）**：副本库 + `zhipu/glm-4-flash` 跑「分析参考书 → 生成一章」，分析可跑完、规则可写入，但验证通过率 `precision 0.067 < 0.3` → `corpus_engine_ready=False` → 生成被预检拒绝、无正文。期间发现并修复一个**既存 bug**：`rule_induction._json` 只认 JSON 对象，模型返回顶层数组时静默 0 规则（基线同样存在）；修复后解析正确，卡点归因为模型口径（历史成功用 `opencodego/deepseek-v4.1-flash`，需确认 key/额度复跑）。
+- **清旧轨迹形参**：`trace` / `trace_ctx` 全删（registry 2 处签名、assistant 5 个函数签名 + 2 处构造），`tool_trace` 前端事件保留；`retrieval_logs` 不再写入（表已删）。
+- 另外删除 `backend/data/catalog/` 30 个陈旧 JSON（gitignored、代码零引用）。
+- 合计 **49 文件、+1190/−1061（净 +129 行）**；代码提交 `694e489` + `258a10b` + `39155b4`。
+- 验证：`compileall`/`import app.main` 通过；`--collect-only` 476 文件 / 6854 用例；前端 `vue-tsc` exit 0、vitest 72 文件 / 621 条全过；后端定向 20+ 文件全过；全量门禁 **tests=6854 failures=0 errors=0 skipped=0，1489.504s（24m49s）**（XML SHA-256 `BE074BEB…FE95`）；E2E 证据见 `docs/evidence/round90-e2e-acceptance-20270101/`（attempt1/fix/attempt2 全保留）。
