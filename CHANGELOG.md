@@ -3,6 +3,30 @@
 格式：`## 版本（YYYY-MM-DD）` + 分组条目（新增 / 变更 / 修复 / 安全）。
 版本号与根目录 `VERSION` 一致，`/healthz` 的 `version` 字段就是它。
 
+## Round 85：删除旧文风档案库浏览/应用链（代码收口 step 7e，2026-12-31，未发版）
+
+### 删除
+
+- 4 个库端点（`GET /projects/style-distills`、`GET /style-distills/{id}`、`POST /style-distills/{id}/archive`、`POST /projects/{id}/style-distills/apply`）+ `StyleDistillApplyRequest` + `_sd_summary/_sd_detail/_tier_name`（projects.py -159 行）；
+- 助手写动作 `distill_apply`（动作目录 / 待确认 kind+endpoint+method / 提卡逻辑）与只读工具 `get_style_distill_detail`（白名单 / impl / 参数 / ToolSpec）；
+- 前端 `api.listStyleDistills/archiveStyleDistill/applyStyleDistill`、4 个库类型、`PendingActionKind.distill_apply`、项目页「文风档案库」面板/状态/函数、助手显示文案（净 -205 行）。
+
+### 说明
+
+- 合计 **12 文件、+2/-462（净 -460 行）**；代码提交 `271ec18`。
+- 保留 `StyleDistill` 表/模型空壳、`_KEEP_ON_PROJECT_DELETE` 豁免与旧蒸馏写库逻辑（下一步随旧执行体删除）。
+- 依据：Phase 4B 后 `style_distills` 为空、旧写入口冻结、前端面板唯一入口移除。
+
+### 验证
+
+- `compileall app` 通过；`import app.main` 通过；
+- 后端定向 8 文件 120 条全过；前端 `vue-tsc --noEmit`、`vite build`、完整 vitest 全过；
+- 全量门禁 **tests=7075 failures=0 errors=0 skipped=0，1471.124s（24m31s）**（与 R84 同数；XML SHA-256 `29511182F12DAAD3B99C27BEDEA59B267C971131A91B47B85C5D6B04457CB3C0`）；CI `53100070337` **success**。
+
+### 未完成
+
+- step 7f：删旧档案渲染块与旧蒸馏执行体，最后删 `style/narrative.py`；仍 9 个 app 文件 import narrative。
+
 ## Round 84：删除旧维度重蒸/回放/范围原型（代码收口 step 7d，2026-12-31，未发版）
 
 ### 删除

@@ -631,6 +631,13 @@ docker-compose.yml   单容器 + SQLite（可选 postgres profile）
 - 验证：`compileall app`、`import app.main` 通过；定向 skill/authority/legacy 套件全过；门禁首轮 (`f7ac21f`) 唯一失败是素材并发抓页用例跨线程串扰（`2a351d4` 加强 fixture 等线程退出，断言不变）；全量门禁 **tests=7075 failures=0 errors=0 skipped=0，1483.389s（24m43s）**（R83 7088，-13；XML SHA-256 `B78BDFAD…2BA0`）；CI `53094721711` **success**；代码 `f7ac21f` + `2a351d4`。
 - 仍待 step 7e：删旧文风档案库/应用链与旧档案渲染块（动 `projects`/`engine`/`diagnostic` + 前端档案库面板）；仍 **9 个 app 文件** import narrative。
 
+### Round 85：删除旧文风档案库浏览/应用链（代码收口 step 7e，2026-12-31，未发版）
+
+- **删除整条库 UI/端点/助手入口**：4 个端点（列表/详情/归档/应用）+ 请求体 + `_sd_summary/_sd_detail`（projects -159）、助手 `distill_apply`（动作/待确认/提卡）与只读工具 `get_style_distill_detail`、前端 3 个 API + 4 个类型 + `PendingActionKind.distill_apply` + 项目页「文风档案库」面板（净 -205）；合计 **12 文件、+2/-462（净 -460 行）**。
+- 依据：`style_distills` 已清空（11→0），旧写入口冻结，前端面板唯一入口移除。保留表/模型空壳与旧蒸馏写库逻辑（下一步随旧执行体删除）。
+- 验证：后端定向 8 文件 120 条、`import app.main`、前端 `vue-tsc`/`vite build`/完整 vitest 全过；全量门禁 **tests=7075 failures=0 errors=0 skipped=0，1471.124s（24m31s）**（与 R84 同数；XML SHA-256 `29511182…B3C0`）；CI `53100070337` **success**；代码 `271ec18`。
+- 仍待 step 7f：删旧档案渲染块与旧蒸馏执行体（`jobs` 旧 distill、`prompts._narrative_block`、`wizard/chapter_outline/draft_assist` 的 `narrative_digest`），最后删 `style/narrative.py`；仍 **9 个 app 文件** import narrative。
+
 ---
 
 ## 测试与质量
