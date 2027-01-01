@@ -3,6 +3,24 @@
 格式：`## 版本（YYYY-MM-DD）` + 分组条目（新增 / 变更 / 修复 / 安全）。
 版本号与根目录 `VERSION` 一致，`/healthz` 的 `version` 字段就是它。
 
+## Round 91：剩余产品缺口优先级修复（2027-01-02，未发版）
+
+### 新增 / 变更
+
+- **文风告警历史（P0）**：新增 `StyleWarning` 模型（`style_warnings` 表）；`warning_store` 恢复真实落库/倒序读/500 条裁剪/失败隔离；`GET /kg-v3/style-warnings` 恢复历史；生成落库携带 `generation_id`。
+- **角色逐字证据（P1）**：诊断 `read_distill_evidence` 改读书级 `StyleVoiceCard.lines`，生成带 `quote_locations`（chunk/chapter/start/end）的逐字 claim；`coverage` 标注来源为台词样本、非旧 claim 账本；无数据 `complete=False`。
+- **搞怪笑点基线（P2）**：新增 `style/humor_baseline.py`（书级确定性基线，零模型）；`corpus_pipeline` 落 `pipeline_json.humor_baseline`；`_humor_rewrite_reason` 恢复旧判据（搞怪基调下密度 < 50% 或纯对白段 > +0.15），旧书首轮现算 ≤200 章并缓存。
+
+### 说明
+
+- 合计 **12 文件、+1483/−225**；提交 `8699a01`（前置 `92fb52d`）。
+- `style_warnings` 为新增表，下次服务启动由 `create_all` 建；旧历史不可回填。
+
+### 验证
+
+- `compileall`/`import app.main` 通过；`--collect-only` 476 文件 / 6893 用例；定向 18 文件 + 脚本型 51/41 全过；
+- 未跑本地全量门禁（用户许可）；CI `53198235866` **success**（backend/frontend 均 success）。
+
 ## Round 90：数据库/本地数据收尾 + 新引擎端到端验收 + 旧轨迹清理（2027-01-02，未发版）
 
 ### 删除/变更

@@ -736,3 +736,11 @@ npm run build
 - 另外删除 `backend/data/catalog/` 30 个陈旧 JSON（gitignored、代码零引用）。
 - 合计 **49 文件、+1190/−1061（净 +129 行）**；代码提交 `694e489` + `258a10b` + `39155b4`。
 - 验证：`compileall`/`import app.main` 通过；`--collect-only` 476 文件 / 6854 用例；前端 `vue-tsc` exit 0、vitest 72 文件 / 621 条全过；后端定向 20+ 文件全过；全量门禁 **tests=6854 failures=0 errors=0 skipped=0，1489.504s（24m49s）**（XML SHA-256 `BE074BEB…FE95`）；E2E 证据见 `docs/evidence/round90-e2e-acceptance-20270101/`（attempt1/fix/attempt2 全保留）。
+
+### Round 91：剩余产品缺口优先级修复（2027-01-02，未发版）
+
+- **P0 文风告警历史**：新增 `style_warnings` 表（`project_id / segment_no / generation_id / payload / created_at`，每项目上限 500）；`warning_store` 从桩恢复为真实落库/倒序读数；`GET /kg-v3/style-warnings` 恢复历史；生成落库带 `generation_id`。新表由启动时 `create_all` 建（纯新增；旧历史不可回填）。
+- **P1 角色逐字证据**：诊断 `read_distill_evidence` 改读书级 `StyleVoiceCard.lines`：逐字台词 claim + `quote_locations`（`instr` 字面定位 chunk/chapter/offset），`coverage` 明确标注“台词样本、非旧 profile claim 账本”，无数据 `complete=False` 不假装完成。
+- **P2 搞怪基调笑点基线**：新增 `style/humor_baseline.py`（`from_chapters` / `for_novel` / `for_project`，零模型）；`corpus_pipeline` 步骤 1b 落 `pipeline_json.humor_baseline`；`engine._humor_rewrite_reason(db, ...)` 恢复旧两条判据（笑点密度 < 基准 50% / 纯对白段 > 基准+0.15），旧书现算 ≤200 章并进程内缓存。
+- 合计 **12 文件、+1483/−225**；代码提交 `8699a01`（前置 agent 视图修复 `92fb52d`）。
+- 验证：`compileall`/`import app.main` 通过；`--collect-only` 476 文件 / 6893 用例（+35）；定向 18 文件 + 两个脚本型测试（51/51、41/41）全过；前端未改；**本地未跑全量门禁（用户明确许可省时）**，以 CI 远程全量验证：CI `53198235866` **success**（backend/frontend 均 success；HEAD `8699a01`）。
