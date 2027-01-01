@@ -148,31 +148,11 @@ def test_card_control_tools_are_visible_to_model():
     assert {"list_actions", "propose_operation"} <= got
 
 
-def test_narrative_rebuild_points_users_to_the_background_job():
-    """`narrative_rebuild` 的入口必须指向后台任务，不能指向同步阻塞端点。
-
-    为什么单独守这一条：`POST /api/projects/{id}/build-narrative` 是**同步**
-    端点，完整档在 833 章语料上实测 42 分钟 —— 接进页面就是代理超时 + 白屏。
-    真正该给用户的入口是 `POST /api/projects/{id}/distill`（后台任务 +
-    job_id 轮询 + 断点续跑），两者最终都调 `project_narrative`，产出一致。
-
-    这条断言防的是「后来者看到 endpoint 是 build-narrative，就照着它去接前端」。
-    """
-    spec = next(s for s in ACTIONS if s.key == "narrative_rebuild")
-
-    # 入口文案必须指向后台提炼那条路，且不能再说「未接」。
-    assert "提炼" in spec.frontend_entry, spec.frontend_entry
-    assert "未接" not in spec.frontend_entry, spec.frontend_entry
-    # summary 必须说清它与「启动文风提炼」是同一件事，否则助手会当成两个功能。
-    assert "文风提炼" in spec.summary, spec.summary
-    assert "后台" in spec.summary, spec.summary
-
-
 def test_legacy_actions_hidden_when_engine_frozen(monkeypatch):
     """Phase 4：旧引擎冻结时目录不再向助手暴露旧写动作。"""
     from app.config import settings
 
-    old = {"narrative_rebuild", "style_narrative_repair"}
+    old = {"style_narrative_repair"}
     monkeypatch.setattr(settings, "legacy_engine_frozen", False, raising=False)
     keys = {item["key"] for item in list_actions()}
     assert old <= keys

@@ -575,15 +575,6 @@ class Settings(BaseSettings):
     #: 默认 60 字 ≈ 1–2 行：补全是**接着作者这句话写完**，不是代写一整段。
     #: 前端可传更小的值，但不能超过这里。
     draft_ghost_max_chars: int = 60
-    #: 选定参考语料后**自动排队提炼**（2026-11-29）。
-    #:
-    #: 此前必须手动点「开始提炼」，不点则 `style_narrative` 整块为空 ——
-    #: 用户投喂了语料却一个字都没进提示词，这是「学不到」最直接的原因。
-    #:
-    #: 默认开：只在「项目从无参考语料变成有参考语料」时触发一次，且走
-    #: `find_active_run` 并发防重 + 缓存命中预测，不会重复烧钱。
-    #: 关掉后回到旧行为（必须手动点）。
-    auto_distill_on_reference: bool = True
     #: 蒸馏**完成后自动跑一次维度发现**（2026-12-07）。
     #:
     #: 用户口径：「蒸馏之前助理 agent 可以派发调查任务给蒸馏 agent…蒸馏出蒸馏维度」，
@@ -663,7 +654,7 @@ class Settings(BaseSettings):
     #: 生成预检与旧档案块让位给新引擎（即使项目还留着旧 style_narrative）。
     #: 默认 false = 旧行为逐字节不变；只在「书 pipeline done + 新卡」的项目生效。
     prefer_corpus_engine: bool = False
-    #: 旧蒸馏引擎冻结（Phase 3）：开启后旧写入口（distill/resume/build-narrative/
+    #: 旧蒸馏引擎冻结（Phase 3）：开启后旧写入口（distill/resume/
     #: 旧文风库应用/旧 persona 写/旧返修）返回 409；历史产物仍可读。
     #: 默认 false = 旧行为不变；只在灰度环境/真实 .env 打开。
     legacy_engine_frozen: bool = False

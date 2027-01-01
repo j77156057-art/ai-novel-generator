@@ -1531,13 +1531,11 @@ def patch_project(
             )
             response.headers["X-Bible-Warnings-Count"] = str(len(warnings))
     # 自动提炼要判断「之前有没有参考语料」：setattr 之后旧值就没了，先留一份。
-    old_refs = list(proj.reference_novel_ids or [])
     old_genre = proj.genre
     for field, value in updates.items():
         setattr(proj, field, value)
     db.commit()
     db.refresh(proj)
-    _maybe_auto_distill(db, proj, updates, old_refs)
     # 工作台/项目设置里直接改题材，同样要补方法包调研——否则这个入口永远
     # 拿不到专属方法包，只有走过向导的题材才有。
     new_genre = str(proj.genre or "").strip()
@@ -1550,61 +1548,6 @@ def patch_project(
             logger.warning(
                 "项目改题材后流派方法包调研启动失败 project=%s", proj.id)
     return proj
-
-
-def _maybe_auto_distill(db: Session, proj: Project, updates: dict,
-                        old_refs: list) -> None:
-    """项目首次选定参考语料时，自动排队一次文风提炼。
-
-    为什么放在这里而不是上传语料时：提炼很贵（833 章实测 42 分钟），
-    上传时触发等于「传一本就烧一次」，而用户可能只是先存着。
-    选定参考语料才是「这本书要学它」的明确信号。
-
-    只在 `reference_novel_ids` **从空变成非空**时触发一次：
-    - 已有档案 / 已有在跑任务 → 不重复起（`find_active_run` 防重）；
-    - 换参考书（非空 → 另一个非空）不自动触发：那是用户主动换档，
-      让他自己决定要不要重提炼，避免一次 PATCH 烧掉 40 分钟。
-    """
-    from app.config import settings
-
-    if bool(getattr(settings, "legacy_engine_frozen", False)):
-        return
-    if not bool(getattr(settings, "auto_distill_on_reference", True)):
-        return
-    if "reference_novel_ids" not in updates:
-        return
-    new_ids = [int(i) for i in (proj.reference_novel_ids or [])]
-    if not new_ids:
-        return
-    # 只在「之前没有参考语料」时自动触发；换书不触发。
-    if old_refs:
-        return
-    if proj.style_narrative:
-        return
-    try:
-        from app.style.jobs import create_distill_run, find_active_run, run_distill_job
-        from app.style.tier_config import resolve_tier, tier_with_sampling
-
-        if find_active_run(db, proj.id) is not None:
-            return
-        cfg = tier_with_sampling(
-            resolve_tier(getattr(proj, "narrative_tier", None)),
-            getattr(proj, "narrative_sample_chapters", None),
-        )
-        run = create_distill_run(db, proj.id, cfg.key)
-        # 同步跑：PATCH 是轻量请求，但提炼是长任务。这里用线程池而不是
-        # BackgroundTasks —— 后者绑定在响应生命周期上，PATCH 返回即取消。
-        import threading
-
-        threading.Thread(
-            target=run_distill_job,
-            args=(run.id, proj.id, cfg.key, False, None),
-            daemon=True,
-            name=f"auto-distill-{proj.id}",
-        ).start()
-        logger.info("项目 %s 选定参考语料，已自动排队提炼 job=%s", proj.id, run.id)
-    except Exception:  # noqa: BLE001 —— 自动提炼是增强，失败不阻断 PATCH
-        logger.warning("自动排队提炼失败（不影响本次保存）", exc_info=True)
 
 
 #: 删除项目时**不**按 project_id 清理的表：这些表里的 project_id 是「来源标记」，
@@ -1867,76 +1810,6 @@ def build_kg(
     if db.get(Project, project_id) is None:
         raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
     return build_graph(db, project_id, novel_id, all_corpora=all_corpora)
-
-
-@router.post("/{project_id}/build-narrative",
-             dependencies=[Depends(_legacy_engine_guard)])
-def build_narrative(
-    project_id: int,
-    force: bool = Query(default=False),
-    max_chapters: int = Query(default=30),
-    tier: str | None = Query(default=None),
-    db: Session = Depends(get_db),
-) -> dict:
-    """提炼叙事档案（LLM 从参考语料提炼 L2/L3叙事规则，附证据账本）。
-
-    ⚠️ **同步阻塞端点，前端不要接**：完整档在 833 章语料上实测 42 分钟，
-    HTTP 请求挂不了这么久（代理超时 / 页面白屏 / 刷新即丢）。前端入口是
-    `POST /api/projects/{id}/distill`（后台任务 + job_id 轮询 + 断点续跑），
-    两者最终都调 `project_narrative`，产出完全一致。
-
-    保留本端点只为「脚本 / 一次性离线提炼」这类能等 42 分钟的场景；
-    全仓目前**零调用方**（前端、测试、脚本都没有）。动作目录里的
-    `narrative_rebuild` 已把 frontend_entry 指向 `/distill` 那条路。
-
-    幂等：已存且指纹一致（source_ids + narrative_version + **tier**）则直接返回缓存。
-
-    Args:
-        tier: 提炼档位（full/balanced/fast）。不给则沿用项目上存的
-            `narrative_tier`；那也没有则用默认完整档。
-            显式传入合法档位会**顺带存进项目**（项目级偏好，见下）。
-
-    tier 与 force 的区别：force 是「同档位重算一遍」，tier 是「换档位重算」。
-    换档必然重算——指纹里含tier（见 narrative_fingerprint），不重算就会静默
-    返回上一档的缓存。
-    """
-    proj = db.get(Project, project_id)
-    if proj is None:
-        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
-    ids = [int(i) for i in (proj.reference_novel_ids or [])]
-    if not ids:
-        raise HTTPException(status_code=400, detail="项目未选参考语料，无法提炼叙事档案")
-
-    from app.style.narrative import project_narrative
-    from app.style.tier_config import resolve_tier
-
-    if tier:
-        try:
-            cfg = resolve_tier(tier)
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-        # 选档是项目级偏好：存下来，后续不带 tier 参数的调用也按它来。
-        if proj.narrative_tier != cfg.key:
-            proj.narrative_tier = cfg.key
-            db.commit()
-
-    profile = project_narrative(db, proj, force=force, max_chapters=max_chapters)
-    if profile is None:
-        raise HTTPException(status_code=500, detail="叙事档案提炼失败")
-    return {
-        "version": profile.get("version"),
-        "source_ids": profile.get("source_ids"),
-        "tier": profile.get("tier"),
-        "tier_name": profile.get("tier_name"),
-        "n_chapters": profile.get("n_chapters"),
-        "rejected": profile.get("rejected"),
-        "rule_count": sum(len(v) for v in (profile.get("rules") or {}).values()),
-        "dimensions": {
-            dim: len(items)
-            for dim, items in (profile.get("rules") or {}).items()
-            if items
-        },
-    }
 
 
 @router.get("/{project_id}/kg")

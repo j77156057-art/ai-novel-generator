@@ -828,22 +828,6 @@ ACTIONS: tuple[ActionSpec, ...] = (
         batch=True,
     ),
     ActionSpec(
-        key="narrative_rebuild",
-        title="重建叙事层",
-        summary=(
-            "从参考语料重新提炼叙事档案（L2/L3 叙事规则 + 证据账本）。"
-            "与「启动文风提炼」是同一件事：都走后台任务，可看进度、可续跑。"
-        ),
-        category="destructive",
-        policy="propose_write",
-        endpoint="/api/projects/{project_id}/build-narrative",
-        method="POST",
-        frontend_entry="项目页步骤①「保存并开始提炼」（后台任务，可看进度）",
-        triggers=("重建叙事", "叙事层重建", "重建叙事层"),
-        requires_confirmation=True,
-        batch=True,
-    ),
-    ActionSpec(
         key="kg_worker_requeue",
         title="批抽任务重排",
         summary="把失败的批抽章节重新入队；批量。",
@@ -1557,7 +1541,7 @@ def list_actions(
         except Exception:  # noqa: BLE001
             return False
 
-    legacy_keys = {"narrative_rebuild", "style_narrative_repair"}
+    legacy_keys = {"style_narrative_repair"}
     if query and query.strip():
         specs = match_actions(query, limit=len(ACTIONS))
         if category:
@@ -1587,7 +1571,7 @@ def match_actions(query: str, *, limit: int = 4) -> list[ActionSpec]:
         frozen = bool(getattr(settings, "legacy_engine_frozen", False))
     except Exception:  # noqa: BLE001
         frozen = False
-    legacy_keys = {"narrative_rebuild", "style_narrative_repair"}
+    legacy_keys = {"style_narrative_repair"}
     for spec in ACTIONS:
         if frozen and spec.key in legacy_keys:
             continue

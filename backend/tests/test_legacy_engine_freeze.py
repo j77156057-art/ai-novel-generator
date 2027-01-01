@@ -60,7 +60,6 @@ def test_legacy_write_endpoints_return_409_when_frozen(client, db, monkeypatch):
     pid = project.id
     cases = [
         ("post", f"/api/projects/{pid}/distill", {"tier": "fast"}),
-        ("post", f"/api/projects/{pid}/build-narrative", None),
         ("post", f"/api/projects/{pid}/style-narrative/personas",
          {"name": "阿明", "persona": {"性格": "冷静"}}),
         ("post", f"/api/projects/{pid}/style-narrative/repair",
@@ -72,18 +71,3 @@ def test_legacy_write_endpoints_return_409_when_frozen(client, db, monkeypatch):
         assert resp.status_code == 409, (url, resp.status_code, resp.text)
         assert "旧蒸馏引擎已冻结" in resp.json()["detail"]
 
-
-def test_auto_distill_skipped_when_frozen(db, monkeypatch):
-    """新选参考语料也不应自动排队旧 distill。"""
-    from app.routers.projects import _maybe_auto_distill
-
-    project = _project(db)
-    monkeypatch.setattr(settings, "legacy_engine_frozen", True, raising=False)
-    calls: list = []
-    monkeypatch.setattr(
-        "app.style.jobs.create_distill_run",
-        lambda *a, **k: calls.append(a) or None,
-    )
-    # 不抛异常、不创建任务
-    _maybe_auto_distill(db, project, {"reference_novel_ids": [1]}, [])
-    assert calls == []

@@ -769,10 +769,10 @@ def test_narrative_dimensions_unchanged_by_tier_work():
 #
 # 缺口来源：前端工程师 frontend-tier-selector 在 fa410d0 实测发现——
 # `PATCH /api/projects/{id}` 逐字段 setattr，不校验 narrative_tier，
-# 任意字符串都 200 并落库；非法值要等到之后 build-narrative 才 400，
-# 那时已经无从追溯是谁写进去的。
+# 任意字符串都 200 并落库；旧 `build-narrative` 同步入口已随旧引擎收口删除，
+# 现在非法档位只在真正发起后台提炼时才会 400。
 #
-# 漏的地方恰好是**唯一会写入非法值的入口**：build-narrative 那条路已经守住了。
+# 这里只钉 PATCH 的宽松语义（不因未知档位拒绝整次更新）。
 
 
 @pytest.fixture
