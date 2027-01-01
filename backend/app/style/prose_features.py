@@ -126,3 +126,18 @@ def build_deterministic_features(chunk_text: str) -> dict:
             "叙述单句段占比": humor["叙述单句段占比"],
         },
     }
+
+
+#: 规则末尾的原文证据段：「（证据：…）」或半角括号/冒号。
+#:
+#: 证据只用于审计与回查——**渲染进提示词就是泄漏**：它是参考书原句，带具体
+#: 人物的动作与台词（实测项目 11 的 system 提示词因此出现 51 个专名 / 96 次）。
+#: 档案本身保留证据，只在渲染时剥掉。
+_EVIDENCE_TAIL_RE = re.compile(r"\s*[（(]\s*证据\s*[:：][\s\S]*$")
+
+
+def strip_rule_evidence(text: str) -> str:
+    """去掉规则末尾的「（证据：原文）」引用；不是字符串/没有证据时原样返回。"""
+    if not text:
+        return text
+    return _EVIDENCE_TAIL_RE.sub("", str(text)).strip()

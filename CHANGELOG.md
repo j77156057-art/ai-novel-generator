@@ -3,6 +3,30 @@
 格式：`## 版本（YYYY-MM-DD）` + 分组条目（新增 / 变更 / 修复 / 安全）。
 版本号与根目录 `VERSION` 一致，`/healthz` 的 `version` 字段就是它。
 
+## Round 82：抽离文体特征/JSON/hash/评分共享层（代码收口 step 7b，2026-12-31，未发版）
+
+### 变更
+
+- 新增 `backend/app/style/prose_features.py`（128 行）：`build_deterministic_features`；
+- 新增 `backend/app/style/rule_scoring.py`（212 行）：`RULE_SCORE_VERSION`、`RuleScoringConfig`、`DEFAULT_RULE_SCORING`、`_rule_text`/`_numeric_claims`/`_claim_tolerance`、`_bump_rule_weight`、`record_narrative_feedback`；
+- 新增 `backend/app/style/content_hash.py`（87 行）：`NARRATIVE_VERSION`、`narrative_fingerprint`、`corpus_content_hash`；
+- 新增 `backend/app/style/llm_json.py`（39）、`beat_prompt.py`（39）、`forbidden_prompts.py`（31）、`character_extract.py`（23）；
+- `style/narrative.py` 8,328→7,828（净 -500 行）；consistency / character_profile_store / forbidden_library / digest / replay / build_cards / rule_induction 及 engine/projects/diagnostic/action_proposals 的引用切到新模块。
+
+### 说明
+
+- 合计 **21 文件、+602/-547（净 +55）**；代码提交 `1b54e34`。
+- 抽取事故：首轮误删 `_is_statistical_evidence`/`_build_subtext_prompt`/`_build_humor_prompt`/`_build_scene_template_prompt`，`test_style_tier` 报 `NameError`；已从 HEAD 原样恢复并做函数集合对比，确认只少本轮迁移的 13 个符号。
+
+### 验证
+
+- `compileall app` 通过；`import app.main` 通过；定向 15 文件全过；
+- 全量门禁 **待回填**；CI **待回填**。
+
+### 未完成
+
+- step 7c：`character_names` 解 `digest` 最后 3 个旧依赖；删旧执行体/旧渲染与旧文风档案库/应用链；仍 11 个 app 文件 import narrative。
+
 ## Round 81：抽离叙事维度与档位配置共享层（代码收口 step 7a，2026-12-31，未发版）
 
 ### 变更

@@ -609,6 +609,14 @@ docker-compose.yml   单容器 + SQLite（可选 postgres profile）
 - 验证：`compileall app`、`import app.main` 通过；定向 20 文件 268 条全过；全量门禁 **tests=7088 failures=0 errors=0 skipped=0，1502.470s（25m02s）**（与 R80 同数；XML SHA-256 `3593422D…C86B`）；CI `53037768680` **success**；代码 `2d5ed9c`。
 - 仍待 step 7b：抽 `prose_features`/`content_hash`/`llm_json`/`rule_scoring`，迁移 `digest`/`forbidden_library`/`character_profile_store`/`consistency` 剩余依赖；仍 19 个 app 文件 import narrative（7 新引擎/保留 + 12 旧执行体/渲染）。
 
+### Round 82：抽离文体特征/JSON/hash/评分共享层（代码收口 step 7b，2026-12-31，未发版）
+
+- **抽 7 个工具模块**：`prose_features.py`（128，零 LLM 文体指标）、`rule_scoring.py`（212，评分配置/数字对账/规则反馈权重）、`content_hash.py`（87，版本号/档案指纹/语料 hash）、`llm_json.py`（39）、`beat_prompt.py`（39）、`forbidden_prompts.py`（31）、`character_extract.py`（23）；`style/narrative.py` 8,328→**7,828 行**（净 -500）。
+- 迁移保留模块：`consistency`、`character_profile_store`、`forbidden_library`、`digest`、`replay`、`retrieval/build_cards`、`rule_induction`；`engine`/`projects`/`diagnostic`/`action_proposals` 的 hash/评分引用也切到新模块。合计 **21 文件、+602/-547（净 +55）**。
+- 定向 `test_style_tier` 抓到一次误删（4 个旧 prompt 函数被一并切掉）→ 已从 HEAD 原样恢复，AST 函数集合对比确认只少迁移的 13 个符号。
+- 验证：`compileall app`、`import app.main` 通过；定向 15 文件全过；全量门禁 **待回填**；代码 `1b54e34`。
+- 仍待 step 7c：抽 `character_names` 解掉 `digest` 最后 3 个旧依赖；然后删旧执行体/旧渲染与旧文风档案库/应用链。仍 **11 个 app 文件** import narrative（5 保留模块旧能力 + 6 纯旧执行体）。
+
 ---
 
 ## 测试与质量

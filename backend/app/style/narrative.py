@@ -67,7 +67,7 @@ from app.style.content_hash import (
 )
 from app.style.forbidden_prompts import _build_forbidden_prompt
 from app.style.llm_json import _parse_extract_result
-from app.style.prose_features import build_deterministic_features
+from app.style.prose_features import build_deterministic_features, strip_rule_evidence
 from app.style.rule_scoring import (
     DEFAULT_RULE_SCORING,
     RULE_SCORE_VERSION,
@@ -5380,6 +5380,33 @@ _DEDUPE_STRIP_RE = re.compile(r"[\s，。、；：！？“”‘’\"'（）()�
 
 
 
+
+#: 反向节奏判定：不再按字面词表命中，只看规则里给出的**数值**是否与档案分位相反。
+#:
+#: 判定口径（`audit` = `_parse_audit_metrics(profile)`，档案缺该指标 → 不判）：
+#:   - 句长类：规则声称 c 字，档案中位 a → c < 0.6a 或 c > 1.8a 判矛盾；
+#:   - 占比类：c 为百分数 → c > max(2a, a+20) 或 c < max(0, a/2-10) 判矛盾。
+#: 只解析「证据：」之前的正文（证据原文里的数字不参与判定）；命中只删该分句。
+#: 一条数字都没有的规则不判——没有矛盾证据就原样保留（退回值 = 不删）。
+_PACING_CLAIMS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(
+        r"短句\s*[(（]\s*[≤<]\s*15[^)）]{0,4}[)）][^。；，]{0,6}?(\d+(?:\.\d+)?)\s*[%％]"
+    ), "短句15占比"),
+    (re.compile(
+        r"短句(?!\s*[(（]?\s*[≤<]\s*15)[^。；，]{0,8}?(\d+(?:\.\d+)?)\s*[%％]"
+    ), "短句占比"),
+    (re.compile(r"长句[^。；，]{0,8}?(\d+(?:\.\d+)?)\s*[%％]"), "长句占比"),
+    (re.compile(r"短段[^。；，]{0,8}?(\d+(?:\.\d+)?)\s*[%％]"), "短段占比"),
+    (re.compile(r"对白开头段?[^。；，]{0,8}?(\d+(?:\.\d+)?)\s*[%％]"), "对白开头段占比"),
+    (re.compile(r"短对白[^。；，]{0,8}?(\d+(?:\.\d+)?)\s*[%％]"), "短对白占比"),
+    (re.compile(r"(?<!短)对白[^。；，]{0,8}?(\d+(?:\.\d+)?)\s*[%％]"), "对白占比"),
+    (re.compile(r"句长[^。；，]{0,8}?(\d+(?:\.\d+)?)\s*字"), "句长"),
+)
+
+#: 「证据：」之后是原文引用，里面的数字不是规则主张，不能参与判定。
+_EVIDENCE_SPLIT = re.compile(r"证据\s*[：:]")
+
+
 def _pacing_claims_conflict(text: str, audit: dict[str, float]) -> bool:
     """规则正文里的数值是否与档案分位相反（无数字 / 无该指标 → False）。"""
     head = _EVIDENCE_SPLIT.split(text or "", maxsplit=1)[0]
@@ -7277,6 +7304,10 @@ def _render_voice_mapping(profile: dict, available_names: set[str]) -> list[str]
     ]
 
 
+#: 百分比字段比较前 ×100 的集合（与 `_FEEDBACK_METRIC_MAP` 配套）。
+_FEEDBACK_PERCENT_METRICS = {"短句占比", "长句占比", "对白占比"}
+
+
 def load_rule_weights(db, project_id: int) -> dict[str, float]:
     """读某项目的规则反馈权重（rule_hash → weight）。读不到返回空 dict。"""
     from app.models import NarrativeRuleWeight
@@ -7584,21 +7615,6 @@ def _render_audit_block(rules: dict, limit: int = AUDIT_BLOCK_ITEMS,
     )
     lines.append("  以上数字由程序算出，不要再重新估数。")
     return "\n".join(lines)
-
-
-#: 规则末尾的原文证据段：「（证据：…）」或半角括号/冒号。
-#:
-#: 证据只用于审计与回查——**渲染进提示词就是泄漏**：它是参考书原句，带具体
-#: 人物的动作与台词（实测项目 11 的 system 提示词因此出现 51 个专名 / 96 次）。
-#: 档案本身保留证据，只在渲染时剥掉。
-_EVIDENCE_TAIL_RE = re.compile(r"\s*[（(]\s*证据\s*[:：][\s\S]*$")
-
-
-def strip_rule_evidence(text: str) -> str:
-    """去掉规则末尾的「（证据：原文）」引用；不是字符串/没有证据时原样返回。"""
-    if not text:
-        return text
-    return _EVIDENCE_TAIL_RE.sub("", str(text)).strip()
 
 
 def describe_narrative(profile: dict | None, max_rules_per_dim: int | None = None,

@@ -55,7 +55,7 @@ def test_rule_feedback_demotes_only_responsible_dims(monkeypatch):
     def _bump(db, project_id, rule_hash, *, hit, reason, config):
         bumps.append((rule_hash, hit, reason))
 
-    monkeypatch.setattr("app.style.narrative._bump_rule_weight", _bump)
+    monkeypatch.setattr("app.style.rule_scoring._bump_rule_weight", _bump)
 
     class _DB:
         def commit(self):
