@@ -6,8 +6,8 @@
 - 准入是只读的：不写正文、不写 run。
 - 少了主区间 / 区间越界 / 区间落在非保留段 ⇒ 拒绝。
 
-`read_capability` 在 feat 侧还缺 `style.scope` / `consent`
-这些运行时依赖（属后续批次），所以用同形状的观测替身，只测适配器本身。
+`read_capability` 的某些运行时依赖不在本批次实现范围内，
+所以用同形状的观测替身，只测适配器本身。
 """
 
 from __future__ import annotations
@@ -52,8 +52,7 @@ def db():
 def _observation(db, project_id, capability, scope):
     """`read_closed_inventory` 的等价替身：**从当前库状态**读，才能真正测出漂移。
 
-    真实实现在 feat 侧还缺 `style.scope` / `consent`（后续批次），
-    但它的输出形状就是 `{capability, data:{segments,sources}, input_fingerprint}`，
+    真实实现的输出形状就是 `{capability, data:{segments,sources}, input_fingerprint}`，
     这里按同一形状从库现读。
     """
     project = db.get(Project, project_id)

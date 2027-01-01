@@ -3,7 +3,7 @@
 main 原文件里「能力执行」那半段（`read_capability('inspect_text_quality')`、
 `run_diagnostic_task('text_quality_audit')`、registry 的 `_DIAGNOSTIC_PARAMETERS`）
 依赖 feat 侧的运行时件，现状：
-- `inspect_text_quality` → `style.scope.resolve_project_scope`：已落盘，正常用例
+- `inspect_text_quality` → `agents.text_quality`（确定性规则）：已落盘，正常用例
 - （`inspect_prompt_health` 已随旧档案审计链在 Round80 删除）
 - registry 任务枚举 → registry 的 `_DIAGNOSTIC_PARAMETERS` 已注册（2026-11-17）
 其余照搬。

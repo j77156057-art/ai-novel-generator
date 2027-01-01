@@ -90,7 +90,6 @@ _PYTEST_COLLECTED = {
     "test_structure_check_reasons.py",
     "test_style_attribution.py",
     "test_style_deep_dims.py",
-    "test_style_replay.py",
     "test_voice_cards.py",
     "test_voice_exemplars.py",
     # 批次 1/2 新增（2026-12-25）：pytest 风格，已由根收集真正执行，

@@ -132,7 +132,8 @@ class Project(Base):
     #   1      = 开启。粗稿生成后再调一次「只改断句」的 prompt，句长可到 60 左右，
     #            代价是每段多一次调用且改写通常压缩 15-25% 字数。
     style_rewrite = Column(Integer, nullable=False, default=0, server_default="0")
-    # 本项目蒸馏的**范围偏好**（JSON，见 app.style.scope.DistillScope）。
+    # 本项目蒸馏的**范围偏好**（JSON）。旧范围轴（`app.style.scope`）已随旧蒸馏链删除，
+    # 列保留只为兼容旧库。
     # 与 narrative_tier 同理：那是「用哪一档算」的意图，这是「读哪几章」的意图；
     # 空 = 没设 = 沿用档位自带的采样策略。生成链路核对指纹时带着范围，
     # 两边口径不一致 ⇒ 每次生成都重蒸一遍。
@@ -1634,7 +1635,7 @@ class DistillRun(Base):
     # （旧人物模板任务，Phase 4 后不再新写入）。
     # 它们共用同一张任务表，进度条与轮询逻辑完全一样。
     kind = Column(String(24), nullable=False, default="narrative")
-    # 本次蒸馏的**范围**（JSON，见 app.style.scope.DistillScope）。
+    # 本次蒸馏的**范围**（JSON，历史值）。旧 `app.style.scope` 已删除，列保留兼容旧库。
     # 范围决定「这一轮读的是哪几章」，是任务输入之一；同时是并发防重键的一部分。
     scope_json = Column(JSON, nullable=True)
     # 本次任务针对的**语料**（book_digest 这类「按书」的产物用）。
