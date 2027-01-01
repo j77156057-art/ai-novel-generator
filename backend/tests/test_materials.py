@@ -36,21 +36,40 @@ def db():
 
 
 @pytest.fixture(autouse=True)
-def _isolate_material_worker():
+def _isolate_material_worker(monkeypatch):
     """停掉跨测试存活的素材后台线程，并清空其队列。
 
     生产 worker 是进程级 daemon：某个用例调用 `enqueue_research` 启动它之后，
     它会继续消费共享测试库里的历史任务。`test_year_enrichment_fetches_pages_concurrently`
     把 `research.fetch_page_evidence` 全局替换成计数假函数，后台线程抓历史任务
-    （如 sohu 网页）时也会打进 `seen`，于是断言 3 次却看到 4 个 URL
-    （CI 已真踩）。这是测试隔离问题，不是抓页逻辑问题：断言本身不动，只保证
-    被测函数运行期间没有另一个 worker 在消费别的任务。
+    （如 sohu / baidu 网页）时也会打进 `seen`，于是断言 3 次却看到 4 个 URL
+    （CI 与本地全量门禁都真踩过）。这是测试隔离问题，不是抓页逻辑问题：
+
+    - 本文件不再启动新 worker（`ensure_worker` 打空），任务一律同步 `_run_job`；
+    - `stop_worker()` 的 join 只等 3 秒，而网络抓页可能更久 ⇒ 再做一次
+      「按线程名等待 material-research 线程退出」，确保被测函数运行时没有
+      另一个 worker 还在抓页。
+    断言本身不动。
     """
+    import threading
+    import time
+
     from app.materials import worker
 
+    monkeypatch.setattr(worker, "ensure_worker", lambda: None)
     worker.stop_worker()
     with worker._QUEUE_LOCK:
         worker._QUEUE.clear()
+    deadline = time.monotonic() + 15.0
+    while time.monotonic() < deadline:
+        alive = [
+            t for t in threading.enumerate()
+            if t.name == "material-research" and t.is_alive()
+        ]
+        if not alive:
+            break
+        for t in alive:
+            t.join(timeout=0.2)
     try:
         yield
     finally:
