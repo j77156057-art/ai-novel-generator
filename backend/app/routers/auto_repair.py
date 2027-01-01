@@ -221,7 +221,8 @@ def run_auto_repair(
     plan = build_repair_plan(
         base_text,
         project.style_profile if isinstance(project.style_profile, dict) else None,
-        project.style_narrative if isinstance(project.style_narrative, dict) else None,
+        # 旧项目级文风档案列已删除（R90）：修复计划不再有「档案规则」可对照。
+        None,
     )
 
     # ---- 3. 模型定向重写（只改命中的问题）----

@@ -39,10 +39,7 @@ class ReadBoundaryTests(unittest.TestCase):
         self.db = Session(self.engine)
         self.db.add_all([RawNovel(id=1, title='fixture'), RawNovel(id=2, title='other'),
                         NovelChunk(id=1, novel_id=1, chapter_no=1, idx=0, text='小林说道：“我来核对账簿。”'),
-                        Project(id=1, title='scope', reference_novel_ids=[1], style_narrative={
-                            'characters': [{'name':'小林', 'novel_id':1, 'evidence':[
-                                {'chapter':1, 'quote':'我来核对账簿', 'field':'说话方式', 'verification':'located_extract'},
-                                {'chapter':1, 'quote':'不存在引文', 'verification':'source_mismatch'}]}]})])
+                        Project(id=1, title='scope', reference_novel_ids=[1])])
         self.db.commit()
 
     def tearDown(self):
@@ -59,10 +56,11 @@ class ReadBoundaryTests(unittest.TestCase):
                 raise AssertionError('business write')
         event.listen(self.engine, 'before_cursor_execute', guard)
         result=read_capability(self.db, 1, 'read_distill_evidence', {'novel_ids':[1], 'character':'小林'})
+        # R90：旧项目级档案（含带 evidence 的 L2 角色账本）已删除 → 证据绑定恒空。
         claims=result['data']['claims']
-        self.assertEqual(claims[0]['quote_locations'][0]['start'],'小林说道：“我来核对账簿。”'.index('我来核对账簿'))
-        self.assertEqual(claims[1]['quote_locations'],[])
-        self.assertEqual(result['coverage']['returned'],2)
+        self.assertEqual(claims, [])
+        self.assertEqual(result['coverage']['returned'],0)
+        self.assertTrue(result['coverage']['source'].startswith('retired:'))
         with self.assertRaises(PermissionError):
             read_capability(self.db,1,'read_distill_evidence',{'novel_ids':[2]})
         for cap in ['inspect_timeline_state','inspect_narrative_binding']:

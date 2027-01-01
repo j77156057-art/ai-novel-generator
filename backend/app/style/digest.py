@@ -2005,7 +2005,7 @@ def digest_content_hash(db, novel_id: int) -> str:
     """这本书正文的哈希（复用蒸馏那套口径）。
 
     正文变了（重新导入 / 清洗规则升级）⇒ 摘要必须重算。
-    与 `style_distills.content_hash` 同一把尺，两边的「失效」语义一致。
+    与旧蒸馏库的 `content_hash` 同一把尺（旧表 `style_distills` 已删，R90）。
     """
     from app.style.content_hash import corpus_content_hash
 

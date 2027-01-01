@@ -84,7 +84,8 @@ STEPS: tuple[Step, ...] = (
     Step('distill', '文风提炼',
          ('audit_corpus',), None,
          track='prompt', dispatch='参考书分析（入库时自动跑 corpus_pipeline）',
-         note='参考书入库后自动分析；旧蒸馏引擎已冻结，不再提供启动入口。'),
+         note='参考书入库后由 corpus_pipeline 自动分析；旧蒸馏引擎已删除（R88/R89），'
+              '不再提供启动入口。'),
     # ——— 正文轨：从 writer 写出来的正文到可以放行 ———
     Step('write_body', '写正文',
          ('get_plot_timeline',), None,
@@ -311,62 +312,33 @@ def _clean_check(db: Any, project: Any, ctx: dict[str, Any] | None = None) -> tu
     return 'done', f'抽检通过（{notes} 条提示不阻塞）。'
 
 
-def _active_archive_for(db: Any, source_ids: list[int]) -> Any | None:
-    """文风档案库里有没有这份语料的**可复用**档案（active 态）。
-
-    匹配键用 `source_ids_hash`（仓库里文风档案库复用查找的**同一个**归一化口径，
-    见 `app.style.narrative._source_ids_hash`）—— 自己另算一套哈希会在
-    「语料顺序不同」时对不上，档案明明在却找不到。
-    """
-    from app.models import StyleDistill
-    from app.style.chapter_sampling import _source_ids_hash
-    return db.scalar(
-        select(StyleDistill).where(
-            StyleDistill.source_ids_hash == _source_ids_hash(source_ids),
-            StyleDistill.status == 'active')
-        .order_by(StyleDistill.id.desc()))
-
-
 def _distill(db: Any, project: Any, ctx: dict[str, Any] | None = None) -> tuple[str, ...]:
-    """文风提炼：这道工序的**产物**是「文风档案」，判据就看产物在不在位。
+    """参考书分析：这道工序的**产物**是「书级规则卡」，判据看新引擎产物在不在位。
 
-    产物有两条来路，只认其中一条就会把链条说成自相矛盾：
+    旧蒸馏引擎已在 R88/R89 删除，项目级文风档案列也在 R90 删除：不再有
+    「手动启动一次蒸馏」这回事，参考书入库后由 `corpus_pipeline` 自动跑分析。
+    所以判据只剩一条：新引擎是否已产出可供生成使用的书级规则卡
+    （`corpus_engine_ready`：pipeline 跑完 + 该书有 active 规则卡）。
 
-    1. 项目上已生效的 `style_narrative`（自己跑提炼得到，或从文风档案库**应用**得到）；
-    2. 文风档案库里有一份同一份语料的 active 档案（还没应用到本项目）。
-
-    只看 `distill_runs` 的老写法会把第 1 条里的「应用来的」误判成
-    「还没跑过文风提炼」——同一时刻档案其实已经在位，判据自相矛盾。
-    实测：《参考书甲》真书档案的两个项目正是这样（distill_runs=0，档案在位）。
+    `distill_runs` 不再参与本判据——它现在只被书摘要/深画像任务复用
+    （kind=book_digest 等），不再是文风产物的进度来源。
     """
     if not _project_corpus_ids(project):
         if _has_story_seed(project):
-            # 自由生成：没有参考语料就没有文风可提炼 —— 这步「不适用」，
+            # 自由生成：没有参考语料就没有书可分析 —— 这步「不适用」，
             # 不是「下一步」（否则选择框会问「蒸馏用哪一档」，而根本无从蒸馏）。
-            return 'skipped', '自由生成（没选参考语料）→ 没有语料可提炼文风，跳过提炼。'
-        return 'pending', '等语料到位后提炼文风。'
-    from app.models import DistillRun
-    runs = list(db.scalars(
-        select(DistillRun).where(DistillRun.project_id == project.id)
-        .order_by(DistillRun.id.desc())).all())
-    profile = getattr(project, 'style_narrative', None)
-    if profile:
-        if runs and runs[0].status == 'success':
-            return 'done', f'最近一次提炼成功（{runs[0].rule_count or 0} 条规则）。'
-        return 'done', '文风档案已就位（从文风档案库应用）。'
-    archive = _active_archive_for(db, _project_corpus_ids(project))
-    if archive is not None:
-        return ('pending',
-                f'文风档案库里已有这份语料的文风档案'
-                f'（{archive.rule_count or 0} 条规则），应用到本项目后这一步才算完。')
-    if not runs:
-        return 'pending', '还没跑过文风提炼。'
-    last = runs[0]
-    if last.status == 'success':
-        return 'done', f'最近一次提炼成功（{last.rule_count or 0} 条规则）。'
-    if last.status in ('pending', 'running'):
-        return 'pending', f'提炼还在跑（{last.stage or last.status}）。'
-    return 'blocked', f'最近一次提炼失败：{str(last.error or "")[:120]}'
+            return 'skipped', '自由生成（没选参考语料）→ 没有书可分析，跳过参考书分析。'
+        return 'pending', '等语料到位后自动分析参考书。'
+    try:
+        from app.style.corpus_pipeline import corpus_engine_ready
+
+        ready = bool(corpus_engine_ready(db, project))
+    except Exception:  # noqa: BLE001 —— 判据失败按「未就绪」，不炸整条工序链
+        ready = False
+    if ready:
+        return 'done', '参考书分析已就位（书级规则卡可用）。'
+    return ('pending',
+            '参考书已导入，等入库自动分析跑完（corpus_pipeline 还没产出可用规则卡）。')
 
 
 def _segment_contracts(project: Any) -> dict[str, Any]:

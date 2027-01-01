@@ -1,4 +1,7 @@
-"""重写块的幽默手法：旧档优先，新引擎读 `dim=幽默手法` 书卡（Round47）。"""
+"""重写块的幽默手法：读 `dim=幽默手法` 书卡（Round47）。
+
+R90：旧项目级档案的 `rules["幽默手法"]` 分支已随该列删除，这里只测新引擎路径。
+"""
 from __future__ import annotations
 
 import pytest
@@ -24,11 +27,10 @@ def db():
         session.close()
 
 
-def _project(db, *, novel_id: int | None = 1, style_narrative=None) -> Project:
+def _project(db, *, novel_id: int | None = 1) -> Project:
     project = Project(
         title="项目",
         reference_novel_ids=[novel_id] if novel_id else [],
-        style_narrative=style_narrative,
     )
     db.add(project)
     db.commit()
@@ -76,19 +78,17 @@ def test_humor_block_ignores_cards_from_other_books(db):
     assert engine_mod._humor_rewrite_block(db, project) == ""
 
 
-def test_humor_block_prefers_legacy_rules(db):
+def test_humor_block_reads_only_the_book_card_after_archive_removal(db):
+    """R90：项目级档案列已删除 → 旧档 rules 不再参与，取数只剩书级卡。"""
     _book(db)
     db.add(StyleRuleCard(
         project_id=0, card_id="dim_humor_3", dim="幽默手法",
         text="书卡手法", source={"novel_id": 1}, status="active",
     ))
     db.commit()
-    project = _project(db, style_narrative={
-        "rules": {"幽默手法": [{"rule": "旧档手法：一本正经胡说（证据：xxxx）"}]},
-    })
+    project = _project(db)
     block = engine_mod._humor_rewrite_block(db, project)
-    assert "旧档手法" in block
-    assert "书卡手法" not in block
+    assert "书卡手法" in block
 
 
 def test_humor_block_empty_without_any_source(db):

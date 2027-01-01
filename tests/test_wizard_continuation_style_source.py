@@ -201,12 +201,12 @@ def _archive(source_ids: list[int]) -> dict:
 
 
 def test_precheck_rejects_when_archive_does_not_cover_project(db, monkeypatch):
-    """反向拒绝：档案只覆盖 [5]、项目要 [5,6] → 仍要求先蒸馏。"""
+    """反向拒绝：没有新引擎产物（旧档案覆盖不足这件事已不再参与判定）→ 要求先分析。"""
     from app.generation.engine import _require_distill_ready  # noqa: PLC0415
 
     project = _project(db, refs=[5, 6])
-    project.style_narrative = _archive([5])
-    db.commit()
+    # R90：旧项目级档案列已删除，`_archive()` 这份形状已不再是判据输入；
+    # 预检只认「新引擎 pipeline done + 书级规则卡」，这里两者都没有 → 必拒。
 
     with pytest.raises(ValueError, match="尚未提炼"):
         _require_distill_ready(db, project)

@@ -143,7 +143,8 @@ _MAIN_ONLY_COLUMNS = {
     "distill_runs": {"kind", "scope_json", "novel_id"},
     "raw_novels": {"source_text", "source_chapters"},
     "novel_chunks": {"raw_text"},
-    "style_distills": {"product_key"},
+    # R90：旧文风档案库 `style_distills` 整表删除（旧蒸馏引擎下线），
+    # 它原本唯一挂在 main 搬入清单里的列 `product_key` 一并消失。
 }
 
 

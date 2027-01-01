@@ -41,8 +41,8 @@ def get_repair_plan(
         raise HTTPException(status_code=404, detail=f"第 {segment_no} 段不存在")
 
     profile = project.style_profile if isinstance(project.style_profile, dict) else None
-    narrative = project.style_narrative if isinstance(project.style_narrative, dict) else None
-    plan = build_repair_plan(generation.text or "", profile, narrative)
+    # 旧项目级文风档案列已删除（R90）：修复计划不再有「档案规则」可对照。
+    plan = build_repair_plan(generation.text or "", profile, None)
     return {
         "project_id": project_id,
         "segment_no": segment_no,

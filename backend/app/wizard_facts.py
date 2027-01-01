@@ -201,30 +201,14 @@ def _novel_stats(db: Session, ids: list[int]) -> list[dict[str, Any]]:
 
 
 def archive_facts(project) -> dict[str, Any] | None:
-    """项目里已有提炼档案的真实内容摘要。"""
-    profile = getattr(project, "style_narrative", None)
-    if not isinstance(profile, dict) or not profile:
-        return None
-    rules = profile.get("rules") or {}
-    by_dim = {k: len(v) for k, v in rules.items() if isinstance(v, list)}
-    forbidden = profile.get("forbidden") or {}
-    rejected = profile.get("rejected")
-    return {
-        "tier": profile.get("tier"),
-        "tier_name": profile.get("tier_name"),
-        "n_chapters": profile.get("n_chapters"),
-        "rule_count": sum(by_dim.values()),
-        "dimension_count": len(by_dim),
-        "dimensions": sorted(by_dim),
-        "forbidden_count": (
-            sum(len(v) for v in forbidden.values() if isinstance(v, list))
-            if isinstance(forbidden, dict)
-            else 0
-        ),
-        "rejected": rejected if isinstance(rejected, int) else len(rejected or []),
-        "voice_checked": (profile.get("voice_name_audit") or {}).get("checked"),
-        "failed_chunks": profile.get("failed_chunks") or 0,
-    }
+    """项目级文风档案的事实摘要 —— 数据源已删除（R90），恒返回 None。
+
+    旧实现读 `projects.style_narrative`（档位/规则数/禁忌数/被拒条数…）。
+    R90 删除该列后项目上不再有「已提炼档案」这回事：产物是书级规则卡 /
+    人物档案 / 禁忌库，向导事实层不需要（也无法）给出这份摘要。
+    保留函数签名，调用方（`build_facts`）按「没有项目档案」分支走。
+    """
+    return None
 
 
 def distill_context(db: Session, project) -> dict[str, Any]:

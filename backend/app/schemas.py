@@ -151,11 +151,8 @@ class ProjectOut(BaseModel):
     # 采样章数覆盖：None = 按档位默认口径；0 = 全本；N = 最多 N 章。
     # 必须出现在这里，否则助理改完采样，前端只能从引导上下文里猜。
     narrative_sample_chapters: Optional[int] = None
-    # 已落库文风档案（蒸馏库「应用」写入的单槽缓存，生成链路直接读它）。
-    # 列表也带它：项目数不多、单条档案体量可控，且前端要据此反映「已应用」状态。
-    style_narrative: Optional[dict] = None
     # 并行镜头档案（模式卡 + 跨书镜头）。空 = 未跑过/已失效；
-    # 与 style_narrative 互不覆盖，生成时作为独立【镜头档案】块注入。
+    # 生成时作为独立【镜头档案】块注入。
     narrative_lenses: Optional[dict] = None
     # 事实来源书 / 续写书（NULL = 未指定）。前端两个选择器据此回填。
     active_novel_id: Optional[int] = None
@@ -177,7 +174,7 @@ class ProjectSummaryOut(BaseModel):
     """``GET /api/projects`` 的轻量列表项（书卡 / 导航用）。
 
     刻意**不含** ``plot_bible`` / ``outline`` / ``style_dims`` /
-    ``style_narrative``：这些是单项目详情才需要的重字段。2026-12-09 实测
+    ``narrative_lenses``：这些是单项目详情才需要的重字段。2026-12-09 实测
     50 个项目带全字段返回 **89MB**，书架首屏要几十秒；列表只给书卡与导航
     真正用到的字段，完整资料走 ``GET /api/projects/{id}``。
     """

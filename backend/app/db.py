@@ -185,7 +185,7 @@ def _migrate_sqlite_columns(target_engine=None) -> None:  # noqa: ANN001
         ("projects", "reference_novel_ids", "JSON"),
         # —— 「当前书」：单值、可空。NULL = 未指定，读侧不按书过滤（现有行为）——
         # 与 reference_novel_ids（多值参考语料集合）区分：后者回答「用了哪些书」，
-        # 这一列回答「此刻按哪一本」。漏这一项的后果与 style_narrative 相同：
+        # 这一列回答「此刻按哪一本」。漏这一项的后果：
         # 老库 SELECT projects.* 会 no such column: projects.active_novel_id。
         ("projects", "active_novel_id", "INTEGER"),
         # —— 「续写书」：单值、可空。NULL = 原创/未指定 ——
@@ -203,21 +203,16 @@ def _migrate_sqlite_columns(target_engine=None) -> None:  # noqa: ANN001
         ("projects", "work_type", "VARCHAR(16) NOT NULL DEFAULT 'serial'"),
         ("projects", "summary_tree", "JSON"),
         ("projects", "style_profile", "JSON"),
-        # —— 第 10 步 P2 叙事档案：独立于 style_profile 的 JSON 列——
-        # 漏这一项的后果：create_all 只给**新库**建该列，已存在的库永远补不上，
-        # 任何 SELECT projects.* 都会 `no such column: projects.style_narrative`。
-        # 详见 tests/test_schema_migration_completeness.py。
-        ("projects", "style_narrative", "JSON"),
-        # —— 镜头档案（自适应叙事管线）：与 style_narrative 并行的独立产物 ——
+        # —— 镜头档案（自适应叙事管线）：与旧项目级叙事档案并行的独立产物 ——
         # nullable：老项目补 NULL = 未跑过镜头蒸馏，生成行为与加列前逐字一致。
-        # 漏这一项的后果与 style_narrative 相同：老库 SELECT projects.* 直接炸。
+        # 漏这一项的后果：老库 SELECT projects.* 直接 no such column。
         ("projects", "narrative_lenses", "JSON"),
         # —— 人物映射（2026-12-31）：项目角色 → 参考书角色，跨名借用声纹/档案 ——
         # nullable：老项目补 NULL = 不映射（与加列前行为一致）。
         ("projects", "character_map", "JSON"),
         # —— 文风蒸馏三档：项目级「用哪一档算」的偏好（full/balanced/fast）——
-        # nullable：既有项目的 style_narrative 是按默认完整档算的，补 NULL 不破坏它们。
-        # 漏这一项的后果与 style_narrative 相同：老库 SELECT projects.* 直接炸。
+        # nullable：既有项目按默认完整档算，补 NULL 不改变它们的行为。
+        # 漏这一项的后果：老库 SELECT projects.* 直接 no such column。
         ("projects", "narrative_tier", "VARCHAR(16)"),
         # —— 蒸馏采样章数覆盖：None=档位默认；0=全本；N=最多 N 章 ——
         # nullable：老项目补 NULL = 继续用档位默认口径，行为不变。
@@ -317,7 +312,7 @@ def _migrate_sqlite_columns(target_engine=None) -> None:  # noqa: ANN001
         ("agent_runs", "output_tokens", "INTEGER"),
         ("agent_runs", "cost_usd", "FLOAT"),
         # —— v3.0 KG：secret/event 类情报的事实文本（known_kind 消费路径）——
-        # 漏这一项的后果与 style_narrative 相同：老库 INSERT 含 known_text 直接炸。
+        # 漏这一项的后果：老库 INSERT 含 known_text 直接炸。
         ("kg_entity_knowledge", "known_text", "VARCHAR(200)"),
         # —— v3.0 KG：关系边的正式/候选状态（集合端点门降级用）——
         # 老行补列即有 'active'，迁移只加列、不改列，读路径按 active 过滤。
@@ -363,20 +358,6 @@ def _migrate_sqlite_columns(target_engine=None) -> None:  # noqa: ANN001
         # 否则正文退回去了、脚注还留着重写版的素材清单。只加列不回填：
         # NULL = 该行落地前写入 / 当时无脚注。
         ("generation_snapshots", "before_materials_json", "TEXT"),
-        # —— 目录检索轨迹表（设计稿 §5.8）：轨迹与检索流水是同一张表 ——
-        # 这张表可能在本次升级之前就被 create_all 建过（只有 id/session_id/tool 等旧列），
-        # 而 create_all 只补缺失表、不补列，所以新字段必须逐项进清单。
-        # 全部带 DEFAULT 或可空：老行（目前为空表，但口径要一致）补列即有值。
-        ("retrieval_logs", "project_id", "INTEGER"),
-        ("retrieval_logs", "agent_kind", "VARCHAR(16) NOT NULL DEFAULT 'author'"),
-        ("retrieval_logs", "turn_no", "INTEGER NOT NULL DEFAULT 1"),
-        ("retrieval_logs", "seq", "INTEGER NOT NULL DEFAULT 1"),
-        ("retrieval_logs", "segment_no", "INTEGER"),
-        ("retrieval_logs", "hit_ids", "JSON"),
-        ("retrieval_logs", "budget_remaining", "JSON"),
-        ("retrieval_logs", "budget_pool", "VARCHAR(16)"),
-        ("retrieval_logs", "adopted_rule_ids", "JSON"),
-        ("retrieval_logs", "soft_flags", "JSON"),
         # —— KG 按章版本化（2026-11-14）——
         # 同章重写不物理删行：旧版本 is_current=0 保留可回溯，读侧（切片/检索/
         # 状态渲染）只认 is_current=1；version 记「同章第几次入库」。
@@ -396,7 +377,7 @@ def _migrate_sqlite_columns(target_engine=None) -> None:  # noqa: ANN001
         # —— 2026-11-16 从 main（freeze/main-cb05a45）补齐的 main 独有列 ——
         # 全部 add-only：nullable，或 NOT NULL 但带 DEFAULT（老行补列即有值）。
         # 不删列、不改列、不回填历史行；备份 = 升级前复制 novel_dev.db。
-        # 漏项的后果与 style_narrative 相同：老库 SELECT 这些表直接 no such column。
+        # 漏项的后果：老库 SELECT 这些表直接 no such column。
         ("projects", "style_rewrite", "INTEGER NOT NULL DEFAULT 0"),
         ("projects", "narrative_scope", "JSON"),
         ("projects", "character_template_id", "VARCHAR(96)"),
@@ -412,8 +393,6 @@ def _migrate_sqlite_columns(target_engine=None) -> None:  # noqa: ANN001
         ("novel_chunks", "raw_text", "TEXT"),
         ("raw_novels", "source_text", "TEXT"),
         ("raw_novels", "source_chapters", "JSON"),
-        # 可读档位键（tier:signature:hash8）；老行补 NULL = 未生成过可读键。
-        ("style_distills", "product_key", "VARCHAR(96)"),
         # —— 伏笔分级（2026-11-24）——
         # 只加列、不回填：老行补 'chapter' = 与「所有伏笔同权」的旧行为等价，
         # 但从此可以按级别限制注入频率；truth/hints 为 NULL = 作者未提供。
@@ -502,21 +481,6 @@ def _migrate_sqlite_columns(target_engine=None) -> None:  # noqa: ANN001
                 "CREATE UNIQUE INDEX IF NOT EXISTS uq_gs_pending"
                 " ON generation_snapshots (project_id, segment_no)"
                 " WHERE status = 'pending'",
-            ):
-                conn.execute(text(stmt))
-
-        # —— 轨迹表索引兜底 ——
-        # 老库若在这张表定型前就建过它，create_all 不会补索引；段级聚合
-        # （按 session+segment 回填 adopted_rule_ids）没有索引会全表扫。
-        exists = conn.execute(text(
-            "SELECT 1 FROM sqlite_master"
-            " WHERE type='table' AND name='retrieval_logs'")).fetchone()
-        if exists:
-            for stmt in (
-                "CREATE INDEX IF NOT EXISTS idx_retrieval_logs_session_segment"
-                " ON retrieval_logs (session_id, segment_no)",
-                "CREATE INDEX IF NOT EXISTS idx_retrieval_logs_agent_created"
-                " ON retrieval_logs (agent_kind, created_at)",
             ):
                 conn.execute(text(stmt))
 

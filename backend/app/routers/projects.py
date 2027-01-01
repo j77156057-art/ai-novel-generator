@@ -448,10 +448,10 @@ def list_projects(db: Session = Depends(get_db)) -> list[Project]:
     """列出全部项目（服务端为单一事实来源；前端不再依赖 localStorage 缓存）。
 
     只返回书卡/导航需要的小字段：``plot_bible`` / ``outline`` /
-    ``style_narrative`` 等重字段会随项目数线性膨胀（50 项目 ≈ 89MB），
+    ``narrative_lenses`` 等重字段会随项目数线性膨胀（50 项目 ≈ 89MB），
     列表带它们会把首屏拖到几十秒。需要完整资料请走 ``GET /{project_id}``。
     """
-    # 只加载列表字段：plot_bible / outline / style_narrative 单条就能有几十万
+    # 只加载列表字段：plot_bible / outline / narrative_lenses 单条就能有几十万
     # 字符，全选出来再被响应模型丢掉，等于每次进书架都把 89MB JSON 读进内存。
     projects = list(
         db.scalars(
@@ -1373,16 +1373,15 @@ def patch_project(
 #: 删除项目时**不**按 project_id 清理的表：这些表里的 project_id 是「来源标记」，
 #: 不是归属关系，删项目不该连带删掉跨项目复用的产物。
 #:
-#: - `style_distills.created_by_project_id`：文风档案库是跨项目复用的，
-#:   删掉创建它的项目不该让别的项目失去可复用档案。
-#: - `edit_proposals` / `versions` / `ai_flavor_memories` / `retrieval_logs`：
+#: - `edit_proposals` / `versions` / `ai_flavor_memories`：
 #:   project_id 可空，是审计/日志类记录，保留供追溯。
+#:
+#: R90：旧「文风档案库」表 `style_distills` 与检索轨迹表 `retrieval_logs` 已删，
+#: 不再出现在本清单里。
 _KEEP_ON_PROJECT_DELETE = frozenset({
-    "style_distills",
     "edit_proposals",
     "versions",
     "ai_flavor_memories",
-    "retrieval_logs",
 })
 
 
@@ -2134,7 +2133,8 @@ def generate_character_card(
         lambda: complete_card(provider, char, body.card or char.get("card") or {},
                               body.note or "", raise_errors=True,
                               style_ref=style_reference(
-                                  getattr(proj, "style_narrative", None))),
+                                  # 旧项目级文风档案列已删除（R90）：参考块恒空。
+                                  None)),
     )
     if not result:
         return {"ok": False, "detail": "AI 没给出可用结果（可重试或改写要求）"}
@@ -2174,7 +2174,8 @@ def generate_character_cards_batch(
         lambda: generate_cards(provider, _story_of(proj), wants,
                                already=_existing_voices(bible), note=body.note or "",
                                style_ref=style_reference(
-                                   getattr(proj, "style_narrative", None)),
+                                   # 旧项目级文风档案列已删除（R90）：参考块恒空。
+                                   None),
                                raise_errors=True),
     )
     return {

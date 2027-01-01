@@ -5,7 +5,8 @@
 KG v3 的常规入口（``batch_worker.enqueue_segment`` / ``recover_running``）只认
 ``generations`` 表：生成主链每写一段，才把**生成正文**喂给抽取器。参考语料
 （``novel_chunks``）没有任何进图路径——所以《网文参考书丁》3173 章虽然蒸馏全进了
-（``distill_chunks`` 635 块铺满 1–3173、``style_distills`` 记录 3173 章），
+（``distill_chunks`` 635 块铺满 1–3173、旧 ``style_distills`` 记录 3173 章；
+旧表已随旧引擎删除，R90），
 v3 的 entities/relations/events/mentions 却一行都没有：**蒸馏只产文风，不产 KG**。
 
 本模块补的就是这一环：把参考语料按「章窗口」喂给**同一个** v3 抽取器

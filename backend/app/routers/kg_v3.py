@@ -673,7 +673,8 @@ def get_text_gate_no_generation(project_id: int,
 def get_style_warnings(project_id: int, db: Session = Depends(get_db)) -> dict:
     """v2.1：文风告警历史（按 segment_no 倒序）。
 
-    数据源：`projects.style_narrative.style_warnings[]`（engine 落库）。
+    R90：旧数据源 `projects.style_narrative.style_warnings[]` 已随该列删除，
+    `warning_store` 现在是桩 → 本端点恒返回空历史（形状不变，不 500）。
     返回：{warnings, truncated, total}
     - `truncated=True` 表示已超过 500 条被截断（见 warning_store._MAX_HISTORY）
     """

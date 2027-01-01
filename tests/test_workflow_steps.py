@@ -250,43 +250,37 @@ def test_the_converged_step_says_how_many_steps_are_left():
     assert conv['state_label'] == '还差 %d 步' % len(open_steps), (conv, open_steps)
 
 
-def test_distill_step_is_done_when_the_profile_is_already_applied():
-    """档案已经在项目上 → 这道工序就是做完了，哪怕本项目没跑过蒸馏。
+def test_distill_step_is_done_when_corpus_analysis_produced_cards():
+    """新引擎产物（书级规则卡）在位 → 这道工序做完了。
 
-    实测（《参考书甲》真书档案）：项目从蒸馏库**应用**了档案，`distill_runs` 是空的。
-    老判据只看 distill_runs → 「文风蒸馏 待做」紧挨着「档案审查 已完成」，
-    链条自相矛盾（面板上一眼就能看出不对）。
+    R90：旧蒸馏引擎、旧「文风档案库」表与项目级档案列全部删除，
+    这步的判据改为「参考书入库后自动分析是否产出了可用规则卡」
+    （`corpus_engine_ready`：pipeline 跑完 + 该书有 active 规则卡）。
     """
     from app.agents.workflow import evaluate
+    from app.models import StyleRuleCard
     db, p = fixture()
-    _seed_corpus(db, p, chunks=['这一段有句号。', '这一段也有句号。'])
-    p.style_narrative = {'rules': {'对白风格': [{'rule': '短句为主'}]}}
+    novel = _seed_corpus(db, p, chunks=['这一段有句号。'])
+    novel.pipeline_json = {'status': 'done', 'rules': {'precision': 0.9}}
+    db.add(StyleRuleCard(project_id=0, card_id='dim_1', dim='对白风格',
+                         text='短句为主，别写长句。',
+                         source={'novel_id': novel.id}, status='active'))
     db.commit()
     state = evaluate(db, p)
     by_id = {s['id']: s for s in state['steps']}
     assert by_id['distill']['state'] == 'done', by_id['distill']
-    assert '档案已就位' in by_id['distill']['reason']
+    assert '规则卡' in by_id['distill']['reason']
 
 
-def test_distill_step_points_at_the_reusable_archive_when_it_is_not_applied():
-    """蒸馏库里有这份语料的档案、但还没应用 → 提示**去应用**，不是「还没跑过蒸馏」。"""
+def test_distill_step_is_pending_until_the_automatic_analysis_runs():
+    """参考书导入了、但入库自动分析还没出卡 → pending，指向「等自动分析」。"""
     from app.agents.workflow import evaluate
-    from app.models import StyleDistill
-    from app.style.chapter_sampling import _source_ids_hash
     db, p = fixture()
-    novel = _seed_corpus(db, p, chunks=['这一段有句号。'])
-    db.add(StyleDistill(
-        source_ids=[novel.id],
-        source_ids_hash=_source_ids_hash([novel.id]),
-        tier='full', tier_signature='sig', content_hash='hash',
-        narrative_version=1, status='active',
-        style_narrative={'rules': {}}, rule_count=42))
-    db.commit()
+    _seed_corpus(db, p, chunks=['这一段有句号。'])
     state = evaluate(db, p)
     by_id = {s['id']: s for s in state['steps']}
     assert by_id['distill']['state'] == 'pending', by_id['distill']
-    assert '文风档案库' in by_id['distill']['reason']
-    assert '42' in by_id['distill']['reason']
+    assert '自动分析' in by_id['distill']['reason']
 
 
 def test_write_body_says_plan_the_outline_when_there_is_none():

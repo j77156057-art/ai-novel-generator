@@ -114,12 +114,11 @@ def test_submit_writes_user_generation_and_review(client, db, monkeypatch):
     assert db.get(ChapterDraftReview, data["review_id"]) is not None
 
 
-def test_user_habit_profile_is_separate_from_style_distill(db):
-    """作者习惯写 user_habit_profiles；绝不写 style_distills。"""
+def test_user_habit_profile_is_separate_from_reference_archive(db):
+    """作者习惯写 user_habit_profiles；绝不写参考书档案（旧 `style_distills` 已删，R90）。"""
     from app.generation.draft_assist import (
         refresh_user_habit_profile, user_profile_key,
     )
-    from app.models import StyleDistill
 
     project = _project(db)
     text = "他站在门口，没进去。风从楼道里灌上来，带着一股旧纸味。" * 20
@@ -135,7 +134,9 @@ def test_user_habit_profile_is_separate_from_style_distill(db):
     content = json.loads(row.content_json)
     assert content["kind"] == "user_habit"
     assert content.get("features")
-    assert db.query(StyleDistill).count() == 0
+    # R90：旧文风档案库表/模型已删除 —— 模型层不该再有它，作者习惯只落在本表。
+    import app.models as models_mod
+    assert not hasattr(models_mod, "StyleDistill")
     assert db.query(UserHabitProfile).count() == 1
 
 
@@ -766,5 +767,4 @@ def test_ghost_prompt_uses_user_habit_when_available(db):
     assert used["key"] == f"user:{project.id}"
     assert "作者本人写法的统计特征" in user
     assert "文体基线" not in user
-
 

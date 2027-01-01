@@ -120,13 +120,15 @@ def read_capability(db, project_id: int, capability_id: str, scope: dict) -> dic
             # （旧代码还给 narrative_fingerprint 传 corpus_hash/scope，签名已不再
             # 接受这两个参数，会在运行时抛 TypeError，导致默认技能不可用。）
             want = narrative_fingerprint(ids, cfg, db)
-            cached = project.style_narrative or {}
-            match = bool(ids and cached.get('fingerprint') == want and cached.get('narrative_version') == NARRATIVE_VERSION)
-            data = {'current_fingerprint':want, 'cached_fingerprint':cached.get('fingerprint'),
+            # R90：项目级文风档案列（`projects.style_narrative`）已删除，
+            # 项目侧不再存在「已缓存档案的指纹」可对比。保留返回值形状，
+            # 但把原因写成 retired —— 不能让上游把「没有缓存」读成「缓存过期」。
+            cached: dict = {}
+            match = False
+            data = {'current_fingerprint':want, 'cached_fingerprint':None,
                     'project_match':match,
-                    'reason':'no_references' if not ids else 'current' if match else 'missing_or_stale'}
-            fingerprint = digest({'wanted':want,'cached':cached.get('fingerprint'),
-                                  'version':cached.get('narrative_version')})
+                    'reason':'no_references' if not ids else 'project_archive_retired'}
+            fingerprint = digest({'wanted':want,'cached':None,'version':None})
             coverage.update(source='actual_ordered_chunks_and_cache_metadata', complete=True)
         elif cap.binding == 'text_quality':
             # 文字质量：**确定性规则**，只读。事实自洽那一层要调模型，
@@ -155,7 +157,11 @@ def read_capability(db, project_id: int, capability_id: str, scope: dict) -> dic
                             segments=stats.get('segments', 0),
                             blocking=stats.get('blocking', 0))
         else:
-            characters = (project.style_narrative or {}).get('characters') or []
+            # R90：旧项目级档案的 `characters`（带 evidence 的 L2 角色账本）已随
+            # `projects.style_narrative` 列删除，这里没有数据源 → 恒空。
+            # 新引擎的等价产物是书级 `StyleCharacterProfile`（六字段，无逐字证据）；
+            # 若要恢复本能力的证据绑定，应改读该表并重定 evidence 口径（待产品决定）。
+            characters: list = []
             selected = []
             for character in characters:
                 if not isinstance(character, dict) or character.get('novel_id') not in ids:
@@ -190,7 +196,7 @@ def read_capability(db, project_id: int, capability_id: str, scope: dict) -> dic
                     'status':claim.get('status'), 'quote_locations':locations,
                     'semantic_status':'unknown', 'oversized':len(quote)>2000})
             data={'claims':claims, 'warning':'quote_location_is_not_semantic_proof'}
-            coverage.update(source='Project.style_narrative.characters.evidence', total=len(selected),
+            coverage.update(source='retired:Project.style_narrative.characters.evidence', total=len(selected),
                 returned=len(claims), next_cursor=cursor+limit if cursor+limit<len(selected) else None,
                 complete=cursor==0 and len(claims)==len(selected), character=scope.get('character',''))
             fingerprint=digest({'claims':selected,'source_locations':claims})

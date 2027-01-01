@@ -1,4 +1,8 @@
-"""Phase 1：`prefer_corpus_engine` 灰度开关 —— 新引擎就绪时压过旧 style_narrative。"""
+"""Phase 1：`prefer_corpus_engine` 灰度开关 —— 新引擎就绪时压过旧项目级档案。
+
+R90：旧项目级文风档案列已删除，夹具不再挂 `style_narrative`；本文件保留的断言
+覆盖「新引擎就绪判定 / 人物档案 / 结构参考 / 禁忌 / 生成预检」的新引擎路径。
+"""
 from __future__ import annotations
 
 import pytest
@@ -32,7 +36,7 @@ def db():
 
 @pytest.fixture()
 def ready_project(db):
-    """项目有旧 style_narrative，但参考书新 pipeline 已 done 且有 active 新卡。"""
+    """参考书新 pipeline 已 done 且有 active 新卡（R90：项目上已无旧档案列）。"""
     novel = RawNovel(
         title="参考书", status="ready", content_hash="hash-prefer",
         pipeline_json={"status": "done", "fingerprint": "fp", "story_map": {}},
@@ -45,10 +49,7 @@ def ready_project(db):
         source={"kind": "induced", "novel_id": novel.id}, status="active",
     ))
     project = Project(
-        title="旧档项目", reference_novel_ids=[novel.id],
-        style_narrative={"rules": {"对白风格": ["旧规则"]},
-                         "forbidden": {"禁用转折词": ["然而"]},
-                         "characters": [{"name": "阿明"}]},
+        title="新引擎项目", reference_novel_ids=[novel.id],
         plot_bible={"characters": [{"name": "阿明"}]},
     )
     db.add(project)
@@ -101,15 +102,19 @@ def test_ready_rejects_low_rule_precision(db, ready_project, monkeypatch):
     assert corpus_engine_ready(db, project) is True
 
 
-def test_style_narrative_returns_none_when_preferred(db, ready_project, monkeypatch):
+def test_style_narrative_is_always_none_after_archive_removal(db, ready_project, monkeypatch):
+    """R90：旧档案层删除后，`_style_narrative` 恒 None（与灰度开关无关）。"""
     from app.generation import engine
 
     project, _novel = ready_project
     _set_prefer(monkeypatch, True)
     assert engine._style_narrative(db, project) is None
+    _set_prefer(monkeypatch, False)
+    assert engine._style_narrative(db, project) is None
 
 
-def test_character_profile_uses_new_engine_when_preferred(db, ready_project, monkeypatch):
+def test_character_profile_block_uses_new_engine(db, ready_project, monkeypatch):
+    """R90：旧档闸门删除后，人物写作档案块对所有项目统一渲染（开关不再决定空串）。"""
     from app.generation import engine
 
     project, novel = ready_project
@@ -120,9 +125,6 @@ def test_character_profile_uses_new_engine_when_preferred(db, ready_project, mon
         status="active",
     ))
     db.commit()
-    _set_prefer(monkeypatch, False)
-    assert engine._character_profile_block(db, project, None) == ""
-    _set_prefer(monkeypatch, True)
     block = engine._character_profile_block(db, project, None)
     assert "阿明" in block and "被东家催时" in block
 
@@ -144,17 +146,20 @@ def test_plot_structure_prefers_new_engine_when_preferred(db, ready_project, mon
     assert any("铺垫" in text for values in rules.values() for text in values)
 
 
-def test_style_forbidden_skips_old_when_preferred(db, ready_project, monkeypatch):
+def test_style_forbidden_uses_caller_narrative_then_book_table(db, ready_project, monkeypatch):
+    """R90：旧档 `forbidden` 只能由调用方显式传入（项目列已删除），否则读书级表。"""
     from app.generation.engine import _style_forbidden
 
     project, _novel = ready_project
-    _set_prefer(monkeypatch, False)
-    assert _style_forbidden(db, project, None).get("禁用转折词") == ["然而"]
-    _set_prefer(monkeypatch, True)
-    assert "禁用转折词" not in _style_forbidden(db, project, None)
+    # 传进来的档案（旧库里可能由调用方解析得到）优先
+    assert _style_forbidden(
+        db, project, {"forbidden": {"禁用转折词": ["然而"]}}
+    ).get("禁用转折词") == ["然而"]
+    # 没传 → 读新引擎书级禁忌表（本夹具没建该行 → 空）
+    assert _style_forbidden(db, project, None) == {}
 
 
-def test_preflight_passes_on_preferred_even_with_old_archive(db, ready_project, monkeypatch):
+def test_preflight_passes_when_corpus_engine_is_ready(db, ready_project, monkeypatch):
     from app.generation.engine import _require_distill_ready
 
     project, _novel = ready_project

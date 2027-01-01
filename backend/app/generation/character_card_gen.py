@@ -360,10 +360,10 @@ def style_reference(profile: dict | None, *, max_chars: int = _STYLE_REF_CHARS) 
 
     旧实现从 `projects.style_narrative`（旧档案渲染层）拼出【对白风格】
     【语料里的人物声音】【语料禁用表达】三段，喂给角色卡生成。旧文风蒸馏引擎
-    与旧档案渲染层已整体删除，库内 `style_narrative` 恒为空，这里不再有任何
-    可读的档案来源。
+    与旧档案渲染层已整体删除（R88/R89），项目级档案列也在 R90 删除，这里不再有
+    任何可读的档案来源。
 
-    签名保留：既有调用方（向导 / 项目路由）仍按原样传 `projects.style_narrative`；
+    签名保留：既有调用方（向导 / 项目路由）现在按 R90 口径传 `None`；
     `style_ref` 为空时 `_build_user` 本来就不追加这一段（见 `if style_ref:`）。
     """
     # 旧叙事档案已退役：不再读任何档案字段（对白风格/人物声音/禁用表达）。

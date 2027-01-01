@@ -170,6 +170,7 @@ def test_forbidden_for_project_merges_dimensions(db):
 
 
 def test_engine_style_forbidden_prefers_legacy_then_book(db):
+    """R90：项目级档案列已删除 → 只剩两条取数路：调用方传入的档案 > 书级禁忌表。"""
     from app.generation import engine as engine_mod
 
     novel = _seed(db)
@@ -179,10 +180,9 @@ def test_engine_style_forbidden_prefers_legacy_then_book(db):
     db.commit()
     data = engine_mod._style_forbidden(db, project)
     assert data["禁用转折词"] == ["就在这时", "突然之间"]
-    project.style_narrative = {"forbidden": {"禁用转折词": ["旧档词"]}}
-    db.commit()
-    assert engine_mod._style_forbidden(db, project) == {"禁用转折词": ["旧档词"]}
-    # 调用方解析出的叙事档案（可能来自旧 style_distills 库命中）优先于项目字段。
+    # 没有调用方档案时读新引擎书级表。
+    assert engine_mod._style_forbidden(db, project)["禁用转折词"] == ["就在这时", "突然之间"]
+    # 调用方解析出的叙事档案（若有）优先于书级表。
     assert engine_mod._style_forbidden(
         db, project, {"forbidden": {"禁用转折词": ["库命中词"]}}
     ) == {"禁用转折词": ["库命中词"]}

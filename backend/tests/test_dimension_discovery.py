@@ -539,7 +539,10 @@ def test_capability_inventory_reports_facts():
         assert inv["project"]["id"] == proj.id
         assert inv["corpus"]["reference_novels"] == [7]
         assert inv["corpus"]["ready"] is False  # 没有分片
-        assert inv["narrative"]["has_archive"] is False
+        # R90：旧项目级文风档案已删除；新引擎产物是项目规则卡（此处还没建卡）。
+        assert inv["narrative"]["project_archive"] == "retired"
+        assert inv["narrative"]["rule_cards"]["total"] == 0
+        assert "library" not in inv
         assert inv["dimensions"] == {"candidate": 0, "verified": 0, "adopted": 0}
     finally:
         session.close()

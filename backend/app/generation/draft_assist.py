@@ -6,7 +6,8 @@
 - `user`：项目级的作者习惯档案（`user_habit_profiles`，键 `user:{project_id}`）；
 - `ai`：不模仿任何既有文风，只按剧情圣经/章纲推进会写。
 
-档案隔离：作者习惯只写 `user_habit_profiles`，**绝不写 `style_distills`**。
+档案隔离：作者习惯只写 `user_habit_profiles`，**绝不写参考书档案**（旧
+`style_distills` 表已删，R90）。
 """
 
 from __future__ import annotations
@@ -184,7 +185,8 @@ def build_ghost_prompt(
 def refresh_user_habit_profile(db: Any, project: Any) -> Any | None:
     """汇总 `generations.source='user'` 的正文，重算作者习惯档案（项目级）。
 
-    只写 `user_habit_profiles`；不碰 `style_distills`。样本不足时不覆盖旧档案。
+    只写 `user_habit_profiles`；不碰参考书档案（旧 `style_distills` 已删，R90）。
+    样本不足时不覆盖旧档案。
     """
     from app.models import Generation, UserHabitProfile
 

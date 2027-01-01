@@ -1,16 +1,20 @@
 # -*- coding: utf-8 -*-
-"""幽默手法维度：语料 → 规则 → 自测迭代的闭环。
+"""幽默维度：维度注册 + 语料笑点基准 + 重写块的数据源边界。
 
 背景（2026-12-07）：用户要求「不是直接往里加提示词，而是通过语料让平台
 生成对应的提示词，然后让 agent 自己测试调整」。原平台 13 个蒸馏维度里
-没有任何一维回答「怎么让人笑」，搞怪基调只能靠手写提示词硬塞，而手写的
-那段又被模型执行成「多写对白」（第 33 章笑点密度 0.00/千字）。
+没有任何一维回答「怎么让人笑」，搞怪基调只能靠手写提示词硬塞。
 
-本文件锁住四件事：
-1. 「幽默手法」是正式蒸馏维度，有提炼 prompt；
-2. 语料的笑点基准进 `audit_metrics`，可被生成侧读取；
-3. 笑点不足 / 剧本式对白流会变成重写理由（agent 自测迭代）；
-4. 非搞怪基调、无语料基准时整条不触发。
+## R90 之后这份文件还剩什么
+
+旧蒸馏引擎删除后，「语料笑点基线 → 重写判据 → 自动重写」这条链失去了数据源：
+- 基线存在项目级文风档案的 `audit_metrics` 里，该列已删除（R90）；
+- 所以 `_humor_rewrite_reason` 恒返回 None（判据退役，函数保留签名）；
+- 「怎么造笑点」的规则改由新引擎书级 `dim=幽默手法` 卡提供
+  （取数路径在 `backend/tests/test_humor_block.py` 覆盖）。
+
+本文件锁住：维度仍在注册表里、确定性特征里仍有笑点基准的算法（`build_deterministic_features`
+本身是纯函数，仍被新引擎用来算统计），以及重写判据/块在无数据源时的空行为。
 """
 from __future__ import annotations
 
@@ -35,7 +39,7 @@ def test_humor_is_a_narrative_dimension():
 # 测的行为已不存在，一并删除。
 
 
-# ── 语料基准 ─────────────────────────────────────────────────────────
+# ── 语料基准（确定性特征，算法仍在） ─────────────────────────────────
 
 
 def test_deterministic_features_include_humor_baseline():
@@ -55,7 +59,7 @@ def test_humor_baseline_zero_for_plain_text():
     assert feats["幽默"]["笑点密度千字"] == 0.0
 
 
-# ── 自测迭代判据 ─────────────────────────────────────────────────────
+# ── 重写判据：R90 起恒不触发 ─────────────────────────────────────────
 
 
 def _project(premise: str, audit: dict | None):
@@ -73,85 +77,23 @@ def test_no_reason_for_non_humor_tone():
     assert _humor_rewrite_reason(proj, "随便一段正文。") is None
 
 
-def test_no_reason_without_corpus_baseline():
-    """语料本身没有笑点基准时整条不触发——正剧项目不受影响。"""
-    proj = _project(HUMOR_PREMISE, {"笑点": 0})
+def test_no_reason_after_archive_removal():
+    """R90：语料笑点基线的唯一来源（项目级档案）已删 → 判据恒不触发。
+
+    这里仍用 `SimpleNamespace(style_narrative=...)` 体现「就算外面硬塞一份旧档案
+    形状的对象进来，判据也不再看它」——取数已不再走项目属性。
+    """
+    proj = _project(HUMOR_PREMISE, {"笑点": 0.97, "纯对白段占比": 0.008})
     assert _humor_rewrite_reason(proj, "随便一段正文。") is None
     proj2 = _project(HUMOR_PREMISE, None)
     assert _humor_rewrite_reason(proj2, "随便一段正文。") is None
 
 
-def test_reason_when_humor_density_too_low():
-    """第 33 章场景：笑点 0.00 vs 参考 0.97 → 必须触发重写。"""
-    proj = _project(HUMOR_PREMISE, {"笑点": 0.97, "纯对白段占比": 0.008})
-    text = "\n".join([
-        "陈默把保温箱放在门口。",
-        "楼道门虚掩着，里面没开灯。",
-    ])
-    reason = _humor_rewrite_reason(proj, text)
-    assert reason is not None
-    assert "笑点密度" in reason
-    assert "叙述" in reason
+# ── 重写块：没有数据源时是空串 ───────────────────────────────────────
 
 
-def test_reason_when_script_style_dialogue():
-    """剧本式对白流：笑点够但纯对白段远超参考 → 触发结构判据。"""
-    proj = _project(HUMOR_PREMISE, {"笑点": 0.97, "纯对白段占比": 0.008})
-    # 笑点密度达标（每段都带笑点词），但全是纯对白段——结构跑偏。
-    text = "\n".join([
-        "“绝了，这单谁接谁倒霉。”",
-        "“服了，你在哪儿？”",
-        "“无语，六号楼。”",
-        "“离谱，那单你退了没有？”",
-        "“好家伙，退了啊。”",
-        "“我靠，真的？”",
-        "“卧槽，真的。”",
-    ])
-    reason = _humor_rewrite_reason(proj, text)
-    assert reason is not None
-    assert "纯对白段" in reason
-
-
-def test_no_reason_when_humor_meets_baseline():
-    proj = _project(HUMOR_PREMISE, {"笑点": 0.5, "纯对白段占比": 0.01})
-    text = "\n".join([
-        "陈默心里一万匹草泥马跑过，脸上还得装没事。",
-        "“绝了。”周大勇乐了，“这单谁接谁倒霉。”",
-        "他站在门口，灯管闪了两下。",
-    ])
-    assert _humor_rewrite_reason(proj, text) is None
-
-
-# ── 重写轮必须带上「怎么造笑点」 ─────────────────────────────────────
-
-
-def test_humor_rewrite_block_carries_corpus_rules():
-    """重写轮不能只说「笑点不够」，必须把语料提炼的手法一起下发。
-
-    真机第 34 章：重写被幽默判据触发，但重写后笑点仍是 0——因为重写 system
-    里只有一句「把笑点写进叙述」，没有具体手法。规则必须来自语料档案。
-    """
-    from app.generation.engine import _humor_rewrite_block
-
-    proj = SimpleNamespace(style_narrative={
-        "rules": {"幽默手法": [
-            {"rule": "内心吐槽用夸张比喻（落点：叙述）：把震惊写成离谱的现代意象"
-                     "（证据：宋书航只感觉心中有一万匹草泥马四处奔腾。）"},
-            {"rule": "荒诞比喻（落点：叙述）：用跨界的现代生活意象打比方"
-                     "（证据：那画面太美，我不敢看。宋书航瞪着眼睛死死盯着莲花。）"},
-        ]},
-        "audit_metrics": {"笑点": 0.97},
-    })
-    block = _humor_rewrite_block(None, proj)
-    assert "内心吐槽" in block
-    assert "荒诞比喻" in block
-    # 证据是参考书原句，不能进提示词
-    assert "草泥马四处奔腾" not in block
-    assert "那画面太美" not in block
-
-
-def test_humor_rewrite_block_empty_without_rules():
-    """没有语料规则时返回空串——重写提示词与旧版逐字节一致。"""
+def test_humor_rewrite_block_empty_without_any_source():
+    """没有 db（读不到书级卡）时返回空串——重写提示词与旧版逐字节一致。"""
     from app.generation.engine import _humor_rewrite_block
 
     assert _humor_rewrite_block(None, SimpleNamespace(style_narrative=None)) == ""

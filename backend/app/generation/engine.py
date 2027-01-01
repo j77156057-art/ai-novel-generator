@@ -3912,10 +3912,13 @@ def _authority_snapshot(project: Project, ctx: dict, chapter_range: str | None) 
     """当次权威输入快照（JSON 文本），写进 `generations.authority_json`。
 
     存「能回答当时看到哪一版权威」的最小集合：plot_bible 全文（体量小）、
-    outline/premise/叙事档案的哈希与长度、以及进入上下文的角色名单。
+    outline/premise 的哈希与长度、以及进入上下文的角色名单。
     不复制 outline 全文——它在 user 提示词快照里已有摘录，重复存会撑大库。
+
+    `narrative` 子块保留**形状**（version/sha256/character_names）但恒为
+    「空档案」：旧项目级文风档案列已删除（R90），历史库行里的该子块可继续被读。
     """
-    narrative = project.style_narrative if isinstance(project.style_narrative, dict) else {}
+    narrative: dict = {}
     outline = project.outline or []
     constraints = ctx.get("constraints") or {}
     characters = narrative.get("characters") or []
@@ -4310,7 +4313,7 @@ def _author_habit_block(db, project) -> str:
 
     与参考书文风档案互补：参考书教「像那本书」，这里教「像你自己」。
     档案由 `draft_assist` 从 `generations.source='user'` 的正文统计得出，
-    只写 `user_habit_profiles`，与 `style_distills` 完全隔离。
+    只写 `user_habit_profiles`，与参考书档案完全隔离（旧 `style_distills` 表已删，R90）。
 
     取不到档案（还没写过 / 统计失败）时返回空串，system 提示与旧版逐字节相同。
     """
@@ -4801,7 +4804,8 @@ def _style_narrative(db, project: Project) -> dict | None:
     """旧项目级叙事档案已退役（Phase 4）：一律返回 None。
 
     新引擎的写作方法来自书级规则卡 / 镜头档案 / guardrails（各自独立块），
-    不再从 `projects.style_narrative` 渲染提示词。保留本函数只为调用点不改签名。
+    不再从项目级文风档案渲染提示词。R90 起该列（`projects.style_narrative`）
+    已从库里删除，本函数是「旧档案恒空」的唯一口径：保留它只为调用点不改签名。
     """
     return None
 
@@ -4827,24 +4831,14 @@ def _lens_prompt_block(db, project: Project,
 
 
 def _style_forbidden(db, project: Project, narrative: dict | None = None) -> dict:
-    """反向禁忌：旧档优先，否则读新引擎书级产物（Round47）。
+    """反向禁忌：先看调用方解析出的档案，否则读新引擎书级产物（Round47）。
 
-    消费点（重写提示词 / 重生成 / RAG 撞禁忌 / 生成证据检索）此前都只读
-    `style_narrative.forbidden`，新引擎项目因此恒空。
+    消费点（重写提示词 / 重生成 / RAG 撞禁忌 / 生成证据检索）此前都只读项目级
+    档案的 `forbidden`；该列已删除（R90），`narrative` 来自 `_style_narrative`
+    （恒 None），所以实际取数走新引擎的 `style_forbiddens` 书级表。
     """
-    old_profile = getattr(project, "style_narrative", None)
-    if old_profile:
-        try:
-            from app.style.corpus_pipeline import corpus_engine_preferred
-
-            if corpus_engine_preferred(db, project):
-                old_profile = None  # Phase 1：旧禁忌让位给新 forbidden 库
-        except Exception:  # noqa: BLE001 —— 判定失败保持旧行为
-            pass
-    for candidate in (narrative, old_profile):
-        if not isinstance(candidate, dict):
-            continue
-        data = candidate.get("forbidden")
+    if isinstance(narrative, dict):
+        data = narrative.get("forbidden")
         if isinstance(data, dict) and data:
             return data
     try:
@@ -4928,19 +4922,9 @@ def _character_profile_block(db, project: Project, chapter_outline: str | None) 
     """新引擎人物写作档案块（L2）：身份/说话方式/行为倾向/底线/关系网。
 
     与声纹卡互补——声纹卡只给「怎么说话」，本块给「会怎么做、底线在哪」。
-    只对**没有旧 `style_narrative`** 的项目生效：旧项目仍由
-    `prompts._character_profile_block` 从旧档渲染（两套不重复注入）。
+    旧项目级档案列已删除（R90），所以本块对所有项目统一生效；
+    `prompts._character_profile_block` 里读旧档的分支随之恒空（两套不会重复注入）。
     """
-    if getattr(project, "style_narrative", None):
-        try:
-            from app.style.corpus_pipeline import corpus_engine_preferred
-
-            if corpus_engine_preferred(db, project):
-                pass  # 新引擎优先：继续渲染新人物档案
-            else:
-                return ""
-        except Exception:  # noqa: BLE001 —— 判定失败保持旧行为
-            return ""
     try:
         from app.style.character_profile_store import (
             render_character_profiles_block,
@@ -4953,25 +4937,15 @@ def _character_profile_block(db, project: Project, chapter_outline: str | None) 
 
 
 def _prose_contract_block(project: Project, db=None) -> str:
-    """参考书语感硬指标块：从 `style_narrative` 的文笔量化审计抽数字。
+    """旧「语感合同」块：数据源已删除（R90），恒返回 ""。
 
-    没有审计数据（自由生成/旧档案）时返回 ""，提示词逐字节不变。
+    历史：从项目级文风档案的 `audit_metrics`（文笔量化审计）抽硬指标。
+    R90 删除该列后本块恒空，两个依赖它的开关保持既有行为：
+    `_semantic_metaphor_guard` 不启用、`_allow_dialogue_merge` 恒 True。
+    函数保留只为 4 个调用点不改签名；将来若新引擎要语感硬指标，
+    应从书级产物取数后在这里渲染，而不是恢复项目级 JSON 列。
     """
-    if db is not None:
-        try:
-            from app.style.corpus_pipeline import corpus_engine_preferred
-
-            if corpus_engine_preferred(db, project):
-                return ""  # 新引擎优先：旧语感合同让位给新 guardrails
-        except Exception:  # noqa: BLE001 —— 判定失败保持旧行为
-            pass
-    try:
-        from app.style.prose_contract import render_contract
-
-        return render_contract(getattr(project, "style_narrative", None))
-    except Exception as exc:  # noqa: BLE001 —— 合同是增强，不阻断生成
-        logging.getLogger(__name__).warning("语感合同渲染失败: %s", exc)
-        return ""
+    return ""
 
 
 def _guardrails_prompt_block(db, project: Project) -> str:
@@ -5406,48 +5380,16 @@ _FLAVOR_REPEAT_TRIGGER = 3
 
 
 def _humor_rewrite_reason(project: Project, text: str) -> str | None:
-    """搞怪基调的「自测」判据：笑点不足或结构跑偏时返回一条重写理由。
+    """搞怪基调的「自测」判据——**R90 起已退役，恒返回 None**。
 
-    基准**从语料档案里取**（`style_narrative.audit_metrics` 的「笑点」），
-    不是手写常量——换参考书自动跟着变。语料本身没有笑点（基准缺失或为 0）
-    时整条不触发，正剧项目不受影响。
+    基准来自项目级文风档案的 `audit_metrics`（「笑点」/「纯对白段占比」），
+    该列已随旧蒸馏引擎删除（R90），没有任何新数据源能提供「语料笑点基线」。
+    恒返回 None 等价于旧行为里「参考语料没有笑点基线 → 整条不触发」的分支，
+    保留函数只为调用点（`_rewrite_rounds`）不改签名。
 
-    两条判据（任一命中即重写）：
-    1. 笑点密度 < 语料基准的 50%——第 33 章实测 0.00 vs 参考 0.97；
-    2. 纯对白段占比 > 语料基准 + 0.15——第 33 章 26.9% vs 参考 0.8%，
-       这是「剧本式对白流」的量化特征。
-
-    只在搞怪基调下生效：温情/正剧项目不该被要求加笑点。
+    技能化的替代路径：`_humor_rewrite_block` 仍会注入新引擎书级「幽默手法」卡。
     """
-    if project is None:
-        # 调度层（`_rewrite_rounds`）允许不传项目：没有项目就没有基调与语料基准，
-        # 幽默判据整条不触发，不能因此抛 AttributeError 打断重写调度。
-        return None
-    if not tone_directive(project.premise):
-        return None
-    if "情感基调：搞怪" not in (tone_directive(project.premise) or ""):
-        return None
-    archive = getattr(project, "style_narrative", None)
-    if not isinstance(archive, dict):
-        return None
-    audit = archive.get("audit_metrics") or {}
-    base = audit.get("笑点")
-    if not isinstance(base, (int, float)) or base <= 0:
-        return None
-    prof = stylometry.humor_profile(text or "")
-    got = float(prof.get("笑点密度千字") or 0.0)
-    if got < float(base) * 0.5:
-        return (
-            f"笑点密度 {got:.2f}/千字，低于参考语料 {float(base):.2f}/千字的 50%："
-            "把笑点写进叙述（内心吐槽、荒诞比喻、错位反应），不要靠堆对白"
-        )
-    base_pure = audit.get("纯对白段占比")
-    pure = float(prof.get("纯对白段占比") or 0.0)
-    if isinstance(base_pure, (int, float)) and pure > float(base_pure) + 0.15:
-        return (
-            f"纯对白段占 {pure:.0%}，参考语料只有 {float(base_pure):.0%}："
-            "这是剧本式对白流，把对白并进带动作/神态的叙述段"
-        )
+    # 旧档案（`style_narrative.audit_metrics`）已删除（R90）：没有可用的语料笑点基线。
     return None
 
 
@@ -7340,11 +7282,11 @@ def _humor_rewrite_block(db, project: Project) -> str:
     笑点密度仍是 0，因为重写 system 里只有一句「把笑点写进叙述」，没有语料
     提炼出的具体手法（内心吐槽/荒诞比喻/错位反应/一本正经的胡说）。
 
-    旧项目规则来自 `style_narrative.rules["幽默手法"]`；新引擎项目（Round47）
-    改读书级 `dim=幽默手法` 卡（真实库已有该维度卡），不再恒空。
-    取不到规则时返回空串，重写提示词与旧版逐字节一致。
+    取数走新引擎书级 `dim=幽默手法` 卡（Round47，真实库已有该维度卡）。
+    旧项目级档案的 `rules["幽默手法"]` 分支已随该列删除（R90）：`_style_narrative`
+    恒返回 None，所以那个分支恒空。取不到规则时返回空串，重写提示词与旧版逐字节一致。
     """
-    archive = getattr(project, "style_narrative", None)
+    archive = _style_narrative(db, project)
     items = ((archive.get("rules") or {}).get("幽默手法") or []
              if isinstance(archive, dict) else [])
     lines: list[str] = []
@@ -11644,14 +11586,16 @@ def _generate_next_segment_once(
         fresh_start=fresh_start, kg_swallow_errors=False,
     )
     style_warning = after["style_warning"]
-    # v2.1：style_warning 落库（段级历史，>500 截断）
+    # v2.1 的段级告警历史存在 `projects.style_narrative` 里，该列已删除（R90）：
+    # `append_style_warning` 现在是 no-op 桩，保留调用只为将来换新存储时不改调用点。
     if style_warning:
         try:
             from app.style import append_style_warning
             append_style_warning(db, project, segment_no, style_warning)
-        except Exception:  # noqa: BLE001 —— 落库失败绝不能阻断生成主流程
+        except Exception:  # noqa: BLE001 —— 告警落库失败绝不能阻断生成主流程
             logging.getLogger(__name__).warning(
-                "style_warning 落库失败 (seg %s): %s", segment_no, style_warning, exc_info=True)
+                "style_warning 落库失败 (seg %s): %s", segment_no, style_warning,
+                exc_info=True)
     # v2.1：每 AUTO_AUDIT_INTERVAL 段异步触发 audit_kg（不阻塞 generate）
     if segment_no and segment_no % AUTO_AUDIT_INTERVAL == 0:
         _schedule_async_audit_kg(db, project.id)

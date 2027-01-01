@@ -68,7 +68,6 @@ def test_authority_snapshot_captures_hashes_and_names():
         premise="前提",
         outline=["第1章", "第2章"],
         plot_bible={"synopsis": "梗概"},
-        style_narrative={"version": 7, "characters": [{"name": "甲"}, {"name": "乙"}]},
         reference_novel_ids=[11, 12],
     )
     snap = json.loads(
@@ -85,8 +84,10 @@ def test_authority_snapshot_captures_hashes_and_names():
     assert snap["plot_bible"] == {"synopsis": "梗概"}
     assert snap["outline_len"] == 2 and len(snap["outline_sha256"]) == 64
     assert snap["premise_sha256"] == hashlib.sha256("前提".encode()).hexdigest()
-    assert snap["narrative"]["version"] == 7
-    assert snap["narrative"]["character_names"] == ["甲", "乙"]
+    # R90：旧项目级文风档案列已删除 → snapshot 仍保留 narrative 子块形状，恒为空档案。
+    assert snap["narrative"]["version"] is None
+    assert snap["narrative"]["character_names"] == []
+    assert len(snap["narrative"]["sha256"]) == 64
     assert snap["style_source_ids"] == [11, 12]
     assert snap["characters_in_context"] == ["甲"]
     assert snap["constraint_keys"] == ["characters"]

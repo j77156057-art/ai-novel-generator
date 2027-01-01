@@ -123,90 +123,12 @@ def _bump_rule_weight(db, project_id: int, rule_hash: str, *, hit: bool,
 
 def record_narrative_feedback(db, project, text: str, *, metric: dict | None = None,
                               config: RuleScoringConfig = DEFAULT_RULE_SCORING) -> int:
-    """第四层：按生成正文实测指标调整规则权重，**落库**（零 LLM）。
+    """第四层：按生成正文实测指标调整规则权重，**落库**（零 LLM）——R90 起恒 0。
 
-    只核对「档案里真的有数字声称」的规则（书 7 这类规则只有 26 条，逐段跑
-    成本可忽略）；没有数字的规则无法判定是否遵守，不调权。
+    历史：只核对「项目级档案里真的有数字声称」的规则；项目级文风档案列
+    `projects.style_narrative` 已删除（R90），没有规则声明可核对 → 提前返回 0。
 
     返回本次调整的规则条数。任何异常都不外抛——反馈是增强，不能拖垮生成。
     """
-    profile = getattr(project, "style_narrative", None)
-    if not isinstance(profile, dict):
-        return 0
-    try:
-        if metric is None:
-            from app.style.consistency import measure
-
-            metric = measure(text or "")
-        core = (metric or {}).get("core") or {}
-        if not core:
-            return 0
-        generated: dict[str, float] = {}
-        for metric_name, value in core.items():
-            if value is None:
-                continue
-            if metric_name in ("短句占比", "长句占比", "对白字占比"):
-                generated[metric_name] = float(value) * 100.0
-            else:
-                generated[metric_name] = float(value)
-
-        rows: list[dict] = profile.get("feedback_rules") or []
-        if not rows:
-            # 老档案没有预计算索引：只扫有数字声称的条目（不遍历全部 3 万条）。
-            for dim, items in (profile.get("rules") or {}).items():
-                if dim in (CHARACTER_VOICE_DIMENSION, "文风漂移分析", "文笔量化审计"):
-                    continue
-                for item in items or []:
-                    if _numeric_claims(_rule_text(item)):
-                        rows.append({"dim": dim, "text": _rule_text(item)})
-
-        updated = 0
-        seen: set[str] = set()
-        for row in rows:
-            text_rule = row.get("text") or ""
-            claims = _numeric_claims(text_rule)
-            if not claims:
-                continue
-            rule_hash = hashlib.sha1(text_rule.encode("utf-8")).hexdigest()[:20]
-            if rule_hash in seen:
-                continue
-            seen.add(rule_hash)
-            checked = []
-            for claim in claims:
-                key = _FEEDBACK_METRIC_MAP.get(claim["metric"])
-                actual = generated.get(key) if key else None
-                if actual is None:
-                    continue
-                ok = abs(claim["value"] - actual) <= _claim_tolerance(
-                    claim["metric"], claim["value"]
-                )
-                checked.append((claim, actual, ok))
-            if not checked:
-                continue
-            bad = [(c, a) for c, a, ok in checked if not ok]
-            if bad:
-                claim, actual = bad[0]
-                reason = (
-                    f"模型未遵守：规则声称{claim['metric']} {claim['value']:g}，"
-                    f"本段实测 {actual:.2f}，降权"
-                )
-                _bump_rule_weight(db, project.id, rule_hash, hit=False,
-                                  reason=reason, config=config)
-            else:
-                claim, actual, _ = checked[0]
-                reason = (
-                    f"模型遵守：{claim['metric']} {claim['value']:g} ≈ 本段 {actual:.2f}，升权"
-                )
-                _bump_rule_weight(db, project.id, rule_hash, hit=True,
-                                  reason=reason, config=config)
-            updated += 1
-        if updated:
-            db.commit()
-        return updated
-    except Exception:  # noqa: BLE001 —— 反馈失败绝不拖垮生成
-        logging.getLogger(__name__).warning("叙事规则反馈权重更新失败（已忽略）", exc_info=True)
-        try:
-            db.rollback()
-        except Exception:  # noqa: BLE001
-            pass
-        return 0
+    # R90：旧项目级档案已删除，没有「带数字声称的规则」可核对。
+    return 0

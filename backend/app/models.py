@@ -86,12 +86,11 @@ class Project(Base):
     # 得以整轮恒定地待在 system 提示里，不击穿提示词缓存。
     # 空表示「自由生成」（未选参考语料），此时不注入文风档案块。
     style_profile = Column(JSON, nullable=True)
-    # 叙事档案缓存：LLM 从参考语料提炼的 L2/L3 认知层规则（人物描写手法/对白风格/
-    # 段落编排/场景构建/情绪表达/节奏控制/世界观呈现），附证据账本防幻觉伪规则。
-    # 独立于 style_profile：后者是纯统计零 LLM，前者是 LLM 提炼，两者生成方式、
-    # 失效逻辑、验收方法都不同。独立缓存键：source_ids + narrative_version。
-    # 空表示「自由生成」（未选参考语料）或尚未提炼。
-    style_narrative = Column(JSON, nullable=True)
+    # 旧「项目级叙事档案」缓存列 `style_narrative` 已删除（R90）：
+    # 旧蒸馏引擎（R88/R89）删除后它没有任何写入方，真实库全表为 NULL；
+    # 新引擎的写法来自书级 `style_rule_cards` / `style_narrative_lenses` /
+    # `style_forbiddens` / guardrails，不再有项目级单槽档案。
+    # 旧库里的该列由 `backend/scripts/drop_legacy_schema.py` 删除。
     # 镜头档案：旧引擎的项目级 JSON 产物已停止生成（旧镜头任务链已删）；
     # 新引擎镜头是书级表 `style_narrative_lenses`，本列现在只存**项目级战绩
     # overlay**（usage / win_rate / status，由 lens_library.apply_lens_usage 写）。
@@ -104,7 +103,7 @@ class Project(Base):
     # 叙事蒸馏档位（full / balanced / fast，见 app.style.narrative.TIER_REGISTRY）。
     # 项目级偏好：用户选「快速档试跑」后落在这里，后续 build-narrative 与生成链路
     # 都按它来，不必每次重新选。空 = 未选 = 完整档（默认档）。
-    # **独立于 style_narrative**：后者是产出缓存（本档算出来的东西），本字段是
+    # **独立于产出缓存**：产出（规则卡/镜头档案）是「本档算出来的东西」，本字段是
     # 「用哪一档算」的意图。产出里已经记了 tier，但那是结果不是偏好——用户改档
     # 之后要靠本字段才知道下次该按哪档重算。
     narrative_tier = Column(String(16), nullable=True)
@@ -122,9 +121,7 @@ class Project(Base):
     # 节奏参数档（v2.4 高潮密度蒸馏）：
     # JSON：{version, source_ids, chapter_emotions, avg_node_segments, branch_ratio, distilled_at}
     # avg_node_segments 从语料章节情绪蒸馏：高潮章占比反推"平均每几段一个主干节点"，
-    # 取代首轮默认 5。branch_ratio 已落到 style_narrative，重复存是为了 plot_timeline
-    # 首次规划时不用去 style_narrative 找。
-    # 缓存指纹只有 source_ids + version（与 style_narrative 同模式）。
+    # 取代首轮默认 5。缓存指纹只有 source_ids + version。
     # 空表示「未蒸馏」——首次生成时回退到默认 5。
     plot_rhythm = Column(JSON, nullable=True)
     # 两段式文风改写开关（v2.278）：
@@ -223,8 +220,8 @@ class NovelStoryMap(Base):
 class StyleRuleCard(Base):
     """规则卡：从项目 shortlist 规则抽出的可检索卡（动态抽取的索引层）。
 
-    与 `style_narrative.rules` 的区别：卡带 scope（场景/beat/人物关键词），
-    可按当前章大纲检索；原 rules 仍保留，卡只是索引，不改写规则。
+    卡带 scope（场景/beat/人物关键词），可按当前章大纲检索；
+    卡只是索引，不改写规则原文（旧项目级 `style_narrative.rules` 已删，R90）。
     """
 
     __tablename__ = "style_rule_cards"
@@ -298,9 +295,9 @@ class StyleCharacterProfile(Base):
     """参考书人物写作档案（L2）：身份/说话方式/行为倾向/性格底线/关系网/关键经历。
 
     与 `StyleVoiceCard` 互补：声纹卡只记「怎么说话」，本表记「会怎么做、底线、
-    关系网、关键经历」。旧引擎由 `style_narrative.characters` 提供；2026-12-30
-    起新引擎在 `corpus_pipeline` 里自动生成，存独立表（**不写旧
-    `style_narrative`**，避免项目被判定成旧路径）。
+    关系网、关键经历」。旧引擎由项目级 `style_narrative.characters` 提供（该列
+    已随旧引擎删除，R90）；2026-12-30 起新引擎在 `corpus_pipeline` 里自动生成，
+    存本表（书级、跨项目复用）。
     """
 
     __tablename__ = "style_character_profiles"
@@ -397,7 +394,7 @@ class StylePlotStructure(Base):
 class StyleForbidden(Base):
     """参考书反向禁忌（书级）：作者从不使用的表达模式。
 
-    旧引擎由 `style_narrative.forbidden` 提供（`FORBIDDEN_DIMENSIONS` 四维：
+    旧引擎由项目级 `style_narrative.forbidden` 提供（该列已删，R90）（四维：
     禁用转折词 / 禁用情绪直陈 / 禁用段尾拔高 / 禁用解释性对白），消费点包括
     重写提示词、重生成、RAG 撞禁忌标注。新引擎此前没有等价产物，这些位置恒空。
 
@@ -1066,7 +1063,7 @@ class UserHabitProfile(Base):
     """作者本人的写作习惯档案（与蒸馏语料档案完全隔离）。
 
     键固定 `user:{project_id}`；内容来自 `generations.source='user'` 的正文统计 +
-    可选的模型归纳。**绝不写入 `style_distills`**，避免与参考书档案串档。
+    可选的模型归纳。只写本表，避免与参考书档案串档（旧 `style_distills` 已删，R90）。
     """
 
     __tablename__ = "user_habit_profiles"
@@ -1617,9 +1614,9 @@ class DistillRun(Base):
 
     ## 摘要字段为什么在这里冗余一份
 
-    `n_chapters / rule_count / rejected` 是从产出的 `style_narrative` 里抄出来的
-    摘要。任务结束后前端只轮询这一行就能给出结论，不必再去解析整份档案 JSON
-    （那份 JSON 有几万字符，不该每次轮询都传）。
+    `n_chapters / rule_count / rejected` 是蒸馏产出的摘要（旧叙事蒸馏时代从项目级
+    档案里抄出来；该档案列已删，R90，现在书摘要/深画像任务复用本表）。
+    任务结束后前端只轮询这一行就能给出结论，不必再去解析整份产物 JSON。
     """
 
     __tablename__ = "distill_runs"
@@ -1773,81 +1770,6 @@ class WizardNotice(Base):
     created_at = Column(DateTime, default=_utcnow, nullable=False)
     # 前端取走并展示后回填；NULL = 还没被消费（重启后照样会被捡起来）
     consumed_at = Column(DateTime, nullable=True)
-
-
-class StyleDistill(Base):
-    """**可复用的文风蒸馏档案库**（用户原话：「已经蒸馏完的应该可以保存到库里面，下次可以直接用」）。
-
-    ## 它和 `distill_runs` 的关系
-
-    `distill_runs` 是**一次蒸馏任务的执行记录**（进度条来源，跑完即归档，可能被
-    `reap_stale_runs` 标 failed）。但任务本身的产物——那份几万字符的叙事档案——
-    只存在发起项目的 `Project.style_narrative` 里，**换个项目就摸不着了**。本表就是
-    把产物从「项目私有」提升为「全局复用」的媒介：第一次蒸馏成功就写一行，之后任何
-    项目只要**语料集合 + 档位 + 语料正文**三者一致，就能直接命中这行、免掉一次 42 分钟的 LLM。
-
-    ## 复用的判据（为什么是这四个字段）
-
-    复用键 = `(source_ids_hash, tier, tier_signature, content_hash)`：
-
-    - `source_ids_hash`：参考语料 novel_id 集合的稳定哈希（顺序归一）。
-    - `tier` + `tier_signature`：档位 key + 档位配置哈希（维度白名单/采样章数/清洗强度）。
-      换档必须重算，否则会静默拿到旧档结果（本项目已踩过两次的同类坑）。
-    - `content_hash`：**语料实际正文**的 sha256。这一步是 defect-C 回归修复的关键——
-      两个项目若只因 `source_ids` 相同就命中，那么「同一本语料被重新导入/清洗后正文变了」
-      也会误命中，产出 stale 档案且不报错。content_hash 让库只在**正文真的没变**时才命中。
-
-    这四列上加唯一约束 `(source_ids_hash, tier, tier_signature, content_hash, status)`，
-    保证同一份输入在 `active` 态下至多一行——库里不会出现「两个一模一样的档案」让前端
-    选择困难，也保证第二个项目复用时只会 FIND 到已有行、不会又写一份。
-
-    ## 库 ≠ 项目缓存
-
-    `Project.style_narrative` 仍是**生成链路**用的单槽缓存（每次生成直接读它，稳定不击穿
-    提示词缓存）。本表是跨项目共享层；`project_narrative` 命中本表后，会把档案**复制**进
-    该项目的 `style_narrative`，二者从此各自独立——改了项目缓存不会污染库，归档库行也不影响
-    已应用的项目。
-
-    ## status
-
-    - `active`：可被复用（默认）。
-    - `archived`：用户主动归档，不再出现在「可复用」列表里，但保留供历史查阅；
-      归档后同输入再蒸馏会新建一行（而非悄悄覆盖）。
-    """
-
-    __tablename__ = "style_distills"
-
-    id = Column(Integer, primary_key=True)
-    # 参考语料 novel_id 列表（与 `Project.reference_novel_ids` 同口径，排序归一）。
-    source_ids = Column(JSON, nullable=False)
-    # source_ids 的稳定哈希（排序后 join）。既用于复用查找，也避免对 JSON 列建联合索引的麻烦。
-    source_ids_hash = Column(String(64), nullable=False, index=True)
-    # 档位 key（full / balanced / fast）。
-    tier = Column(String(16), nullable=False, index=True)
-    # 档位配置哈希（维度白名单/采样章数/清洗强度）。见 app.style.narrative._tier_signature。
-    tier_signature = Column(String(64), nullable=False)
-    # 语料正文 sha256（见 app.style.narrative.corpus_content_hash）。defect-C 回归修复点。
-    content_hash = Column(String(64), nullable=False, index=True)
-    # 提炼时的 NARRATIVE_VERSION，归档版本漂移时便于识别旧档。
-    narrative_version = Column(Integer, nullable=False, default=1)
-    # active | archived（见类注释）。
-    status = Column(String(16), nullable=False, default="active", index=True)
-    # 完整叙事档案 JSON（几万字符）。列表接口**不**回传它，只在详情/应用时回传。
-    style_narrative = Column(JSON, nullable=True)
-    # 摘要（与 distill_runs 同口径，列表即可见，不必解析整份 JSON）：
-    n_chapters = Column(Integer, nullable=True)
-    rule_count = Column(Integer, nullable=True)
-    rejected = Column(Integer, nullable=True)
-    # 首次蒸馏出这份档案的项目（来源追溯）。可空：极端情况下库也可由管理操作预置。
-    created_by_project_id = Column(
-        Integer, ForeignKey("projects.id"), nullable=True
-    )
-    created_at = Column(DateTime, default=_utcnow, nullable=False)
-    # 最近一次被应用到某个项目的时间（命中复用也算）。可空 = 仅入库未被用过。
-    applied_at = Column(DateTime, nullable=True)
-    # 可读的档位键（如 "full:9a3f1166f4e6:1f2a3b4c"）—— 列表里一眼看出
-    # 「这是哪一档、哪次配置、正文哪一版」。主键仍是自增整数（不迁移既有行）。
-    product_key = Column(String(96), nullable=True, index=True)
 
 
 class AIFlavorMemory(Base):
@@ -2273,123 +2195,6 @@ class StyleCheck(Base):
     )
 
 
-class RetrievalLog(Base):
-    """五级目录的**统一调用轨迹**（作者 agent / 助理 agent / 系统共用一张表）。
-
-    设计稿 §5.8–§5.11。一次工具调用一行，靠 `agent_kind` 区分是谁调的。
-    不按角色分表：分表会让「谁在越界」这类跨角色统计变成两条 SQL，字段一改还要改两处。
-
-    ## 为什么单独建表
-
-    `context_expansion_count` 的口径是「同一 rule 在同一检索会话里成功拿到 delta
-    的次数」。它是**检索行为**，不是规则本身，不能塞进 `style_distills` 的 JSON
-    （那会让每次写流水都改档案、触发档案失效）。而规则质量又要能按 rule 聚合，
-    所以拆成「轨迹 + 聚合」两张表。
-
-    ## 现在没有数据也要建
-
-    表结构先落库（novel 7 也建），P3 工具层上线前一直是空表。先建的理由：
-    - 字段口径要在设计阶段钉死，等有数据再改列会牵扯回填；
-    - `ensure_schema()` 的 create_all 只补缺失表，先把表建好，后续加列走迁移清单。
-
-    ## 字段口径
-
-    - `context_expansion_count`：本行所属会话内，该 `rule_id` 已成功返回 delta 的次数
-      （首次默认窗口、重复范围、`anchor_missing` 都不计）。首次调用写 0。
-    - `width`：本次 anchor 请求的外侧宽度；`is_delta=False` 表示默认窗口。
-    - `returned_chars`：本次实际返回的字数（预算与截断后）。
-    - `hit_ids`：本次命中的卡片 id（按返回顺序），用于「命中未采用」统计。
-    - `adopted_rule_ids`：**本段实际采用**的规则 id，段末回填到该段所有行；
-      未回填 = 未统计，不能当成「查了不用」。
-    - `budget_remaining`：调用后剩余额度 `{"turns": n, "anchor_chars": n}`。
-    - `status`：`ok` / `empty` / `budget_exhausted` / `denied` / `error`。
-      **被护栏拒绝也要落行**，否则事后分不清「没查」和「查了被拒」。
-    """
-
-    __tablename__ = "retrieval_logs"
-
-    id = Column(Integer, primary_key=True)
-    # 写作项目（哪本书的生成过程）。NULL = 纯检索评测，不经项目。
-    project_id = Column(Integer, ForeignKey("projects.id"), nullable=True)
-    # 卡片/规则归属哪本书。NULL = 跨书通用约束（兜底池）。
-    novel_id = Column(Integer, nullable=True)
-    distill_id = Column(Integer, nullable=True)
-    # author / assistant / system
-    agent_kind = Column(String(16), nullable=False, default="author")
-    # 一次 agent 会话内保持不变；`context_expansion_count` 按它分组计数。
-    session_id = Column(String(64), nullable=False)
-    turn_no = Column(Integer, nullable=False, default=1)
-    # 轮内调用序号，从 1 递增；用于还原调用顺序。
-    seq = Column(Integer, nullable=False, default=1)
-    # 当前写第几段；`adopted_rule_ids` 按段回填。
-    segment_no = Column(Integer, nullable=True)
-    # browse / search / rule / anchor / similar
-    tool_name = Column(String(16), nullable=False)
-    path = Column(String(128), nullable=True)
-    rule_id = Column(String(32), nullable=True)
-    card_id = Column(String(32), nullable=True)
-    query = Column(Text, nullable=True)
-    hit_ids = Column(JSON, nullable=True)
-    width = Column(Integer, nullable=True)
-    is_delta = Column(Boolean, nullable=False, default=False)
-    returned_chars = Column(Integer, nullable=False, default=0)
-    budget_remaining = Column(JSON, nullable=True)
-    # explore / writing：探索池与回查池分开计（设计稿 §5.12）；空段（纯评测）为 NULL。
-    budget_pool = Column(String(16), nullable=True)
-    context_expansion_count = Column(Integer, nullable=False, default=0)
-    adopted_rule_ids = Column(JSON, nullable=True)
-    # 监察官软档标记（只记录、不改生成结果），见设计稿 §5.10。
-    soft_flags = Column(JSON, nullable=True)
-    status = Column(String(24), nullable=False, default="ok")
-    latency_ms = Column(Integer, nullable=True)
-    created_at = Column(DateTime, nullable=False, default=_utcnow)
-
-    __table_args__ = (
-        Index("idx_retrieval_logs_session_rule", "session_id", "rule_id"),
-        Index("idx_retrieval_logs_session_segment", "session_id", "segment_no"),
-        Index("idx_retrieval_logs_novel_created", "novel_id", "created_at"),
-        Index("idx_retrieval_logs_tool_created", "tool_name", "created_at"),
-        Index("idx_retrieval_logs_agent_created", "agent_kind", "created_at"),
-    )
-
-
-class RuleQualityStat(Base):
-    """按 `rule_id` 聚合的检索质量（`retrieval_logs` 的唯一汇总表）。
-
-    口径见设计稿 §5.7：
-
-    - `context_expansion_count >= 3` → `needs_rewrite`：规则原文表达不清，
-      读者（agent）反复扩窗才读懂，不是模型不会读。
-    - `max_width_used`：最后读懂时用的最大宽度。≤600 判「词法/句式问题」，
-      1,200+ 判「规则结构问题」，用于决定重写还是拆分。
-    - `hits`：被 search/rule 选中的次数，用于区分「没人查」和「查了读不懂」。
-
-    这张表**允许滞后**：写入方是离线汇总任务，不是生成路径。
-    """
-
-    __tablename__ = "rule_quality_stats"
-
-    id = Column(Integer, primary_key=True)
-    # 汇总只按「具体书」聚合：卡片 id 本身就是 novel_id + text_hash，
-    # 不存在无主规则。这里不给 NULL，唯一键才挡得住重复行
-    # （sqlite 的唯一索引把 NULL 当互不相同，NULL 会让唯一约束形同虚设）。
-    novel_id = Column(Integer, nullable=False)
-    rule_id = Column(String(32), nullable=False)
-    hits = Column(Integer, nullable=False, default=0)
-    anchor_calls = Column(Integer, nullable=False, default=0)
-    context_expansion_count = Column(Integer, nullable=False, default=0)
-    max_width_used = Column(Integer, nullable=True)
-    needs_rewrite = Column(Boolean, nullable=False, default=False)
-    last_expanded_at = Column(DateTime, nullable=True)
-    updated_at = Column(DateTime, nullable=False, default=_utcnow)
-
-    __table_args__ = (
-        # 同一本书内一条规则只有一行汇总。
-        Index("uq_rule_quality_novel_rule", "novel_id", "rule_id", unique=True),
-        Index("idx_rule_quality_needs_rewrite", "needs_rewrite"),
-    )
-
-
 # ── 以下 5 张表自 main（freeze/main-cb05a45）搬入，定义逐字对齐 ──────────────
 # 对应台账「main 独有数据表」5 行：workflow_runs / action_proposals /
 # book_digests / character_templates / roleplay_messages。
@@ -2502,12 +2307,12 @@ class BookDigest(Base):
     - `characters`：角色生平（身份 / 关系 / 关键经历 / 说话特征）；
     - `reactions`：情境 → 反应（他面对什么事会说什么、会怎么做）。
 
-    与叙事档案（`StyleDistill`）是**两种不同的东西**，不能混：
+    与旧叙事档案（已随旧引擎删除，R90）是**两种不同的东西**，不能混：
 
     - 叙事档案 = 「**怎么写**」（手法规则，注入生成提示词）；
     - 全书摘要 = 「**写了什么**」（这本书的内容，替代整本进上下文）。
 
-    ⇒ 分表存，不塞进 `style_narrative`。
+    ⇒ 分表存，不塞进任何项目级 JSON 列。
 
     ## 复用键
 
@@ -2533,7 +2338,7 @@ class BookDigest(Base):
     mode = Column(String(16), nullable=False, default="auto")
     # 为什么选这一档（人话）。界面上要能看到「为什么是分片抽」。
     mode_reason = Column(Text, nullable=True)
-    # 语料正文 sha256：正文变了摘要必须重算（与 style_distills 同口径）。
+    # 语料正文 sha256：正文变了摘要必须重算（内容哈希口径与旧蒸馏库一致）。
     content_hash = Column(String(64), nullable=False, index=True)
     # 三部分产物（timeline / characters / reactions）。
     payload = Column(JSON, nullable=True)
@@ -2846,7 +2651,7 @@ class StyleDimensionCandidate(Base):
     name = Column(String(64), nullable=False, index=True)
     #: 一句话定义：这一维回答「怎么写」的哪个问题。
     definition = Column(Text, nullable=False)
-    #: 发现它的语料集合（与 style_distills.source_ids 同口径）。
+    #: 发现它的语料集合（与旧蒸馏库 source_ids 同口径；旧库表已删，R90）。
     source_ids = Column(JSON, nullable=False)
     source_ids_hash = Column(String(64), nullable=False, index=True)
     #: 发现时的证据：逐字原文片段列表（JSON 数组）。

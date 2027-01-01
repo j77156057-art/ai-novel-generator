@@ -1093,8 +1093,8 @@ def capability_inventory(db: Session, project_id: int) -> dict:
         KgEntity,
         NovelChunk,
         Project,
+        StyleRuleCard,
         StyleDimensionCandidate,
-        StyleDistill,
     )
 
     proj = db.get(Project, int(project_id))
@@ -1117,9 +1117,6 @@ def capability_inventory(db: Session, project_id: int) -> dict:
     entities = _count(
         select(func.count(KgEntity.id)).where(KgEntity.project_id == proj.id)
     )
-    distills = _count(
-        select(func.count(StyleDistill.id)).where(StyleDistill.status == "active")
-    )
     last_run = db.scalar(
         select(DistillRun)
         .where(DistillRun.project_id == proj.id, DistillRun.kind == "narrative")
@@ -1134,9 +1131,16 @@ def capability_inventory(db: Session, project_id: int) -> dict:
     for row in cand_rows:
         by_status[row.status] = by_status.get(row.status, 0) + 1
 
-    narrative = proj.style_narrative if isinstance(proj.style_narrative, dict) else {}
-    rules = narrative.get("rules") if isinstance(narrative.get("rules"), dict) else {}
-    dims_with_rules = [k for k, v in rules.items() if isinstance(v, list) and v]
+    # 旧项目级文风档案（`projects.style_narrative`）已随旧引擎删除（R90）：
+    # 新引擎的写法产物是**项目卡**（`style_rule_cards`，project_id=本项目）与
+    # 书级规则卡/镜头档案/禁忌库，所以这里盘点的是卡，不再有「项目档案」口径。
+    card_rows = list(db.scalars(
+        select(StyleRuleCard).where(
+            StyleRuleCard.project_id == proj.id,
+            StyleRuleCard.status == "active",
+        )
+    ).all())
+    card_dims = {row.dim for row in card_rows}
 
     lenses_payload = (
         proj.narrative_lenses
@@ -1159,9 +1163,13 @@ def capability_inventory(db: Session, project_id: int) -> dict:
         },
         "narrative": {
             "tier": proj.narrative_tier,
-            "has_archive": bool(narrative),
-            "dimensions_with_rules": len(dims_with_rules),
-            "rule_count": sum(len(v) for v in rules.values() if isinstance(v, list)),
+            # 旧项目档案已删除；保留这个键是为了让「没有项目档案」这件事仍然显式可见。
+            "project_archive": "retired",
+            "rule_cards": {
+                "total": len(card_rows),
+                "dimensions": len(card_dims),
+                "names": sorted(card_dims),
+            },
             "last_job": {
                 "id": last_run.id,
                 "status": last_run.status,
@@ -1178,7 +1186,6 @@ def capability_inventory(db: Session, project_id: int) -> dict:
         },
         "body": {"segments": segments},
         "kg": {"entities": entities},
-        "library": {"active_distills": distills},
         "lenses": {
             "has_archive": bool(lens_rows),
             "active": len(active_lenses),

@@ -81,20 +81,23 @@ def _seed_story(db, novel_id: int = 10, chapters: int = 8) -> None:
     db.commit()
 
 
-def test_build_cards_dedupes_identical_rule_text(db):
-    """同一维同一文本重复出现时只建一张卡，不撞唯一约束。"""
+def test_build_cards_for_project_is_noop_after_archive_removal(db):
+    """R90：项目级文风档案列已删除 → 没有 shortlist 规则可抽，函数恒返回 0。
+
+    新引擎的卡由 `corpus_pipeline` 以 `project_id=0` 直接写库；本函数不再建卡，
+    也**不删**既有卡（避免把新引擎产物误清掉）。
+    """
     project = _project(db, [7])
-    project.style_narrative = {"rules": {"情绪表达": [
-        {"rule": "情绪多由生理反应和身体动作承载，少直接命名",
-         "novel_id": 7, "chapter_no": 1},
-        {"rule": "情绪多由生理反应和身体动作承载，少直接命名",
-         "novel_id": 7, "chapter_no": 2},
-    ]}}
+    db.add(StyleRuleCard(
+        project_id=project.id, card_id="legacy_keep", dim="情绪表达",
+        text="情绪多由生理反应和身体动作承载，少直接命名", status="active",
+    ))
     db.commit()
 
     written = build_cards_for_project(db, project)
 
-    assert written == 1
+    assert written == 0
+    # 既有项目卡原样保留（no-op，不做破坏性清理）
     assert db.query(StyleRuleCard).filter(
         StyleRuleCard.project_id == project.id
     ).count() == 1

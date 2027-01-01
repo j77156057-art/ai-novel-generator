@@ -1,14 +1,15 @@
-"""v2.1：style_warning 落库 + 端点测试。
+"""文风告警的存储契约（R90 后：旧存储列已删除，读写都是桩）。
 
-设计：设计记录。
-覆盖：append → 读 → 倒序 → 截断 → endpoint 返回。
+覆盖：读接口形状（空状态 / 恒空 / 恒不截断）、append 不写库、端点已注册、
+`app.style` 导出不变。
 
-（这份原本是「脚本式断言」—— check() 只记数不抛，跑挂了也会显示通过。
- 已改写成 pytest 用例：失败即抛，断言消息带标签订位。）
+R90 背景：`projects.style_narrative` 列已随旧蒸馏引擎删除（真实库全表 NULL、
+零写入方），告警历史的落库目标不存在了。`warning_store` 按「不新增 DDL」口径
+改为桩；若产品还要段级告警历史，需要另建 `style_warnings` 表（见模块 docstring）。
 """
 from __future__ import annotations
 
-import os, sys
+import sys
 from pathlib import Path
 
 BACKEND = Path(__file__).resolve().parent.parent / "backend"
@@ -37,12 +38,13 @@ def test_warning_store_empty_state():
     from app.style.warning_store import get_style_warnings, is_truncated
 
     db, p = _fresh_project()
-    assert get_style_warnings(p) == [], "空状态无 warn"
-    assert is_truncated(p) is False, "空状态未截断"
+    assert get_style_warnings(p) == [], "没有存储 → 空列表"
+    assert is_truncated(p) is False, "没有存储 → 恒 False"
     db.close()
 
 
-def test_warning_store_append_and_read_back():
+def test_append_style_warning_is_a_noop():
+    """append 不再落库（旧存储列已删除）：读回来仍是空，且绝不抛错。"""
     from app.style.warning_store import append_style_warning, get_style_warnings
 
     db, p = _fresh_project()
@@ -53,56 +55,40 @@ def test_warning_store_append_and_read_back():
         "message": "test 1",
     }
     append_style_warning(db, p, segment_no=5, warn=warn1)
-    hist = get_style_warnings(p)
-    assert len(hist) == 1, f"append 后 1 条: got={len(hist)}"
-    assert hist[0]["segment_no"] == 5, "倒序 segment_no=5"
-    assert hist[0]["percentile"] == 99.0, "字段 percentile"
-    assert hist[0]["worst_features"] == ["句长CV", "比喻密度"], "字段 worst_features 列表"
-    assert "T" in hist[0]["generated_at"], "generated_at 是 ISO"
+    assert get_style_warnings(p) == [], "append 之后仍然读不到（桩，不存储）"
     db.close()
 
 
-def test_warning_store_append_does_not_overwrite():
-    from app.style.warning_store import append_style_warning, get_style_warnings
+def test_warning_store_does_not_touch_project_column():
+    """项目上不再有 `style_narrative` 属性（列已删除），也没有任何列被写脏。"""
+    from app.style.warning_store import append_style_warning
 
     db, p = _fresh_project()
-    append_style_warning(db, p, segment_no=5, warn={
-        "percentile": 99.0, "mean_abs_z": 1.5, "worst": [], "message": "test 1"})
-    warn2 = {"percentile": 98.0, "mean_abs_z": 1.0, "worst": [("段长CV", 0.1)], "message": "test 2"}
-    append_style_warning(db, p, segment_no=6, warn=warn2)
-    hist = get_style_warnings(p)
-    assert len(hist) == 2, f"第 2 条 append 后 2 条: got={len(hist)}"
-    assert hist[0]["segment_no"] == 6, "倒序后段号是 6"
-    assert hist[1]["segment_no"] == 5, "正序段号是 5"
-    assert p.style_narrative.get("style_warnings") is not None, "原 style_narrative 其它字段保留（rules 还在）"
+    assert getattr(p, "style_narrative", None) is None, \
+        "R90：Project.style_narrative 列已删除"
+    append_style_warning(db, p, segment_no=5, warn={"percentile": 99.0})
+    assert getattr(p, "style_narrative", None) is None, "桩不会创建/写回该属性"
     db.close()
 
 
-def test_warning_store_truncates_history():
+def test_warning_store_truncation_flags_are_retired():
+    """截断语义随存储一起退役：`is_truncated` 恒 False，常量保留以兼容调用点。"""
     from app.style.warning_store import (
-        append_style_warning, get_style_warnings, is_truncated, _MAX_HISTORY,
+        append_style_warning, get_style_warnings, is_truncated,
+        _MAX_HISTORY, _TRUNCATE_NOTICE_KEY,
     )
 
     db, p = _fresh_project()
-    append_style_warning(db, p, segment_no=5, warn={
-        "percentile": 99.0, "mean_abs_z": 1.5, "worst": [], "message": "test 1"})
-    append_style_warning(db, p, segment_no=6, warn={
-        "percentile": 98.0, "mean_abs_z": 1.0, "worst": [], "message": "test 2"})
-    # 已有 2 条，再 500 = 502
-    for i in range(7, 7 + _MAX_HISTORY):
-        append_style_warning(db, p, segment_no=i,
-                             warn={"percentile": 99.0, "mean_abs_z": 0, "worst": [], "message": "x"})
-    hist = get_style_warnings(p)
-    assert len(hist) == _MAX_HISTORY, f"截断后剩 { _MAX_HISTORY } 条（不是 {_MAX_HISTORY + 2}）: got={len(hist)}"
-    assert is_truncated(p) is True, "截断标记"
-    # 第一条应该是最新，最后一条是最老（被截掉的那批）
-    assert hist[0]["segment_no"] == 506, f"截断后 hist[0] 是最新段号 506: got={hist[0]['segment_no']}"
-    assert hist[-1]["segment_no"] == 7, f"截断后 hist[-1] 是最老段号 7: got={hist[-1]['segment_no']}"
+    for i in range(2, 2 + 3):
+        append_style_warning(db, p, segment_no=i, warn={"percentile": 99.0})
+    assert get_style_warnings(p) == []
+    assert is_truncated(p) is False
+    assert _MAX_HISTORY == 500, "旧上限常量保留，供未来换存储时复用"
+    assert _TRUNCATE_NOTICE_KEY == "_truncated_at"
     db.close()
 
 
 def test_style_warnings_endpoint_is_registered():
-    from fastapi.testclient import TestClient
     from app.main import app
 
     routes = [r.path for r in app.routes]

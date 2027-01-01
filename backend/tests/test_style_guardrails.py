@@ -99,10 +99,11 @@ def test_guardrail_metrics_are_deterministic_and_missing_anchor_only():
             },
         })
         assert "极短纯对白段（整段" not in waived
-        # 旧档项目不注入（避免与旧 prose_contract/叙事档案重复）
-        assert guardrail_prompt_block(db, SimpleNamespace(
-            reference_novel_ids=[novel.id], style_narrative={"rules": {}}
-        )) == ""
+        # R90：旧「有旧档就不注入」的闸门随项目级档案列删除 → 统计块对所有项目都注入。
+        us = guardrail_prompt_block(db, SimpleNamespace(
+            reference_novel_ids=[novel.id],
+        ))
+        assert us, "旧档闸门删除后应照常注入统计基线"
         # 实际注入块可能带 active gate 的硬门禁行（如自然段下限）；统计部分保持。
         assert guardrail_prompt_block(db, project).startswith(block)
     finally:

@@ -402,7 +402,8 @@ def _context(
             character_source = "legacy"
 
     corpus = [int(i) for i in (project.reference_novel_ids or [])]
-    archive_exists = bool(project.style_narrative)
+    # 旧项目级文风档案列已删除（R90）：向导上下文里不再有「已有档案」这一事实。
+    archive_exists = False
     stats = {int(b["id"]): b for b in facts.novel_stats(db, [n.id for n in novels])}
     empty = {"chapters": 0, "chars": 0}
     ctx = {
@@ -1773,7 +1774,8 @@ def _project_hint(project: Project) -> dict:
         "target_length": project.target_length or 0,
         "generation_length": project.generation_length or 3000,
         "has_corpus": bool(project.reference_novel_ids),
-        "has_style_archive": bool(project.style_narrative),
+        # 旧项目级文风档案列已删除（R90）→ 恒 False。
+        "has_style_archive": False,
     }
 
 
@@ -1980,7 +1982,8 @@ def _commit(
                 project.reference_novel_ids = refs
             project.continuation_novel_id = scope or None
         tier = answers.get("distill")
-        if tier and tier != flow.DISTILL_REUSE and not project.style_narrative:
+        # 旧档案列已删除（R90）：项目上不会有「已应用的档案」挡住档位写入。
+        if tier and tier != flow.DISTILL_REUSE:
             project.narrative_tier = tier
         db.commit()
         result["applied"] = ["generation_length"]
@@ -2439,7 +2442,8 @@ def _attach_character_cards(
 
     # 参考语料：蒸馏档案里的对白风格 / 人物声音 / 禁用表达。
     # 没有选参考书或还没蒸馏时是空串，按原逻辑生成。
-    style_ref = style_reference(getattr(project, "style_narrative", None))
+    # 旧项目级文风档案列已删除（R90）：参考块恒空（style_reference(None) → ""）。
+    style_ref = style_reference(None)
 
     target_names = {str(c.get("name") or "").strip() for c in targets}
     already: dict[str, Any] = {}
@@ -2624,10 +2628,13 @@ def rebuild_cards_with_archive(
 
     只重建剧情圣经里的角色卡，**不重建剧情圣经本身**——后者会覆盖作者已改的
     世界观与人物设定。用户手写卡（来源=user）即使 force=True 也不会被覆盖。
+
+    R90：旧项目级文风档案（及「档案就绪」闸门）已随旧蒸馏引擎删除；
+    本接口保留，动作改为直接按剧情圣经重建。
     """
     project = _require_project(db, project_id)
-    if not isinstance(project.style_narrative, dict) or not project.style_narrative:
-        raise HTTPException(status_code=409, detail="文风档案还没就绪，等提炼完成后重试")
+    # R90：旧项目级文风档案列已删除，「等档案就绪」的闸门不再存在。
+    # 本接口的动作（按剧情圣经重建角色卡）本来就不依赖档案，故照常执行。
     bible = project.plot_bible if isinstance(project.plot_bible, dict) else {}
     if not (bible.get("characters") or []):
         raise HTTPException(status_code=409, detail="还没有剧情圣经，请先走完创作引导")

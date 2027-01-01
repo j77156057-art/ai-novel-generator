@@ -1465,8 +1465,9 @@ def build_system_prompt(
 
     `style_profile` 由 `app.style.pipeline.project_profile` 产出（按指纹缓存），
     渲染成静态块；自由生成（未选参考语料）时为 None，该块整段不出现。
-    `style_narrative` 由 `app.style.narrative.project_narrative` 产出（按指纹缓存），
-    是 LLM 提炼的 L2/L3 叙事规则，同样为 None 时不出现。
+    `style_narrative` 参数是旧 LLM 提炼档案的渲染入口：旧档案层（含
+    `app.style.narrative.project_narrative`）已随旧引擎删除（R88/R89），
+    项目级档案列也在 R90 删除，所以调用方传入的恒为 None，相关块整段不出现。
 
     `style_suffix` / `constraint_note` 是提示词运行时覆写（见
     `app.agents.prompt_overrides.resolve_prompt_block`），由 engine 侧读库后

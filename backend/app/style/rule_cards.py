@@ -2,6 +2,8 @@
 """规则卡：把项目 shortlist 规则变成可按场景检索的卡。
 
 - `build_cards_for_project`：从 `style_narrative.rules` 抽卡，写 `style_rule_cards`
+  （R90 起项目级文风档案已删除：本函数不再有 rules 可抽，恒返回 0；
+   新引擎卡由 `corpus_pipeline` 以 `project_id=0` 直接写库）
 - `retrieve_cards`：按当前章大纲/场景 BM25 检索 top-k
 - `render_cards_block`：渲染成 user prompt 的动态块
 
@@ -131,67 +133,15 @@ def _infer_scope(text: str, dim: str) -> dict:
 
 
 def build_cards_for_project(db: Session, project: Project) -> int:
-    """从项目 shortlist 抽卡并重建；返回写入的卡数。
+    """从项目 shortlist 抽卡并重建；返回写入的卡数——**R90 起恒 0**。
 
-    每次重建前先清空该项目旧卡：卡 id 按规则文本算，规则文本剥掉证据后
-    id 会变；不清理会同时留下「带证据的旧卡」和「不带证据的新卡」。
+    历史：项目级文风档案的 `rules` 是「项目 shortlist」的来源，抽成
+    `project_id=本项目` 的卡供 `_dynamic_rule_block` 检索。
+    R90 删除 `projects.style_narrative` 后没有 rules 可抽 → 提前返回 0，
+    不删任何既有卡（新引擎卡 `project_id=0`，本来就由 pipeline 维护）。
     """
-    profile = getattr(project, "style_narrative", None) or {}
-    rules = profile.get("rules") if isinstance(profile, dict) else None
-    if not isinstance(rules, dict):
-        return 0
-    db.execute(delete(StyleRuleCard).where(
-        StyleRuleCard.project_id == project.id,
-        # 只重建「从 shortlist 抽的旧卡」；P2 归纳卡（ind_）与手工卡（manual_）
-        # 由各自流程维护。
-        StyleRuleCard.card_id.notlike("ind_%"),
-        StyleRuleCard.card_id.notlike("manual_%"),
-    ))
-    written = 0
-    # 同一维、同一文本可能在档案里重复（跨片合并 / 补维回填都会产生），
-    # 卡 id 按「维度 + 文本」算，重复条目会算出同一个 id 并撞唯一约束。
-    # 必须在写库前按 id 去重，而不是指望数据库报错。
-    seen: set[str] = set()
-    try:
-        for dim, items in rules.items():
-            if not isinstance(items, list) or dim in _SKIP_DIMS:
-                continue
-            for item in items:
-                text = _text(item)
-                if len(text) < 6:
-                    continue
-                card_id = hashlib.sha1(
-                    f"{dim}\x00{text}".encode("utf-8")
-                ).hexdigest()[:20]
-                if card_id in seen:
-                    continue
-                seen.add(card_id)
-                scope = _infer_scope(text, dim)
-                source = {}
-                if isinstance(item, dict):
-                    source = {
-                        "novel_id": item.get("novel_id"),
-                        "chapter_no": item.get("chapter_no"),
-                        "evidence_chapter_no": item.get("evidence_chapter_no"),
-                    }
-                db.add(StyleRuleCard(
-                    project_id=project.id,
-                    card_id=card_id,
-                    dim=dim,
-                    text=text,
-                    scope=scope,
-                    source=source,
-                    # 纯评价句（「悬念回收合理，符合情节发展」）标 weak，不进检索。
-                    status="active" if _is_executable(text) else "weak",
-                ))
-                written += 1
-        db.commit()
-    except Exception:
-        # 建卡是增强：失败要把 session 恢到可用状态，不能留给调用方
-        # 一个 PendingRollback 的坏会话（生成链路会被它拖成 500）。
-        db.rollback()
-        raise
-    return written
+    # R90：项目级文风档案列已删除，没有 shortlist 规则可抽。
+    return 0
 
 
 def _project_novel_ids(db: Session, project_id: int) -> set[int]:

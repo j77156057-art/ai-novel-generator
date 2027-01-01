@@ -210,10 +210,9 @@ def _style_stage(project: Any) -> dict[str, Any]:
     refs = getattr(project, "reference_novel_ids", None) or []
     if isinstance(refs, (str, int)):
         refs = [refs]
-    has_profile = bool(
-        getattr(project, "style_profile", None)
-        or getattr(project, "style_narrative", None)
-    )
+    # 旧项目级文风档案（`style_narrative`）列已删除（R90）：这里只剩统计档案
+    # `style_profile`（纯统计、零 LLM）能表示「项目上已有文风产物」。
+    has_profile = bool(getattr(project, "style_profile", None))
     tier = _tier_label(str(getattr(project, "narrative_tier", "") or "").strip())
     if not refs:
         state, reason = "skipped", "没有选参考语料，不提炼文风档案。"

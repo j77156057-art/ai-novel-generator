@@ -37,7 +37,8 @@ def _seed(db) -> Project:
         title="大书",
         plot_bible={"synopsis": "很长的梗概" * 5000},
         outline=["第%d章：这一章很长" % i for i in range(200)],
-        style_narrative={"rules": ["长规则" * 5000]},
+        # R90：旧项目级文风档案列已删除；列表重字段用仍在用的 narrative_lenses 代表。
+        narrative_lenses={"lenses": [{"name": "镜头" * 5000}]},
     )
     db.add(project)
     db.commit()
@@ -65,7 +66,7 @@ def test_list_projects_returns_summary_only(db):
     for key in ("id", "genre", "style", "premise", "reference_novel_ids", "mode"):
         assert key in dumped
     # 重字段一个都不许进列表。
-    for heavy in ("plot_bible", "outline", "style_dims", "style_narrative"):
+    for heavy in ("plot_bible", "outline", "style_dims", "narrative_lenses"):
         assert heavy not in dumped
 
 

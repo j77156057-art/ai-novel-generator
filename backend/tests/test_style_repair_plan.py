@@ -121,7 +121,6 @@ def test_endpoint_returns_plan(db):
     project = Project(
         title="定向返修测试",
         style_profile=_profile(),
-        style_narrative={"forbidden": {"禁用转折词": ["突然"]}},
     )
     db.add(project)
     db.commit()

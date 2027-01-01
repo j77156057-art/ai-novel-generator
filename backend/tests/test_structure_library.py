@@ -94,10 +94,9 @@ def _seed(db) -> RawNovel:
     return novel
 
 
-def _project(db, novel: RawNovel, *, style_narrative=None) -> Project:
+def _project(db, novel: RawNovel) -> Project:
     project = Project(
         title="项目", reference_novel_ids=[novel.id],
-        style_narrative=style_narrative,
     )
     db.add(project)
     db.commit()
@@ -162,4 +161,3 @@ def test_plot_structure_falls_back_when_no_products(db):
     picked, note = ps.for_project(db, project, "冲突")
     assert picked == {}
     assert "新引擎结构产物也为空" in note
-

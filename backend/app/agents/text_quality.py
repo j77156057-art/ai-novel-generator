@@ -103,7 +103,8 @@ def _inside_quotes(text: str, start: int) -> bool:
 def _known_names(project: Any) -> set[str]:
     """项目里已登记的**专名**（角色/地名）—— 它们出现在正文里是合法的。
 
-    来源：剧情圣经（characters / relationships）+ 叙事档案里的角色。
+    来源：剧情圣经（characters / relationships）。旧叙事档案里的角色
+    （`style_narrative.characters`）随该列删除（R90），不再参与。
     """
     names: set[str] = set()
 
@@ -120,11 +121,6 @@ def _known_names(project: Any) -> set[str]:
             if isinstance(entry, dict):
                 _add(entry.get('a'))
                 _add(entry.get('b'))
-    narrative = getattr(project, 'style_narrative', None)
-    if isinstance(narrative, dict):
-        for entry in (narrative.get('characters') or []):
-            if isinstance(entry, dict):
-                _add(entry.get('name'))
     return names
 
 
