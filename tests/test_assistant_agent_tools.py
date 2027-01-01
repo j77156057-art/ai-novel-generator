@@ -1032,7 +1032,6 @@ def test_gather_only_stops_after_tools_and_leaves_answer_empty(db_session, proje
         run_id=1,
         query="第 1 段写了什么？",
         action_block="",
-        trace_ctx={},
         gather_only=True,
     )
 
@@ -1062,7 +1061,6 @@ def test_gather_only_marks_step_limit_exhausted(db_session, project_id, monkeypa
         run_id=1,
         query="有什么提醒",
         action_block="",
-        trace_ctx={},
         gather_only=True,
     )
 

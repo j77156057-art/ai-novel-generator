@@ -242,7 +242,7 @@ def _loop(monkeypatch, db, project, query, script, invoked):
 
     monkeypatch.setattr(assistant_router, "invoke_tool", invoke)
     events = list(assistant_router._qa_answer_with_tools_iter(
-        db=db, project=project, run_id=1, query=query, action_block="", trace_ctx={},
+        db=db, project=project, run_id=1, query=query, action_block="",
         gather_only=True,
     ))
     return next(payload for kind, payload in reversed(events) if kind == "result")

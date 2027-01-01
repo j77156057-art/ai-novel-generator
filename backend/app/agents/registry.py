@@ -341,8 +341,8 @@ class AssistantToolRegistry:
         return described
 
     # ----- 调用 -----
-    def invoke(self, name: str, /, db: Any, project_id: int, *,
-               trace: Mapping[str, Any] | None = None, **kwargs: Any) -> dict:
+    def invoke(self, name: str, /, db: Any, project_id: int,
+               **kwargs: Any) -> dict:
         """按 name 调用工具：先校验角色，再透传 db / project_id / kwargs。
 
         校验：
@@ -355,9 +355,6 @@ class AssistantToolRegistry:
             塞进 _tools，invoke 仍会用白名单拦下，不给「注册即信任」留口子）。
 
         异常**不**写入任何状态：invoke_tool 抛错时本注册表的状态保持不变。
-
-        `trace` 仅为兼容旧调用点保留（`routers/assistant.py` 仍会传）；
-        旧检索轨迹已随目录链下线，不再写 `retrieval_logs`。
         """
         for prefix in FORBIDDEN_PREFIXES:
             if name.startswith(prefix):
@@ -412,10 +409,10 @@ def reset_tool_registry() -> None:
 
 
 def invoke_tool(name: str, /, db: Any, project_id: int,
-                trace: Mapping[str, Any] | None = None, **kwargs: Any) -> dict:
-    """便捷入口：get_tool_registry().invoke(name, db, project_id, trace=..., **kwargs)。"""
+                **kwargs: Any) -> dict:
+    """便捷入口：get_tool_registry().invoke(name, db, project_id=..., **kwargs)。"""
     return get_tool_registry().invoke(
-        name, db, project_id=project_id, trace=trace, **kwargs
+        name, db, project_id=project_id, **kwargs
     )
 
 
