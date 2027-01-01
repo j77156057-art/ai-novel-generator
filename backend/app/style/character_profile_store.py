@@ -118,7 +118,7 @@ def _excerpts_for(
     稳定性格。新口径扩大章数、每章最多 2 个窗口（章内首/尾各一），
     最多 16 个窗口，用预算控制成本。
     """
-    from app.style.narrative import _find_character_chapters
+    from app.style.character_extract import _find_character_chapters
 
     selected = _find_character_chapters(chapters, name, max_chapters=MAX_SOURCE_CHAPTERS)
     excerpts: list[str] = []
@@ -311,7 +311,7 @@ def build_character_profiles_for_novel(
         build_character_profile_prompt,
         normalize_character_profile,
     )
-    from app.style.narrative import _parse_extract_result
+    from app.style.llm_json import _parse_extract_result
 
     profiles: list[dict] = []
     failures = 0

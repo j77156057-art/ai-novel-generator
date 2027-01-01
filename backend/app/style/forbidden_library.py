@@ -119,11 +119,9 @@ def build_forbidden_for_novel(
     if not sampled:
         return {"novel_id": novel_id, "built": False, "reason": "no_chapters"}
 
-    from app.style.narrative import (
-        FORBIDDEN_DIMENSIONS,
-        _build_forbidden_prompt,
-        _parse_extract_result,
-    )
+    from app.style.narrative_dimensions import FORBIDDEN_DIMENSIONS
+    from app.style.forbidden_prompts import _build_forbidden_prompt
+    from app.style.llm_json import _parse_extract_result
 
     names, title = _names_and_title(db, novel_id)
     corpus = _corpus_text(db, novel_id)

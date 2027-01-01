@@ -1789,7 +1789,7 @@ def digest_plan(
         dict: `chapters` / `chapter_map` / `chars_in` / `mode` / `mode_reason` /
         `caps` / `plan_key`。
     """
-    from app.style.narrative import _load_novel_chapters
+    from app.style.chapter_sampling import _load_novel_chapters
 
     chapters = _load_novel_chapters(db, int(novel_id))
     if not chapters:
@@ -2007,7 +2007,7 @@ def digest_content_hash(db, novel_id: int) -> str:
     正文变了（重新导入 / 清洗规则升级）⇒ 摘要必须重算。
     与 `style_distills.content_hash` 同一把尺，两边的「失效」语义一致。
     """
-    from app.style.narrative import corpus_content_hash
+    from app.style.content_hash import corpus_content_hash
 
     return corpus_content_hash([int(novel_id)], db)
 

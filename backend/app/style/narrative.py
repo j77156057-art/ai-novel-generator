@@ -58,6 +58,26 @@ from app.style.narrative_dimensions import (
     _PLOT_BEARING_DIMS,
     _VOICE_NAME_PREFIX_RE,
 )
+from app.style.beat_prompt import _build_beat_prompt
+from app.style.character_extract import _find_character_chapters
+from app.style.content_hash import (
+    NARRATIVE_VERSION,
+    corpus_content_hash,
+    narrative_fingerprint,
+)
+from app.style.forbidden_prompts import _build_forbidden_prompt
+from app.style.llm_json import _parse_extract_result
+from app.style.prose_features import build_deterministic_features
+from app.style.rule_scoring import (
+    DEFAULT_RULE_SCORING,
+    RULE_SCORE_VERSION,
+    RuleScoringConfig,
+    _bump_rule_weight,
+    _claim_tolerance,
+    _numeric_claims,
+    _rule_text,
+    record_narrative_feedback,
+)
 from app.style.tier_config import (
     DEFAULT_TIER,
     MIN_SAMPLE_CHARS,
@@ -99,7 +119,6 @@ HeartbeatCallback = Callable[[int, int, str], None]
 #:
 #: 与 `style/pipeline.py` 的 `PIPELINE_SCHEMA` 同理：指纹只有 `source_ids + narrative_version`，
 #: 管不到「档案长什么样」。加字段时老档案不会自动失效，前端拿到的摘要会永远少一片。
-NARRATIVE_VERSION = 9
 
 #: 每片最少章节数（太少提炼不出模式）
 MIN_CHAPTERS_PER_CHUNK = 5
@@ -476,124 +495,6 @@ def _sample_chapters(chapters: list[tuple[int, str]], max_chapters: int = 180) -
     from app.style.chapter_sampling import _sample_chapters as _impl
 
     return _impl(chapters, max_chapters)
-
-
-def build_deterministic_features(chunk_text: str) -> dict:
-    """v2.230：零 LLM 的确定性文体指标。
-
-    这些数字 L1 stylometry 在整本书上算过一遍（20 个特征），但叙事提炼
-    分片跑时手上没有片级数字，只能让 LLM「读一遍再描述风格」。结果是
-    LLM 用形容词复述本来可以精确计算的东西（「句子长短交错」「对白较多」）。
-
-    这里给每个片算一份硬指标，两个用途：
-    1. 作为事实前缀塞进 extract prompt——LLM 只解释「为什么这样写」，
-       不再从零发现数字，输出有锚点、不会瞎编
-    2. 「文笔量化审计」维度直接由它生成（零 LLM），该维度不再让 LLM 输出
-
-    指标选择原则：只保留**能明确区分作者指纹**的，不加装饰性统计。
-
-    Args:
-        chunk_text: 单个片的正文。
-
-    Returns:
-        可直接 JSON 序列化的字典。空文本时返回空字典。
-    """
-    if not chunk_text or not chunk_text.strip():
-        return {}
-
-    paras = [p.strip() for p in chunk_text.split("\n") if p.strip()]
-    if not paras:
-        return {}
-    sents = stylometry.split_sentences(chunk_text)
-    sent_lens = [len(s) for s in sents] or [0]
-    para_lens = [len(p) for p in paras]
-    n = len(chunk_text)
-    per1k = 1000.0 / n if n else 0.0
-
-    # 对白：引号内容。
-    # 不加长度上限：旧写法 `{1,500}` 会让超过 500 字的整段对白**一条都不匹配**，
-    # 直接从「对白句数 / 平均长度 / 占正文比」里消失（P2-2 实测对白占比偏低）。
-    # 该修正只影响此后新蒸馏的片；已有档案里的历史片数字保持原样，不重算。
-    dialogues = re.findall(r"[“「]([^”」]+)[”」]", chunk_text)
-    dlg_lens = [len(d) for d in dialogues]
-    dlg_chars = sum(dlg_lens)
-
-    # 情绪：直陈（形容词贴标签）vs 动作承载（生理反应）
-    emo_words = ("愤怒", "惊讶", "高兴", "难过", "紧张", "痛苦", "兴奋",
-                 "失望", "恐惧", "悲伤", "惊恐", "恼怒", "羞愧", "欣慰")
-    phys_words = ("咬牙", "握拳", "瞳孔", "呼吸", "脸色", "脚步", "手指",
-                  "背脊", "心头一", "身子一", "嗓子", "喉咙")
-    emo_cnt = sum(chunk_text.count(w) for w in emo_words)
-    phys_cnt = sum(chunk_text.count(w) for w in phys_words)
-
-    # 场景：地点词 / 环境词
-    loc_words = ("广场", "大厅", "房间", "街道", "院子", "殿", "阁", "楼",
-                 "树林", "山", "城", "巷")
-    env_words = ("阳光", "月光", "灯火", "空气", "气息", "风声", "雨",
-                 "光线", "阴影", "烛火")
-    loc_cnt = sum(chunk_text.count(w) for w in loc_words)
-    env_cnt = sum(chunk_text.count(w) for w in env_words)
-
-    # 段落形态
-    short_paras = sum(1 for p in paras if len(re.findall(r"[。！？…]", p)) <= 2)
-    dlg_lead = sum(1 for p in paras if p.startswith(("“", "「")))
-
-    mean_sl = sum(sent_lens) / len(sent_lens)
-    variance = sum((x - mean_sl) ** 2 for x in sent_lens) / len(sent_lens)
-    short_runs = re.findall(r"1+", ",".join("1" if x <= 5 else "0" for x in sent_lens))
-
-    # 口径警告（短句率差三倍的根因）：
-    # 这里的「短句」= 整句长度 <= 5，len(s) 含句末标点；不是全文统计里常见的
-    # 「<15 字」。novel 7 实测：片级 ≤5 中位 14.7%；全文 <15 为 41.0%。
-    # 差三倍是「阈值 5 vs 15」和「片级中位 vs 全文汇总」两个口径叠加的结果，
-    # 两者不可直接对账。保留 ≤15 一列只为以后比较，不替换 ≤5。
-    le5 = sum(1 for x in sent_lens if x <= 5) / len(sent_lens)
-    le15 = sum(1 for x in sent_lens if x <= 15) / len(sent_lens)
-    # 笑点密度（v8）：语料自己有多少笑点，是搞怪基调的可核对基准。
-    # 第 33 章实测 0.00/千字、参考语料 0.97/千字——没有这个数，模型
-    # 会把「搞怪」执行成「多写对白」。
-    humor = stylometry.humor_profile(chunk_text)
-    return {
-        "句长": {
-            "均值": round(mean_sl, 1),
-            "标准差": round(variance ** 0.5, 1),
-            "短句占比": round(le5, 3),
-            "短句15占比": round(le15, 3),
-            "最长连续短句": max((len(r) for r in short_runs), default=0),
-        },
-        "段落": {
-            "段数": len(paras),
-            "段长均值": round(sum(para_lens) / len(para_lens), 1),
-            "一两句短段占比": round(short_paras / len(paras), 3),
-            "对白开头段占比": round(dlg_lead / len(paras), 3),
-        },
-        "对白": {
-            "句数": len(dialogues),
-            "平均长度": round(dlg_chars / len(dlg_lens), 1) if dlg_lens else 0,
-            "短对白占比": round(sum(1 for x in dlg_lens if x <= 10) / len(dlg_lens), 3) if dlg_lens else 0,
-            "长对白占比": round(sum(1 for x in dlg_lens if x >= 50) / len(dlg_lens), 3) if dlg_lens else 0,
-            "占正文比": round(dlg_chars / n, 3) if n else 0,
-        },
-        "情绪": {
-            "直陈密度每千字": round(emo_cnt * per1k, 2),
-            "动作承载密度每千字": round(phys_cnt * per1k, 2),
-            "直陈除以动作": round(emo_cnt / phys_cnt, 2) if phys_cnt else None,
-        },
-        "场景": {
-            "地点词每千字": round(loc_cnt * per1k, 2),
-            "环境词每千字": round(env_cnt * per1k, 2),
-        },
-        "悬念": {
-            "问号每千字": round(chunk_text.count("？") * per1k, 2),
-            "省略号每千字": round(chunk_text.count("…") * per1k, 2),
-        },
-        "幽默": {
-            "笑点密度千字": humor["笑点密度千字"],
-            "叙述笑点占比": humor["叙述笑点占比"],
-            "纯对白段占比": humor["纯对白段占比"],
-            "叙述单句段占比": humor["叙述单句段占比"],
-        },
-    }
 
 
 def _format_features_prefix(feats: dict) -> str:
@@ -999,64 +900,6 @@ def _build_extract_technique_prompt(
     )
     return system, user
 
-
-def _build_forbidden_prompt(chunk_text: str, chunk_label: str) -> tuple[str, str]:
-    """构造反向禁忌提取的 system/user prompt。
-
-    反向禁忌 = 作者**从不使用**的表达模式。LLM 更容易遵循具体的
-    「不要用 X」而不是通用的「忌 AI 腔」。
-    """
-    system = (
-        "你是一位资深中文网文编辑。你的任务是从给定文本中提炼**这个作者从不使用的表达模式**"
-        "（反向禁忌清单）。这些禁忌将在 AI 续写时注入提示词，防止生成 AI 腔。\n\n"
-        "要求：\n"
-        "1. 每条禁忌必须是**具体的词句模式**，不是抽象描述\n"
-        "2. 只列原文中**确实没有出现**的模式（如果原文中出现了，就不是禁忌）\n"
-        "3. 按以下维度分类\n\n"
-        "输出格式（JSON）：\n"
-        '{\n'
-        '  "禁用转折词": ["就在这时", "突然之间"],\n'
-        '  "禁用情绪直陈": ["心中充满了", "眼中闪过一丝"],\n'
-        '  "禁用段尾拔高": ["他知道，", "她明白，"],\n'
-        '  "禁用解释性对白": ["你知道吗？", "我告诉你"]\n'
-        '}\n'
-    )
-    user = (
-        f"以下是《{chunk_label}》的片段，请提炼这个作者**从不使用**的表达模式：\n\n"
-        f"{chunk_text}\n\n"
-        "请按上述维度输出 JSON。只列原文中没有出现的模式。"
-    )
-    return system, user
-
-
-def _parse_extract_result(raw: str) -> dict:
-    """解析 LLM 返回的 JSON，容错处理。"""
-    import json
-    import re
-
-    # 尝试直接解析
-    try:
-        return json.loads(raw)
-    except (json.JSONDecodeError, ValueError):
-        pass
-
-    # 尝试提取 JSON 块（LLM 有时会包在 ```json ... ``` 里）
-    m = re.search(r"```(?:json)?\s*\n(.*?)\n```", raw, re.DOTALL)
-    if m:
-        try:
-            return json.loads(m.group(1))
-        except (json.JSONDecodeError, ValueError):
-            pass
-
-    # 尝试提取 { ... } 块
-    m = re.search(r"\{.*\}", raw, re.DOTALL)
-    if m:
-        try:
-            return json.loads(m.group(0))
-        except (json.JSONDecodeError, ValueError):
-            pass
-
-    return {}
 
 
 #: 统计型证据的识别模式（v2.263）。
@@ -2448,41 +2291,6 @@ def _audit_character_names(
     return result
 
 
-def _build_beat_prompt(chunk_text: str, chunk_label: str) -> tuple[str, str]:
-    """构造节拍序列提取的 prompt。
-
-    提炼「一场典型冲突的 5~7 步节拍」——从套路名到具体写法。
-    """
-    system = (
-        "你是一位资深中文网文编辑。你的任务是从给定文本中提炼**一场典型冲突/高潮的节拍序列**。\n\n"
-        "不是总结剧情，而是提炼**作者怎么写一场冲突的结构**。例如：\n"
-        "- 铺垫：用什么细节暗示冲突即将爆发\n"
-        "- 升温：如何逐步加压（对话变短/动作变急/环境变压抑）\n"
-        "- 爆发：冲突顶点如何处理（谁说最后一句话/什么动作打断）\n"
-        "- 余波：爆发后如何收束（沉默/转身离去/一句冷话）\n"
-        "- 新钩子：如何引出下一场冲突\n\n"
-        "证据要求：每步单独给一个「证据」字段，必须是从**给定文本逐字摘抄的连续 20–60 字**；"
-        "少于 20 字不作为证据，不能拼接两句，不能用省略号跳过中间内容。\n"
-        "章号要求：每步还要给「章」字段——这件事发生在第几章，必须是标题「第X-Y章」范围内的整数。\n"
-        "**禁止**把「证据」写成「原文引用」「原文连续 20–60 字」「略」这类占位说明，"
-        "必须是真实存在的那句话。\n\n"
-        "输出格式（JSON，示例仅示范结构，证据必须来自给定文本）：\n"
-        '{\n'
-        '  "节拍序列": [\n'
-        '    {"步骤": "铺垫", "章": 11, "写法": "用环境细节先压一层不安，不点破", "证据": "楼道里的声控灯忽明忽暗，他敲了三下门，里面一直没动静"},\n'
-        '    {"步骤": "升温", "章": 12, "写法": "对话变短，只留问句", "证据": "「谁？」他贴着门问。屋里安静了几秒，才传来椅子腿刮地板的声音。"},\n'
-        '    {"步骤": "爆发", "章": 12, "写法": "用一个动作打断对话", "证据": "门忽然向内开了一条缝，一只手从缝隙里伸出来，抓向他的衣领。"},\n'
-        '    {"步骤": "余波", "章": 13, "写法": "不写结果，写旁观者的沉默", "证据": "走廊里没人说话，只有那盏灯还在响，一明一暗地照着他空掉的手。"},\n'
-        '    {"步骤": "新钩子", "章": 13, "写法": "用一句反常台词收尾", "证据": "「你终于来了。」门后的人说，「他们等你很久了。」"}\n'
-        '  ]\n'
-        '}\n'
-    )
-    user = (
-        f"以下是《{chunk_label}》的片段，请提炼一场典型冲突的节拍序列：\n\n"
-        f"{chunk_text}\n\n"
-        "请按上述格式输出 JSON。每步必须附原文证据。"
-    )
-    return system, user
 
 
 def _build_scene_template_prompt(chunk_text: str, chunk_label: str) -> tuple[str, str]:
@@ -2835,23 +2643,6 @@ def _extract_character_profiles(
                 novel_id, name, exc,
             )
     return out
-
-
-def _find_character_chapters(
-    chapters: list[tuple[int, str]], char_name: str, max_chapters: int = 8
-) -> list[tuple[int, str]]:
-    """从全文章节里找出该角色出场最多的章节。
-
-    不是用统一的采样章节，而是针对每个角色检索——
-    配角可能只在特定章节大量出场，统一采样会漏掉。
-    """
-    scored = []
-    for ch_no, text in chapters:
-        count = text.count(char_name)
-        if count >= 2:  # 至少出现 2 次（配角跨章累计出场多，单章可能只有 2 次）
-            scored.append((count, ch_no, text))
-    scored.sort(key=lambda x: -x[0])
-    return [(ch_no, text) for _, ch_no, text in scored[:max_chapters]]
 
 
 def _build_voice_rule(char_name: str, voice: dict) -> str | None:
@@ -4797,77 +4588,11 @@ def extract_narrative_profile(
     }
 
 
-def narrative_fingerprint(
-    source_ids: list[int], tier: str | NarrativeTier | None = None,
-    db: Session | None = None,
-) -> dict:
-    """叙事档案的失效判据：语料集合 + 提炼版本号 + **档位** + **已采纳维度**。
-
-    ## 为什么档位必须在指纹里（本项目已踩过两次的同类坑）
-
-    之前指纹只按 `source_ids` + `narrative_version` 算。用户从完整档切到快速档时，
-    指纹**没变** → `project_narrative` 认为缓存有效 → 直接返回完整档的旧结果。
-    用户「选了快速档」却拿到完整档产出，**且没有任何报错**——最难查的那类 bug。
-
-    所以指纹里除了档位 key，还带档位**配置的哈希**（`_tier_signature`）：
-    改了某档的维度白名单 / 采样章数 / 清洗强度，旧缓存同样会失效。
-
-    ## 为什么已采纳维度也要进指纹（2026-12-07）
-
-    平台自动发现的维度被采纳后，语料/版本/档位三项都没变 → 指纹不变 →
-    缓存判定有效 → 新维度**永远不会**被提炼。这与「换档位却拿到旧档」是同一类
-    静默错误。`db` 为 None 时该键为空串，指纹与引入本参数之前完全一致
-    （老项目缓存不会因升级集体失效）。
-
-    Args:
-        source_ids: 参考语料 novel_id 列表。
-        tier: 档位 key 或配置对象；None → 默认完整档。
-        db: 可选 session；给了才把「已采纳维度」算进指纹。
-    """
-    cfg = tier if isinstance(tier, NarrativeTier) else resolve_tier(tier)
-    from app.style.dimension_discovery import adopted_dimensions_fingerprint
-
-    return {
-        "source_ids": sorted(int(i) for i in source_ids),
-        "narrative_version": NARRATIVE_VERSION,
-        "tier": cfg.key,
-        "tier_signature": _tier_signature(cfg),
-        "adopted_dims": adopted_dimensions_fingerprint(db),
-    }
-
-
 def _source_ids_hash(source_ids: list[int]) -> str:
     """兼容 wrapper：实现已拆到 `app.style.chapter_sampling`。"""
     from app.style.chapter_sampling import _source_ids_hash as _impl
 
     return _impl(source_ids)
-
-
-def corpus_content_hash(source_ids: list[int], db: Session) -> str:
-    """语料**正文内容**的稳定 sha256 —— 文风档案库复用判据的最后一块拼图。
-
-    ## 为什么需要它（defect-C 回归修复）
-
-    文风档案库若只按 `source_ids` 复用，会有个隐蔽 bug：同一本语料被重新导入 / 清洗后
-    **正文变了**，但 novel_id 没变，于是复用查找仍会命中旧档案 → 产出 stale 文风、
-    且**没有任何报错**。把正文内容也揉进哈希，正文没变才命中，正文变了就当未命中
-    → 重新提炼，这正是 defect-C 要防的静默退化。
-
-    ## 归一方式
-
-    按 novel_id 升序遍历；每本按 (chapter_no, idx) 升序取 chunk text，逐段 strip 后
-    拼成大字符串再 sha256。段间加分隔符，避免「甲乙」与「甲+乙」撞哈希；首尾空白差异
-    不影响结果。
-    """
-    import hashlib
-
-    h = hashlib.sha256()
-    for nid in sorted(int(i) for i in source_ids):
-        chapters = _load_novel_chapters(db, nid)
-        for _, text in chapters:
-            h.update((text or "").strip().encode("utf-8"))
-            h.update(b"\x1f")
-    return h.hexdigest()
 
 
 def find_style_distill(
@@ -5654,35 +5379,6 @@ def _drop_compression_trends(rules: dict) -> dict:
 _DEDUPE_STRIP_RE = re.compile(r"[\s，。、；：！？“”‘’\"'（）()【】\[\]—…·,.;:!?~～]+")
 
 
-def _rule_text(item) -> str:
-    return item.get("rule", "") if isinstance(item, dict) else str(item)
-
-
-#: 反向节奏判定：不再按字面词表命中，只看规则里给出的**数值**是否与档案分位相反。
-#:
-#: 判定口径（`audit` = `_parse_audit_metrics(profile)`，档案缺该指标 → 不判）：
-#:   - 句长类：规则声称 c 字，档案中位 a → c < 0.6a 或 c > 1.8a 判矛盾；
-#:   - 占比类：c 为百分数 → c > max(2a, a+20) 或 c < max(0, a/2-10) 判矛盾。
-#: 只解析「证据：」之前的正文（证据原文里的数字不参与判定）；命中只删该分句。
-#: 一条数字都没有的规则不判——没有矛盾证据就原样保留（退回值 = 不删）。
-_PACING_CLAIMS: tuple[tuple[re.Pattern[str], str], ...] = (
-    (re.compile(
-        r"短句\s*[(（]\s*[≤<]\s*15[^)）]{0,4}[)）][^。；，]{0,6}?(\d+(?:\.\d+)?)\s*[%％]"
-    ), "短句15占比"),
-    (re.compile(
-        r"短句(?!\s*[(（]?\s*[≤<]\s*15)[^。；，]{0,8}?(\d+(?:\.\d+)?)\s*[%％]"
-    ), "短句占比"),
-    (re.compile(r"长句[^。；，]{0,8}?(\d+(?:\.\d+)?)\s*[%％]"), "长句占比"),
-    (re.compile(r"短段[^。；，]{0,8}?(\d+(?:\.\d+)?)\s*[%％]"), "短段占比"),
-    (re.compile(r"对白开头段?[^。；，]{0,8}?(\d+(?:\.\d+)?)\s*[%％]"), "对白开头段占比"),
-    (re.compile(r"短对白[^。；，]{0,8}?(\d+(?:\.\d+)?)\s*[%％]"), "短对白占比"),
-    (re.compile(r"(?<!短)对白[^。；，]{0,8}?(\d+(?:\.\d+)?)\s*[%％]"), "对白占比"),
-    (re.compile(r"句长[^。；，]{0,8}?(\d+(?:\.\d+)?)\s*字"), "句长"),
-)
-
-#: 「证据：」之后是原文引用，里面的数字不是规则主张，不能参与判定。
-_EVIDENCE_SPLIT = re.compile(r"证据\s*[：:]")
-
 
 def _pacing_claims_conflict(text: str, audit: dict[str, float]) -> bool:
     """规则正文里的数值是否与档案分位相反（无数字 / 无该指标 → False）。"""
@@ -5892,8 +5588,6 @@ def _select_rules_by_chapter(items: list, limit: int) -> list:
 # 由 `build_rule_score_cache` 离线算好、写进档案顶层 `rule_scores`。
 # 缓存缺失时退化为不跑对照组（discriminability=0.5），并在统计里标记。
 
-RULE_SCORE_VERSION = 3
-
 #: 硬过滤/降级标记位（存进缓存时压成一个整数）。
 FLAG_NO_EVIDENCE = 1
 FLAG_NO_CHAPTER = 2
@@ -5921,40 +5615,6 @@ _FLAG_REASONS: tuple[tuple[int, str], ...] = (
     (FLAG_VERIFY_MISMATCH, "量化对账不通过"),
 )
 
-
-@dataclass(frozen=True)
-class RuleScoringConfig:
-    """四层选条的阈值与权重。改这里必须同时 +1 `RULE_SCORE_VERSION`。"""
-
-    # ── 第一层 硬过滤 ──
-    max_rule_chars: int = 280
-    min_evidence_chars: int = 8
-    vague_markers: tuple[str, ...] = ("可以", "有时", "或许", "往往")
-    near_dup_similarity: float = 0.80
-
-    # ── 第二层 四维权重（顺序：可执行 / 区分 / 证据 / 可验证）──
-    weights: tuple[float, float, float, float] = (0.35, 0.28, 0.22, 0.15)
-    #: 与对照书（5、6）的 2-gram 内容相似度；两本都 ≥ 该值 = 通用套话。
-    #: 阈值来自实测分布：书 7 规则对两本对照书的中位相似度约 0.27，
-    #: 0.45 只留下「换词也还是同一句话」的 top 一档。
-    control_similarity: float = 0.45
-
-    # ── 第三层 MMR ──
-    mmr_lambda: float = 0.72
-    mmr_pool_factor: int = 6
-    coverage_bonus: float = 0.08
-
-    # ── 聚类（证据章号散布）──
-    spread_similarity: float = 0.60
-
-    # ── 第四层 反馈 ──
-    feedback_hit_step: float = 0.05
-    feedback_miss_step: float = 0.10
-    weight_min: float = 0.2
-    weight_max: float = 2.0
-
-
-DEFAULT_RULE_SCORING = RuleScoringConfig()
 
 _EVIDENCE_RE = re.compile(r"证据[：:]\s*(.+)$", re.S)
 _PUNCT_RE = re.compile(r"[\s，。、；：！？“”‘’\"'（）()【】\[\]—…·,.;:!?~～]+")
@@ -6258,36 +5918,6 @@ def _parse_audit_metrics(profile: dict) -> dict[str, float]:
             if m:
                 buckets[key].append(float(m.group(1)))
     return {k: statistics.median(v) for k, v in buckets.items() if v}
-
-
-def _numeric_claims(text: str) -> list[dict]:
-    """规则正文里对量化审计字段的声称。只认能对账的字段。"""
-    patterns = (
-        ("句长", r"句长\s*([\d.]+)\s*字"),
-        ("句长", r"平均\s*([\d.]+)\s*字"),
-        ("短句占比", r"短句(?:\(≤5字\))?占(?:比)?\s*([\d.]+)\s*%"),
-        ("短句15占比", r"短句\(≤15字\)占(?:比)?\s*([\d.]+)\s*%"),
-        ("长句占比", r"长句占(?:比)?\s*([\d.]+)\s*%"),
-        ("对白占比", r"(?<!短)对白(?:字)?占(?:正文|比)?\s*([\d.]+)\s*%"),
-        ("段均句数", r"段均句数\s*([\d.]+)"),
-        ("动作承载", r"动作承载\s*([\d.]+)\s*/?千字"),
-    )
-    claims = []
-    for metric, pattern in patterns:
-        for m in re.finditer(pattern, text):
-            claims.append({"metric": metric, "value": float(m.group(1)),
-                           "raw": m.group(0)})
-    return claims
-
-
-def _claim_tolerance(metric: str, value: float) -> float:
-    if metric in ("短句占比", "短句15占比", "长句占比", "对白占比"):
-        return max(3.0, abs(value) * 0.2)
-    if metric == "句长":
-        return 2.5
-    if metric == "段均句数":
-        return 0.35
-    return max(0.5, abs(value) * 0.25)
 
 
 def _verify_rule(item, audit: dict[str, float]) -> tuple[float, int, str | None]:
@@ -7647,19 +7277,6 @@ def _render_voice_mapping(profile: dict, available_names: set[str]) -> list[str]
     ]
 
 
-#: 规则声称的指标 → 生成正文实测字段（`style.consistency.measure`）。
-#: 百分比字段在 measure 里是 0–1 小数，比较前 ×100。
-_FEEDBACK_METRIC_MAP = {
-    "句长": "句长均值",
-    "短句占比": "短句占比",
-    "长句占比": "长句占比",
-    "对白占比": "对白字占比",
-    "段均句数": "段均句数",
-}
-
-_FEEDBACK_PERCENT_METRICS = {"短句占比", "长句占比", "对白占比"}
-
-
 def load_rule_weights(db, project_id: int) -> dict[str, float]:
     """读某项目的规则反馈权重（rule_hash → weight）。读不到返回空 dict。"""
     from app.models import NarrativeRuleWeight
@@ -7690,123 +7307,6 @@ def attach_rule_weights(db, profile: dict | None, project_id: int | None) -> dic
     merged = dict(profile)
     merged["rule_weights"] = weights
     return merged
-
-
-def _bump_rule_weight(db, project_id: int, rule_hash: str, *, hit: bool,
-                      reason: str, config: RuleScoringConfig) -> None:
-    from app.models import NarrativeRuleWeight
-
-    row = db.scalars(
-        select(NarrativeRuleWeight).where(
-            NarrativeRuleWeight.project_id == project_id,
-            NarrativeRuleWeight.rule_hash == rule_hash,
-        )
-    ).first()
-    if row is None:
-        row = NarrativeRuleWeight(
-            project_id=project_id, rule_hash=rule_hash, weight=1.0,
-            hits=0, misses=0,
-        )
-    if hit:
-        row.hits = int(row.hits or 0) + 1
-        row.weight = min(config.weight_max, float(row.weight or 1.0) + config.feedback_hit_step)
-    else:
-        row.misses = int(row.misses or 0) + 1
-        row.weight = max(config.weight_min, float(row.weight or 1.0) - config.feedback_miss_step)
-    row.last_reason = reason
-    row.updated_at = datetime.now(timezone.utc)
-    db.add(row)
-
-
-def record_narrative_feedback(db, project, text: str, *, metric: dict | None = None,
-                              config: RuleScoringConfig = DEFAULT_RULE_SCORING) -> int:
-    """第四层：按生成正文实测指标调整规则权重，**落库**（零 LLM）。
-
-    只核对「档案里真的有数字声称」的规则（书 7 这类规则只有 26 条，逐段跑
-    成本可忽略）；没有数字的规则无法判定是否遵守，不调权。
-
-    返回本次调整的规则条数。任何异常都不外抛——反馈是增强，不能拖垮生成。
-    """
-    profile = getattr(project, "style_narrative", None)
-    if not isinstance(profile, dict):
-        return 0
-    try:
-        if metric is None:
-            from app.style.consistency import measure
-
-            metric = measure(text or "")
-        core = (metric or {}).get("core") or {}
-        if not core:
-            return 0
-        generated: dict[str, float] = {}
-        for metric_name, value in core.items():
-            if value is None:
-                continue
-            if metric_name in ("短句占比", "长句占比", "对白字占比"):
-                generated[metric_name] = float(value) * 100.0
-            else:
-                generated[metric_name] = float(value)
-
-        rows: list[dict] = profile.get("feedback_rules") or []
-        if not rows:
-            # 老档案没有预计算索引：只扫有数字声称的条目（不遍历全部 3 万条）。
-            for dim, items in (profile.get("rules") or {}).items():
-                if dim in (CHARACTER_VOICE_DIMENSION, "文风漂移分析", "文笔量化审计"):
-                    continue
-                for item in items or []:
-                    if _numeric_claims(_rule_text(item)):
-                        rows.append({"dim": dim, "text": _rule_text(item)})
-
-        updated = 0
-        seen: set[str] = set()
-        for row in rows:
-            text_rule = row.get("text") or ""
-            claims = _numeric_claims(text_rule)
-            if not claims:
-                continue
-            rule_hash = hashlib.sha1(text_rule.encode("utf-8")).hexdigest()[:20]
-            if rule_hash in seen:
-                continue
-            seen.add(rule_hash)
-            checked = []
-            for claim in claims:
-                key = _FEEDBACK_METRIC_MAP.get(claim["metric"])
-                actual = generated.get(key) if key else None
-                if actual is None:
-                    continue
-                ok = abs(claim["value"] - actual) <= _claim_tolerance(
-                    claim["metric"], claim["value"]
-                )
-                checked.append((claim, actual, ok))
-            if not checked:
-                continue
-            bad = [(c, a) for c, a, ok in checked if not ok]
-            if bad:
-                claim, actual = bad[0]
-                reason = (
-                    f"模型未遵守：规则声称{claim['metric']} {claim['value']:g}，"
-                    f"本段实测 {actual:.2f}，降权"
-                )
-                _bump_rule_weight(db, project.id, rule_hash, hit=False,
-                                  reason=reason, config=config)
-            else:
-                claim, actual, _ = checked[0]
-                reason = (
-                    f"模型遵守：{claim['metric']} {claim['value']:g} ≈ 本段 {actual:.2f}，升权"
-                )
-                _bump_rule_weight(db, project.id, rule_hash, hit=True,
-                                  reason=reason, config=config)
-            updated += 1
-        if updated:
-            db.commit()
-        return updated
-    except Exception:  # noqa: BLE001 —— 反馈失败绝不拖垮生成
-        logging.getLogger(__name__).warning("叙事规则反馈权重更新失败（已忽略）", exc_info=True)
-        try:
-            db.rollback()
-        except Exception:  # noqa: BLE001
-            pass
-        return 0
 
 
 def _trim_to_budget(text: str, limit: int) -> str:

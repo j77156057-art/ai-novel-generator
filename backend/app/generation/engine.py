@@ -7463,7 +7463,7 @@ def _humor_rewrite_block(db, project: Project) -> str:
              if isinstance(archive, dict) else [])
     lines: list[str] = []
     if items:
-        from app.style.narrative import strip_rule_evidence
+        from app.style.prose_features import strip_rule_evidence
 
         # 不走四层选条：那套判据要求「有章号/有证据锚点」才能证明规则真实出现，
         # 而重写块只需要「怎么造笑点」的手法本身。按档案原序取前 6 条即可。
@@ -11092,7 +11092,7 @@ def _apply_narrative_rule_feedback(db, project, quality, used_rules) -> int:
     if not dims:
         return 0
     reason = "；".join(reasons)[:80]
-    from app.style.narrative import DEFAULT_RULE_SCORING, _bump_rule_weight
+    from app.style.rule_scoring import DEFAULT_RULE_SCORING, _bump_rule_weight
 
     updated = 0
     for item in used_rules:

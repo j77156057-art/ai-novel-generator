@@ -98,7 +98,7 @@ def _precondition_start_distill(db: Any, project: Any,
     用仓库既有的 `corpus_content_hash`（语料正文 + 清洗版本的规范指纹）：
     它已经被文风档案库的复用查找当键用，另算一套会在「语料顺序/重切」时对不上。
     """
-    from app.style.narrative import corpus_content_hash
+    from app.style.content_hash import corpus_content_hash
     ids = [int(i) for i in (params.get('source_ids')
                             or (project.reference_novel_ids or []))]
     if not ids:

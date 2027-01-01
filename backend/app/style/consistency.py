@@ -1579,7 +1579,7 @@ def generation_gate(
                 else:
                     out["length_warning"] = record
             return out
-        from app.style.narrative import build_deterministic_features
+        from app.style.prose_features import build_deterministic_features
 
         feats = build_deterministic_features(text)
         if not feats:
@@ -1963,7 +1963,7 @@ def record_segment_check(db, project, generation: Generation) -> int | None:
         # 第四层：把「规则声称 vs 本段实测」反馈落库（权重表）。
         # 与校验器同一条纪律——失败只记日志，不影响生成与已写入的影子记录。
         try:
-            from app.style.narrative import record_narrative_feedback
+            from app.style.rule_scoring import record_narrative_feedback
 
             record_narrative_feedback(db, project, text, metric=metric)
         except Exception:  # noqa: BLE001

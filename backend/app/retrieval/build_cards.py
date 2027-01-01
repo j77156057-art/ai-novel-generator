@@ -663,7 +663,7 @@ def _catalog_version(*, distill_id: int, source_ids: list[int], profile: dict,
     h.update(PATH_SCHEMA_VERSION.encode())
     h.update(SCHEMA_VERSION.encode())
     try:
-        from app.style.narrative import RULE_SCORE_VERSION
+        from app.style.rule_scoring import RULE_SCORE_VERSION
         h.update(str(RULE_SCORE_VERSION).encode())
     except Exception:  # noqa: BLE001 - 版本号只用于缓存，不阻断建卡
         pass

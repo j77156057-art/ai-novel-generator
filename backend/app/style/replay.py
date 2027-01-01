@@ -155,7 +155,7 @@ def build_archive_payload(
     scope: str | None = None,
 ) -> dict:
     """把回放结果包装成 style_narrative 形状（带来源标记）。"""
-    from app.style.narrative import NARRATIVE_VERSION
+    from app.style.content_hash import NARRATIVE_VERSION
 
     rules = replay.get("rules") or {}
     return {

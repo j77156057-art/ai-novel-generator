@@ -1150,11 +1150,8 @@ def start_distill(
     if not body.force:
         ids = [int(i) for i in (proj.reference_novel_ids or [])]
         if ids:
-            from app.style.narrative import (
-                corpus_content_hash,
-                find_style_distill,
-                narrative_fingerprint,
-            )
+            from app.style.content_hash import corpus_content_hash, narrative_fingerprint
+            from app.style.narrative import find_style_distill
 
             want = narrative_fingerprint(ids, cfg, db)
             cached = proj.style_narrative or {}
@@ -1446,7 +1443,7 @@ def apply_style_distill(
     if entry is None or entry.status != "active":
         raise HTTPException(status_code=404, detail="文风档案库条目不存在或已归档")
 
-    from app.style.narrative import narrative_fingerprint
+    from app.style.content_hash import narrative_fingerprint
     from app.style.tier_config import resolve_tier
 
     cfg = resolve_tier(entry.tier)

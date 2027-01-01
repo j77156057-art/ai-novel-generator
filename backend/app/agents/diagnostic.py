@@ -107,8 +107,9 @@ def read_capability(db, project_id: int, capability_id: str, scope: dict) -> dic
             fingerprint = digest(raw)
             coverage.update(source='Project.plot_timeline', complete=True)
         elif cap.binding == 'binding':
-            from app.style.narrative import (corpus_content_hash, narrative_fingerprint,
-                find_style_distill, NARRATIVE_VERSION)
+            from app.style.content_hash import (
+                corpus_content_hash, narrative_fingerprint, NARRATIVE_VERSION)
+            from app.style.narrative import find_style_distill
             from app.style.tier_config import resolve_tier
             # Cache identity applies to the full project's references; a narrowed scope
             # cannot be used to diagnose a different cache identity.

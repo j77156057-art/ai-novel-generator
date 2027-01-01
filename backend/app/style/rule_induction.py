@@ -1385,7 +1385,7 @@ def fill_beat_cards(
     场景」做留出验证，通过才 active；卡片 `scope.beat` 记步骤，`scope.scenes`
     归到本书场景类型，`source.kind=induced_beat`。
     """
-    from app.style.narrative import _build_beat_prompt
+    from app.style.beat_prompt import _build_beat_prompt
 
     gaps = {item["dimension"] for item in dimension_gaps(db, novel_id)}
     if not force and "节拍序列" not in gaps:

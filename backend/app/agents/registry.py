@@ -996,7 +996,7 @@ def _impl_list_dimension_candidates(*, db: Any, project_id: int,
     """列出本项目语料对应的维度候选（可按状态过滤）。只读。"""
     from app.models import Project
     from app.style.dimension_discovery import candidate_to_dict, list_candidates
-    from app.style.narrative import _source_ids_hash
+    from app.style.chapter_sampling import _source_ids_hash
 
     size = max(1, min(int(limit or 20), 50))
     scoped: str | None = None

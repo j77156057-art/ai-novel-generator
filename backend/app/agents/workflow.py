@@ -320,7 +320,7 @@ def _active_archive_for(db: Any, source_ids: list[int]) -> Any | None:
     「语料顺序不同」时对不上，档案明明在却找不到。
     """
     from app.models import StyleDistill
-    from app.style.narrative import _source_ids_hash
+    from app.style.chapter_sampling import _source_ids_hash
     return db.scalar(
         select(StyleDistill).where(
             StyleDistill.source_ids_hash == _source_ids_hash(source_ids),
