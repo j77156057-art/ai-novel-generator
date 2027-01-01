@@ -3,6 +3,32 @@
 格式：`## 版本（YYYY-MM-DD）` + 分组条目（新增 / 变更 / 修复 / 安全）。
 版本号与根目录 `VERSION` 一致，`/healthz` 的 `version` 字段就是它。
 
+## Round 87：旧蒸馏不再由向导/助手/动作提案启动（代码收口 step 7f-2，2026-12-31，未发版）
+
+### 删除
+
+- 动作提案 `start_distill`：`ACTION_KINDS` / 前提算法 / 执行器 / 端点映射 / `build_action_body` 分支（action_proposals -41 行）；
+- 助手动作 `distill_start` / `distill_resume`（catalog -38 / pending -6 / registry -75 行）与 `propose_action` 的“档位选项”通道；
+- 向导 `_start_distill` 与 3 处自动起跑（改为只落 `narrative_tier` 偏好，-32 行）；
+- 工序链 `distill` 步骤写动作与阶段卡 `start_distill`（-9 行）；
+- 前端 `PendingActionKind` 两个成员、助手文案、`creativeExecution` 蒸馏自动接管、`workflowDisplay` 映射（-10 行）；
+- 旧测试约 -100 行。
+
+### 说明
+
+- 合计 **18 文件、+26/-350（净 -324 行）**；代码提交 `b6696e7`。
+- 项目页手动蒸馏 UI 与 `/distill`、`/distill/resume` 端点保留（下一刀删除）。
+
+### 验证
+
+- `compileall app` 通过；`import app.main` 通过；后端定向 6 文件全过；前端 typecheck/build/vitest 全过；
+- CI 首轮 `53115243788` 失败：漏改的 `backend/tests/test_distill_tools.py` 仍断言已删的 `distill_resume` 动作/卡；`1d1b5cb` 删除 7 条用例（断言未放宽）；
+- 全量门禁 **tests=7063 failures=0 errors=0 skipped=0，1460.914s（24m21s）**（R86 7073，-10；XML SHA-256 `EBC5C4B7AFAC0085AAB276C1E20C0DCF2C0A59A61202A82AB2AC258B1F6FA265`）；CI `53117530320` **success**（首轮 `53115243788` 因漏改 `test_distill_tools` 失败，`1d1b5cb` 修复）。
+
+### 未完成
+
+- step 7f-3：删 `/distill`、`/distill/resume` 端点与旧蒸馏面板/进度、`style/jobs.py:run_distill_job` 执行体与旧档案写库；再删旧档案渲染块与 `style/narrative.py`。
+
 ## Round 86：删除旧蒸馏同步构建/自动排队/重建动作（代码收口 step 7f-1，2026-12-31，未发版）
 
 ### 删除

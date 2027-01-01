@@ -703,3 +703,10 @@ npm run build
 - **删除 3 个非直接写入口**：`POST /projects/{id}/build-narrative`（同步 42 分钟端点，注释明写「全仓零调用方」）、`_maybe_auto_distill`（选参考语料后自动排队旧 distill）与 `auto_distill_on_reference` 配置、助手动作 `narrative_rebuild`；旧测试同步删除。合计 **6 文件、+8/-196（净 -188 行）**。
 - 验证：`compileall app`、`import app.main` 通过；定向 4 文件全过；全量门禁 **tests=7073 failures=0 errors=0 skipped=0，1476.042s（24m36s）**（R85 7075，-2；XML SHA-256 `6FA2065C…0A8`）；CI `53107696276` **success**；代码 `be4f09a`。
 - 仍待 step 7f-2：直接端点 `/distill`、`/distill/resume` + 旧蒸馏档位面板/进度 + 向导/助手启动动作；再删 `style/jobs.py` 旧执行体与旧档案渲染块，最后删 `style/narrative.py`。
+
+### Round 87：旧蒸馏不再由向导/助手/动作提案启动（代码收口 step 7f-2，2026-12-31，未发版）
+
+- **删掉服务端所有自动/助手触发旧蒸馏的路径**：动作提案 `start_distill`（kind/前提/执行器/端点/请求体）、助手动作 `distill_start`/`distill_resume` 与待确认 kind、registry 提卡与“档位选项”通道、向导 `_start_distill` 及 3 处自动起跑（改为只落档位偏好）、工序链/阶段卡的 start_distill 动作、前端 kind/文案/自动接管/工序显示。合计 **18 文件、+26/-350（净 -324 行）**。
+- 保留项目页手动蒸馏按钮与 `/distill`、`/distill/resume` 端点（下一刀删除）。
+- 验证：后端定向 6 文件、前端 `vue-tsc`/`vite build`/完整 vitest 全过；CI 首轮抓到漏改的 `test_distill_tools`（仍断言已删的续跑动作），`1d1b5cb` 删 7 条用例；全量门禁 **tests=7063 failures=0 errors=0 skipped=0，1460.914s（24m21s）**（R86 7073，-10；XML SHA-256 `EBC5C4B7…A265`）；CI `53117530320` **success**；代码 `b6696e7` + `1d1b5cb`。
+- 仍待 step 7f-3：删 `/distill`、`/distill/resume` 端点与项目页旧蒸馏面板/进度、`style/jobs.py:run_distill_job` 执行体与旧档案写库；再删旧档案渲染块与 `style/narrative.py`。
