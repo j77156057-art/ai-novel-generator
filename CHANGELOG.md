@@ -3,6 +3,29 @@
 格式：`## 版本（YYYY-MM-DD）` + 分组条目（新增 / 变更 / 修复 / 安全）。
 版本号与根目录 `VERSION` 一致，`/healthz` 的 `version` 字段就是它。
 
+## Round 83：抽离角色名清洗共享层（代码收口 step 7c，2026-12-31，未发版）
+
+### 变更
+
+- 新增 `backend/app/style/character_names.py`（381 行）：占位符/虚词黑名单、`_CJK_RE`、`_resolve_name_artifacts`、`_NAME_CONT_STOP`、`_extend_name_candidates`、`_expand_names_from_corpus`、`_expand_names_backward`、`_enhance_names_with_corpus`；
+- `style/narrative.py` 7,844→7,486（净 -358 行），改为 import 新模块；
+- `style/digest.py` 的 4 个名字符号改从 `character_names` 导入，不再 import `style.narrative`。
+
+### 说明
+
+- 合计 **3 文件、+395/-372（净 +23）**；代码提交 `706ee25`。
+- 名字判定只依赖正则与语料词频自证；`_build_character_name_index`（依赖图谱/项目上下文）仍留在旧执行体内部。
+
+### 验证
+
+- `compileall app` 通过；`import app.main` 通过；AST 对比确认只少迁移的 10 个符号；
+- 定向 12 文件 157 条全过；CI 首轮 `53084265958` 因素材后台线程跨测试串扰失败（`test_materials` 并发抓页用例多计历史 URL）；`19727a5` 加 autouse fixture 停 worker + 清队列，断言不变，该文件 63 条全过；
+- 全量门禁 **tests=7088 failures=0 errors=0 skipped=0，1480.805s（24m41s）**（与 R82 同数；XML SHA-256 `39CC8D03EF48352A7CCD93BF764E73B1E67FEA92566C9E6D94D8AA48F249E160`）；CI `53085785544` **success**（首轮 `53084265958` 因素材线程串扰失败，`19727a5` 修复）。
+
+### 未完成
+
+- step 7d：删旧执行体/旧渲染与旧文风档案库/应用链；仍 10 个 app 文件 import narrative。
+
 ## Round 82：抽离文体特征/JSON/hash/评分共享层（代码收口 step 7b，2026-12-31，未发版）
 
 ### 变更

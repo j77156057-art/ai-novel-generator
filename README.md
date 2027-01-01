@@ -617,6 +617,13 @@ docker-compose.yml   单容器 + SQLite（可选 postgres profile）
 - 验证：`compileall app`、`import app.main` 通过；定向 15 文件全过；全量门禁 **tests=7088 failures=0 errors=0 skipped=0，1535.605s（25m36s）**（与 R81 同数；XML SHA-256 `BAADBB42…76A5`）；CI `53076559907` **success**；代码 `1b54e34` + 修复 `7e87e60`。
 - 仍待 step 7c：抽 `character_names` 解掉 `digest` 最后 3 个旧依赖；然后删旧执行体/旧渲染与旧文风档案库/应用链。仍 **11 个 app 文件** import narrative（5 保留模块旧能力 + 6 纯旧执行体）。
 
+### Round 83：抽离角色名清洗共享层（代码收口 step 7c，2026-12-31，未发版）
+
+- **新增 `style/character_names.py`**（381 行）：占位符/虚词黑名单、`_CJK_RE`、`_resolve_name_artifacts`、`_NAME_CONT_STOP`、`_extend_name_candidates`、前后补字（`_expand_names_from_corpus`/`_expand_names_backward`）、`_enhance_names_with_corpus`；纯正则 + 语料词频自证，不读 DB/不调模型。
+- `style/narrative.py` 7,844→**7,486 行**（净 -358）；`style/digest.py` 的 4 个名字符号改从新模块导入，**不再 import `style.narrative`**。合计 **3 文件、+395/-372（净 +23）**。
+- 验证：`compileall app`、`import app.main` 通过；AST 对比确认只少迁移的 10 个符号；定向 12 文件 157 条全过；CI 首轮抓到素材后台线程跨测试串扰（`19727a5` 加 autouse fixture 停 worker + 清队列，断言不变）；全量门禁 **tests=7088 failures=0 errors=0 skipped=0，1480.805s（24m41s）**（与 R82 同数；XML SHA-256 `39CC8D03…E160`）；CI `53085785544` **success**；代码 `706ee25` + `19727a5`。
+- 仍待 step 7d：删旧执行体/旧渲染（`jobs` distill 体、`rework`、`prompts`、`draft_assist`、`chapter_outline`、`wizard`）与旧文风档案库/应用链；仍 **10 个 app 文件** import narrative（4 保留模块旧能力 + 6 纯旧执行体）。
+
 ---
 
 ## 测试与质量
