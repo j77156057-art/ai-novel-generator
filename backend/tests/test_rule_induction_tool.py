@@ -86,6 +86,76 @@ def test_rule_induction_is_proposable_not_model_tool():
     assert keys[0] == "rule_induction_start"
 
 
+def test_style_engine_run_is_proposable_not_model_tool():
+    spec = _spec("style_engine_run")
+    assert spec.policy == "propose_write"
+    assert spec.category == "write"
+    assert spec.endpoint == "/api/projects/{project_id}/style-engine/run"
+    assert spec.method == "POST"
+    assert spec.requires_confirmation is True
+    assert "style_engine_run" not in model_tool_names()
+    assert "style_engine_run" in PENDING_ACTION_KINDS
+    keys = [item.key for item in match_actions("分析参考书", limit=3)]
+    assert "style_engine_run" in keys
+
+
+def test_style_engine_run_card_targets_project_novels():
+    db = SessionLocal()
+    try:
+        project, novel = _new_project_with_novel(db)
+        result = get_tool_registry().invoke(
+            "propose_operation", db=db, project_id=project.id,
+            action_key="style_engine_run", params={},
+        )
+        assert result["ok"] is True, result
+        card = result["pending_action"]
+        assert card["kind"] == "style_engine_run"
+        assert card["endpoint"] == (
+            f"/api/projects/{project.id}/style-engine/run")
+        assert card["body"] == {"novel_id": None, "force": False}
+        assert card["detail"]["novel_ids"] == [novel.id]
+    finally:
+        db.close()
+
+
+def test_style_engine_run_rejects_project_without_corpus():
+    db = SessionLocal()
+    try:
+        project = Project(title="无参考语料", reference_novel_ids=[])
+        db.add(project)
+        db.commit()
+        db.refresh(project)
+        result = get_tool_registry().invoke(
+            "propose_operation", db=db, project_id=project.id,
+            action_key="style_engine_run", params={},
+        )
+        assert result["ok"] is False
+        assert "参考语料" in result["note"]
+    finally:
+        db.close()
+
+
+def test_induction_status_falls_back_to_pipeline_rules():
+    db = SessionLocal()
+    try:
+        project, novel = _new_project_with_novel(db)
+        novel.pipeline_json = {
+            "status": "done",
+            "rules": {"rules": 15, "passed": 1, "precision": 0.067, "written": 15},
+            "story_map": {"chapters": 9},
+        }
+        db.commit()
+        result = _status(db, project.id)
+        item = result["items"][0]
+        assert item["status"] == "done"
+        assert item["source"] == "corpus_pipeline"
+        assert item["rules"] == 15
+        assert item["precision"] == 0.067
+        assert item["chapters"] == 9
+    finally:
+        db.close()
+
+
 def test_rule_induction_kind_is_registered():
     assert "rule_induction_start" in PENDING_ACTION_KINDS
     card = build_operation_card(

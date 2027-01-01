@@ -920,6 +920,34 @@ ACTIONS: tuple[ActionSpec, ...] = (
         touches_config=True,
     ),
     ActionSpec(
+        key="style_engine_run",
+        title="分析参考书（新引擎语料流水线）",
+        summary=(
+            "对项目引用的参考书入队 corpus_pipeline：故事底图 → 场景类型 → "
+            "维度发现/验证/采纳 → 规则卡 → 场景/节拍/维度补卡 → 镜头/声纹/"
+            "人物档案/结构/禁忌。后台任务，会消耗模型额度；不改正文。"
+        ),
+        category="write",
+        policy="propose_write",
+        endpoint="/api/projects/{project_id}/style-engine/run",
+        method="POST",
+        frontend_entry="项目页「参考书分析」卡片的「分析参考书 / 强制重跑」按钮",
+        params_schema={
+            "novel_id": {
+                "type": "integer", "minimum": 1,
+                "description": "只分析某一本参考书；不传 = 项目引用的全部参考书",
+            },
+            "force": {
+                "type": "boolean",
+                "description": "true = 忽略指纹缓存强制重跑（已 done 的书默认跳过）",
+            },
+        },
+        triggers=("分析参考书", "参考书分析", "跑语料分析", "重建规则卡",
+                  "重新分析语料", "更新参考书产物"),
+        requires_confirmation=True,
+        touches_config=True,
+    ),
+    ActionSpec(
         key="persona_save",
         title="保存角色个性",
         summary=(

@@ -1132,14 +1132,23 @@ def capability_inventory(db: Session, project_id: int) -> dict:
         by_status[row.status] = by_status.get(row.status, 0) + 1
 
     # 旧项目级文风档案（`projects.style_narrative`）已随旧引擎删除（R90）：
-    # 新引擎的写法产物是**项目卡**（`style_rule_cards`，project_id=本项目）与
-    # 书级规则卡/镜头档案/禁忌库，所以这里盘点的是卡，不再有「项目档案」口径。
-    card_rows = list(db.scalars(
+    # 新引擎的写法产物是**书级规则卡**（`style_rule_cards.project_id=0`，按
+    # `source.novel_id` 归属到项目引用的参考书），项目自己的旧卡（若有）也保留。
+    # 2027-01-02 修：此前只数项目卡，项目卡在 R90 后已不再产生，导致盘点恒 0。
+    from app.style.rule_cards import _SKIP_DIMS, _card_allowed, _project_novel_ids
+
+    allowed_ids = _project_novel_ids(db, proj.id)
+    all_cards = list(db.scalars(
         select(StyleRuleCard).where(
-            StyleRuleCard.project_id == proj.id,
+            StyleRuleCard.project_id.in_((proj.id, 0)),
             StyleRuleCard.status == "active",
         )
     ).all())
+    card_rows = [
+        card for card in all_cards
+        if card.dim not in _SKIP_DIMS and _card_allowed(card, allowed_ids)
+    ]
+    project_cards = sum(1 for card in card_rows if card.project_id == proj.id)
     card_dims = {row.dim for row in card_rows}
 
     lenses_payload = (
@@ -1153,6 +1162,23 @@ def capability_inventory(db: Session, project_id: int) -> dict:
     active_lenses = [
         item for item in lens_rows if item.get("status") == "active"
     ]
+    # 书级镜头档案（`style_narrative_lenses`，按参考书）：生成用的是这一份，
+    # 项目 JSON 只是战绩 overlay。2027-01-02 修：此前只读 overlay，书级镜头
+    # 明明存在却报 has_archive=false。
+    from app.models import StyleNarrativeLens
+
+    book_lens_rows = list(db.scalars(
+        select(StyleNarrativeLens).where(
+            StyleNarrativeLens.novel_id.in_(ids),
+            StyleNarrativeLens.status == "active",
+        )
+    ).all()) if ids else []
+    book_lens_entries = 0
+    book_pattern_entries = 0
+    for row in book_lens_rows:
+        payload = row.payload if isinstance(row.payload, dict) else {}
+        book_lens_entries += len(payload.get("lenses") or [])
+        book_pattern_entries += len(payload.get("patterns") or [])
 
     return {
         "project": {"id": proj.id, "title": proj.title, "genre": proj.genre},
@@ -1169,6 +1195,9 @@ def capability_inventory(db: Session, project_id: int) -> dict:
                 "total": len(card_rows),
                 "dimensions": len(card_dims),
                 "names": sorted(card_dims),
+                # 拆分来源：书级归纳卡（project_id=0）/ 项目旧卡（R90 后为 0）。
+                "book_total": len(card_rows) - project_cards,
+                "project_total": project_cards,
             },
             "last_job": {
                 "id": last_run.id,
@@ -1187,14 +1216,19 @@ def capability_inventory(db: Session, project_id: int) -> dict:
         "body": {"segments": segments},
         "kg": {"entities": entities},
         "lenses": {
-            "has_archive": bool(lens_rows),
-            "active": len(active_lenses),
+            "has_archive": bool(lens_rows or book_lens_rows),
+            "active": len(active_lenses) + book_lens_entries,
             "rejected": sum(
                 1 for item in lens_rows if item.get("status") == "rejected"),
-            "patterns": len(lenses_payload.get("patterns") or []),
+            "patterns": len(lenses_payload.get("patterns") or []) + book_pattern_entries,
             "usage_total": sum(
                 int(item.get("usage") or 0) for item in active_lenses),
-            "built_at": lenses_payload.get("built_at"),
+            "built_at": lenses_payload.get("built_at") or (
+                max((row.built_at for row in book_lens_rows if row.built_at),
+                    default=None)
+                and max(row.built_at for row in book_lens_rows if row.built_at).isoformat()
+            ),
+            "books": len(book_lens_rows),
         },
         "note": "只汇总可查证的事实；完善度由 agent 结合这些数字自行说明。",
     }

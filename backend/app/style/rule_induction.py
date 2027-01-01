@@ -543,7 +543,26 @@ def induction_status(db: Session, novel_id: int) -> dict:
         return {"status": "missing"}
     state = novel.pipeline_json if isinstance(novel.pipeline_json, dict) else {}
     job = state.get("rule_induction")
-    return dict(job) if isinstance(job, dict) else {"status": "not_started"}
+    if isinstance(job, dict):
+        return dict(job)
+    # 自动 corpus_pipeline 归纳的结果写在 `pipeline_json.rules`（不是手工任务的
+    # `rule_induction` 键）。2027-01-02 修：只认手工键会把已自动归纳的书报成
+    # not_started；这里回落成「已完成（来源=corpus_pipeline）」。
+    pipeline_rules = state.get("rules")
+    if isinstance(pipeline_rules, dict) and pipeline_rules:
+        story_map = state.get("story_map") if isinstance(state.get("story_map"), dict) else {}
+        return {
+            "status": "done",
+            "source": "corpus_pipeline",
+            "chapters": story_map.get("chapters"),
+            "rules": pipeline_rules.get("rules"),
+            "passed": pipeline_rules.get("passed"),
+            "precision": pipeline_rules.get("precision"),
+            "written": pipeline_rules.get("written"),
+            "finished_at": state.get("finished_at"),
+            "updated_at": state.get("updated_at"),
+        }
+    return {"status": "not_started"}
 
 
 def save_induction_state(db: Session, novel_id: int, **updates) -> dict:

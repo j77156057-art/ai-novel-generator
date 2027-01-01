@@ -544,6 +544,26 @@ def test_capability_inventory_reports_facts():
         assert inv["narrative"]["rule_cards"]["total"] == 0
         assert "library" not in inv
         assert inv["dimensions"] == {"candidate": 0, "verified": 0, "adopted": 0}
+
+        # 2027-01-02 回归：书级归纳卡（project_id=0）必须算进项目盘点。
+        from app.models import StyleNarrativeLens, StyleRuleCard
+
+        session.add(StyleRuleCard(
+            project_id=0, card_id="ind_book7", dim="对白风格",
+            text="对白短促，动作夹在对白之间", status="active",
+            source={"novel_id": 7},
+        ))
+        session.add(StyleNarrativeLens(
+            novel_id=7, status="active",
+            payload={"lenses": [{"name": "围观者剧本化"}], "patterns": [{"name": "p1"}]},
+        ))
+        session.commit()
+        inv2 = capability_inventory(session, proj.id)
+        assert inv2["narrative"]["rule_cards"]["total"] == 1
+        assert inv2["narrative"]["rule_cards"]["book_total"] == 1
+        assert inv2["narrative"]["rule_cards"]["project_total"] == 0
+        assert inv2["lenses"]["has_archive"] is True
+        assert inv2["lenses"]["active"] == 1
     finally:
         session.close()
 

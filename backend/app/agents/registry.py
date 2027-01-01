@@ -974,13 +974,18 @@ def _impl_get_rule_induction_status(*, db: Any, project_id: int,
     for nid in ids:
         novel = db.get(RawNovel, nid)
         job = induction_status(db, nid)
-        result = (
-            job.get("result") if isinstance(job.get("result"), dict) else {}
-        )
+        if isinstance(job.get("result"), dict):
+            result = job["result"]
+        elif job.get("source") == "corpus_pipeline":
+            # 自动流水线的结果就挂在 job 顶层（rules/passed/precision/written）。
+            result = job
+        else:
+            result = {}
         items.append({
             "novel_id": nid,
             "novel_title": getattr(novel, "title", None),
             "status": job.get("status"),
+            "source": job.get("source") or "rule_induction",
             "chapters": job.get("chapters"),
             "max_pairs": job.get("max_pairs"),
             "started_at": job.get("started_at"),
@@ -2859,6 +2864,55 @@ def _operation_payload(db: Any, project: Any, key: str,
                 "max_groups": max_groups,
                 "novel_id": novel_id,
                 "force": False,
+            },
+            "path_params": {"project_id": pid},
+        }
+
+    if key == "style_engine_run":
+        raw_ids: list[int] = []
+        for value in (getattr(project, "reference_novel_ids", None) or []):
+            try:
+                raw_ids.append(int(value))
+            except (TypeError, ValueError):
+                continue
+        if not raw_ids:
+            return {"note": "这个项目还没选参考语料，无法分析参考书"}
+        novel_id = params.get("novel_id")
+        if novel_id is not None:
+            try:
+                novel_id = int(novel_id)
+            except (TypeError, ValueError):
+                return {"note": "novel_id 必须是整数"}
+            if novel_id not in raw_ids:
+                return {"note": f"参考书 #{novel_id} 不属于本项目的参考语料"}
+        force = bool(params.get("force") or False)
+        targets = [novel_id] if novel_id is not None else raw_ids
+        from app.models import RawNovel
+
+        titles: list[str] = []
+        for nid in targets:
+            novel = db.get(RawNovel, nid)
+            titles.append(str(getattr(novel, "title", None) or f"参考书 #{nid}"))
+        label = "、".join(f"《{t}》" for t in titles)
+        return {
+            "kind": "style_engine_run",
+            "title": f"分析参考书 {label}（新引擎语料流水线）",
+            "detail": {
+                "novel_ids": targets,
+                "novel_titles": titles,
+                "force": force,
+                "note": (
+                    "后台任务：故事底图 → 场景类型 → 维度发现/验证/采纳 → 规则卡 "
+                    "→ 场景/节拍/维度补卡 → 镜头/声纹/人物档案/结构/禁忌。"
+                ),
+                "risk_hint": (
+                    "会消耗模型额度；已 done 的书默认按指纹跳过，force=true 强制重跑；"
+                    "不改正文。"
+                ),
+            },
+            "body": {
+                "novel_id": novel_id,
+                "force": force,
             },
             "path_params": {"project_id": pid},
         }
