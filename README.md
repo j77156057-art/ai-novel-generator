@@ -642,10 +642,10 @@ docker-compose.yml   单容器 + SQLite（可选 postgres profile）
 
 ## 测试与质量
 
-仓库以“可复现的验证”为一等公民。最近一次全量门禁（2026-12-29，隔离 worktree，HEAD `d5f70f2`）：
+仓库以“可复现的验证”为一等公民。最近一次全量门禁（2027-01-01，隔离 worktree，HEAD `6caf38d`）：
 
-- **后端**：7,025 条 pytest 用例通过（0 failed / 0 errors / 0 skipped；1466.203s / 24m26s；XML SHA-256 `E13EDF2D7B9B272930DCDAB524AC63522E89B8690C4A33D976B4AD97FD369EA3`）
-- **前端**：70 个测试文件 / 601 条用例通过；`vue-tsc --noEmit` 与生产构建通过（构建后已清理 `dist`）
+- **后端**：6,854 条 pytest 用例通过（0 failed / 0 errors / 0 skipped；1479.255s / 24m39s；XML SHA-256 `7D4E866F7A0EB1F24CF2EF7EEEF99E629809F105C59236A467E41451FCCDA387`）
+- **前端**：72 个测试文件 / 621 条用例通过；`vue-tsc --noEmit` 与生产构建通过（构建后已清理 `dist`）
 - **端到端**：关键链路另有真实浏览器 E2E 验证（创作工坊、章节视图、设定面板、写作面板清单、引擎工坊隔离门禁与审批等）
 
 CI：[`.github/workflows/quality.yml`](.github/workflows/quality.yml) 在 push / PR 时执行前端类型检查、测试、构建，以及后端全量 pytest 并上传 JUnit XML 门禁报告。
@@ -710,3 +710,10 @@ npm run build
 - 保留项目页手动蒸馏按钮与 `/distill`、`/distill/resume` 端点（下一刀删除）。
 - 验证：后端定向 6 文件、前端 `vue-tsc`/`vite build`/完整 vitest 全过；CI 首轮抓到漏改的 `test_distill_tools`（仍断言已删的续跑动作），`1d1b5cb` 删 7 条用例；全量门禁 **tests=7063 failures=0 errors=0 skipped=0，1460.914s（24m21s）**（R86 7073，-10；XML SHA-256 `EBC5C4B7…A265`）；CI `53117530320` **success**；代码 `b6696e7` + `1d1b5cb`。
 - 仍待 step 7f-3：删 `/distill`、`/distill/resume` 端点与项目页旧蒸馏面板/进度、`style/jobs.py:run_distill_job` 执行体与旧档案写库；再删旧档案渲染块与 `style/narrative.py`。
+
+### Round 88：旧文风蒸馏引擎彻底删除（代码收口 step 7f-3，2027-01-01，未发版）
+
+- **删完最后一层旧引擎**：执行体 `style/jobs.py:run_distill_job`（含调查/自动维度/自动建卡/续跑进度/终端回执/预计耗时/心跳 7 个辅助函数）、直接端点 `POST /distill` 与 `POST /distill/resume`、旧档案渲染（`_narrative_block` / `_style_narrative` / `narrative_digest` / `_narrative_text` 全部恒空或恒 `None`）、助手冲突体检/修复（`get_style_conflicts` / `style_narrative_repair` / `style_conflicts`）、项目页旧蒸馏面板与进度/轮询/「继续提炼」、`api.startDistill` / `resumeDistill`、`DistillProgress.vue`、KgWorkspace 冲突面板；写作面板体检改用 `style-engine/status.engine_ready`。
+- **整文件删除** `style/narrative.py`（7486 行）、`style/narrative_conflicts.py`、`style/forbidden_usage.py`、`retrieval/build_cards.py` 及 21 个只测旧行为的测试；23 个测试改 import 到共享模块。合计 **72 文件、+310/−15859（净 −15549 行）**，删除 26 个文件。
+- 保留只读端点 `GET /distill/jobs`、`GET /distill/jobs/{id}`（书摘要/深画像复用）与 `projects.style_narrative` 历史列；角色个性端点不动。
+- 验证：`compileall app`、`import app.main` 通过；前端 `vue-tsc` exit 0、`vite build` exit 0（9.28s）、完整 vitest 72 文件 / 621 条全过；`--collect-only` 475 文件 / 6854 用例（R87 7063，−209）；全量门禁 **tests=6854 failures=0 errors=0 skipped=0，1479.255s（24m39s）**（首轮在 `2003295` 抓到 1 条旧契约断言，`6caf38d` 只改该测试后重跑全绿；XML SHA-256 `7D4E866F…A387`）；代码提交 `d0b6a8b` + `2003295` + `6caf38d`，CI `53136316809` **success**（backend/frontend 均 success）。

@@ -3,6 +3,28 @@
 格式：`## 版本（YYYY-MM-DD）` + 分组条目（新增 / 变更 / 修复 / 安全）。
 版本号与根目录 `VERSION` 一致，`/healthz` 的 `version` 字段就是它。
 
+## Round 88：旧文风蒸馏引擎彻底删除（代码收口 step 7f-3，2027-01-01，未发版）
+
+### 删除
+
+- `style/jobs.py:run_distill_job` 旧执行体与 `_run_investigation` / `_auto_discover_dimensions` / `_auto_build_catalog` / `_resume_progress` / `_next_prompt` / `_terminal_payload` / `_estimate_expected_minutes` / `_make_heartbeat_writer`（jobs -492 行）；
+- `POST /projects/{id}/distill`、`POST .../distill/resume` 与 `DistillStartRequest`（projects -300 行）；
+- 旧档案模块：`style/narrative.py`（7486 行）、`style/narrative_conflicts.py`、`style/forbidden_usage.py`、`retrieval/build_cards.py`（-8728 行）；
+- 旧档案渲染：`engine._style_narrative` 恒 `None`、`prompts._narrative_block` 恒空串、`draft_assist._narrative_text` 恒空串，`chapter_outline` / `wizard` 去掉 `narrative_digest` 注入，`_require_distill_ready` 去掉旧档案分支（engine -60 / prompts -26 行）；
+- 助手：冲突体检工具 `get_style_conflicts`、修复卡 `style_narrative_repair`、`style_conflicts` 动作与 `legacy_keys`（catalog -40 / registry -75 / pending -3 行）；
+- 前端：项目页旧蒸馏面板/进度/轮询/恢复、「继续提炼」、`api.startDistill`/`resumeDistill`/`DistillStartResponse`、`DistillProgress.vue`、KgWorkspace 冲突面板；写作面板体检改问 `style-engine/status.engine_ready`（-882 行）；
+- 测试：21 个整文件删除 + 23 个文件改 import / 删「只测已删行为」的用例（-5195 行）。
+
+### 说明
+
+- 合计 **72 文件、+310/-15859（净 -15549 行）**；代码提交 `d0b6a8b` + 测试同步 `2003295` + 门禁抓到的 1 条旧契约同步 `6caf38d`。
+- 保留：`GET /distill/jobs` 与 `.../distill/jobs/{id}`（书摘要/深画像复用）、`projects.style_narrative` 历史列、`/style-narrative/personas*`、任务登记/进度/收尾/reaper。
+
+### 验证
+
+- `compileall app` 通过；`import app.main` 通过；前端 typecheck/build/vitest（72 文件 / 621 条）全过；`--collect-only` 475 文件 / 6854 用例（R87 7063，-209）；
+- 全量门禁（`6caf38d`，隔离 worktree）：**tests=6854 failures=0 errors=0 skipped=0，1479.255s（24m39s）**（首轮 `2003295` 仅 1 条旧契约断言失败，`6caf38d` 只改该测试；XML SHA-256 `7D4E866F7A0EB1F24CF2EF7EEEF99E629809F105C59236A467E41451FCCDA387`）；CI `53136316809` **success**（backend/frontend 均 success）。
+
 ## Round 87：旧蒸馏不再由向导/助手/动作提案启动（代码收口 step 7f-2，2026-12-31，未发版）
 
 ### 删除
