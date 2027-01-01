@@ -83,11 +83,12 @@ def test_review_bible_is_valid_json_when_oversize():
 # ---------------------------------------------------------------------------
 
 
-def test_ghost_narrative_is_prose_not_json():
-    """叙事档案几 MB，旧写法截 1800 字必坏；新写法输出人话。
+def test_ghost_narrative_text_is_retired():
+    """旧项目级叙事档案已退役（Phase 4）：有档案也不注入补全提示。
 
-    规则条目必须带 `chapter_no` 与 ≥8 字「（证据：…）」——四层选条会把
-    无证据/无章号的条目整维过滤掉，这是既有口径，不是本测试要验证的东西。
+    2027-01-01 旧文风蒸馏引擎删除：`draft_assist._narrative_text` 不再读
+    `projects.style_narrative`（旧档案渲染整体下线），本用例只锁「退役后
+    恒为空串」这一契约，避免有人把旧 JSON 截断写法加回来。
     """
     narrative = {
         "version": 7,
@@ -105,9 +106,7 @@ def test_ghost_narrative_is_prose_not_json():
         },
     }
     project = _Project(style_narrative=narrative, reference_novel_ids=[5])
-    text = _narrative_text(project)
-    assert text, "有档案时应输出内容"
-    assert not text.lstrip().startswith("{"), "不能是 JSON 片段"
+    assert _narrative_text(project) == "", "旧档案已退役，不得再注入补全提示"
 
 
 def test_ghost_narrative_empty_when_no_profile():
