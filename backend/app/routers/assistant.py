@@ -1728,6 +1728,11 @@ def assistant_qa(body: AssistantQARequest, db: Session = Depends(get_db)) -> dic
     db.flush()  # 拿到 run.id 给 evidence 外键用
     attach_task(run, task_type="assistant.qa", payload=body.model_dump(mode="json"), idempotency_key=request_hash)
     run_id = run.id
+    # 先把 running 行落库再收证据：证据阶段会并发调工具/模型（单请求可达数秒），
+    # 若一直攥着这里开启的写事务，SQLite 会把其他请求/后台写挡在锁外。
+    # 2027-01-01：旧实现靠 `retrieval_logs` 的轨迹写库顺带收口事务；轨迹链下线后
+    # 必须在这里显式 commit（并发 QA 压测复现 database is locked，见 R89）。
+    db.commit()
 
     # 2) 证据收集：优先模型自主选工具（有界循环 ≤3 步），失败回落确定性三工具路径。
     #    两条路径共用 `_qa_evidence_from_tool`，evidence 行格式只有一份实现。
