@@ -106,11 +106,9 @@ ALLOWED_READ_ONLY_TOOLS: tuple[str, ...] = (
     # 子 Agent 执行记录（2026-12-12）：只读 tool_invocations，
     # 让助手能回答「刚才调用了哪些工具、输出如何」。
     "list_subagent_runs",
-    # 角色个性 / 声纹卡 / 文风档案冲突（2026-12-12）：三条只读投影，
-    # 分别复用 persona / voice_cards / narrative_conflicts 的既有实现。
+    # 角色个性 / 声纹卡（2026-12-12）：两条只读投影，复用既有实现。
     "list_project_personas",
     "list_voice_cards",
-    "get_style_conflicts",
     # 无生成章检查（2026-11-21）：文本归属门 no_generation 累计，只读汇总。
     "get_text_gate_no_generation",
     # 文风维度自发现（2026-12-07）：列表 / 发现 / 验证 / 采纳拒绝。
@@ -1218,17 +1216,6 @@ def _impl_list_voice_cards(*, db: Any, project_id: int) -> dict:
         "cards": cards,
         "note": "声纹卡只用于生成提示词，不代表正文已写这些台词。",
     }
-
-
-def _impl_get_style_conflicts(*, db: Any, project_id: int) -> dict:
-    """文风档案禁用词冲突（只读）：与前端冲突面板同源。"""
-    from app.models import Project
-    from app.style.narrative_conflicts import analyze_project_conflicts
-
-    project = db.get(Project, int(project_id))
-    if project is None:
-        return {"status": "error", "error": "项目不存在"}
-    return {"status": "ok", **analyze_project_conflicts(project)}
 
 
 def _impl_capability_inventory(*, db: Any, project_id: int) -> dict:
@@ -2359,55 +2346,6 @@ def _operation_payload(db: Any, project: Any, key: str,
                 ),
             },
             "body": {"novel_id": novel_id, "force": force},
-            "path_params": {"project_id": pid},
-        }
-
-    if key == "style_narrative_repair":
-        word = str(params.get("word") or "").strip()
-        if not word:
-            return {"note": "要修哪个禁用词？请给出 word"}
-        from app.style.forbidden_usage import REPAIR_MODES, REPAIR_MODE_LABELS
-
-        mode = str(params.get("mode") or "remove_word")
-        if mode not in REPAIR_MODES:
-            return {"note": f"mode 只能是 {list(REPAIR_MODES)} 之一"}
-        from app.style.narrative_conflicts import analyze_project_conflicts
-
-        conflicts = analyze_project_conflicts(project)
-        if not conflicts["has_archive"]:
-            return {"note": "这个项目还没有文风档案，没有可修的冲突"}
-        words = {
-            str(item.get("word"))
-            for item in (
-                list(conflicts["conflicts"]) + list(conflicts["attributive"])
-            )
-        }
-        if word not in words:
-            return {
-                "note": (
-                    f"「{word}」不在当前冲突清单里；"
-                    f"可用词：{sorted(words)[:10]}"
-                )
-            }
-        return {
-            "kind": "style_narrative_repair",
-            "title": f"修复文风档案冲突：「{word}」（{REPAIR_MODE_LABELS[mode]}）",
-            "detail": {
-                "word": word,
-                "mode": mode,
-                "mode_label": REPAIR_MODE_LABELS[mode],
-                "in_error_conflicts": any(
-                    item.get("word") == word
-                    for item in conflicts["conflicts"]
-                ),
-                "can_generate_before": conflicts["can_generate"],
-                "note": (
-                    "只改项目当前应用的文风档案，不动蒸馏库；"
-                    "改动会写进档案的 repair_history。"
-                ),
-                "risk_hint": "修复是删除型操作，只能靠 repair_history 里的原文回退。",
-            },
-            "body": {"word": word, "mode": mode, "preview": False},
             "path_params": {"project_id": pid},
         }
 
@@ -3636,7 +3574,6 @@ _MODEL_TOOL_PARAMETERS: dict[str, dict] = {
         }
     ),
     "list_voice_cards": _obj(),
-    "get_style_conflicts": _obj(),
     "list_dimension_candidates": _obj(
         {
             "status": {
@@ -4408,17 +4345,6 @@ _DEFAULT_SPECS: tuple[ToolSpec, ...] = (
         read_only=True,
         callable=_impl_list_voice_cards,
         parameters=_MODEL_TOOL_PARAMETERS["list_voice_cards"],
-    ),
-    ToolSpec(
-        name="get_style_conflicts",
-        description=(
-            "查文风档案的禁用词冲突：档案正文是否在教模型用禁用清单里的词、"
-            "是否会挡住生成（can_generate）、哪些词是名词性用法不挡。只读。"
-            "用户问「文风档案有没有冲突/会不会挡生成」时调用。"
-        ),
-        read_only=True,
-        callable=_impl_get_style_conflicts,
-        parameters=_MODEL_TOOL_PARAMETERS["get_style_conflicts"],
     ),
     ToolSpec(
         name="get_text_gate_no_generation",

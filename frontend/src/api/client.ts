@@ -85,7 +85,6 @@ import type {
   DimensionCandidate,
   DistillJob,
   DistillJobListResponse,
-  DistillStartResponse,
   ExpertQuestions,
   ForeshadowCreateRequest,
   ForeshadowEntry,
@@ -170,7 +169,6 @@ import type {
   RoleplayCharactersResponse,
   RoleplayChatResult,
   RoleplayMessage,
-  StyleNarrativeConflictsResponse,
   TierGenerateResponse,
   StyleRepairPlan,
   SearchHit,
@@ -921,32 +919,7 @@ export const api = {
       `/projects/${projectId}/character-profiles/deep`,
     ),
 
-  // ---------- 文风蒸馏（后台任务 + 进度条） ----------
-
-  /**
-   * 提交一次文风蒸馏。**立即返回** job_id，蒸馏在服务端后台跑。
-   *
-   * 不用 `buildNarrative` 之类的同步端点：完整档在 833 章语料上实测 42 分钟，
-   * 同步请求必然超时；而且同步端点一断线就没进度了，谈不上「离开页面继续跑」。
-   */
-  startDistill: (projectId: number, tier?: string | null, force = false) =>
-    request<DistillStartResponse>(
-      `/projects/${projectId}/distill`,
-      jsonInit("POST", { tier: tier ?? null, force }),
-    ),
-
-  /**
-   * 从断点继续一次被中断的蒸馏。
-   *
-   * 与 `startDistill` 的差别只有两点：必定复用已完成片（resume=True）、
-   * 必定不清空断点（force=False）。**重启后不会自动续跑**——由用户在中断
-   * 回执上点「继续蒸馏」触发，避免无人值守烧模型费用。
-   */
-  resumeDistill: (projectId: number) =>
-    request<DistillStartResponse>(
-      `/projects/${projectId}/distill/resume`,
-      jsonInit("POST", {}),
-    ),
+  // ---------- 后台任务状态（书摘要 / 深画像复用同一批任务行） ----------
 
   /**
    * 该项目最近的蒸馏任务（id 降序）。
@@ -2180,12 +2153,6 @@ export const api = {
   /** v2.1：文风告警历史（engine 落库 style_narrative.style_warnings，按段倒序）。 */
   kgV3StyleWarnings: (projectId: number) =>
     request<KgV3StyleWarningsResponse>(`/projects/${projectId}/kg-v3/style-warnings`),
-
-  /** 文风档案的禁用词冲突（只读；error 级会挡住生成）。 */
-  styleNarrativeConflicts: (projectId: number) =>
-    request<StyleNarrativeConflictsResponse>(
-      `/projects/${projectId}/style-narrative/conflicts`,
-    ),
 
   /** 项目角色清单（mention 降序）。 */
   kgV3Characters: (projectId: number, limit = 200) =>

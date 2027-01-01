@@ -56,7 +56,6 @@ import type {
   ExportFormat,
   PreflightReport,
   BibleForeshadow,
-  DistillJob,
   ForeshadowEntry,
   ForeshadowKgLinkage,
   ForeshadowKgResolvable,
@@ -72,7 +71,6 @@ import type {
   KgCharacterRenameResult,
   KgStatus,
   LlmConfig,
-  NarrativeTier,
   StyleEngineBook,
   StyleEngineStatus,
   NovelOut,
@@ -85,7 +83,6 @@ import type {
   StyleRepairPlan,
   WorldBackground,
 } from "@/api/types";
-import DistillProgress from "@/components/DistillProgress.vue";
 import RoleplayPanel from "@/components/RoleplayPanel.vue";
 import type { CutoffInputs } from "@/utils/referenceBoundary";
 import { buildStructureNotices } from "@/utils/structureStatus.js";
@@ -2541,91 +2538,6 @@ function goStep(n: number) {
   maxStep.value = Math.max(maxStep.value, n);
 }
 
-// —— 文风蒸馏档位（完整 / 平衡 / 快速）——
-// 档位清单**从后端取**（GET /projects/narrative-tiers），不在前端硬编码三档文案：
-// 档位定义（采样/维度/清洗强度）的单一事实来源是后端 TIER_REGISTRY，
-// 前端另抄一份必然随档位调整而漂移。
-const tiers = ref<NarrativeTier[]>([]);
-const tierDefault = ref("full");
-const tiersErr = ref<string | null>(null);
-const selectedTier = ref<string>("");
-
-/** 档位清单拉取失败时的兜底文案，不静默假装有清单。 */
-async function loadTiers() {
-  try {
-    const r = await api.listNarrativeTiers();
-    tiers.value = r.tiers || [];
-    tierDefault.value = r.default || "full";
-    tiersErr.value = null;
-  } catch (err) {
-    tiers.value = [];
-    tiersErr.value = err instanceof Error ? err.message : String(err);
-  }
-}
-
-/**
- * 耗时/成本提示**一律取后端 `cost_hint`**，前端不维护第二份耗时表。
- *
- * 之前这里按 key 硬编码过一份耗时表，现已删除：耗时是**会随语料/模型/机器
- * 变化**的实测值，存两份必然漂移——后端更新了、前端还挂着旧数字，用户看到的
- * 承诺就过期了。后端新增档位忘了补提示会响亮失败（KeyError + 测试钉住），
- * 所以这个字段可靠。
- */
-
-/** 伪角色清洗强度 → 人话。强度分三档，别让用户去猜 "partial" 是几成。 */
-const CLEANING_LABEL: Record<string, string> = {
-  full: "伪角色全量清洗",
-  partial: "伪角色部分清洗",
-  none: "不做伪角色清洗",
-};
-
-/**
- * 采样方式 → 人话。两个分支都要覆盖：percentage 档是「按语料量百分比」，
- * fixed_chapters 档是「固定 N 章」——写死一种会让另一档显示成空。
- */
-function samplingText(t: NarrativeTier): string {
-  if (t.sampling_mode === "percentage") {
-    const pct = t.sample_ratio != null ? Math.round(t.sample_ratio * 1000) / 10 : null;
-    return pct != null ? `按语料量 ${pct}% 采样` : "按语料量百分比采样";
-  }
-  if (t.sampling_mode === "fixed_chapters") {
-    return t.fixed_chapters != null ? `固定 ${t.fixed_chapters} 章` : "固定章数采样";
-  }
-  return `采样方式 ${t.sampling_mode}`;
-}
-
-/**
- * 档位 → 「文字标签 + 色标」双编码（沿用 assistantDisplay.ts 的做法）。
- *
- * 色标只做**冗余**提示，不独自承载语义：色弱/单色打印/截图转灰度时，
- * 「最慢·最全 / 居中 / 最快」这行字仍然把三档区分得清清楚楚。
- * 强度标签按清单里的**次序**推导（后端已按完整→平衡→快速排好），
- * 而不是按 key 硬编码，所以后端增删档位时标签不会指错。
- */
-function tierMeta(t: NarrativeTier, index: number, total: number) {
-  if (total <= 1) return { label: "唯一档位", tag: "accent" };
-  if (index === 0) return { label: "最完整 · 也最慢", tag: "accent" };
-  if (index === total - 1) return { label: "最快 · 适合冒烟", tag: "info" };
-  return { label: "居中 · 试跑用", tag: "warn" };
-}
-
-const tierCards = computed(() =>
-  tiers.value.map((t, i) => ({
-    tier: t,
-    meta: tierMeta(t, i, tiers.value.length),
-    sampling: samplingText(t),
-    cleaning: CLEANING_LABEL[t.fake_character_cleaning] ?? `伪角色清洗 ${t.fake_character_cleaning}`,
-    nameNorm: t.normalize_character_names ? "角色名语料自证归一化" : "角色名不归一化",
-    cost: t.cost_hint || "",
-    isDefault: t.key === tierDefault.value,
-  })),
-);
-
-/** 当前生效档位：已落库的 > 用户刚点的 > 后端默认档。 */
-const effectiveTier = computed(
-  () => selectedTier.value || project.value?.narrative_tier || tierDefault.value,
-);
-
 // ====================================================================
 // 参考书分析（新蒸馏引擎，2026-12-30 起默认路径）
 // ====================================================================
@@ -2684,7 +2596,7 @@ function engineBookTag(book: StyleEngineBook): string {
 /**
  * 保存参考语料并触发分析。
  *
- * 与旧 `startDistillAndStay` 的区别：不提交蒸馏档位、不创建 DistillRun，
+ * 只落参考语料，不创建任何后台任务，
  * 只入队 corpus_pipeline；进度由 `GET style-engine/status` 轮询。
  */
 async function startEngineAnalysis(force = false): Promise<void> {
@@ -2713,29 +2625,6 @@ async function startEngineAnalysis(force = false): Promise<void> {
     engineRunning.value = false;
   }
 }
-
-// ====================================================================
-// 文风蒸馏后台任务（可观测进度）
-// ====================================================================
-//
-// 蒸馏在 833 章语料上跑完整档实测 42 分钟，所以它必须是**后台任务**：
-// 提交即返回 job_id，真正的蒸馏跑在服务端，前端按 1.5s 轮询进度。
-// 好处是离开页面/刷新/切步骤都不丢 —— 进度存在服务端的 distill_runs 表里。
-const distillJob = ref<DistillJob | null>(null);
-const distillSubmitting = ref(false);
-/** 提交阶段的可见错误（PATCH 失败 / 蒸馏接口报错）。 */
-const distillErr = ref<string | null>(null);
-/** 提交阶段的可见提示（「已提交」/「未选语料不蒸馏」）。 */
-const distillNotice = ref<string | null>(null);
-/** 用户对已完成/失败横幅的手动收起；跑起来会自动重新展开。 */
-const distillDismissed = ref(false);
-/**
- * 强制重新蒸馏开关：勾选后提交会带 force=true，绕过「项目缓存 / 蒸馏库」复用，
- * 真正重新调用模型。默认不勾 —— 命中缓存秒级返回才是预期行为，不该被当成 bug。
- */
-const forceRedistill = ref(false);
-/** 轮询定时器句柄；组件卸载时必须清掉，否则会在已销毁的组件上写 ref。 */
-let distillTimer: ReturnType<typeof setInterval> | null = null;
 
 // ── 维度自生成（发现 → 验证 → 采纳/拒绝） ──
 const dimensionCandidates = ref<DimensionCandidate[]>([]);
@@ -2920,134 +2809,18 @@ async function decideDimension(id: number, decision: "adopt" | "reject") {
   }
 }
 
-/** 提炼档位 key → 中文名兜底（后端没给 tier_name 时也不回显 full / balanced）。 */
-const DISTILL_TIER_LABELS: Record<string, string> = {
-  full: "完整",
-  balanced: "平衡",
-  fast: "快速",
-};
-function distillTierLabel(d: { tier?: string | null; tier_name?: string | null }): string {
-  if (d.tier_name) return d.tier_name;
-  const key = String(d.tier || "").trim();
-  return DISTILL_TIER_LABELS[key] || "档位未知";
-}
-
-const POLL_MS = 1500;
-
 /**
- * 进工作台时，多久之内**刚结束**的任务值得回填展示（毫秒）。
- *
- * 超出窗口的历史任务不再自动弹出：一条上周的旧报错每次进工作台都要先关掉，
- * 那是噪声不是信息。真正想看历史的人走任务列表。
+ * 保存参考语料并跳到下一步（旧蒸馏入口已退役，本函数只落语料）。
  */
-const RESUME_RESULT_WINDOW_MS = 3 * 60 * 1000;
-
-/** pending / running 都算「还在跑」。 */
-const distillActive = computed(
-  () =>
-    distillJob.value?.status === "pending" ||
-    distillJob.value?.status === "running",
-);
-
-/** 任务档位的可读名（完整 / 平衡 / 快速）；查不到就说「档位未知」。 */
-const distillTierName = computed(() => {
-  const key = distillJob.value?.tier;
-  if (!key) return null;
-  return tiers.value.find((t) => t.key === key)?.name ?? "档位未知";
-});
-
-/**
- * 跨步骤常驻横幅是否显示：跑起来时强制显示，跑完之后等用户手动收起。
- *
- * 「跨步骤常驻」是硬需求：蒸馏期间允许用户继续下一步，若进度条只挂在
- * 步骤①里，一跳步就再也看不到——等于又回到「不知道开始没有」。
- */
-const showDistillBanner = computed(
-  () => !!distillJob.value && (distillActive.value || !distillDismissed.value),
-);
-
-function stopDistillPolling() {
-  if (distillTimer !== null) {
-    clearInterval(distillTimer);
-    distillTimer = null;
-  }
-}
-
-function startDistillPolling(jobId: number) {
-  stopDistillPolling();
-  distillTimer = setInterval(() => {
-    void pollDistill(jobId);
-  }, POLL_MS);
-}
-
-async function pollDistill(jobId: number) {
-  // 后台标签页不轮询：省请求，也避免回来时连续补发一串过期状态。
-  if (document.hidden) return;
-  try {
-    const job = await api.getDistillJob(projectId, jobId);
-    distillJob.value = job;
-    if (job.status !== "pending" && job.status !== "running") {
-      stopDistillPolling(); // 终态：停表，不再空转
-    }
-  } catch (err) {
-    // 轮询失败**不**打断主流程、也不弹窗：下一 tick 会再试。
-    // 真正的结论由服务端任务状态兜底（它不会永远停在 running，见后端注释）。
-    console.warn("提炼进度轮询失败，下个周期重试：", err);
-  }
-}
-
-/**
- * 进工作台时恢复上一次还没跑完的蒸馏。
- *
- * 取不到（老后端没这几个端点 / 网络问题）时静默降级为「无进度条」，
- * 绝不用假数据假装有一条在跑的任务。
- */
-async function resumeDistillJob() {
-  try {
-    const r = await api.listDistillJobs(projectId, 1);
-    const last = r.items?.[0];
-    if (!last) return;
-    if (last.status === "pending" || last.status === "running") {
-      distillJob.value = last;
-      distillDismissed.value = false;
-      startDistillPolling(last.id);
-      return;
-    }
-    // 已终态：**只回填这次会话内刚结束的**。给三分钟窗口，是为了让上一步
-    // 点了蒸馏就跳走的用户回来能看到结论；超过这个窗口的历史任务不再弹出来
-    // ——否则每次进工作台都要先关掉一条上周的旧报错，那是噪声不是信息。
-    const finished = last.finished_at ? Date.parse(last.finished_at) : NaN;
-    const fresh =
-      !Number.isNaN(finished) && Date.now() - finished < RESUME_RESULT_WINDOW_MS;
-    if (fresh) {
-      distillJob.value = last;
-      distillDismissed.value = false;
-    }
-  } catch {
-    /* 静默：服务端尚未升级到蒸馏端点 */
-  }
+async function saveRefs() {
+  await patch({ reference_novel_ids: selectedRefs.value });
+  kgSourceOptions.value = buildSourceOptions();
 }
 
 function toggleRef(id: number) {
   const i = selectedRefs.value.indexOf(id);
   if (i >= 0) selectedRefs.value.splice(i, 1);
   else selectedRefs.value.push(id);
-}
-
-/**
- * 选语料 + 选档位一起落库。
- *
- * 合成一次 PATCH：这两个是同一步的产物，分两次提交会让「语料存了、档位没存」
- * 这种中间态真实发生（第二次失败时尤其明显）。
- */
-async function saveRefs() {
-  const body: Record<string, unknown> = { reference_novel_ids: selectedRefs.value };
-  // 只在清单真的拿到了、且选中的 key 确实在清单里时才写档位。
-  // 否则宁可不写——写进去一个未知 key 会让后端 build-narrative 直接 400。
-  const known = tiers.value.some((t) => t.key === effectiveTier.value);
-  if (known) body.narrative_tier = effectiveTier.value;
-  await patch(body);
-  kgSourceOptions.value = buildSourceOptions();
 }
 
 /**
@@ -3102,111 +2875,13 @@ async function saveRoleplayCutoffs(next: CutoffInputs) {
 }
 
 /**
- * 保存语料 + 档位，然后**提交后台蒸馏**。
- *
- * 这里与旧版的差别是修掉一个真实的竞态：旧版写的是
- * `saveRefs(); goStep(2)` —— `saveRefs()` 返回的 Promise 没人 await，
- * PATCH 还在飞就已经跳到步骤②，PATCH 失败更是变成 unhandled rejection、
- * 界面零提示。于是用户看到的就是「点了没生效就下一步了」。
- *
- * 现在：await 到底 + try/catch 出可见错误态 + 成功后立刻渲染进度条。
- * **不自动跳步** —— 先让人看见「已提交，后台运行中」，跳步交给用户决定。
- */
-async function startDistillAndStay() {
-  if (distillSubmitting.value) return;
-  distillSubmitting.value = true;
-  distillErr.value = null;
-  distillNotice.value = null;
-  try {
-    await saveRefs();
-    const started = await submitDistill(forceRedistill.value);
-    // 未选语料（自由生成）时没有可蒸馏的东西 —— 保持旧版语义：直接往下走；
-    // 真的发起了蒸馏才留下这一步，让人先看见「已提交、后台运行中」。
-    if (!started) goStep(2);
-  } catch (err) {
-    distillErr.value = err instanceof Error ? err.message : String(err);
-  } finally {
-    distillSubmitting.value = false;
-  }
-}
-
-/**
- * 跳过（自由生成）：**明确不发起蒸馏**。
- *
- * 自由生成没有参考语料，蒸馏也无从下手（后端会 400）。这里同时把
- * 「未选语料 → 不蒸馏」这件事写进文案，让用户清楚两个按钮的区别不只是跳步。
+ * 跳过（自由生成）：明确不发起任何参考书分析。
  */
 async function skipRefs() {
-  if (distillSubmitting.value) return;
-  distillSubmitting.value = true;
-  distillErr.value = null;
-  distillNotice.value = null;
-  try {
-    selectedRefs.value = [];
-    await saveRefs();
-    stopDistillPolling();
-    distillJob.value = null;
-    goStep(2);
-  } catch (err) {
-    distillErr.value = err instanceof Error ? err.message : String(err);
-  } finally {
-    distillSubmitting.value = false;
-  }
-}
-
-/**
- * 提交一次后台蒸馏。
- *
- * @returns true = 真的发起了任务；false = 条件不满足（未选语料），已给出说明。
- */
-async function submitDistill(force = false): Promise<boolean> {
-  if (!selectedRefs.value.length) {
-    distillNotice.value = "未选参考语料 → 本次为自由生成，不发起提炼。";
-    stopDistillPolling();
-    distillJob.value = null;
-    return false;
-  }
-  const r = await api.startDistill(
-    projectId, effectiveTier.value || null, force);
-  // 一旦真正发起了任务，立刻清掉强制开关：后台运行已在跑，复选框的使命结束。
-  // 否则运行期间再点一次「保存并开始蒸馏」会带着 force=true 又起一条强制任务，
-  // 等于把同一份语料烧两遍 LLM。下一轮若还想强制重算，用户重新勾即可。
-  forceRedistill.value = false;
-  // 立刻造一个乐观快照：**点下去就有反馈**，不等第一个轮询 tick 回来。
-  // 少了这一步，用户点击后会有 1.5s 的「什么都没发生」窗口。
-  const cacheNote =
-    r.cache_source === "library"
-      ? "✓ 已复用文风档案库里已有的档案（同语料+同档位），本次未重新调用模型，秒级返回。"
-      : "✓ 已复用本项目已缓存的文风档案（上次提炼结果），本次未重新调用模型，秒级返回。";
-  distillJob.value = {
-    id: r.job_id,
-    project_id: projectId,
-    tier: r.tier ?? effectiveTier.value ?? null,
-    status: r.status,
-    stage: r.reused
-      ? "已在运行中，已切到该任务的进度"
-      : r.from_cache
-        ? "命中缓存，将直接复用"
-        : "已提交，等待后台开始",
-    progress_current: 0,
-    progress_total: 0,
-    n_chapters: null,
-    rule_count: null,
-    rejected: null,
-    error: null,
-    created_at: null,
-    started_at: null,
-    finished_at: null,
-  };
-  distillDismissed.value = false;
-  distillNotice.value = r.reused
-    ? "该产物的提炼已在运行中，已切到那条任务的进度。"
-    : r.from_cache
-      ? `${cacheNote} 如需重新提炼，请勾选「强制重新提炼」后再点一次。`
-      : "已提交，提炼后台运行中 —— 可继续下一步，进度不会丢。";
-  startDistillPolling(r.job_id);
-  void pollDistill(r.job_id); // 立刻拉一次，不等第一个 tick
-  return true;
+  if (engineRunning.value) return;
+  selectedRefs.value = [];
+  await saveRefs();
+  goStep(2);
 }
 
 async function nextFromGenre() {
@@ -4247,17 +3922,11 @@ const writingBoard = computed(() => {
       : project.value?.reference_novel_ids?.length
         ? "未提炼"
         : "自由生成",
-    distillText: distillActive.value
-      ? distillJob.value?.progress_total
-        ? `提炼中 ${distillJob.value.progress_current}/${distillJob.value.progress_total} 片`
-        : "提炼中"
-      : null,
   };
 });
 
 const orchestrationState = computed(() => {
   if (streaming.value) return { label: "正文 Agent 正在合成", detail: "角色、场景与审校结果会在本段完成后汇合", tone: "live" };
-  if (distillActive.value) return { label: "蒸馏 Agent 正在后台整理", detail: writingBoard.value.distillText || "文风档案会自动注入下一次生成", tone: "busy" };
   if (feedbackLoading.value) return { label: "审阅 Agent 正在读取", detail: "正在检查当前段的连续性、伏笔与文风", tone: "busy" };
   if (writingRisks.value.length) return { label: `${writingRisks.value.length} 项写作提醒`, detail: "先处理右侧待办，再决定是否继续生成", tone: "warn" };
   return { label: "创作链路已就绪", detail: "正文在中心，角色、世界和审阅在两侧协同", tone: "ready" };
@@ -5092,7 +4761,7 @@ async function initialize() {
   loadError.value = null;
   try {
     void feedbackStore.load();
-    await Promise.all([loadProject(), loadNovels(), loadTiers(), loadEngineStatus()]);
+    await Promise.all([loadProject(), loadNovels(), loadEngineStatus()]);
     if (!project.value) return;
     kgSourceOptions.value = buildSourceOptions();
     await loadGenerations();
@@ -5119,7 +4788,6 @@ async function initialize() {
     if (generations.value.length) void loadPlan();
     void loadAlerts();
     void loadReviewHistory();
-    void resumeDistillJob();
     void api.getLlmConfig()
       .then((config) => { llmConfig.value = config; })
       .catch(() => { /* 模型徽标缺失不阻塞工作台。 */ });
@@ -5144,7 +4812,6 @@ onActivated(() => {
   void loadGenerations().then(resumeDiscussion);
   void feedbackStore.load();
   void loadReviewHistory();
-  void resumeDistillJob();
   // 提案 / 快照 / 版本 / 告警是只读列表，助手那边可能刚改过状态；一起轻量刷新。
   void loadProposals();
   void loadSnapshots();
@@ -5158,13 +4825,10 @@ onDeactivated(() => {
   // 写作面板是 Teleport 到 body 的抽屉：keep-alive 停用不会带走它，
   // 不主动关就会盖在下一个页面上（看起来像「路由没跳」）。
   writingOpen.value = false;
-  stopDistillPolling();
   stopPriorTick();
   priorAbort?.abort();
 });
 
-// 轮询定时器必须在组件销毁时清掉，否则会对着已卸载的组件继续写 ref。
-onUnmounted(stopDistillPolling);
 // 前情预检的秒表与在途请求同理：离开页面就停掉，别让后台请求继续占连接。
 onUnmounted(() => {
   stopPriorTick();
@@ -5503,9 +5167,6 @@ onUnmounted(() => {
         @click="goStep(i + 1)"
       >
         {{ s }}
-        <span v-if="i === 0 && distillActive" class="step-distill">
-          <span class="step-dot" aria-hidden="true"></span>提炼中
-        </span>
       </button>
     </div>
   </template>
@@ -5522,23 +5183,6 @@ onUnmounted(() => {
   </div>
 
   <div class="workspace-scroll">
-  <!-- 蒸馏进度（跨步骤常驻）：蒸馏期间允许用户继续下一步，
-       所以进度条不能只挂在步骤①里 —— 一跳步就看不见，等于白做。 -->
-  <div v-if="showDistillBanner && distillJob" class="distill-banner">
-    <DistillProgress
-      :job="distillJob"
-      :tier-name="distillTierName"
-      :compact="step !== 1"
-    />
-    <button
-      v-if="!distillActive"
-      class="link-btn distill-dismiss"
-      @click="distillDismissed = true"
-    >
-      收起
-    </button>
-  </div>
-
   <!-- ============ 步骤 1：参考语料 ============ -->
   <section v-if="settingsOpen && !roleplayOpen && step === 1" class="card">
     <div class="card-title">参考语料（可选，可多选）</div>
@@ -5567,31 +5211,14 @@ onUnmounted(() => {
         {{ engineRunning ? "正在提交…" : "保存并开始分析参考书" }}
       </button>
       <!-- 语义明确：跳过 = **不发起**蒸馏，直接自由生成。文案写明，不只是换了个跳转。 -->
-      <button class="btn" :disabled="distillSubmitting" @click="skipRefs">
+      <button class="btn" :disabled="engineRunning" @click="skipRefs">
         跳过（自由生成，不分析）
       </button>
       <button class="btn ghost" @click="goStep(2)">
-        下一步 →<span v-if="distillActive">（提炼后台继续）</span>
+        下一步 →
       </button>
       <button class="btn ghost" @click="settingsOpen = false">回写作台</button>
     </div>
-
-    <!-- 提交结果必须**可见**：旧版 `saveRefs(); goStep(2)` 既不 await 也不 catch，
-         PATCH 失败时界面毫无反应，这正是「点了也不知道开始没有」的根源。 -->
-    <div v-if="distillErr" class="notice err distill-inline">
-      保存或提交提炼失败：{{ distillErr }}
-    </div>
-    <div v-else-if="distillNotice" class="notice info distill-inline">
-      {{ distillNotice }}
-    </div>
-
-    <!-- 蒸馏进度（步骤①内嵌完整版）：与跨步骤常驻横幅共用同一份 job 状态 -->
-    <DistillProgress
-      v-if="distillJob"
-      :job="distillJob"
-      :tier-name="distillTierName"
-      class="distill-inline"
-    />
 
     <!-- ============ 书级事实（项目设置）：事实来源书 / 续写书 ============ -->
     <div class="tier-block">
@@ -6678,7 +6305,7 @@ onUnmounted(() => {
         <div class="writing-kpi">
           <span class="k">文风档案</span>
           <strong>{{ writingBoard.styleText }}</strong>
-          <span class="faint">{{ writingBoard.distillText || "生成时注入系统提示" }}</span>
+          <span class="faint">生成时注入系统提示</span>
         </div>
       </div>
       <div class="writing-board-risks">

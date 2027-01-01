@@ -197,23 +197,9 @@ describe("其余写操作卡片的人话标签与风险说明", () => {
     expect(meta.hint).toBe("会消耗模型额度；新规则卡会写入本项目。");
   });
 
-  it("人物个性 / 声纹 / 文风修复各有独立标签", () => {
+  it("人物个性 / 声纹各有独立标签", () => {
     expect(pendingActionKindLabel("persona_save")).toBe("保存角色个性");
     expect(pendingActionKindLabel("voice_cards_build")).toBe("构建人物声纹卡");
-    expect(pendingActionKindLabel("style_narrative_repair")).toBe("修复文风档案");
   });
 
-  it("文风档案修复说「需确认」，并带出删除型后果", () => {
-    const meta = pendingActionRiskMeta({
-      kind: "style_narrative_repair",
-      title: "修复文风档案冲突：「然而」",
-      detail: { risk_hint: "修复是删除型操作，只能靠 repair_history 回退。" },
-      endpoint: "/api/projects/1/style-narrative/repair",
-      method: "POST",
-      body: { word: "然而", mode: "remove_word", preview: false },
-    });
-    expect(meta.tag).toBe("warn");
-    expect(meta.label).toContain("修复文风档案");
-    expect(meta.hint).toContain("删除型");
-  });
 });

@@ -109,7 +109,6 @@ def read_capability(db, project_id: int, capability_id: str, scope: dict) -> dic
         elif cap.binding == 'binding':
             from app.style.content_hash import (
                 corpus_content_hash, narrative_fingerprint, NARRATIVE_VERSION)
-            from app.style.narrative import find_style_distill
             from app.style.tier_config import resolve_tier
             # Cache identity applies to the full project's references; a narrowed scope
             # cannot be used to diagnose a different cache identity.
@@ -122,14 +121,12 @@ def read_capability(db, project_id: int, capability_id: str, scope: dict) -> dic
             # 接受这两个参数，会在运行时抛 TypeError，导致默认技能不可用。）
             want = narrative_fingerprint(ids, cfg, db)
             cached = project.style_narrative or {}
-            shared = find_style_distill(db, ids, cfg.key, want['tier_signature'], content) if ids else None
             match = bool(ids and cached.get('fingerprint') == want and cached.get('narrative_version') == NARRATIVE_VERSION)
             data = {'current_fingerprint':want, 'cached_fingerprint':cached.get('fingerprint'),
-                    'project_match':match, 'shared_match':shared is not None,
-                    'shared_id':shared.id if shared else None,
+                    'project_match':match,
                     'reason':'no_references' if not ids else 'current' if match else 'missing_or_stale'}
             fingerprint = digest({'wanted':want,'cached':cached.get('fingerprint'),
-                                  'version':cached.get('narrative_version'), 'shared_id':data['shared_id']})
+                                  'version':cached.get('narrative_version')})
             coverage.update(source='actual_ordered_chunks_and_cache_metadata', complete=True)
         elif cap.binding == 'text_quality':
             # 文字质量：**确定性规则**，只读。事实自洽那一层要调模型，

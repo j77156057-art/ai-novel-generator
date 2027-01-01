@@ -529,20 +529,8 @@ def draft_chapter_outline(
             db, project, before_chapter=body.from_chapter)
     except Exception:  # noqa: BLE001 —— 简报是增强，不阻断起草
         written_brief = ""
-    # 蒸馏档案：只借叙事节奏与对白手法，不让模型照搬参考书的情节/人名。
+    # 旧蒸馏档案已退役（Phase 4）：新引擎的写法来自规则卡/镜头块，本处不再注入。
     digest = ""
-    try:
-        from app.generation.engine import _narrative_entity_names
-        from app.style.narrative import narrative_digest
-
-        digest = narrative_digest(
-            getattr(project, "style_narrative", None),
-            max_chars=2000,
-            allowed_novel_ids=project.reference_novel_ids,
-            entity_names=_narrative_entity_names(db, project),
-        )
-    except Exception:  # noqa: BLE001 —— 档案不可用不阻断起草
-        digest = ""
     parts = [
         f"作品前提：{project.premise or '（未填写）'}",
         f"剧情圣经：{bible_text}",

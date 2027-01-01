@@ -2538,7 +2538,6 @@ export type AssistantPendingActionKind =
   | "rule_induction_start"
   | "persona_save"
   | "voice_cards_build"
-  | "style_narrative_repair"
   | "kg_rebuild"
   | "kg_worker_requeue"
   | "kg_worker_recover"
@@ -3414,32 +3413,6 @@ export interface DistillJob {
   investigation?: Record<string, unknown> | null;
 }
 
-/** POST /api/projects/{id}/distill 的响应。 */
-export interface DistillStartResponse {
-  job_id: number;
-  status: DistillStatus;
-  tier: string | null;
-  /** 产物种类（narrative；历史值 narrative_lens）。旧后端不返回。 */
-  kind?: string | null;
-  /**
-   * true = 复用了该项目正在跑的同档位任务，没有新起一条。
-   *
-   * 后端做并发防重：连点两次「开始蒸馏」不该烧两遍 LLM。有了这个标志，
-   * 界面可以如实说「已在运行中，已切到那条进度」，而不是假装新开了一个。
-   */
-  reused: boolean;
-  /**
-   * true = 本次蒸馏会直接复用「项目已存档案」或「蒸馏库」，不重新调用模型、
-   * 秒级返回。前端据此如实提示「已复用缓存、未重新蒸馏」，避免「一秒蒸馏完却没解释」。
-   * 仅在不 force 时可能为 true。
-   */
-  from_cache?: boolean;
-  /**
-   * 缓存来源：`"project"` = 复用本项目已缓存的文风档案；
-   * `"library"` = 复用跨项目蒸馏库里的同语料+同档位条目。force 时为 undefined。
-   */
-  cache_source?: "project" | "library" | null;
-}
 
 /** GET /api/projects/{id}/distill/jobs 的响应（id 降序）。 */
 export interface DistillJobListResponse {
@@ -3974,7 +3947,6 @@ export interface WizardNoticePayload {
   /** 「接着问：要现在开始写吗？」——完成/失败后的下一步问句。 */
   next?: string;
   /** 中断回执专用：还有已完成的片可复用，前端据此显示「继续蒸馏」按钮。 */
-  resumable?: boolean;
   /** 中断时已落库的完成片数 / 总数（续跑进度）。 */
   completed_chunks?: number;
   total_chunks?: number;
@@ -4917,25 +4889,6 @@ export interface KgRecoverResponse {
 }
 
 /** 文风档案里「禁用词与档案正文自相矛盾」的一条。 */
-export interface StyleNarrativeConflict {
-  word: string;
-  dimension: string;
-  rule_dimension: string;
-  context: string;
-  rule_text: string;
-}
-
-/** GET /api/projects/{id}/style-narrative/conflicts（只读，不调模型）。 */
-export interface StyleNarrativeConflictsResponse {
-  has_archive: boolean;
-  /** error 级：会挡住生成（档案正文在教模型用禁用词）。 */
-  conflicts: StyleNarrativeConflict[];
-  /** 名词性用法：列出但不挡生成。 */
-  attributive: StyleNarrativeConflict[];
-  can_generate: boolean;
-  note: string;
-}
-
 // ==================================================================
 // 章纲写入/编辑（独立页 /projects/:id/outline）
 // ------------------------------------------------------------------

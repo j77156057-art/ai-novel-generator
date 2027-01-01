@@ -1475,32 +1475,6 @@ async function consumeNotice(n: WizardNotice): Promise<void> {
   }
 }
 
-/**
- * 中断回执上的「继续蒸馏」：从已落库的片接着跑，不用从头再来。
- *
- * 为什么必须点一下而不是重启自动接上：自动续跑等于无人值守烧模型费用；
- * 若是「某片必炸」的确定性中断，还会变成重启→续跑→再崩的死循环。
- */
-const resumeBusy = ref(false);
-
-async function resumeDistill(turn: Turn): Promise<void> {
-  if (resumeBusy.value) return;
-  resumeBusy.value = true;
-  try {
-    await api.resumeDistill(projectId);
-    // 按钮是一次性入口：提交成功就收回，进度条接手。
-    if (turn.notice) turn.notice.payload.resumable = false;
-    await pollDistill();
-  } catch (err) {
-    const t = makeAssistantTurn();
-    t.loading = false;
-    t.error = `继续提炼没提交成功：${textOf(err)}`;
-    turns.value.push(t);
-  } finally {
-    resumeBusy.value = false;
-  }
-}
-
 /** 把当前滚动位置写进会话对象（离开页面/切会话前调用）。 */
 function recordScrollNow(): void {
   const session = chatSessions.value.find((s) => s.id === activeSessionId.value);
@@ -3744,7 +3718,6 @@ const OPERATION_DONE_LABELS: Partial<Record<AssistantPendingAction["kind"], stri
   rule_induction_start: "已提交规则归纳；这是后台任务，完成后可在项目页查看规则卡",
   persona_save: "已保存该角色个性",
   voice_cards_build: "已构建人物声纹卡",
-  style_narrative_repair: "已修复该文风档案冲突",
   kg_rebuild: "已按正文重建图谱",
   kg_worker_requeue: "已重新排队批抽任务",
   kg_worker_recover: "已恢复卡住的批抽任务",
@@ -4895,14 +4868,6 @@ onMounted(async () => {
               {{ turn.notice.payload.next }}
             </p>
             <div class="row tight">
-              <button
-                v-if="turn.notice.payload.resumable"
-                class="btn primary sm"
-                :disabled="resumeBusy || distillActive"
-                @click="resumeDistill(turn)"
-              >
-                {{ resumeBusy || distillActive ? "正在接着跑…" : "继续提炼" }}
-              </button>
               <button
                 v-if="turn.notice.kind === 'distill_done' && canRun(wizard?.result)"
                 class="btn primary sm"

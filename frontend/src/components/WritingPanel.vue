@@ -903,14 +903,14 @@ async function detectGaps(): Promise<GapItem[]> {
   gapChecking.value = true;
   try {
     const proj = project.value;
-    const [t, k, cardsRes, foreRes, jobsRes, workerRes, scopeRes, bgRes, outlineRes] =
+    const [t, k, cardsRes, foreRes, engineRes, workerRes, scopeRes, bgRes, outlineRes] =
       await Promise.all([
         api.getTimeline(props.projectId).catch(() => null),
         // 体检只看生成正文这一侧：参考语料图谱不能用来判断「正文缺图谱」。
         api.getKg(props.projectId, "all", "generated").catch(() => null),
         api.listStoryCards(props.projectId).catch(() => null),
         api.listForeshadows(props.projectId).catch(() => null),
-        api.listDistillJobs(props.projectId, 1).catch(() => null),
+        api.styleEngineStatus(props.projectId).catch(() => null),
         api.kgV3WorkerStatus(props.projectId).catch(() => null),
         api.kgV3BookScope(props.projectId).catch(() => null),
         api.getBackground(props.projectId).catch(() => null),
@@ -951,15 +951,18 @@ async function detectGaps(): Promise<GapItem[]> {
         kind: "jump", path: projectPath,
       });
     }
-    if (refs.length && !proj?.style_narrative) {
-      const job = jobsRes?.items?.[0];
-      const running = job && (job.status === "pending" || job.status === "running");
+    if (refs.length && engineRes && !engineRes.engine_ready) {
+      // 旧文风档案已退役：参考书对生成的约束只走新引擎（规则卡 + 镜头），
+      // 就绪标记直接问后端，不在前端另判一份。
+      const running = (engineRes.novels || []).some(
+        (b) => b.status === "queued" || b.status === "running",
+      );
       pushGap(out, {
-        key: "style_narrative", group: "文风",
-        title: running ? "文风档案提炼中" : "文风档案缺失",
+        key: "corpus_engine", group: "文风",
+        title: running ? "参考书分析中" : "参考书分析未完成",
         detail: running
-          ? `已选 ${refs.length} 本参考书，提炼任务还在跑；完成前生成会被拦下。`
-          : `已选 ${refs.length} 本参考书，但还没有文风档案；直接生成会被拦下。`,
+          ? `已选 ${refs.length} 本参考书，分析任务还在跑；完成前生成会被拦下。`
+          : `已选 ${refs.length} 本参考书，但还没有分析完成；去项目页等待或重新触发分析。`,
         kind: "jump", path: projectPath,
       });
     }
@@ -1091,14 +1094,6 @@ async function detectGaps(): Promise<GapItem[]> {
         title: `图谱抽取有 ${failedExtract} 段失败/卡住`,
         detail: "去图谱页查看失败明细并重新排入；不处理会让后续一致性检查缺数据。",
         kind: "jump", path: kgPath,
-      });
-    }
-    const job = jobsRes?.items?.[0];
-    if (job && (job.status === "failed" || job.health === "stalled")) {
-      pushGap(out, {
-        key: "distill_failed", group: "文风", title: "上一次文风提炼未完成",
-        detail: job.health_note || "提炼任务失败或疑似卡住；去项目页重试。",
-        kind: "jump", path: projectPath,
       });
     }
     // 只有「接着参考书写」才需要原文边界；原创项目参考书只学写法，全书可见。

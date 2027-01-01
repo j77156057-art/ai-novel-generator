@@ -1601,10 +1601,10 @@ class DistillRun(Base):
                                      └──任何异常──> failed
 
     `pending` 是**登记态**：`POST /distill` 只写这一行就返回，前端拿到的 job_id
-    立刻可轮询。后台线程（`app.style.jobs.run_distill_job`）把它置 running 后开工。
+    立刻可轮询。后台线程（`app.style.jobs` 的共享执行层）把它置 running 后开工。
 
     **绝不允许任务停在 running**：任何异常都落到 `failed` + `error`，否则前端
-    进度条会永远转下去——比直接报错更难排查（见 jobs.run_distill_job 的 finally）。
+    进度条会永远转下去——比直接报错更难排查（见 `app.style.jobs` 的 finally 收尾）。
 
     ## 进度语义
 

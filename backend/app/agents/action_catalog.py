@@ -989,30 +989,6 @@ ACTIONS: tuple[ActionSpec, ...] = (
         requires_confirmation=True,
     ),
     ActionSpec(
-        key="style_narrative_repair",
-        title="修复文风档案冲突",
-        summary=(
-            "按体检报出的禁用词冲突修当前档案（删词 / 删规则 / 从清单去掉）；"
-            "会写项目当前文风档案，不动蒸馏库。"
-        ),
-        category="write",
-        policy="propose_write",
-        endpoint="/api/projects/{project_id}/style-narrative/repair",
-        method="POST",
-        frontend_entry="项目页文风档案冲突面板的「修复」按钮（或交给助手提卡）",
-        params_schema={
-            "word": {"type": "string", "description": "要处理的禁用词"},
-            "mode": {
-                "type": "string",
-                "enum": ["remove_word", "drop_rule", "unban"],
-                "description": "删词 / 删掉那条规则 / 从禁用清单去掉",
-            },
-        },
-        triggers=("修复文风档案", "修冲突", "删禁用词", "处理禁用词",
-                  "文风档案修复", "档案冲突修复"),
-        requires_confirmation=True,
-    ),
-    ActionSpec(
         key="genre_pack_research",
         title="研究新流派并生成方法包",
         summary=(
@@ -1292,20 +1268,6 @@ ACTIONS: tuple[ActionSpec, ...] = (
         triggers=("声纹卡", "人物声纹", "角色声纹", "说话习惯卡", "口癖卡"),
     ),
     ActionSpec(
-        key="style_conflicts",
-        title="查文风档案冲突",
-        summary=(
-            "检查文风档案正文是否在用禁用词、会不会挡住生成；只读、零模型调用。"
-        ),
-        category="read",
-        policy="auto_read",
-        read_tool="get_style_conflicts",
-        triggers=(
-            "文风冲突", "禁用词冲突", "档案冲突", "会不会挡生成",
-            "文风档案干净吗", "禁用词自相矛盾",
-        ),
-    ),
-    ActionSpec(
         key="corpus_investigation",
         title="蒸馏前调查语料",
         summary=(
@@ -1503,7 +1465,7 @@ def list_actions(
         except Exception:  # noqa: BLE001
             return False
 
-    legacy_keys = {"style_narrative_repair"}
+    legacy_keys: set[str] = set()
     if query and query.strip():
         specs = match_actions(query, limit=len(ACTIONS))
         if category:
@@ -1533,7 +1495,7 @@ def match_actions(query: str, *, limit: int = 4) -> list[ActionSpec]:
         frozen = bool(getattr(settings, "legacy_engine_frozen", False))
     except Exception:  # noqa: BLE001
         frozen = False
-    legacy_keys = {"style_narrative_repair"}
+    legacy_keys: set[str] = set()
     for spec in ACTIONS:
         if frozen and spec.key in legacy_keys:
             continue

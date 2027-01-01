@@ -2275,13 +2275,10 @@ def _require_distill_ready(db, project) -> None:
             return
     except Exception:  # noqa: BLE001 —— 判定失败退回旧流程
         pass
-    from app.style.narrative import reusable_narrative
     from app.style.tier_config import resolve_tier
 
     cfg = resolve_tier(getattr(project, "narrative_tier", None))
-    if reusable_narrative(db, project, ids, cfg) is not None:
-        return  # 项目缓存（含来源超集）或文风档案库命中；生成链路会直接复用
-    # 新蒸馏引擎（corpus_pipeline）：书级规则卡 + pipeline done 也可放行。
+    # 新蒸馏引擎（corpus_pipeline）：书级规则卡 + pipeline done 可放行。
     try:
         from app.style.corpus_pipeline import corpus_engine_ready
 
@@ -2291,10 +2288,7 @@ def _require_distill_ready(db, project) -> None:
         pass
     raise ValueError(
         f"项目尚未提炼文风档案或蒸馏引擎规则卡（当前档位：{cfg.name}）。"
-        "请先上传参考语料等待自动蒸馏完成，或调用 "
-        f"POST /api/projects/{project.id}/distill（旧叙事档案）"
-        "后再生成——"
-        "直接生成会同步触发分钟级提炼，请求必然超时。"
+        "请先上传参考语料并等待「分析参考书」完成后再生成。"
     )
 
 
@@ -4864,60 +4858,12 @@ def _backfill_character_evidence(db, project: Project, narrative: dict | None) -
 
 
 def _style_narrative(db, project: Project) -> dict | None:
-    """项目级叙事档案（LLM 提炼），按指纹缓存，整轮恒定。
+    """旧项目级叙事档案已退役（Phase 4）：一律返回 None。
 
-    与 `_style_profile` 同理：叙事档案进的是静态 system 块，每次生成都变会击穿缓存。
-    取不到就返回 None —— 叙事档案是增强，不是生成的前提。
-
-    `persist_library=False`（P1-1 修复）：生成链路每次请求会调本函数 3 次
-    （build_context + generate_next_segment/stream 各 2 次），命中缓存时
-    只读返回即可——不算 corpus_content_hash（全量加载语料+sha256）、
-    不写文风档案库。落库是提炼提交路径（POST /distill）的职责。
+    新引擎的写作方法来自书级规则卡 / 镜头档案 / guardrails（各自独立块），
+    不再从 `projects.style_narrative` 渲染提示词。保留本函数只为调用点不改签名。
     """
-    # Phase 1：新引擎就绪且开关打开时，即使项目还留着旧 style_narrative，
-    # 也返回 None —— 让 prompt 不再混入旧档案块。
-    try:
-        from app.style.corpus_pipeline import corpus_engine_preferred
-
-        if corpus_engine_preferred(db, project):
-            return None
-    except Exception:  # noqa: BLE001 —— 判定失败按旧路径
-        pass
-    # 新引擎项目（`corpus_pipeline` 已就绪）**不查旧 `style_distills` 库**。
-    #
-    # 2026-12-30 实测（Round45 E2E，项目 54）：项目自身没有 `style_narrative`
-    # 字段，但 `_degraded_narrative` 会按「参考书来源覆盖」从旧库捞一份历史档，
-    # 于是 prompt 里混进旧路径块（【文风档案：从参考语料实测】【文体基线】
-    # 【文笔量化审计】【已采纳的新写作维度】），新流程实际是混合路径。
-    # 新引擎已有自己的规则卡 / guardrails / 基线块，这里直接返回 None：
-    # 既避免旧块污染，也省掉 `project_narrative_safe` 内部的全量语料 hash。
-    if not getattr(project, "style_narrative", None):
-        try:
-            from app.style.corpus_pipeline import corpus_engine_ready
-
-            if corpus_engine_ready(db, project):
-                return None
-        except Exception as exc:  # noqa: BLE001 —— 判据失败退回旧路径，不阻断生成
-            logging.getLogger(__name__).debug(
-                "新引擎就绪判据失败，按旧路径处理: %s", exc)
-
-    from app.style.narrative import (
-        attach_adopted_dimension_guidance,
-        attach_rule_weights,
-        project_narrative_safe,
-    )
-
-    # 新蒸馏引擎/镜头档案项目本来就没有旧 style_narrative；预检已放行，
-    # 这里引用旧档失败属于预期回退，不必每次生成都重复打 WARN。
-    profile = project_narrative_safe(
-        db, project, persist_library=False,
-        quiet=not bool(getattr(project, "style_narrative", None)),
-    )
-    # 已采纳但还没提炼出规则的新维度：先按定义注入（用户口径 2026-12-08：
-    # 不重蒸也要在后续单章生成里生效）。有规则后由常规叙事档案块接管。
-    profile = attach_adopted_dimension_guidance(db, profile)
-    # 第四层反馈权重：挂到副本上（不改项目缓存），渲染选条时乘进总分。
-    return attach_rule_weights(db, profile, getattr(project, "id", None))
+    return None
 
 
 def _lens_prompt_block(db, project: Project,

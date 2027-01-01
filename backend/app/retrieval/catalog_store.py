@@ -27,8 +27,8 @@ class CatalogNotBuilt(RuntimeError):
     def __init__(self, distill_id: int) -> None:
         self.distill_id = distill_id
         super().__init__(
-            f"distill_id={distill_id} 的卡片索引不存在；先运行 "
-            f"`python -m app.retrieval.build_cards --distill-id {distill_id}`"
+            f"distill_id={distill_id} 的卡片索引不存在；旧建卡工具已随旧文风引擎"
+            f"删除（新引擎改用书级规则卡 `style_rule_cards`），本索引不再重建。"
         )
 
 

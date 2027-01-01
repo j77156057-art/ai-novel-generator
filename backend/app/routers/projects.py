@@ -57,8 +57,6 @@ from app.schemas import (
 from app.style.jobs import (
     create_distill_run,
     distill_run_to_dict,
-    find_active_run,
-    run_distill_job,
 )
 
 logger = logging.getLogger(__name__)
@@ -85,20 +83,6 @@ def _reject_legacy_write(action: str) -> None:
 def _legacy_engine_guard() -> None:
     """FastAPI 依赖版本：旧引擎写入口统一 409（Phase 3 冻结）。"""
     _reject_legacy_write("旧引擎写入口")
-
-
-class DistillStartRequest(StrictRequest):
-    """`POST /api/projects/{id}/distill` 的请求体。
-
-    继承 `StrictRequest`（未知字段 422）：拼错 `tier` 写成 `tiers` 会被立刻拒掉，
-    而不是静默按默认档位跑一整套 40 分钟的提炼——那是最贵的一种「静默无效」。
-    """
-
-    #: 档位 key（full/balanced/fast）。不给则沿用项目上已存的 `narrative_tier`，
-    #: 那也没有则用默认完整档。
-    tier: str | None = None
-    #: True = 同档位也强制重算（忽略指纹缓存）。
-    force: bool = False
 
 
 class StyleEngineRunRequest(StrictRequest):
@@ -1078,170 +1062,6 @@ def style_engine_run(
 # 为什么蒸馏必须有后台任务：833 章语料跑完整档实测 42 分钟，HTTP 请求挂不住。
 # 这里只登记 `DistillRun` 并立刻返回 job_id，真正的蒸馏由 BackgroundTasks
 # 在线程池里跑（见 app/style/jobs.py）。
-
-
-@router.post("/{project_id}/distill",
-             dependencies=[Depends(_legacy_engine_guard)])
-def start_distill(
-    project_id: int,
-    body: DistillStartRequest,
-    background_tasks: BackgroundTasks,
-    db: Session = Depends(get_db),
-) -> dict:
-    """提交一次文风提炼：**立即返回** job_id，提炼在后台跑。
-
-    前端拿 job_id 轮询 `GET .../distill/jobs/{job_id}` 看进度。这样即便用户
-    关掉页面、刷新、切到别的步骤，提炼也不中断、进度也不丢。
-
-    并发防重：项目上已有 pending/running 任务且不 force 时，直接复用那条
-    （返回它的 job_id，`reused: True`），不重复烧一遍 LLM。**不分档位**——
-    两个后台线程共写同一 `project.style_narrative` 会互相覆盖（后完成的
-    盖掉先完成的，可能旧档盖新档）且争抢 SQLite 写锁；想换档位重算，
-    等当前任务终态后再提交（或对旧任务无感知时直接重提，force 另算）。
-
-    缓存命中预测：不 force 时若本次会直接复用「项目已存档案」或「文风档案库」，
-    返回 `from_cache: True` 与 `cache_source`（"project" / "library"）。
-    前端据此如实提示「秒级复用、未重新调用模型」，避免「一秒提炼完却没解释」。
-    预测时算出的 `content_hash` 会传给后台任务，同一条链路不重复全量加语料。
-    """
-    proj = db.get(Project, project_id)
-    if proj is None:
-        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
-
-    from app.style.tier_config import resolve_tier, tier_with_sampling
-
-    # 档位优先级：本次显式传的 > 项目已存的偏好 > 默认完整档。
-    # 非法档位在这里就 400 —— 不让它变成一个跑 40 分钟才失败的后台任务。
-    try:
-        cfg = resolve_tier(body.tier or getattr(proj, "narrative_tier", None))
-        # 采样章数覆盖（助理在对话里改的 200 章 / 全本）必须叠在这里，
-        # 否则缓存预测会按旧采样算指纹，误报「命中缓存」。
-        cfg = tier_with_sampling(cfg, getattr(proj, "narrative_sample_chapters", None))
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-    # 选档是旧叙事蒸馏的项目级偏好：存下来，之后不带 tier 的调用也按它来。
-    if proj.narrative_tier != cfg.key:
-        proj.narrative_tier = cfg.key
-        db.commit()
-
-    # —— 缓存命中预测（不调模型，秒级返回）——
-    # 在登记任务之前就判断：本次蒸馏会不会直接复用「项目已存档案」或「蒸馏库」，
-    # 把这件事如实回给前端。否则前端只会看到 reused:False → 误以为「已提交后台运行中」，
-    # 实际后台 0.3s 就 replay 完缓存，用户感知就是「一秒蒸馏完了却没解释」。
-    # 预测里算出的 content_hash 顺手传给后台任务（P2-2）：同一条提交链路
-    # 「预测算一次 + 后台再算一次」全量加载语料是重复劳动。
-    from_cache = False
-    cache_source = None
-    content_hash = None
-    if not body.force:
-        ids = [int(i) for i in (proj.reference_novel_ids or [])]
-        if ids:
-            from app.style.content_hash import corpus_content_hash, narrative_fingerprint
-            from app.style.narrative import find_style_distill
-
-            want = narrative_fingerprint(ids, cfg, db)
-            cached = proj.style_narrative or {}
-            if isinstance(cached, dict) and cached.get("fingerprint") == want:
-                from_cache = True
-                cache_source = "project"
-            else:
-                content_hash = corpus_content_hash(ids, db)
-                existing = find_style_distill(
-                    db, ids, cfg.key, want["tier_signature"], content_hash
-                )
-                if existing is not None:
-                    from_cache = True
-                    cache_source = "library"
-
-    if not body.force:
-        # 并发防重：项目上已有未终态任务就直接复用它的 job_id（不分档位）。
-        # 同档位才复用是旧契约——换档位放行会让两个后台线程共写
-        # project.style_narrative 互相覆盖 + 写锁竞争（P2-1 修复）。
-        active = find_active_run(db, project_id, kind="narrative")
-        if active is not None:
-            return {
-                "job_id": active.id,
-                "status": active.status,
-                "tier": active.tier,
-                "kind": active.kind,
-                "reused": True,
-                "from_cache": False,
-                "cache_source": None,
-            }
-
-    run = create_distill_run(db, project_id, cfg.key)
-    background_tasks.add_task(
-        run_distill_job, run.id, project_id, cfg.key, body.force, content_hash
-    )
-    return {
-        "job_id": run.id,
-        "status": run.status,
-        "tier": run.tier,
-        "kind": run.kind,
-        "reused": False,
-        "from_cache": from_cache,
-        "cache_source": cache_source,
-    }
-
-
-@router.post("/{project_id}/distill/resume",
-             dependencies=[Depends(_legacy_engine_guard)])
-def resume_distill(
-    project_id: int,
-    background_tasks: BackgroundTasks,
-    db: Session = Depends(get_db),
-) -> dict:
-    """从断点继续一次被中断的提炼（**不自动续跑**，由用户点「继续提炼」触发）。
-
-    与 `POST /{id}/distill` 的差别只有两点：
-
-    1. 明确带 `resume=True` —— 复用 `distill_chunks` 里已完成的片，
-       已完成的片不会再调一次 LLM；
-    2. `force` 永远是 False —— 续跑的意义就是接着上次，而不是清空重算。
-
-    为什么不做「服务重启后自动续跑」：那等于无人值守地烧 LLM 费用；如果中断
-    是确定性的（某片必炸），会变成「重启→续跑→再崩」的循环，且用户毫不知情。
-    留痕（failed + interrupted 回执）+ 一键继续，既不丢结果也不失控。
-    """
-    proj = db.get(Project, project_id)
-    if proj is None:
-        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
-    if not (proj.reference_novel_ids or []):
-        raise HTTPException(status_code=400, detail="项目未选参考语料，无法续跑")
-
-    from app.style.tier_config import resolve_tier, tier_with_sampling
-
-    try:
-        cfg = resolve_tier(getattr(proj, "narrative_tier", None))
-        cfg = tier_with_sampling(cfg, getattr(proj, "narrative_sample_chapters", None))
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-    # 已有未终态任务：直接复用，不重复起线程（同 start_distill 的并发防重口径）。
-    active = find_active_run(db, project_id)
-    if active is not None:
-        return {
-            "job_id": active.id,
-            "status": active.status,
-            "tier": active.tier,
-            "reused": True,
-            "from_cache": False,
-            "cache_source": None,
-        }
-
-    run = create_distill_run(db, project_id, cfg.key)
-    background_tasks.add_task(
-        run_distill_job, run.id, project_id, cfg.key, False, None, True
-    )
-    return {
-        "job_id": run.id,
-        "status": run.status,
-        "tier": run.tier,
-        "reused": False,
-        "from_cache": False,
-        "cache_source": None,
-    }
 
 
 @router.get("/{project_id}/distill/jobs")
@@ -3039,21 +2859,6 @@ def generate_scale(
 # 这 5 条端点是 `style/*` 校正链与 `persona.py` 的生产读点，缺了就会留下一堆
 # 「搬了没人读」的模块。`_narrative_block` 在本分支还没有【角色声音词典】维度，
 # 因此不传 `include_voice`（体检/预览要渲染的是**本分支真会发出去的那份**文本）。
-class StyleNarrativeRepairRequest(StrictRequest):
-    """`POST /api/projects/{id}/style-narrative/repair` 的请求体。
-
-    体检说「档案的禁用词与档案正文自相矛盾」，产品里却没地方让人动手 ——
-    这个请求体就是那个地方。
-
-    继承 `StrictRequest`：拼错字段名立刻 422，而不是静默按默认值改档案。
-    """
-
-    #: 要处理的禁用词（必须是档案禁用清单里的词）。
-    word: str
-    #: 修法：`remove_word`（删词，默认）/ `drop_rule`（删掉那条规则）/ `unban`（从清单里去掉）。
-    mode: str = "remove_word"
-    #: True = 只返回「将要改什么」，**不落库**（前端先给人看）。
-    preview: bool = False
 
 
 # ====================================================================
@@ -3155,111 +2960,6 @@ def complete_persona(
     if not result:
         return {"ok": False, "note": "没能给出建议（模型不可用或限流）—— 你写的内容不受影响"}
     return {"ok": True, "name": body.name, **result}
-
-@router.get("/{project_id}/style-narrative/conflicts")
-def style_narrative_conflicts(project_id: int, db: Session = Depends(get_db)) -> dict:
-    """查这个项目的文风档案里有没有「禁用词与正文自相矛盾」（**只读**）。
-
-    给界面用的轻量版：不调模型、不写库，只把冲突列出来。
-    具体判据在 `app.style.narrative_conflicts`，与助手工具共用同一份实现。
-    """
-    from app.style.narrative_conflicts import analyze_project_conflicts
-
-    proj = db.get(Project, project_id)
-    if proj is None:
-        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
-    return analyze_project_conflicts(proj)
-
-
-@router.post("/{project_id}/style-narrative/repair",
-             dependencies=[Depends(_legacy_engine_guard)])
-def repair_style_narrative(
-    project_id: int,
-    body: StyleNarrativeRepairRequest,
-    db: Session = Depends(get_db),
-) -> dict:
-    """修文风档案里的禁用词冲突：体检报了，就能当场改。
-
-    ## 为什么要有这个入口
-
-    只读冲突体检（`GET .../style-narrative/conflicts`）发现「档案的禁用词
-    与档案正文自相矛盾」时，
-    原来的建议是「从档案规则里删掉这些词，或从禁用清单里去掉」——
-    但产品里**没有改档案规则的接口**：只能重新提炼（一轮 ≈ 42 分钟 LLM）或换档案。
-    「被告知了原因，却没有地方自己动手」—— 这就是「开箱即用」最大的实际卡点。
-
-    ## 改的是谁
-
-    改**项目当前应用的档案**（`projects.style_narrative`），
-    **不动蒸馏库条目** —— 库条目是全局共享的，替别人改档案不是用户该做的事。
-
-    ## 留痕
-
-    改动记进档案的 `repair_history`（模式、词、维度、**改前原文**）。
-    改动是「删除」，所以改前的原文就是回退所需的全部信息 ——
-    不必另存整份档案（几十万字）。
-
-    只想看不想改 ⇒ `preview=true`（不落库）。改完可再调冲突体检端点复查。
-    """
-    from app.style.forbidden_usage import REPAIR_MODE_LABELS, REPAIR_MODES, plan_repair
-
-    if body.mode not in REPAIR_MODES:
-        raise HTTPException(
-            status_code=400,
-            detail="修复方式只能是：" + " / ".join(
-                REPAIR_MODE_LABELS[m] for m in REPAIR_MODES
-            ),
-        )
-    proj = db.get(Project, project_id)
-    if proj is None:
-        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
-    narrative = proj.style_narrative
-    if not isinstance(narrative, dict) or not narrative.get("rules"):
-        raise HTTPException(
-            status_code=400,
-            detail="这个项目还没有文风档案（或档案里没有规则）—— 先提炼或从文风档案库应用一份",
-        )
-
-    plan = plan_repair(narrative, body.word, body.mode)
-    if plan is None:
-        raise HTTPException(
-            status_code=404,
-            detail=f"档案里找不到「{body.word}」—— 没什么可修（换个词，或先看体检报告）",
-        )
-
-    payload: dict = {
-        "ok": True,
-        "mode": plan.mode,
-        "word": plan.word,
-        "applied": False,
-        "changes": plan.changes,
-    }
-
-    if body.preview:
-        payload["preview"] = True
-        payload["message"] = f"将要改动 {plan.affected} 处（还没保存）"
-        return payload
-
-    repaired = plan.narrative
-    history = repaired.get("repair_history")
-    if not isinstance(history, list):
-        history = []
-    history.append({
-        "at": datetime.now(timezone.utc).isoformat(),
-        "mode": plan.mode,
-        "word": plan.word,
-        "changes": [{"dimension": c.get("dimension", ""), "before": c.get("before", "")}
-                    for c in plan.changes],
-    })
-    repaired["repair_history"] = history[-20:]  # 只留最近 20 次
-    proj.style_narrative = repaired
-    db.commit()
-    db.refresh(proj)
-
-    payload["applied"] = True
-    payload["message"] = f"已改动 {plan.affected} 处"
-    return payload
-
 
 # ====================================================================
 # 工序链（批 9）：状态随时重新评估 + 推进留痕

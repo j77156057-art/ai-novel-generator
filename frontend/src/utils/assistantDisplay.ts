@@ -20,7 +20,6 @@ const OPERATION_KIND_LABELS: Record<string, string> = {
   rule_induction_start: "归纳写作规则",
   persona_save: "保存角色个性",
   voice_cards_build: "构建人物声纹卡",
-  style_narrative_repair: "修复文风档案",
   kg_rebuild: "重建图谱",
   kg_worker_requeue: "批抽重排",
   kg_worker_recover: "批抽恢复",

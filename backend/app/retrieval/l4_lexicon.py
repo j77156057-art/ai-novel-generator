@@ -28,7 +28,7 @@
 
 ## 换书
 
-`python -m app.retrieval.build_cards --distill-id X` 自动按该档案重建词表；
+旧建卡工具已随旧文风引擎删除，本词表不再随档案自动重建；
 `--lexicon-only` 先看词表与报告。无需手改任何词表。
 """
 from __future__ import annotations
@@ -296,7 +296,7 @@ def derive_lexicon(
         "labeled_by_class": {c: per_class[c] for c in L4_ORDER if per_class[c]},
         "terms": {c: len(lexicon[c]) for c in L4_ORDER},
         "seed_live": {c: len(seed_live[c]) for c in L4_ORDER},
-        # 实际生效的旧词（本书 live 子集），build_cards 用它给旧词加权。
+        # 实际生效的旧词（本书 live 子集），建目录时用它给旧词加权。
         "seed_terms": {c: list(seed_live[c]) for c in L4_ORDER},
         "added": {c: len([w for w in lexicon[c] if w not in _OLD_TERMS]) for c in L4_ORDER},
         "excluded_terms": len(exclude_set),

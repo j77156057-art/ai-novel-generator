@@ -375,34 +375,12 @@ def _narrative_block(style_narrative: dict | None,
                      timeline: dict | None = None,
                      entity_names: set[str] | None = None,
                      used_rules: list[dict] | None = None) -> str:
-    """把叙事档案渲染成静态提示块，进 system prompt。
+    """旧叙事档案提示块已退役（Phase 4）：一律返回空串。
 
-    与【文风档案】的分工：【文风档案】是统计数字（L1 表层），【叙事档案】是
-    LLM 提炼的叙事手法规则（L2/L3 认知层）。两者互补——数字管「像不像」，
-    规则管「怎么写」。
-
-    `allowed_novel_ids` 用于来源隔离：续写项目只渲染续写书自己的规则，
-    原创项目按当前参考书集合渲染；None 表示不过滤（兼容旧调用）。
-
-    `opening`：首段（`is_opening`）时降权「越来越精简」的漂移趋势，并加一句
-    篇幅优先——开篇需要铺陈，不能让参考语料的后期收缩趋势把开篇写成短摘要。
-    档案本身不改，只在渲染层过滤。
-
-    `mode`：渲染用途（original / continuation / dialogue），决定配额与声音排序。
-    传错由 `describe_narrative` 抛 ValueError，不静默落回原创。
-    `timeline`：KG 侧剧情时间线；续写必填，缺了由 `describe_narrative` 报错。
+    新引擎的写法约束由规则卡 / 镜头 / guardrails 各自的块负责；
+    保留签名只为调用点不改。
     """
-    if not style_narrative:
-        return ""
-    from app.style.narrative import describe_narrative
-    body = describe_narrative(
-        style_narrative, allowed_novel_ids=allowed_novel_ids, opening=opening,
-        mode=mode, timeline=timeline, entity_names=entity_names,
-        used_rules=used_rules,
-    )
-    if not body:
-        return ""
-    return body + "\n"
+    return ""
 
 
 def _author_habit_section(block: str) -> str:

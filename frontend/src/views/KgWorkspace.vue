@@ -20,7 +20,6 @@ import type {
   KgV3WorkerRun,
   NovelOut,
   ProjectOut,
-  StyleNarrativeConflictsResponse,
 } from "@/api/types";
 import { buildCorpusStatus } from "@/utils/corpusStatus.js";
 import { buildBookScopeStatus, chapterTag } from "@/utils/kgChapter.js";
@@ -860,12 +859,9 @@ const styleTruncated = ref(false);
 const styleTotal = ref(0);
 const styleLoading = ref(false);
 const styleErr = ref<string | null>(null);
-const conflicts = ref<StyleNarrativeConflictsResponse | null>(null);
-const conflictsErr = ref<string | null>(null);
 async function loadStyleWarnings() {
   styleLoading.value = true;
   styleErr.value = null;
-  conflictsErr.value = null;
   try {
     const r = await api.kgV3StyleWarnings(projectId);
     styleWarnings.value = r.warnings;
@@ -874,14 +870,7 @@ async function loadStyleWarnings() {
   } catch (e) {
     styleErr.value = e instanceof Error ? e.message : String(e);
   }
-  // 档案冲突与「逐段告警」是两件事：一边失败不能拖垮另一边。
-  try {
-    conflicts.value = await api.styleNarrativeConflicts(projectId);
-  } catch (e) {
-    conflictsErr.value = e instanceof Error ? e.message : String(e);
-  } finally {
-    styleLoading.value = false;
-  }
+  styleLoading.value = false;
 }
 function fmtPct(p: number | null | undefined): string {
   if (p === null || p === undefined) return "百分位未知";
@@ -1664,9 +1653,6 @@ function bucketChipStyle(bucket: string): Record<string, string> {
       <div class="style-summary">
         <span><b>{{ styleTotal }}</b> 条</span>
         <span v-if="styleTruncated" class="tag warn">已截断 · 仅显示最新 500 条</span>
-        <span v-if="conflicts?.conflicts.length" class="tag err">
-          档案冲突 {{ conflicts.conflicts.length }}
-        </span>
         <button class="btn sm" :disabled="styleLoading" @click="loadStyleWarnings">刷新</button>
       </div>
     </header>
@@ -1679,36 +1665,6 @@ function bucketChipStyle(bucket: string): Record<string, string> {
         「偏离是否只是篇幅差异」的依据。
       </p>
     </details>
-
-    <div v-if="!styleLoading" class="conflict-block">
-      <div v-if="conflictsErr" class="notice err">读取档案冲突失败：{{ conflictsErr }}</div>
-      <template v-else-if="conflicts">
-        <div class="conflict-head">
-          <b>档案禁用词冲突</b>
-          <span class="tag" :class="conflicts.can_generate ? 'ok' : 'err'">
-            {{ conflicts.can_generate ? "不挡生成" : "会挡住生成" }}
-          </span>
-          <span v-if="!conflicts.has_archive" class="tag">无文风档案</span>
-        </div>
-        <p class="faint">{{ conflicts.note }}</p>
-        <ul v-if="conflicts.conflicts.length" class="conflict-list">
-          <li v-for="(c, i) in conflicts.conflicts" :key="`cf-${i}`">
-            <span class="tag err">{{ c.dimension }}</span>
-            <b>{{ c.word }}</b>
-            <span class="faint">规则：{{ c.rule_text }}</span>
-            <div class="faint">上下文：{{ c.context }}</div>
-          </li>
-        </ul>
-        <ul v-if="conflicts.attributive.length" class="conflict-list">
-          <li v-for="(c, i) in conflicts.attributive" :key="`at-${i}`">
-            <span class="tag warn">{{ c.dimension }}</span>
-            <b>{{ c.word }}</b>
-            <span class="faint">名词性用法 · 不挡生成</span>
-            <div class="faint">上下文：{{ c.context }}</div>
-          </li>
-        </ul>
-      </template>
-    </div>
 
     <div v-if="styleLoading" class="empty"><span class="spinner" /> 加载中…</div>
     <div v-else-if="styleErr" class="notice err">{{ styleErr }}</div>
