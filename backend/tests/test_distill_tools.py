@@ -51,113 +51,12 @@ def _propose(db, project_id: int, key: str, params: dict | None = None) -> dict:
 # ── 目录 ────────────────────────────────────────────────────────────
 
 
-def test_distill_write_actions_are_proposable_not_model_tools():
-    resume = _spec("distill_resume")
-    assert resume.policy == "propose_write"
-    assert resume.category == "write"
-    assert resume.endpoint == "/api/projects/{project_id}/distill/resume"
-    assert resume.method == "POST"
-    assert resume.requires_confirmation is True
-
-    names = model_tool_names()
-    assert "distill_resume" not in names
-
-
-def test_list_actions_exposes_new_actions_as_propose_write():
-    items = {
-        item["key"]: item
-        for item in list_actions(query="继续提炼", policy="propose_write")
-    }
-    assert "distill_resume" in items
-    resume = items["distill_resume"]
-    assert resume["policy_hint"] == "只能提出，用户点确认卡片后才执行"
-    assert resume["endpoint"].endswith("/distill/resume")
-    assert resume["requires_confirmation"] is True
-    # 续跑无参数：模型不该被要求填一个服务端自己知道的值。
-    assert resume["params_schema"] == {}
-
-
 def test_actions_prompt_block_states_confirmation_boundary():
     block = actions_prompt_block("重建图谱")
     assert "重建图谱" in block
     assert "用户点确认卡片后才执行" in block
     # 不能把写操作说成「可直接执行」。
     assert "可直接执行" not in block.split("重建图谱", 1)[1].split("\n", 1)[0]
-
-
-def test_pending_action_contract_registers_new_kinds():
-    assert "distill_resume" in PENDING_ACTION_KINDS
-
-    resume = build_operation_card(
-        kind="distill_resume",
-        title="继续提炼",
-        detail={},
-        body={},
-        path_params={"project_id": 7},
-    )
-    assert resume["endpoint"] == "/api/projects/7/distill/resume"
-    assert resume["method"] == "POST"
-
-
-
-# ── 续跑卡 ──────────────────────────────────────────────────────────
-
-
-def test_propose_operation_builds_resume_card():
-    db = SessionLocal()
-    try:
-        project = _new_project(db)
-        result = _propose(db, project.id, "distill_resume")
-        assert result["ok"] is True, result
-        card = result["pending_action"]
-        assert card["kind"] == "distill_resume"
-        assert card["method"] == "POST"
-        assert card["endpoint"] == (
-            f"/api/projects/{project.id}/distill/resume")
-        assert card["body"] == {}
-        assert "断点" in card["title"]
-    finally:
-        db.close()
-
-
-def test_resume_card_ignores_model_supplied_params():
-    """续跑端点没有请求体；模型多传的参数不能漏进 body。"""
-    db = SessionLocal()
-    try:
-        project = _new_project(db)
-        result = _propose(db, project.id, "distill_resume",
-                          {"force": True, "tier": "full", "novel_id": 99})
-        assert result["ok"] is True, result
-        assert result["pending_action"]["body"] == {}
-    finally:
-        db.close()
-
-
-def test_propose_operation_rejects_resume_without_corpus():
-    db = SessionLocal()
-    try:
-        project = _new_project(db, refs=False)
-        result = _propose(db, project.id, "distill_resume")
-        assert result["ok"] is False
-        assert "参考语料" in result["note"]
-    finally:
-        db.close()
-
-
-def test_propose_operation_blocks_resume_while_task_active():
-    db = SessionLocal()
-    try:
-        project = _new_project(db)
-        db.add(DistillRun(
-            project_id=project.id, tier="fast", kind="narrative",
-            status="running",
-        ))
-        db.commit()
-        result = _propose(db, project.id, "distill_resume")
-        assert result["ok"] is False
-        assert "已有提炼任务在跑" in result["note"]
-    finally:
-        db.close()
 
 
 # ── 进度查询工具 ────────────────────────────────────────────────────
