@@ -1439,7 +1439,7 @@ def _text_character_names(
 
     try:
         from app.kg.extractor import _SPEAK_RE, _SEG_RE, _leading_name, _valid_name
-        from app.style.narrative import (
+        from app.style.character_names import (
             _enhance_names_with_corpus,
             _is_fake_character,
             _resolve_name_artifacts,
@@ -1535,7 +1535,7 @@ def _candidate_names(
 
     # 伪角色清洗：图谱里的 character 节点混着大量虚词（「时间/相信/任何」）。
     try:
-        from app.style.narrative import _FAKE_CHARS
+        from app.style.character_names import _FAKE_CHARS
 
         names = [n for n in names if n not in _FAKE_CHARS]
     except Exception:  # noqa: BLE001
