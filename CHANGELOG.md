@@ -11,7 +11,7 @@
 - 新增 `backend/app/style/rule_scoring.py`（212 行）：`RULE_SCORE_VERSION`、`RuleScoringConfig`、`DEFAULT_RULE_SCORING`、`_rule_text`/`_numeric_claims`/`_claim_tolerance`、`_bump_rule_weight`、`record_narrative_feedback`；
 - 新增 `backend/app/style/content_hash.py`（87 行）：`NARRATIVE_VERSION`、`narrative_fingerprint`、`corpus_content_hash`；
 - 新增 `backend/app/style/llm_json.py`（39）、`beat_prompt.py`（39）、`forbidden_prompts.py`（31）、`character_extract.py`（23）；
-- `style/narrative.py` 8,328→7,828（净 -500 行）；consistency / character_profile_store / forbidden_library / digest / replay / build_cards / rule_induction 及 engine/projects/diagnostic/action_proposals 的引用切到新模块。
+- `style/narrative.py` 8,328→7,844（净 -484 行）；consistency / character_profile_store / forbidden_library / digest / replay / build_cards / rule_induction 及 engine/projects/diagnostic/action_proposals 的引用切到新模块。
 
 ### 说明
 
