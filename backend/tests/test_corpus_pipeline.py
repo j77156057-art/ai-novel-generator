@@ -413,6 +413,50 @@ def test_pipeline_records_usage_into_state(db, monkeypatch):
     assert novel.pipeline_json["usage"] == {"calls": 7, "total_tokens": 1234}
 
 
+def test_pipeline_saves_humor_baseline_after_story_map(db):
+    """R90 后补回：步骤 1（故事底图）之后把书级笑点基线落进 pipeline_json。
+
+    生成侧 `_humor_rewrite_reason` 靠 `pipeline_json["humor_baseline"]` 恢复判据，
+    所以这里锁住「跑完流水线就一定有基线」的落库行为（确定性、零模型）。
+    """
+    novel = _seed_novel(db)
+    result = run_corpus_pipeline(
+        db, novel.id, _FakeProvider(),
+        run_dimensions=False, run_rules=False,
+        fill_scene_types=False, fill_dimensions=False, fill_beats=False,
+        run_lenses=False, run_plot_structure=False, run_forbidden=False,
+        run_voice_cards=False, run_character_profiles=False,
+    )
+    assert result["status"] == "done"
+    db.refresh(novel)
+    baseline = novel.pipeline_json["humor_baseline"]
+    assert baseline["version"] == "humor-baseline-v1"
+    assert baseline["chapters"] == 8
+    assert baseline["笑点密度千字"] == 0.0  # 种子语料没有笑点词
+    assert baseline["纯对白段占比"] == 0.0
+    assert result["humor_baseline"] == baseline
+
+
+def test_humor_baseline_failure_does_not_block_pipeline(db, monkeypatch):
+    """基线计算失败只告警：流水线照常 done，只是这一轮没有落库基线。"""
+    novel = _seed_novel(db)
+
+    def boom(chapters):  # noqa: ARG001
+        raise RuntimeError("baseline boom")
+
+    monkeypatch.setattr("app.style.humor_baseline.from_chapters", boom)
+    result = run_corpus_pipeline(
+        db, novel.id, _FakeProvider(),
+        run_dimensions=False, run_rules=False,
+        fill_scene_types=False, fill_dimensions=False, fill_beats=False,
+        run_lenses=False, run_plot_structure=False, run_forbidden=False,
+        run_voice_cards=False, run_character_profiles=False,
+    )
+    assert result["status"] == "done"
+    db.refresh(novel)
+    assert "humor_baseline" not in (novel.pipeline_json or {})
+
+
 def test_force_rerun_purges_stale_book_cards(db):
     """R57：force 重跑先清该书旧书级卡，避免旧 weak 卡撞唯一键。"""
     novel = _seed_novel(db)

@@ -265,6 +265,20 @@ def _run_corpus_pipeline_body(
             story_map={"chapters": chapters, "scenes": scenes},
         )
 
+        # —— 1b. 书级笑点基线（确定性，零模型）——
+        # R90 删掉项目级档案的 `audit_metrics` 后，生成侧
+        # `_humor_rewrite_reason` 失去基准；这里把基线落进本书 pipeline_json，
+        # 之后 `humor_baseline.for_project` 直接读回，不再每次从分片现算。
+        # 失败只告警：基线是增强，不能阻断蒸馏流水线。
+        try:
+            from app.style.humor_baseline import from_chapters
+            from app.style.rule_induction import _chapter_texts
+
+            humor_baseline = from_chapters(_chapter_texts(db, novel_id))
+            _save_state(db, novel, humor_baseline=humor_baseline)
+        except Exception as exc:  # noqa: BLE001 —— 基线失败不影响主流程
+            logger.warning("笑点基线计算失败 novel=%s: %s", novel_id, exc)
+
         # —— 2. 场景类型：重新发现，避免沿用旧题材的固定类型 ——
         from app.style.scene_types import ensure_scene_types
 

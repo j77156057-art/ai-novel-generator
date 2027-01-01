@@ -673,19 +673,19 @@ def get_text_gate_no_generation(project_id: int,
 def get_style_warnings(project_id: int, db: Session = Depends(get_db)) -> dict:
     """v2.1：文风告警历史（按 segment_no 倒序）。
 
-    R90：旧数据源 `projects.style_narrative.style_warnings[]` 已随该列删除，
-    `warning_store` 现在是桩 → 本端点恒返回空历史（形状不变，不 500）。
+    R90 后数据源是新建的 `style_warnings` 表（旧 `projects.style_narrative`
+    JSON 列的替代，只追加、每项目上限 500 条），见 `app.style.warning_store`。
     返回：{warnings, truncated, total}
-    - `truncated=True` 表示已超过 500 条被截断（见 warning_store._MAX_HISTORY）
+    - `truncated=True` 表示历史已到上限、可能被截断
+      （见 warning_store._MAX_HISTORY / is_truncated 的判定口径）
     """
-    _require_project(db, project_id)
+    project = _require_project(db, project_id)
     from app.style import get_style_warnings as _read, is_truncated as _trunc
-    project = db.get(Project, project_id)
-    history = _read(project)
+    history = _read(db, project)
     return {
         "warnings": history,
         "total": len(history),
-        "truncated": _trunc(project),
+        "truncated": _trunc(db, project),
     }
 
 

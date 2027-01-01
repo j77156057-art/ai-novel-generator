@@ -442,6 +442,30 @@ class StyleSceneType(Base):
     )
 
 
+class StyleWarning(Base):
+    """段级文风告警历史（R90 后旧 JSON 列的替代实现；只追加、上限 500）。
+
+    旧存储是 `projects.style_narrative.style_warnings[]` 这个项目级 JSON 数组；
+    该列随旧蒸馏引擎删除（R90）后，段级历史改存本表：一行一条、只追加不改写、
+    每项目最多 500 条（超出按 id 删最旧，见 `app.style.warning_store`）。
+
+    读侧 `GET /kg-v3/style-warnings` 按 `segment_no` 倒序返回 `payload`；
+    `payload` 字段与旧数组条目逐字一致（segment_no / generated_at / percentile /
+    mean_abs_z / worst_features / warn_message / bucket / scale_ratio / chars）。
+    """
+
+    __tablename__ = "style_warnings"
+
+    id = Column(Integer, primary_key=True)
+    project_id = Column(Integer, nullable=False, index=True)
+    segment_no = Column(Integer, nullable=False)
+    #: 触发本次告警的 `Generation.id`（可空：手工/离线调用没有生成记录）。
+    generation_id = Column(Integer, nullable=True)
+    #: 与旧数组条目同构的告警字典（字段见类 docstring）。
+    payload = Column(JSON, nullable=False, default=dict)
+    created_at = Column(DateTime, default=_utcnow)
+
+
 class KgNode(Base):
     """知识图谱节点：角色/坑/关系/章节/世界观物/事件。"""
 

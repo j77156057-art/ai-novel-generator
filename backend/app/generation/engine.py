@@ -5379,17 +5379,62 @@ def _reference_flavor_suppressed(
 _FLAVOR_REPEAT_TRIGGER = 3
 
 
-def _humor_rewrite_reason(project: Project, text: str) -> str | None:
-    """搞怪基调的「自测」判据——**R90 起已退役，恒返回 None**。
+def _humor_rewrite_reason(db, project: Project, text: str) -> str | None:
+    """搞怪基调的「自测」判据：笑点不足或结构跑偏时返回一条重写理由。
 
-    基准来自项目级文风档案的 `audit_metrics`（「笑点」/「纯对白段占比」），
-    该列已随旧蒸馏引擎删除（R90），没有任何新数据源能提供「语料笑点基线」。
-    恒返回 None 等价于旧行为里「参考语料没有笑点基线 → 整条不触发」的分支，
-    保留函数只为调用点（`_rewrite_rounds`）不改签名。
+    基准**从书级笑点基线取**（`app.style.humor_baseline.for_project`）：优先读
+    语料流水线落库的 `pipeline_json["humor_baseline"]`，没有就从 `NovelChunk`
+    现算；多本参考书按章数加权。不再读旧项目级档案（`style_narrative`
+    的 `audit_metrics` 列已随旧蒸馏引擎删除，R90）。
 
-    技能化的替代路径：`_humor_rewrite_block` 仍会注入新引擎书级「幽默手法」卡。
+    两条判据（任一命中即重写）：
+    1. 笑点密度 < 语料基准的 50%——第 33 章实测 0.00 vs 参考 0.97；
+    2. 纯对白段占比 > 语料基准 + 0.15——第 33 章 26.9% vs 参考 0.8%，
+       这是「剧本式对白流」的量化特征。
+
+    只在搞怪基调下生效：温情/正剧项目不该被要求加笑点。基线缺失或密度 ≤ 0
+    （参考语料本身没有笑点）时整条不触发，与旧行为一致。
     """
-    # 旧档案（`style_narrative.audit_metrics`）已删除（R90）：没有可用的语料笑点基线。
+    if project is None:
+        # 调度层（`_rewrite_rounds`）允许不传项目：没有项目就没有基调与语料基准，
+        # 幽默判据整条不触发，不能因此抛 AttributeError 打断重写调度。
+        return None
+    if "情感基调：搞怪" not in (
+        tone_directive(getattr(project, "premise", None)) or ""
+    ):
+        return None
+    try:
+        from app.style import humor_baseline
+
+        baseline = humor_baseline.for_project(db, project)
+    except Exception as exc:  # noqa: BLE001 —— 基线是增强，读不到就不触发
+        logging.getLogger(__name__).warning("笑点基线读取失败: %s", exc)
+        return None
+    if not isinstance(baseline, dict):
+        return None
+    base = baseline.get("笑点密度千字")
+    if isinstance(base, bool) or not isinstance(base, (int, float)):
+        return None
+    if float(base) <= 0:
+        return None
+    prof = stylometry.humor_profile(text or "")
+    got = float(prof.get("笑点密度千字") or 0.0)
+    if got < float(base) * 0.5:
+        return (
+            f"笑点密度 {got:.2f}/千字，低于参考语料 {float(base):.2f}/千字的 50%："
+            "把笑点写进叙述（内心吐槽、荒诞比喻、错位反应），不要靠堆对白"
+        )
+    base_pure = baseline.get("纯对白段占比")
+    pure = float(prof.get("纯对白段占比") or 0.0)
+    if (
+        not isinstance(base_pure, bool)
+        and isinstance(base_pure, (int, float))
+        and pure > float(base_pure) + 0.15
+    ):
+        return (
+            f"纯对白段占 {pure:.0%}，参考语料只有 {float(base_pure):.0%}："
+            "这是剧本式对白流，把对白并进带动作/神态的叙述段"
+        )
     return None
 
 
@@ -7406,7 +7451,7 @@ def _rewrite_rounds(
         # 剧本式对白流（纯对白段远超参考），就把它变成一条重写理由。
         # 这是「agent 自测迭代」的入口：生成 → 量笑点 → 不达标就带着具体
         # 缺口重写，而不是靠人手写提示词。
-        humor_reason = _humor_rewrite_reason(project, text)
+        humor_reason = _humor_rewrite_reason(db, project, text)
         if humor_reason:
             need = True
             reasons = reasons + [humor_reason]
@@ -7572,7 +7617,7 @@ def _rewrite_rounds(
                 reasons = reasons + coh
             # 第二轮同样要带「怎么造笑点」：第一轮可能只改了结构没加笑点，
             # 下一轮若只给「笑点不够」又会退化成堆对白。
-            humor_reason = _humor_rewrite_reason(project, text)
+            humor_reason = _humor_rewrite_reason(db, project, text)
             if humor_reason:
                 need = True
                 reasons = reasons + [humor_reason]
@@ -11586,12 +11631,13 @@ def _generate_next_segment_once(
         fresh_start=fresh_start, kg_swallow_errors=False,
     )
     style_warning = after["style_warning"]
-    # v2.1 的段级告警历史存在 `projects.style_narrative` 里，该列已删除（R90）：
-    # `append_style_warning` 现在是 no-op 桩，保留调用只为将来换新存储时不改调用点。
+    # 段级告警历史落 `style_warnings` 表（R90 后旧 `projects.style_narrative` 列的
+    # 替代）：带上 generation_id，便于回查告警是哪次生成触发的。
     if style_warning:
         try:
             from app.style import append_style_warning
-            append_style_warning(db, project, segment_no, style_warning)
+            append_style_warning(
+                db, project, segment_no, style_warning, generation_id=gen.id)
         except Exception:  # noqa: BLE001 —— 告警落库失败绝不能阻断生成主流程
             logging.getLogger(__name__).warning(
                 "style_warning 落库失败 (seg %s): %s", segment_no, style_warning,
@@ -12708,7 +12754,7 @@ def regenerate_segment_stream(
     # 搞怪基调自测（2026-12-07）：重生成路径也必须算幽默判据，否则
     # 「笑点不足」不会启动重写轮——真机第 34 章重写后 rewrite_rounds 为空，
     # 正文一字未改，笑点仍是 0。与续写路径 `_rewrite_rounds` 入口同口径。
-    _regen_humor_reason = _humor_rewrite_reason(project, text)
+    _regen_humor_reason = _humor_rewrite_reason(db, project, text)
     if _regen_humor_reason:
         _style_need = True
         _reasons = _reasons + [_regen_humor_reason]

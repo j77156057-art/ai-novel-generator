@@ -4,8 +4,8 @@ import hashlib
 import json
 import uuid
 from datetime import datetime, timezone
-from sqlalchemy import select
-from app.models import Project, NovelChunk, AgentRun, Evidence
+from sqlalchemy import select, func
+from app.models import Project, NovelChunk, StyleVoiceCard, AgentRun, Evidence
 from app.agent_run_meta import attach_task
 from app.agents.diagnostic_skills import CAPABILITIES, load_skill, ROLES
 
@@ -39,7 +39,7 @@ def _scope(db, project_id, scope):
     project = db.get(Project, project_id)
     if project is None:
         raise PermissionError('project_not_found')
-    if not isinstance(scope, dict) or set(scope) - {'novel_ids', 'character', 'cursor', 'limit', 'segment_nos', 'inventory_kinds'}:
+    if not isinstance(scope, dict) or set(scope) - {'novel_ids', 'character', 'aliases', 'cursor', 'limit', 'segment_nos', 'inventory_kinds'}:
         raise ValueError('invalid_scope')
     authorized = [int(x) for x in (project.reference_novel_ids or [])]
     ids = scope.get('novel_ids', authorized)
@@ -52,7 +52,133 @@ def _scope(db, project_id, scope):
     character = scope.get('character', '')
     if not isinstance(character, str) or len(character) > 100:
         raise ValueError('invalid_character')
+    # 别名只用于把调用方给的角色名对到声纹卡（卡名或卡内别名），不放宽语料范围。
+    aliases = scope.get('aliases', [])
+    if (not isinstance(aliases, list) or len(aliases) > 20
+            or any(not isinstance(alias, str) or not alias or len(alias) > 100 for alias in aliases)):
+        raise ValueError('invalid_aliases')
     return project, ids, cursor, limit
+
+
+#: `read_distill_evidence` 的数据源（R90 之后）。
+#:
+#: 旧的项目级 L2 角色账本（`projects.style_narrative.characters` 里带 evidence 的
+#: claim）随 R90 删除；新引擎留下的是**书级逐字产物**：`StyleVoiceCard.lines`
+#: 的 text 是参考书原文里该角色的台词样本。它只能证明「这本书里这个角色说过
+#: 这句话、能回查到 chunk」，**不是**旧 profile claim 账本：没有字段/时点/人称
+#: 归纳，也不构成语义证明（`semantic_status` 仍恒为 unknown）。
+VOICE_CLAIM_SOURCE = 'style_voice_cards.lines（书级台词样本；非旧 profile claim 账本）'
+VOICE_CLAIM_FIELD = '参考书角色台词样本'
+MAX_QUOTE_CHARS = 2000
+
+
+def _voice_line_text(line) -> str:
+    """声纹卡的 `lines` 约定是 `{text, nouns}`；只认原文文本，其它形状不猜。"""
+    if isinstance(line, str):
+        return line
+    if not isinstance(line, dict):
+        return ''
+    value = line.get('text')
+    return value if isinstance(value, str) else ''
+
+
+def _voice_card_aliases(card: StyleVoiceCard) -> set[str]:
+    stored = card.scope if isinstance(card.scope, dict) else {}
+    return {alias for alias in (stored.get('aliases') or [])
+            if isinstance(alias, str) and alias}
+
+
+def _voice_line_location(db, novel_id: int, quote: str) -> dict | None:
+    """第一个包含 quote 的 chunk。用 SQLite `instr`，quote 里的 `%`/`_` 按字面匹配。"""
+    if not quote:
+        return None
+    row = db.scalars(select(NovelChunk).where(
+        NovelChunk.novel_id == novel_id,
+        func.instr(NovelChunk.text, quote) > 0,
+    ).order_by(NovelChunk.idx, NovelChunk.id).limit(1)).first()
+    if row is None:
+        return None
+    start = (row.text or '').find(quote)
+    if start < 0:       # instr 命中但 find 落空：不编造偏移。
+        return None
+    return {'chunk_id': row.id, 'chapter': row.chapter_no,
+            'start': start, 'end': start + len(quote)}
+
+
+def _read_voice_claims(db, ids, *, character: str = '', aliases=(), cursor: int = 0,
+                       limit: int = 5):
+    """读书级声纹卡台词样本 → 逐字 claim（claim 级分页）。只读。
+
+    来源语义：`StyleVoiceCard.lines` 是**参考书原文的角色台词**，不是模型归纳；
+    找不到 chunk 位置时 `quote_locations=[]`，不给假坐标。
+    """
+    novel_ids = [int(novel_id) for novel_id in ids]
+    aliases = [alias for alias in (aliases or []) if isinstance(alias, str) and alias]
+    wanted = {character} | set(aliases)
+    wanted.discard('')
+    cards: list[StyleVoiceCard] = []
+    if novel_ids:
+        rows = db.scalars(select(StyleVoiceCard).where(
+            StyleVoiceCard.novel_id.in_(novel_ids),
+            StyleVoiceCard.status == 'active',
+        ).order_by(StyleVoiceCard.novel_id, StyleVoiceCard.id)).all()
+        # 不指定角色时取全部卡；指定时按卡名或卡内别名（scope.aliases）匹配。
+        cards = [card for card in rows
+                 if not wanted or str(card.name or '') in wanted
+                 or _voice_card_aliases(card) & wanted]
+    selected: list[tuple[StyleVoiceCard, int, str]] = []
+    for card in cards:
+        for index, line in enumerate(card.lines or []):
+            text = _voice_line_text(line)
+            if text and text.strip():           # 空/纯空白文本不是证据
+                selected.append((card, index, text))
+    page = selected[cursor:cursor + limit]
+    claims = []
+    for card, index, text in page:
+        # 逐字证据只截断给模型的输入上限；超长行标记 oversized，且不据此算坐标。
+        oversized = len(text) > MAX_QUOTE_CHARS
+        quote = text[:MAX_QUOTE_CHARS]
+        location = None if oversized else _voice_line_location(db, card.novel_id, quote)
+        locations = [location] if location else []
+        claims.append({
+            'claim_ref': f"v:{card.novel_id}:{card.name}:{index}",
+            'name': card.name, 'novel_id': card.novel_id,
+            'field': VOICE_CLAIM_FIELD,
+            'value': quote, 'quote': quote,
+            'chapter': locations[0]['chapter'] if locations else None,
+            'verification': {'source': 'style_voice_cards.lines', 'verbatim': True},
+            'kind': 'voice_line', 'status': 'verbatim_sample',
+            'quote_locations': locations,
+            'semantic_status': 'unknown', 'oversized': oversized,
+        })
+    missing_novels = sorted(set(novel_ids) - {card.novel_id for card in cards})
+    next_cursor = cursor + limit if cursor + limit < len(selected) else None
+    # 「没有数据」不等于「查完了」：项目有书但无台词、书级覆盖缺口、分页未完，
+    # 都要显式标成未完成，不能让上游把空结果读成通过。
+    reasons = []
+    if not novel_ids:
+        reasons.append('no_reference_books')
+    if not selected:
+        reasons.append('no_voice_lines_for_character' if wanted else 'no_voice_lines')
+    if cursor != 0 or next_cursor is not None:
+        reasons.append('partial_page')
+    if missing_novels:
+        reasons.append('voices_missing_for_novels')
+    data = {'claims': claims, 'warning': 'quote_location_is_not_semantic_proof'}
+    coverage = {
+        'source': VOICE_CLAIM_SOURCE,
+        'total': len(selected), 'returned': len(claims),
+        'next_cursor': next_cursor, 'complete': not reasons,
+        'character': character, 'aliases': aliases,
+        'cards': len(cards), 'missing_novels': missing_novels,
+        'semantic_status': 'unknown', 'reason': ','.join(reasons) or None,
+    }
+    fingerprint = digest({'source': 'style_voice_cards.lines', 'entries': [
+        {'novel_id': card.novel_id, 'name': card.name, 'card_id': card.card_id,
+         'index': index, 'quote': text[:MAX_QUOTE_CHARS],
+         'oversized': len(text) > MAX_QUOTE_CHARS}
+        for card, index, text in selected]})
+    return data, coverage, fingerprint
 
 
 def read_capability(db, project_id: int, capability_id: str, scope: dict) -> dict:
@@ -158,48 +284,14 @@ def read_capability(db, project_id: int, capability_id: str, scope: dict) -> dic
                             blocking=stats.get('blocking', 0))
         else:
             # R90：旧项目级档案的 `characters`（带 evidence 的 L2 角色账本）已随
-            # `projects.style_narrative` 列删除，这里没有数据源 → 恒空。
-            # 新引擎的等价产物是书级 `StyleCharacterProfile`（六字段，无逐字证据）；
-            # 若要恢复本能力的证据绑定，应改读该表并重定 evidence 口径（待产品决定）。
-            characters: list = []
-            selected = []
-            for character in characters:
-                if not isinstance(character, dict) or character.get('novel_id') not in ids:
-                    continue
-                if scope.get('character') and character.get('name') != scope['character']:
-                    continue
-                for index, claim in enumerate(character.get('evidence') or []):
-                    if isinstance(claim, dict):
-                        selected.append((character, index, claim))
-            claims = []
-            for character, index, claim in selected[cursor:cursor+limit]:
-                quote = claim.get('quote')
-                if not isinstance(quote,str): quote = ''
-                # Bound model input; oversized claims remain visible as unresolved metadata.
-                chapter = claim.get('chapter')
-                import re
-                token = re.fullmatch(r'(?:第)?([0-9]+)(?:章)?',str(chapter))
-                ch = int(token.group(1)) if token else None
-                locations=[]
-                if quote and len(quote) <= 2000 and ch is not None:
-                    rows=db.scalars(select(NovelChunk).where(NovelChunk.novel_id==character['novel_id'],
-                        NovelChunk.chapter_no==ch).order_by(NovelChunk.idx,NovelChunk.id))
-                    for row in rows:
-                        start=row.text.find(quote)
-                        if start >= 0:
-                            locations.append({'chunk_id':row.id,'chapter':ch,'start':start,'end':start+len(quote)})
-                claims.append({'claim_ref':f"l2:{character['novel_id']}:{character.get('name')}:{index}",
-                    'name':character.get('name'),'novel_id':character['novel_id'],
-                    'field':str(claim.get('field',''))[:100], 'value':str(claim.get('value',''))[:500],
-                    'quote':quote[:2000], 'chapter':chapter,
-                    'verification':claim.get('verification'), 'kind':claim.get('kind'),
-                    'status':claim.get('status'), 'quote_locations':locations,
-                    'semantic_status':'unknown', 'oversized':len(quote)>2000})
-            data={'claims':claims, 'warning':'quote_location_is_not_semantic_proof'}
-            coverage.update(source='retired:Project.style_narrative.characters.evidence', total=len(selected),
-                returned=len(claims), next_cursor=cursor+limit if cursor+limit<len(selected) else None,
-                complete=cursor==0 and len(claims)==len(selected), character=scope.get('character',''))
-            fingerprint=digest({'claims':selected,'source_locations':claims})
+            # `projects.style_narrative` 列删除！新引擎可接的是**书级逐字数据**：
+            # `StyleVoiceCard.lines`（参考书原文台词样本）+ 卡名/卡内别名。
+            # 它能恢复「角色台词逐字证据 + 回查 chunk 位置」，但**不是**旧 profile
+            # claim 账本：没有字段/时点/人称归纳，`semantic_status` 恒为 unknown。
+            data, voice_coverage, fingerprint = _read_voice_claims(
+                db, ids, character=scope.get('character', ''),
+                aliases=scope.get('aliases') or [], cursor=cursor, limit=limit)
+            coverage.update(voice_coverage)
         return {'evidence_ref':f'{capability_id}:{digest([project_id,scope])[:16]}',
                 'capability':capability_id, 'capability_version':cap.version,
                 'input_fingerprint':fingerprint, 'coverage':coverage, 'data':data}

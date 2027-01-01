@@ -33,13 +33,26 @@ class ReadBoundaryTests(unittest.TestCase):
         from sqlalchemy import create_engine
         from sqlalchemy.orm import Session
         from app.db import Base
-        from app.models import Project, RawNovel, NovelChunk
+        from app.models import Project, RawNovel, NovelChunk, StyleVoiceCard
         self.engine = create_engine('sqlite://')
         Base.metadata.create_all(self.engine)
         self.db = Session(self.engine)
         self.db.add_all([RawNovel(id=1, title='fixture'), RawNovel(id=2, title='other'),
                         NovelChunk(id=1, novel_id=1, chapter_no=1, idx=0, text='小林说道：“我来核对账簿。”'),
-                        Project(id=1, title='scope', reference_novel_ids=[1])])
+                        NovelChunk(id=2, novel_id=1, chapter_no=2, idx=1,
+                                   text='老周说：“本周进度100%_已复核。”'),
+                        StyleVoiceCard(novel_id=1, card_id='vc-xiaolin', name='小林', status='active',
+                                       scope={'characters': ['小林'], 'aliases': ['林账房']},
+                                       lines=[{'text': '我来核对账簿。', 'nouns': []},
+                                              {'text': '我从不赊账。', 'nouns': []}]),
+                        StyleVoiceCard(novel_id=1, card_id='vc-laozhou', name='老周', status='active',
+                                       lines=[{'text': '账目明日再看。', 'nouns': []}]),
+                        StyleVoiceCard(novel_id=1, card_id='vc-zhou', name='周会计', status='active',
+                                       lines=[{'text': '进度100%_已复核', 'nouns': []}]),
+                        Project(id=1, title='scope', reference_novel_ids=[1]),
+                        Project(id=2, title='no-voice', reference_novel_ids=[2]),
+                        Project(id=3, title='multi', reference_novel_ids=[1, 2]),
+                        Project(id=4, title='no-books', reference_novel_ids=[])])
         self.db.commit()
 
     def tearDown(self):
@@ -47,8 +60,9 @@ class ReadBoundaryTests(unittest.TestCase):
         self.engine.dispose()
 
     def test_scope_quote_and_business_read_only(self):
-        from app.agents.diagnostic import read_capability
+        from app.agents.diagnostic import read_capability, VOICE_CLAIM_SOURCE
         from sqlalchemy import event
+        from app.models import NovelChunk
         writes=[]
         def guard(conn, cursor, statement, parameters, context, executemany):
             if statement.lstrip().split()[0].upper() in {'UPDATE','DELETE','INSERT','CREATE','ALTER'}:
@@ -56,16 +70,112 @@ class ReadBoundaryTests(unittest.TestCase):
                 raise AssertionError('business write')
         event.listen(self.engine, 'before_cursor_execute', guard)
         result=read_capability(self.db, 1, 'read_distill_evidence', {'novel_ids':[1], 'character':'小林'})
-        # R90：旧项目级档案（含带 evidence 的 L2 角色账本）已删除 → 证据绑定恒空。
+        # R90：旧项目级 L2 角色账本已删除；证据改读书级声纹卡台词（逐字、可回查）。
         claims=result['data']['claims']
-        self.assertEqual(claims, [])
-        self.assertEqual(result['coverage']['returned'],0)
-        self.assertTrue(result['coverage']['source'].startswith('retired:'))
+        self.assertEqual(len(claims), 2)
+        first=claims[0]
+        self.assertEqual(first['claim_ref'], 'v:1:小林:0')
+        self.assertEqual(first['name'], '小林')
+        self.assertEqual(first['novel_id'], 1)
+        self.assertEqual(first['field'], '参考书角色台词样本')
+        self.assertEqual(first['quote'], '我来核对账簿。')
+        self.assertIn(first['quote'], first['value'])
+        self.assertEqual(first['verification'], {'source': 'style_voice_cards.lines', 'verbatim': True})
+        self.assertEqual(first['kind'], 'voice_line')
+        self.assertEqual(first['status'], 'verbatim_sample')
+        self.assertEqual(first['semantic_status'], 'unknown')
+        self.assertFalse(first['oversized'])
+        self.assertEqual(len(first['quote_locations']), 1)
+        location=first['quote_locations'][0]
+        self.assertEqual(location['chunk_id'], 1)
+        self.assertEqual(location['chapter'], 1)
+        self.assertEqual(first['chapter'], 1)
+        chunk_text=self.db.get(NovelChunk, 1).text
+        self.assertEqual(chunk_text[location['start']:location['end']], first['quote'])
+        # 第二条台词不在 chunk 里：给空坐标，不编造位置。
+        self.assertEqual(claims[1]['claim_ref'], 'v:1:小林:1')
+        self.assertEqual(claims[1]['quote_locations'], [])
+        self.assertIsNone(claims[1]['chapter'])
+        coverage=result['coverage']
+        self.assertEqual(coverage['source'], VOICE_CLAIM_SOURCE)
+        self.assertEqual(coverage['total'], 2)
+        self.assertEqual(coverage['returned'], 2)
+        self.assertIsNone(coverage['next_cursor'])
+        self.assertTrue(coverage['complete'])
+        self.assertEqual(coverage['character'], '小林')
         with self.assertRaises(PermissionError):
             read_capability(self.db,1,'read_distill_evidence',{'novel_ids':[2]})
+        with self.assertRaisesRegex(ValueError,'invalid_aliases'):
+            read_capability(self.db,1,'read_distill_evidence',{'aliases':[1]})
         for cap in ['inspect_timeline_state','inspect_narrative_binding']:
             self.assertIn('input_fingerprint', read_capability(self.db,1,cap,{}))
         self.assertEqual(writes,[])
+
+    def test_voice_lines_filter_aliases_and_paging(self):
+        from app.agents.diagnostic import read_capability
+        # 卡内别名也能把角色名对到声纹卡。
+        alias=read_capability(self.db, 1, 'read_distill_evidence', {'novel_ids':[1], 'aliases':['林账房']})
+        self.assertEqual([c['name'] for c in alias['data']['claims']], ['小林', '小林'])
+        self.assertTrue(alias['coverage']['complete'])
+        # 未匹配到卡的角色：没有证据，也不假装覆盖完成。
+        missing=read_capability(self.db, 1, 'read_distill_evidence', {'novel_ids':[1], 'character':'查无此人'})
+        self.assertEqual(missing['data']['claims'], [])
+        self.assertFalse(missing['coverage']['complete'])
+        self.assertIn('no_voice_lines_for_character', missing['coverage']['reason'])
+        # claim 级分页：total 覆盖全部台词，next_cursor 只在还有下一页时给出。
+        page=read_capability(self.db, 1, 'read_distill_evidence', {'novel_ids':[1], 'character':'小林', 'limit':1})
+        self.assertEqual(len(page['data']['claims']), 1)
+        self.assertEqual(page['coverage']['next_cursor'], 1)
+        self.assertFalse(page['coverage']['complete'])
+        tail=read_capability(self.db, 1, 'read_distill_evidence',
+                             {'novel_ids':[1], 'character':'小林', 'cursor':1, 'limit':1})
+        self.assertEqual(len(tail['data']['claims']), 1)
+        self.assertIsNone(tail['coverage']['next_cursor'])
+        self.assertFalse(tail['coverage']['complete'])
+        # 部分参考书没有声纹台词：覆盖缺口要明说，不并进「完成」。
+        partial=read_capability(self.db, 3, 'read_distill_evidence', {})
+        self.assertEqual(partial['coverage']['missing_novels'], [2])
+        self.assertFalse(partial['coverage']['complete'])
+        self.assertIn('voices_missing_for_novels', partial['coverage']['reason'])
+
+    def test_voice_claims_without_cards_are_incomplete_not_error(self):
+        from app.agents.diagnostic import read_capability
+        empty=read_capability(self.db, 2, 'read_distill_evidence', {})
+        self.assertEqual(empty['data']['claims'], [])
+        self.assertEqual(empty['coverage']['total'], 0)
+        self.assertFalse(empty['coverage']['complete'])
+        self.assertIn('no_voice_lines', empty['coverage']['reason'])
+        no_books=read_capability(self.db, 4, 'read_distill_evidence', {})
+        self.assertEqual(no_books['data']['claims'], [])
+        self.assertFalse(no_books['coverage']['complete'])
+        self.assertIn('no_reference_books', no_books['coverage']['reason'])
+
+    def test_voice_quote_with_sql_wildcards_is_matched_literally(self):
+        from app.agents.diagnostic import read_capability
+        result=read_capability(self.db, 1, 'read_distill_evidence', {'novel_ids':[1], 'character':'周会计'})
+        claim=result['data']['claims'][0]
+        self.assertEqual(claim['quote'], '进度100%_已复核')
+        self.assertEqual(len(claim['quote_locations']), 1)
+        location=claim['quote_locations'][0]
+        self.assertEqual(location['chunk_id'], 2)
+        self.assertEqual(location['chapter'], 2)
+        self.assertEqual(claim['chapter'], 2)
+
+    def test_diagnostic_claim_review_exposes_voice_line_claims(self):
+        from app.agents.diagnostic import run_diagnostic_task, VOICE_CLAIM_SOURCE
+        class P:
+            model='unit'
+            def chat(self,*args): return '{"assessment":"unknown","reason":"verbatim sample only"}'
+        report=run_diagnostic_task(self.db, 1, task_type='claim_review', novel_ids=[1], character='小林',
+                                   allow_experimental=True, provider=P())
+        observation=report['observations'][0]
+        self.assertEqual(observation['capability'], 'read_distill_evidence')
+        claims=observation['data']['claims']
+        self.assertEqual([c['quote'] for c in claims], ['我来核对账簿。', '我从不赊账。'])
+        self.assertEqual(claims[0]['quote_locations'][0]['chunk_id'], 1)
+        self.assertTrue(observation['coverage']['complete'])
+        self.assertEqual(observation['coverage']['source'], VOICE_CLAIM_SOURCE)
+        self.assertEqual(report['status'], 'completed')
 
     def test_run_logs_exact_evidence_scope_and_failed_manifest(self):
         import json
