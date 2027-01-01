@@ -642,9 +642,9 @@ docker-compose.yml   单容器 + SQLite（可选 postgres profile）
 
 ## 测试与质量
 
-仓库以“可复现的验证”为一等公民。最近一次全量门禁（2027-01-01，隔离 worktree，HEAD `6caf38d`）：
+仓库以“可复现的验证”为一等公民。最近一次全量门禁（2027-01-01，隔离 worktree，HEAD `97989a1`）：
 
-- **后端**：6,854 条 pytest 用例通过（0 failed / 0 errors / 0 skipped；1479.255s / 24m39s；XML SHA-256 `7D4E866F7A0EB1F24CF2EF7EEEF99E629809F105C59236A467E41451FCCDA387`）
+- **后端**：6,844 条 pytest 用例通过（0 failed / 0 errors / 0 skipped；1607.541s / 26m47s；XML SHA-256 `6A4D567AF1200483EC7B97380084BA9E7C63E6117D513C7BB15EEDBDBC8E58F0`）
 - **前端**：72 个测试文件 / 621 条用例通过；`vue-tsc --noEmit` 与生产构建通过（构建后已清理 `dist`）
 - **端到端**：关键链路另有真实浏览器 E2E 验证（创作工坊、章节视图、设定面板、写作面板清单、引擎工坊隔离门禁与审批等）
 
@@ -717,3 +717,12 @@ npm run build
 - **整文件删除** `style/narrative.py`（7486 行）、`style/narrative_conflicts.py`、`style/forbidden_usage.py`、`retrieval/build_cards.py` 及 21 个只测旧行为的测试；23 个测试改 import 到共享模块。合计 **72 文件、+310/−15859（净 −15549 行）**，删除 26 个文件。
 - 保留只读端点 `GET /distill/jobs`、`GET /distill/jobs/{id}`（书摘要/深画像复用）与 `projects.style_narrative` 历史列；角色个性端点不动。
 - 验证：`compileall app`、`import app.main` 通过；前端 `vue-tsc` exit 0、`vite build` exit 0（9.28s）、完整 vitest 72 文件 / 621 条全过；`--collect-only` 475 文件 / 6854 用例（R87 7063，−209）；全量门禁 **tests=6854 failures=0 errors=0 skipped=0，1479.255s（24m39s）**（首轮在 `2003295` 抓到 1 条旧契约断言，`6caf38d` 只改该测试后重跑全绿；XML SHA-256 `7D4E866F…A387`）；代码提交 `d0b6a8b` + `2003295` + `6caf38d`，CI `53136316809` **success**（backend/frontend 均 success）。
+
+### Round 89：删除旧检索目录链、作者自查回路与旧档案角色读取（代码收口 step 7f-4，2027-01-01，未发版）
+
+- **删掉旧文风档案最后的运行时消费面**：五级目录/卡表检索链 11 个模块（`catalog_store` / `catalog_config` / `catalog_paths` / `l4_lexicon` / `rule_text` / `skeleton` / `adoption` / `anchor` / `tools` / `trace` / `budget`，−3731 行）、默认关闭的写后作者自查 `generation/author_research.py`（−555）、轨迹监察 `agents/inspection.py`（−288）。
+- **助手失去 6 个只读工具**：`browse` / `search` / `rule` / `anchor` / `similar` / `inspect_retrieval_trace`（registry −295 行、白名单 65→59、动作目录 −2 项）；`retrieval_logs` 不再写入新行（表保留）。
+- **旧档案角色读取全下线**：`style/layers.py`（134 行）与 4 个调用点（角色卡参考语料、章纲结构规划旧结构维、角色扮演旧档案/声音词典、`/roleplay/characters` 参考书角色组）；`engine._backfill_character_evidence` 删除；生成提示词的【检索目录】骨架块与 `catalog_skeleton` 参数删除。
+- **死配置清理**：`auto_build_catalog` / `auto_discover_dimensions` / `distill_investigation`（全仓零消费）删除；前端 `AssistantDataDetail` 删 6 个工具标签。
+- 合计 **32 文件、+62/−6025（净 −5963 行）**，删除 14 个后端文件；保留 `retrieval/bm25` / `search` / `strategies` / `views` / `brief`（新引擎与联网搜索仍在用）。
+- 验证：`compileall app`、`import app.main` 通过；`--collect-only` 475 文件 / 6844 用例（R88 6854，−10）；前端 `vue-tsc` exit 0、`vite build` exit 0（12.49s）、完整 vitest 72 文件 / 621 条全过；后端定向两批 34 文件全过；全量门禁首轮 `6100515` 抓到 legacy 并发压测的 SQLite 写锁（旧轨迹写库删除后长事务暴露），`97989a1` 在 QA 建 run 后显式 commit 修复（压测 20/20、耗时 6.0s→1.38s），重跑全量门禁 **tests=6844 failures=0 errors=0 skipped=0，1607.541s（26m47s）**（首轮 `6100515` 1 条并发写锁失败，`97989a1` 修复后重跑全绿；XML SHA-256 `6A4D567A…58F0`）；代码提交 `835e09a` + `6100515` + `97989a1`。

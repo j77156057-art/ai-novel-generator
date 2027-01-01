@@ -3,6 +3,29 @@
 格式：`## 版本（YYYY-MM-DD）` + 分组条目（新增 / 变更 / 修复 / 安全）。
 版本号与根目录 `VERSION` 一致，`/healthz` 的 `version` 字段就是它。
 
+## Round 89：删除旧检索目录链、作者自查回路与旧档案角色读取（代码收口 step 7f-4，2027-01-01，未发版）
+
+### 删除
+
+- 旧目录/卡表链 11 个模块：`retrieval/catalog_store`、`catalog_config`、`catalog_paths`、`l4_lexicon`、`rule_text`、`skeleton`、`adoption`、`anchor`、`tools`、`trace`、`budget`（-3731 行）；
+- 写后作者自查 `generation/author_research.py` 与 `author_research_enabled` 配置（-555 行）；engine 两处调用块与 quality 字段同步删除；
+- 轨迹监察 `agents/inspection.py`（-288 行）与助手 6 个只读工具（browse/search/rule/anchor/similar/inspect_retrieval_trace）；registry 轨迹写入机制（-295 行）与动作目录 2 项；
+- `style/layers.py`（-134 行）与 4 个旧档案调用点（角色卡参考语料 / 章纲结构规划旧结构维 / 角色扮演旧档案与声音词典 / `/roleplay/characters` 参考书角色组）；`engine._backfill_character_evidence`；
+- 生成提示词【检索目录】骨架块与 `catalog_skeleton` 参数；死配置 `auto_build_catalog` / `auto_discover_dimensions` / `distill_investigation`；
+- 前端 `AssistantDataDetail` 6 个工具标签；测试 6 文件 -147 行。
+
+### 说明
+
+- 合计 **32 文件、+62/-6025（净 -5963 行）**，删除 14 个后端文件；保留 `retrieval/bm25` / `search` / `strategies` / `views` / `brief` 与 `retrieval_logs` 表。
+- 代码提交 `835e09a` + 测试同步 `6100515` + 并发写锁修复 `97989a1`。
+
+### 验证
+
+- `compileall app`、`import app.main` 通过；`--collect-only` 475 文件 / 6844 用例（R88 6854，-10）；
+- 前端 typecheck / vitest（72 文件 / 621 条）/ build 全过；后端定向 34 文件全过；
+- 首轮门禁 `6100515`：`tests=6844 failures=1`（legacy 并发 QA 脚本 SQLite `database is locked`）；`97989a1` 在 `assistant/qa` 建 run 后显式 commit（running 先落库再收证据），压测 2 次 20/20 通过（6.0s → 1.38s）；
+- 全量门禁（`97989a1`，隔离 worktree）：**tests=6844 failures=0 errors=0 skipped=0，1607.541s（26m47s）**（XML SHA-256 `6A4D567AF1200483EC7B97380084BA9E7C63E6117D513C7BB15EEDBDBC8E58F0`）。
+
 ## Round 88：旧文风蒸馏引擎彻底删除（代码收口 step 7f-3，2027-01-01，未发版）
 
 ### 删除
