@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
 from collections import Counter
 from datetime import datetime, timezone
@@ -37,6 +38,9 @@ from app.style.scene_types import (
 )
 from app.style.story_map import _merge_group, load_scene_bodies, load_story_map
 from sqlalchemy import select
+
+
+logger = logging.getLogger(__name__)
 
 
 #: 定向补卡至少要几个同类型场景：太少时正负例都不可信，交给低频淘汰。
@@ -117,13 +121,77 @@ def _card_novel_id(card: StyleRuleCard) -> int:
         return 0
 
 
-def _json(raw: str) -> dict:
+def _json(raw: str) -> dict | list:
+    """解析模型返回的 JSON 值：**对象或顶层数组都接受**。
+
+    R90 端到端验收实测：模型会按「3–5 条规则」直接输出顶层 JSON 数组
+    `[{rule, dim, scope, evidence, …}, …]`，而不是提示词要求的
+    `{"rules": [...]}` 对象。旧实现只按「首个 `{` 到末个 `}`」切片，
+    数组会被拼成 `{…},{…}` → `JSONDecodeError: Extra data`，规则归纳
+    因此静默 0 条（active 卡 0 张，生成被就绪门禁拒绝）。
+
+    这里改为：剥掉 ```json 围栏后，对文本里出现的每个 `{` / `[` 起点用
+    `JSONDecoder().raw_decode` 尝试解析**一个完整 JSON 值**，返回首个
+    对象/数组；尾随的解释文字不再参与解析。都失败时仍抛 ValueError，
+    消息保留「模型输出不是 JSON」。
+    """
     text = str(raw or "").strip()
     text = re.sub(r"^```(?:json)?\s*|```$", "", text, flags=re.M).strip()
-    start, end = text.find("{"), text.rfind("}")
-    if start < 0 or end <= start:
-        raise ValueError("模型输出不是 JSON 对象")
-    return json.loads(text[start:end + 1])
+    starts = [pos for pos, ch in enumerate(text) if ch in "{["]
+    if not starts:
+        raise ValueError("模型输出不是 JSON")
+    decoder = json.JSONDecoder()
+    last_error: json.JSONDecodeError | None = None
+    for start in starts:
+        try:
+            value, _end = decoder.raw_decode(text, start)
+        except json.JSONDecodeError as exc:
+            last_error = exc
+            continue
+        if isinstance(value, (dict, list)):
+            return value
+    raise ValueError(f"模型输出不是 JSON：{last_error}")
+
+
+def _as_object(data: dict | list) -> dict | None:
+    """把「对象 / 单元素数组包裹的对象」归一成 dict，其它形态返回 None。
+
+    R90 二次实测：同一模型会把 `{"verdicts": [...]}` 包成
+    `[{"verdicts": [...]}]`（数组里只有一个对象）。`_json` 现在允许数组，
+    若调用点只看数组元素，就会把包裹层当成条目本身而丢掉真实字段。
+    """
+    if isinstance(data, dict):
+        return data
+    if isinstance(data, list) and len(data) == 1 and isinstance(data[0], dict):
+        return data[0]
+    return None
+
+
+def _as_list(data: dict | list, key: str) -> list:
+    """按字段取列表：对象取 key；数组本身就是列表；数组包裹对象时展开取 key。
+
+    覆盖模型返回的两种实测形态：
+    - 顶层数组即目标列表（如规则归纳 `[{rule, dim, …}]`）；
+    - 数组里包着一个或多个对象（如验证 `[{"verdicts": [v1]}, {"verdicts": [v2]}, …]`
+      或单条 `[{"verdicts": [v1]}]`）。这时把每个包裹里的 key 列表按顺序拼平。
+
+    key 不存在或值不是列表时返回空列表，按字段缺失处理。
+    """
+    if isinstance(data, dict):
+        value = data.get(key)
+        return value if isinstance(value, list) else []
+    if isinstance(data, list):
+        wrapped = [
+            item[key] for item in data
+            if isinstance(item, dict) and isinstance(item.get(key), list)
+        ]
+        if wrapped:
+            flat: list = []
+            for part in wrapped:
+                flat.extend(part)
+            return flat
+        return data
+    return []
 
 
 def _chapter_texts(db: Session, novel_id: int) -> dict[int, str]:
@@ -199,7 +267,14 @@ def score_reader(provider, chapter_text: str, usage: dict | None = None) -> dict
     raw = provider.chat(system, user)
     try:
         data = _json(raw)
-        return {"score": float(data.get("score") or 0), "reason": str(data.get("reason") or "")}
+        obj = _as_object(data)
+        if obj is None:
+            logger.warning(
+                "读者打分输出无法归一成对象（type=%s），按中间分处理",
+                type(data).__name__,
+            )
+            return {"score": 5.0, "reason": "解析失败"}
+        return {"score": float(obj.get("score") or 0), "reason": str(obj.get("reason") or "")}
     except Exception:  # noqa: BLE001 - 单章打分失败按中间分
         return {"score": 5.0, "reason": "解析失败"}
 
@@ -256,7 +331,8 @@ def induce_rules(provider, high_text: str, low_text: str, *,
     ])
     raw = provider.chat(system, user)
     data = _json(raw)
-    rules = data.get("rules") if isinstance(data, dict) else None
+    # 模型实测两种形态：直接规则数组，或 [{"rules": [...]}] 包一层。
+    rules = _as_list(data, "rules")
     if not isinstance(rules, list):
         return []
     out = []
@@ -320,7 +396,10 @@ def _presence_verdicts(
     ])
     raw = provider.chat(system, user)
     data = _json(raw)
-    verdicts = data.get("verdicts") or []
+    # 实测形态：{"verdicts": [...]}、直接数组、[{"verdicts": [...]}] 包裹。
+    verdicts = _as_list(data, "verdicts")
+    if not isinstance(verdicts, list):
+        verdicts = []
     return {
         int(v.get("index") or 0): v
         for v in verdicts
@@ -548,7 +627,11 @@ def run_induction(
                 focus_dims=focus_dims,
                 all_dims=all_dims,
             )
-        except Exception:  # noqa: BLE001 - 单对失败不阻断其余
+        except Exception as exc:  # noqa: BLE001 - 单对失败不阻断其余
+            logger.warning(
+                "规则归纳单对失败 novel=%s pair=(%s,%s)，跳过该对：%s",
+                novel_id, high_no, low_no, exc, exc_info=True,
+            )
             got = []
         for item in got:
             item["pair"] = [high_no, low_no]
@@ -938,8 +1021,15 @@ def _score_dimension_passages(
     except Exception:  # noqa: BLE001 - 打分失败按无证据处理
         return {}
     data = _json(raw)
+    scores_items = _as_list(data, "scores")
+    if not scores_items:
+        logger.warning(
+            "维度打分输出没有可解析条目（type=%s），按无证据处理",
+            type(data).__name__,
+        )
+        return {}
     out: dict[int, int] = {}
-    for item in data.get("scores") or []:
+    for item in scores_items:
         if not isinstance(item, dict):
             continue
         try:
@@ -1239,7 +1329,9 @@ def _rewrite_beat_methods(provider, steps: list[dict]) -> list[dict]:
     except Exception:  # noqa: BLE001 - 重写失败保留原写法，交给质量闸
         return steps
     data = _json(raw)
-    items = data.get("节拍序列") if isinstance(data, dict) else None
+    items = _as_list(data, "节拍序列")
+    if not items:
+        return steps
     if not isinstance(items, list):
         return steps
     rewritten: dict[str, str] = {}
@@ -1320,7 +1412,15 @@ def _verify_beat_sequence(
             raw = provider.chat(system, user)
         except Exception:  # noqa: BLE001 - 单轮失败不阻断其余轮
             continue
-        winner = str((_json(raw) or {}).get("winner") or "").strip().upper()
+        parsed = _json(raw)
+        obj = _as_object(parsed)
+        if obj is None:
+            logger.warning(
+                "节拍验证输出无法归一成对象（type=%s），本轮按无结论处理",
+                type(parsed).__name__,
+            )
+            continue
+        winner = str(obj.get("winner") or "").strip().upper()
         if winner == "A":
             votes_high += 1 if high_is_a else 0
             votes_low += 0 if high_is_a else 1
@@ -1429,7 +1529,9 @@ def fill_beat_cards(
     except Exception:  # noqa: BLE001 - 单次失败不写卡
         return {"dimension": "节拍序列", "status": "model_failed"}
     data = _json(raw)
-    steps = data.get("节拍序列") if isinstance(data, dict) else None
+    steps = _as_list(data, "节拍序列")
+    if not steps:
+        return {"dimension": "节拍序列", "status": "no_rules"}
     if not isinstance(steps, list) or not steps:
         return {"dimension": "节拍序列", "status": "no_rules"}
 
