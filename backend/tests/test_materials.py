@@ -35,6 +35,30 @@ def db():
         session.close()
 
 
+@pytest.fixture(autouse=True)
+def _isolate_material_worker():
+    """停掉跨测试存活的素材后台线程，并清空其队列。
+
+    生产 worker 是进程级 daemon：某个用例调用 `enqueue_research` 启动它之后，
+    它会继续消费共享测试库里的历史任务。`test_year_enrichment_fetches_pages_concurrently`
+    把 `research.fetch_page_evidence` 全局替换成计数假函数，后台线程抓历史任务
+    （如 sohu 网页）时也会打进 `seen`，于是断言 3 次却看到 4 个 URL
+    （CI 已真踩）。这是测试隔离问题，不是抓页逻辑问题：断言本身不动，只保证
+    被测函数运行期间没有另一个 worker 在消费别的任务。
+    """
+    from app.materials import worker
+
+    worker.stop_worker()
+    with worker._QUEUE_LOCK:
+        worker._QUEUE.clear()
+    try:
+        yield
+    finally:
+        worker.stop_worker()
+        with worker._QUEUE_LOCK:
+            worker._QUEUE.clear()
+
+
 def _project(db, **kwargs) -> Project:
     project = Project(
         title="素材包测试",
