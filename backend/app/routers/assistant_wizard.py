@@ -1391,23 +1391,15 @@ def _advance(
         db.refresh(project)
         db.refresh(session)
 
-    # 蒸馏不再等到最后提交：答完档位就后台开跑，用户继续答后面的题。
-    # 失败只记日志 + 回执提示，不让一次后台任务把作答打成 500。
+    # 旧蒸馏引擎已冻结：档位只作为项目偏好落库，不再在向导里启动后台提炼。
+    # 参考书分析由入库时的 corpus_pipeline 自动跑，向导只提示「等分析完成」。
     distill_note = ""
     if step == "distill":
         tier = str(value or "").strip()
         if tier and tier != flow.DISTILL_REUSE:
             project.narrative_tier = tier
-            try:
-                db.commit()
-                _start_distill(db, project, tier, background_tasks)
-                distill_note = "\n\n（提炼已在后台开始，继续答题即可。）"
-            except Exception as exc:  # noqa: BLE001 —— 蒸馏启动失败不阻断引导
-                logger.warning(
-                    "引导内提前启动蒸馏失败 project=%s tier=%s: %s",
-                    project.id, tier, exc,
-                )
-                distill_note = "\n\n（提炼没能立即启动，可稍后在工作台重新发起。）"
+            db.commit()
+            distill_note = "\n\n（参考书分析会在入库后自动跑；完成后即可生成。）"
 
     # 题材一旦落定（直接答 genre / 一句话预填 / 「别问了」默认补齐）：
     # 没有专属方法包就在后台联网研究一份草稿。用「genre 变了」而不是
@@ -1930,9 +1922,7 @@ def _commit(
             project.target_length = int(book_length)
         db.commit()
 
-        if tier and tier != flow.DISTILL_REUSE:
-            distill = _start_distill(db, project, tier, background_tasks)
-        engine_note = "" if distill else _engine_ready_note(db, project)
+        engine_note = _engine_ready_note(db, project)
         result["applied"] = ["reference_novel_ids", "genre", "style"]
         result["applied"].append("work_type")
         if is_short:
@@ -1992,10 +1982,7 @@ def _commit(
         tier = answers.get("distill")
         if tier and tier != flow.DISTILL_REUSE and not project.style_narrative:
             project.narrative_tier = tier
-            db.commit()
-            distill = _start_distill(db, project, tier, background_tasks)
-        else:
-            db.commit()
+        db.commit()
         result["applied"] = ["generation_length"]
         if "book_scope" in answers:
             result["applied"].append("continuation_novel_id")
@@ -2101,13 +2088,6 @@ def _chapter_outline_hint(project: Project) -> str:
         "开写前还差一步：逐章章纲还没排。去项目工作台把前几章的「章节大纲」"
         "排好（AI 可以先起草，你确认后再应用），之后就能开始生成正文。"
     )
-
-
-def _start_distill(db: Session, project: Project, tier: str, bg: BackgroundTasks) -> dict:
-    """直接复用 `POST /projects/{id}/distill` 的实现（含并发防重/缓存预测）。"""
-    from app.routers.projects import DistillStartRequest, start_distill
-
-    return start_distill(project.id, DistillStartRequest(tier=tier), bg, db)
 
 
 def _engine_ready_note(db: Session, project: Project) -> str:

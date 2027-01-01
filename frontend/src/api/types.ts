@@ -2535,8 +2535,6 @@ export type AssistantPendingActionKind =
   | "version_restore"
   | "proposal_apply"
   | "proposal_apply_selected"
-  | "distill_start"
-  | "distill_resume"
   | "rule_induction_start"
   | "persona_save"
   | "voice_cards_build"

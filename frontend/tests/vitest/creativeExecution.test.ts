@@ -14,10 +14,6 @@ describe("创作接管权限", () => {
     })).toBe(true);
   });
 
-  it("允许蒸馏卡", () => {
-    expect(canAutoRunCreativeAction({ kind: "distill_start" })).toBe(true);
-  });
-
   it.each(["regenerate_segment", "delete", "unknown", undefined])(
     "不自动执行 action=%s 的生成卡",
     (action) => {
@@ -39,7 +35,7 @@ describe("创作接管权限", () => {
   it.each(["body", "detail"] as const)(
     "%s 声明破坏性操作时阻止自动执行",
     (field) => {
-      for (const kind of ["invoke_generation", "distill_start"]) {
+      for (const kind of ["invoke_generation"]) {
         expect(canAutoRunCreativeAction({
           kind,
           body: { action: "generate_next" },

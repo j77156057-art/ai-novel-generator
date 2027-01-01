@@ -170,42 +170,4 @@ describe("AssistantActionCard · 破坏性操作二次确认", () => {
     await wrapper.find('input[placeholder="确认回滚"]').setValue("确认");
     expect((primaryButton(wrapper).element as HTMLButtonElement).disabled).toBe(true);
   });
-
-  it("非破坏性卡片不需要二次确认", () => {
-    const wrapper = mount(AssistantActionCard, {
-      props: {
-        ...baseProps,
-        card: card({
-          kind: "distill_start",
-          title: "启动文风提炼",
-          detail: { tier: "fast" },
-          endpoint: "/api/projects/1/distill",
-          method: "POST",
-          body: {},
-        }),
-      },
-    });
-    expect(wrapper.find("input[placeholder]").exists()).toBe(false);
-    expect((primaryButton(wrapper).element as HTMLButtonElement).disabled).toBe(false);
-  });
-});
-
-describe("AssistantActionCard · 蒸馏工具", () => {
-  it("续跑卡显示自己的标签，不被说成追加正文", () => {
-    const wrapper = mount(AssistantActionCard, {
-      props: {
-        ...baseProps,
-        card: card({
-          kind: "distill_resume",
-          title: "从断点继续提炼（复用 12 片 / 待跑 3 片）",
-          detail: {},
-          endpoint: "/api/projects/1/distill/resume",
-          method: "POST",
-          body: {},
-        }),
-      },
-    });
-    expect(wrapper.text()).toContain("从断点继续提炼");
-    expect(wrapper.text()).not.toContain("追加新段落");
-  });
 });

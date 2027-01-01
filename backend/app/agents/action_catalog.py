@@ -912,44 +912,6 @@ ACTIONS: tuple[ActionSpec, ...] = (
         touches_config=True,
     ),
     ActionSpec(
-        key="distill_start",
-        title="启动文风提炼",
-        summary=(
-            "启动一次新的文风提炼；耗时且消耗额度。已有完整结果时按指纹复用缓存；"
-            "被中断的半成品要从断点续跑，用 distill_resume。"
-        ),
-        category="write",
-        policy="propose_write",
-        endpoint="/api/projects/{project_id}/distill",
-        method="POST",
-        frontend_entry="项目页文风档位面板的启动按钮",
-        params_schema={
-            "tier": {"type": "string", "enum": ["full", "balanced", "fast"]},
-            "force": {"type": "boolean"},
-        },
-        triggers=("提炼", "蒸馏", "文风提炼", "文风蒸馏", "风格提炼", "风格蒸馏"),
-        requires_confirmation=True,
-        touches_config=True,
-    ),
-    ActionSpec(
-        key="distill_resume",
-        title="从断点继续提炼",
-        summary=(
-            "从上次中断处继续文风提炼：已完成的片直接复用、不重复调模型，"
-            "只补未完成的部分；后台任务，可能持续几十分钟。"
-        ),
-        category="write",
-        policy="propose_write",
-        endpoint="/api/projects/{project_id}/distill/resume",
-        method="POST",
-        frontend_entry="项目页文风档位面板的「继续提炼」按钮",
-        params_schema={},
-        triggers=("继续提炼", "续跑", "断点续跑", "接着蒸馏", "接着提炼",
-                  "恢复提炼", "从中断处继续"),
-        requires_confirmation=True,
-        touches_config=True,
-    ),
-    ActionSpec(
         key="rule_induction_start",
         title="从参考书归纳写作规则",
         summary=(

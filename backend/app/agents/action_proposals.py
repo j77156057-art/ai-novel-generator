@@ -28,7 +28,6 @@ from app.agents.card_collect import collect_pending_cards
 
 #: 动作类别。每一类对应**一个**前提算法与一个可执行的端点。
 ACTION_KINDS: tuple[str, ...] = (
-    "start_distill",
     "plan_outline",
     "extend_plan",
     "replan_timeline",
@@ -90,23 +89,6 @@ def _written_segments(db: Any, project: Any) -> int:
 # ----------------------------------------------------------------------
 # 前提算法：每类动作各有一个
 # ----------------------------------------------------------------------
-
-def _precondition_start_distill(db: Any, project: Any,
-                                 params: Mapping[str, Any]) -> tuple[str, str]:
-    """启动提炼的前提：**语料**没被动过。
-
-    用仓库既有的 `corpus_content_hash`（语料正文 + 清洗版本的规范指纹）：
-    它已经被文风档案库的复用查找当键用，另算一套会在「语料顺序/重切」时对不上。
-    """
-    from app.style.content_hash import corpus_content_hash
-    ids = [int(i) for i in (params.get('source_ids')
-                            or (project.reference_novel_ids or []))]
-    if not ids:
-        raise ActionProposalError('missing_reference_corpus',
-                                  '没有参考语料，起不了提炼。')
-    fingerprint = corpus_content_hash(ids, db)
-    return fingerprint, '参考语料的内容与清洗版本（动了就得重算）'
-
 
 def _precondition_plan_outline(db: Any, project: Any,
                                 params: Mapping[str, Any]) -> tuple[str, str]:
@@ -337,7 +319,6 @@ def _outline_text(project: Any) -> str:
 
 #: 动作类别 → 前提算法。
 PRECONDITIONS: dict[str, Callable[[Any, Any, Mapping[str, Any]], tuple[str, str]]] = {
-    'start_distill': _precondition_start_distill,
     'plan_outline': _precondition_plan_outline,
     'extend_plan': _precondition_extend_plan,
     'replan_timeline': _precondition_replan_timeline,
@@ -456,24 +437,6 @@ def _exec_plan_outline(db: Any, project: Any, proposal: Any, *,
         'outline_items': len(outline) if hasattr(outline, '__len__') else 1,
         'note': ('大纲已写入。下一步写正文时，引擎会据此规划剧情节点并冻结段落基准'
                  '（段落基准是正文审查的判据）。'),
-    }
-
-
-def _exec_start_distill(db: Any, project: Any, proposal: Any, *,
-                        actor: str | None = None,
-                        background_tasks: Any = None) -> dict[str, Any]:
-    """启动文风提炼（后台跑，跟 `POST /api/projects/{id}/distill` 同一套作业）。"""
-    body = proposal.body_json if isinstance(proposal.body_json, dict) else {}
-    tier = str(body.get('tier') or getattr(project, 'narrative_tier', None) or 'full')
-    from app.style.jobs import create_distill_run, run_distill_job
-    run = create_distill_run(db, int(project.id), tier)
-    if background_tasks is not None:
-        background_tasks.add_task(run_distill_job, run.id, int(project.id), tier, False)
-    return {
-        'distill_run_id': run.id,
-        'tier': tier,
-        'background': background_tasks is not None,
-        'note': '提炼已启动（后台跑）。完成后档案会落在文风档案库里，可直接应用到项目。',
     }
 
 
@@ -908,7 +871,6 @@ def _exec_choose_chapter_replan(db: Any, project: Any, proposal: Any, *,
 #: 动作类别 → 执行器。
 EXECUTORS: dict[str, Callable[..., dict[str, Any]]] = {
     'plan_outline': _exec_plan_outline,
-    'start_distill': _exec_start_distill,
     'extend_plan': _exec_extend_plan,
     'replan_timeline': _exec_replan_timeline,
     'invoke_generation': _exec_invoke_generation,
@@ -960,7 +922,6 @@ def apply_action_proposal(db: Any, proposal: Any, *, actor: str | None = None,
 #: 端点由服务端说了算：agent 提卡时只给 kind，**不给端点** ——
 #: 否则「agent 说要启动蒸馏、前端打到别处」这类漂移无从发现。
 ACTION_ENDPOINTS: dict[str, str] = {
-    'start_distill': '/api/projects/{project_id}/distill',
     'plan_outline': '/api/projects/{project_id}',
     'extend_plan': '/api/projects/{project_id}/plan-extension',
     'replan_timeline': '/api/projects/{project_id}/timeline/plan',
@@ -1000,8 +961,6 @@ def build_action_body(kind: str, project_id: int, *,
     那是「用户批的是哪一版正文」的唯一凭据，必须由服务端在提卡时算好，
     不许模型自己填一个。
     """
-    if kind == 'start_distill':
-        return {'tier': str(tier or 'full'), 'force': False}
     if kind == 'plan_outline':
         if not outline:
             raise ActionProposalError('empty_outline',

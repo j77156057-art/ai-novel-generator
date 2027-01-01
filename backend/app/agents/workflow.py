@@ -82,9 +82,9 @@ STEPS: tuple[Step, ...] = (
          track='prompt', dispatch='清洗 agent（错字/漏字/水印）',
          note='清洗后的抽样复查：错字、漏字、广告水印、切分破损。'),
     Step('distill', '文风提炼',
-         ('audit_corpus',), 'start_distill',
-         track='prompt', dispatch='提炼 agent（抽取文风档案）',
-         note='从干净语料里提炼文体档案（完整/平衡/快速三档）。'),
+         ('audit_corpus',), None,
+         track='prompt', dispatch='参考书分析（入库时自动跑 corpus_pipeline）',
+         note='参考书入库后自动分析；旧蒸馏引擎已冻结，不再提供启动入口。'),
     # ——— 正文轨：从 writer 写出来的正文到可以放行 ———
     Step('write_body', '写正文',
          ('get_plot_timeline',), None,
@@ -125,7 +125,6 @@ STEP_BY_ID: dict[str, Step] = {s.id: s for s in STEPS}
 #: 但**不能自己发明动作类型** —— 动作种类、端点、前提算法都由服务端说了算
 #: （同「选项由决策点注册表给出」是同一条纪律）。
 STEP_WRITE_KINDS: dict[str, tuple[str, ...]] = {
-    'distill': ('start_distill',),
     'write_body': ('plan_outline', 'propose_outline', 'extend_plan',
                    'replan_timeline', 'invoke_generation'),
     # —— 闭环四类：验收 / 修复 / 重建 / 解锁 ——

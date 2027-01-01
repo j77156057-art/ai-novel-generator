@@ -1,4 +1,4 @@
-﻿"""动作提案：只提不执行 + 前提漂移检测。
+"""动作提案：只提不执行 + 前提漂移检测。
 
 要验的不是「函数返回了个对象」，而是**前提变了能不能被发现**：
 动作提案没有「目标内容」，它靠「前提」判断自己是否过期 ——
@@ -132,18 +132,6 @@ def test_the_precondition_is_recomputed_from_the_database():
     assert payload['status'] == 'pending'
     assert payload['kind'] == 'plan_outline'
     assert payload['detail']['precondition_params'] == {}
-
-
-def test_start_distill_needs_reference_corpus():
-    """没有参考语料就起不了蒸馏 —— 前提算不出来，直接拒。"""
-    from app.agents.action_proposals import build_action_proposal
-    db, p = fixture()
-    p.reference_novel_ids = []
-    db.commit()
-    with pytest.raises(Exception) as exc:
-        build_action_proposal(db, p, kind='start_distill', title='启动蒸馏',
-                              endpoint='/api/projects/{id}/distill')
-    assert '语料' in str(exc.value)
 
 
 # ----------------------------------------------------------------------
@@ -316,39 +304,10 @@ def test_agent_cannot_propose_an_action_at_the_wrong_step():
     from app.agents.registry import get_tool_registry
     db, p = fixture()
     out = get_tool_registry().invoke(
-        'propose_action', db, p.id, kind='start_distill', title='启动蒸馏',
-        tier='fast')
+        'propose_action', db, p.id, kind='unlock_generation', title='解锁生成')
     assert out['ok'] is False, out
     assert '不能提' in out['note']
     assert 'pending_action' not in out
-
-
-def test_the_distill_card_carries_the_tier_options():
-    """启动蒸馏的卡要**自带档位选项**：档位是用户的决断，不能替用户定。
-
-    选项的补丁里放的是**完整**的动作体：前端做的是浅合并，
-    只放增量会把动作体里其它字段一起换掉。
-    """
-    from app.agents.registry import get_tool_registry
-    db, p = fixture()
-    _with_corpus(db, p)
-    # 档案不在位 → 链停在「文风蒸馏」那一步（那里才提得起启动蒸馏）
-    p.style_narrative = None
-    p.outline = None
-    p.plot_timeline = {}
-    db.commit()
-    out = get_tool_registry().invoke(
-        'propose_action', db, p.id, kind='start_distill', title='启动文风蒸馏')
-    assert out['ok'] is True, out
-    card = out['pending_action']
-    options = card['detail']['options']
-    assert [o['id'] for o in options] == ['full', 'balanced', 'fast']
-    for option in options:
-        patch = option['body_patch']['action_body']
-        assert patch['tier'] == option['id']
-        # 完整动作体：浅合并不能把其它字段换掉
-        assert patch['force'] is False
-    assert card['detail']['question']
 
 
 def test_the_text_edit_card_carries_an_editable_draft():

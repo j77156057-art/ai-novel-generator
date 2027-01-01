@@ -245,7 +245,7 @@ def _style_stage(project: Any) -> dict[str, Any]:
             "我们继续深化文风：这本书还该保留哪些特征、去掉哪些腔调？"
         ),
         "requires": ["concept"],
-        "actions": ["start_distill"],
+        "actions": [],
     }
 
 

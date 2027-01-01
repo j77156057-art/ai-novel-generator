@@ -31,7 +31,7 @@ def _card(kind: str, **kwargs):
 def test_new_kinds_are_registered():
     for kind in (
         "snapshot_rollback", "snapshot_rollback_group", "version_restore",
-        "proposal_apply", "proposal_apply_selected", "distill_start",
+        "proposal_apply", "proposal_apply_selected",
         "kg_rebuild", "kg_worker_requeue",
         "kg_worker_recover", "kg_worker_backfill", "kg_exemption_delete",
         "bible_character_remove", "corpus_clean", "genre_pack_research",
@@ -72,7 +72,6 @@ def test_endpoints_and_methods_match_backend_routes():
         "snapshot_rollback": ("/api/assistant/snapshots/rollback", "POST"),
         "snapshot_rollback_group": ("/api/assistant/snapshots/rollback-group", "POST"),
         "proposal_apply_selected": ("/api/assistant/proposals/apply-selected", "POST"),
-        "distill_start": ("/api/projects/7/distill", "POST"),
         "kg_rebuild": ("/api/projects/7/build-kg-from-generations", "POST"),
         "kg_worker_backfill": ("/api/projects/7/kg-v3/worker/backfill", "POST"),
         "bible_character_remove": ("/api/projects/7/bible/characters/remove", "POST"),
@@ -122,7 +121,8 @@ def test_destructive_kinds_carry_confirm_phrase():
 
 
 def test_non_destructive_kind_has_no_forced_danger_flag():
-    card = _card("distill_start", path_params={"project_id": 7})
+    card = _card("book_digest_start", body={"novel_id": 3},
+                 path_params={"project_id": 7})
     assert "destructive" not in card["detail"]
 
 
@@ -249,7 +249,7 @@ def test_collect_operation_cards_filters_by_project_and_prefix():
     results = {
         "propose_operation": {
             "ok": True,
-            "pending_action": {"kind": "distill_start", "body": {"project_id": 7}},
+            "pending_action": {"kind": "character_card_save", "body": {"project_id": 7}},
         },
         "propose_operation:1": {
             "ok": True,
@@ -258,13 +258,13 @@ def test_collect_operation_cards_filters_by_project_and_prefix():
         # 跨项目的卡：点确认必然 404，必须丢弃。
         "propose_operation:2": {
             "ok": True,
-            "pending_action": {"kind": "distill_start", "body": {"project_id": 99}},
+            "pending_action": {"kind": "character_card_save", "body": {"project_id": 99}},
         },
         # 其他工具的结果不参与收集。
         "list_actions": {"actions": []},
     }
     cards = collect_operation_cards(results, project_id=7)
-    assert [c["kind"] for c in cards] == ["distill_start", "kg_rebuild"]
+    assert [c["kind"] for c in cards] == ["character_card_save", "kg_rebuild"]
 
 
 def test_collect_operation_cards_tolerates_garbage():

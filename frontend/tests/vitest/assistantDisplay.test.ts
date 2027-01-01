@@ -149,7 +149,6 @@ describe("重写结果的三类提示", () => {
 describe("批次二：写操作卡片的人话标签与风险说明", () => {
   it("新 kind 都有自己的名字，不落到「待确认动作」", () => {
     expect(pendingActionKindLabel("snapshot_rollback")).toBe("快照回滚");
-    expect(pendingActionKindLabel("distill_start")).toBe("启动文风提炼");
     expect(pendingActionKindLabel("kg_rebuild")).toBe("重建图谱");
     expect(pendingActionKindLabel("genre_pack_research")).toBe("研究流派");
   });
@@ -168,20 +167,6 @@ describe("批次二：写操作卡片的人话标签与风险说明", () => {
     expect(meta.hint).toBe("角色会从清册移除；不可撤销。");
   });
 
-  it("非破坏性写操作说「需确认」，不说成「追加新段落」", () => {
-    const meta = pendingActionRiskMeta({
-      kind: "distill_start",
-      title: "启动文风提炼",
-      detail: { tier: "fast" },
-      endpoint: "/api/projects/1/distill",
-      method: "POST",
-      body: { tier: "fast" },
-    });
-    expect(meta.tag).toBe("warn");
-    expect(meta.label).toContain("启动文风提炼");
-    expect(meta.hint).not.toContain("新写一段正文");
-  });
-
   it("回滚类操作不再被说成「覆盖已有段落」", () => {
     const meta = pendingActionRiskMeta({
       kind: "snapshot_rollback",
@@ -196,25 +181,7 @@ describe("批次二：写操作卡片的人话标签与风险说明", () => {
   });
 });
 
-describe("蒸馏工具卡片的人话标签与风险说明", () => {
-  it("续跑有自己的名字", () => {
-    expect(pendingActionKindLabel("distill_resume")).toBe("从断点继续提炼");
-  });
-
-  it("续跑卡片不说成「新写一段正文」", () => {
-    const meta = pendingActionRiskMeta({
-      kind: "distill_resume",
-      title: "从断点继续提炼",
-      detail: {},
-      endpoint: "/api/projects/1/distill/resume",
-      method: "POST",
-      body: {},
-    });
-    expect(meta.tag).toBe("warn");
-    expect(meta.label).toContain("从断点继续提炼");
-    expect(meta.hint).not.toContain("新写一段正文");
-  });
-
+describe("其余写操作卡片的人话标签与风险说明", () => {
   it("规则归纳有自己的名字，并原样使用服务端风险说明", () => {
     expect(pendingActionKindLabel("rule_induction_start")).toBe("归纳写作规则");
     const meta = pendingActionRiskMeta({

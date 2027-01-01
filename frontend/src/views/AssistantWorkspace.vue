@@ -3741,8 +3741,6 @@ const OPERATION_DONE_LABELS: Partial<Record<AssistantPendingAction["kind"], stri
   version_restore: "已恢复到该历史版本",
   proposal_apply: "已应用提案",
   proposal_apply_selected: "已批量应用提案",
-  distill_start: "已启动文风提炼；这是后台任务，进度会在对话里更新",
-  distill_resume: "已从断点继续提炼；已完成的片会复用，进度会在对话里更新",
   rule_induction_start: "已提交规则归纳；这是后台任务，完成后可在项目页查看规则卡",
   persona_save: "已保存该角色个性",
   voice_cards_build: "已构建人物声纹卡",

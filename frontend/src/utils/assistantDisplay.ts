@@ -17,8 +17,6 @@ const OPERATION_KIND_LABELS: Record<string, string> = {
   version_restore: "版本恢复",
   proposal_apply: "应用提案",
   proposal_apply_selected: "批量应用提案",
-  distill_start: "启动文风提炼",
-  distill_resume: "从断点继续提炼",
   rule_induction_start: "归纳写作规则",
   persona_save: "保存角色个性",
   voice_cards_build: "构建人物声纹卡",

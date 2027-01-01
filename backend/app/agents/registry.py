@@ -1960,7 +1960,7 @@ def _impl_propose_action(*, db: Any, project_id: int, kind: str, title: str,
         return {"ok": False, "note": str(exc)}
     endpoint = ACTION_ENDPOINTS[kind].format(
         project_id=project_id, generation_id=body.get("generation_id", generation_id or ""))
-    question, options = _action_options(kind, body)
+    question, options = "", []
     card_detail = dict(detail or {})
     if question:
         card_detail["question"] = question
@@ -2188,49 +2188,6 @@ def _operation_payload(db: Any, project: Any, key: str,
             "detail": {"proposal_ids": ids, "count": len(ids),
                        "risk_hint": "整批在同一事务内应用，任一失败会整批回滚。"},
             "body": {"action": "apply", "proposal_ids": ids, "actor": _OPERATION_ACTOR},
-        }
-
-    if key == "distill_start":
-        tier = params.get("tier")
-        if tier is not None and tier not in ("full", "balanced", "fast"):
-            return {"note": "档位只能是 full / balanced / fast"}
-        force = bool(params.get("force") or False)
-        return {
-            "kind": "distill_start",
-            "title": f"启动文风提炼（{tier or '项目当前档位'}）",
-            "detail": {
-                "tier": tier,
-                "force": force,
-                "note": "后台任务，可能要几十分钟；启动后可在对话里问进度。",
-                "risk_hint": "会消耗模型额度；同档位已有结果时默认复用缓存。",
-            },
-            "body": {"tier": tier, "force": force},
-            "path_params": {"project_id": pid},
-        }
-
-    if key == "distill_resume":
-        if not (getattr(project, "reference_novel_ids", None) or []):
-            return {"note": "这个项目还没选参考语料，没有可续跑的提炼"}
-        from app.style.jobs import find_active_run as _find_active_distill
-
-        active = _find_active_distill(db, pid)
-        if active is not None:
-            # 续跑端点遇到未终态任务只会原样复用 job_id，不提一张点了也不动的卡。
-            return {
-                "note": (
-                    f"已有提炼任务在跑（#{active.id}，{active.status}），"
-                    "不用再启动；可以直接问进度，或等它结束后再续跑。"
-                )
-            }
-        return {
-            "kind": "distill_resume",
-            "title": "从断点继续提炼（沿用上次进度）",
-            "detail": {
-                "note": "后台任务，已完成的分片不会重复调用模型；只补未完成部分。",
-                "risk_hint": "会消耗模型额度；续跑不覆盖已完成的档案。",
-            },
-            "body": {},
-            "path_params": {"project_id": pid},
         }
 
     if key == "rule_induction_start":
@@ -3240,32 +3197,6 @@ def _impl_propose_operation(*, db: Any, project_id: int, action_key: str,
     }
 
 
-def _action_options(kind: str, action_body: dict[str, Any]
-                    ) -> tuple[str, list[dict[str, Any]]]:
-    """某类动作里**需要用户决断**的参数 →（问题，选项）；补丁已嵌好。
-
-    只有「提炼档位」这一处：档位直接决定提炼多少语料（几十分钟 vs 几小时），
-    猜错的代价远大于多问一句 —— 既有决策点注册表里已经有它，选项与端点
-    都从那儿来，不在这里另造一套。
-
-    补丁里放的是**完整**的动作体：前端做的是浅合并，只放增量会把动作体里
-    其它字段一起换掉。
-    """
-    if kind != "start_distill":
-        return "", []
-    from app.agents.decision_points import DISTILL_TIER
-
-    out: list[dict[str, Any]] = []
-    for option in DISTILL_TIER.options:
-        out.append({
-            "id": option.id,
-            "label": option.label,
-            "description": option.description,
-            "body_patch": {"action_body": {**action_body, **dict(option.body_patch)}},
-        })
-    return DISTILL_TIER.question, out
-
-
 def _impl_propose_text_edit(*, db: Any, project_id: int, type: str,
                             target_kind: str, target_id: str, draft: str,
                             reason: str = "",
@@ -3956,7 +3887,7 @@ _MODEL_TOOL_PARAMETERS: dict[str, dict] = {
         {
             "kind": {
                 "type": "string",
-                "enum": ["start_distill", "plan_outline", "extend_plan",
+                "enum": ["plan_outline", "extend_plan",
                          "replan_timeline",
                          "invoke_generation", "close_acceptance",
                          "apply_body_repair", "derived_rebuild",
@@ -3969,8 +3900,6 @@ _MODEL_TOOL_PARAMETERS: dict[str, dict] = {
                       "description": "一句话说清要做什么（人靠它判断要不要批）"},
             "detail": {"type": "object",
                        "description": "补充说明（人话）：为什么现在要做这件事"},
-            "tier": {"type": "string", "enum": ["full", "balanced", "fast"],
-                     "description": "start_distill 用：提炼档位"},
             "outline": {"type": "array", "items": {"type": "string"},
                         "description": "plan_outline 用：剧情大纲，每条一个剧情点"},
             "answer": {"type": "string",

@@ -1,4 +1,4 @@
-﻿"""向导语料前置：步骤顺序、语料即时落库、蒸馏提前启动。"""
+"""向导语料前置：步骤顺序、语料即时落库、蒸馏提前启动。"""
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -319,38 +319,15 @@ def test_corpus_answer_persists_reference_ids(db):
     assert session.step_key == "distill"
 
 
-def test_distill_answer_starts_background_job(db, monkeypatch):
+def test_distill_answer_only_persists_tier_preference(db, monkeypatch):
     project, session = _seed(db)
     session.answers = {"branch": flow.KIND_ORIGINAL, "corpus": [7]}
     session.step_key = "distill"
     db.commit()
 
-    calls: list[tuple[int, str]] = []
-    monkeypatch.setattr(
-        wizard, "_start_distill",
-        lambda _db, proj, tier, _bg: calls.append((proj.id, tier)) or {"job_id": 1},
-    )
-
     out = wizard._advance(db, project, session, "distill", "fast", BackgroundTasks(), "好")
-    assert calls == [(project.id, "fast")]
     assert project.narrative_tier == "fast"
-    assert "提炼已在后台开始" in (out.get("ack") or "")
-
-
-def test_distill_start_failure_does_not_fail_answer(db, monkeypatch):
-    project, session = _seed(db)
-    session.answers = {"branch": flow.KIND_ORIGINAL, "corpus": [7]}
-    session.step_key = "distill"
-    db.commit()
-
-    def boom(*_args, **_kwargs):
-        raise RuntimeError("no chunks")
-
-    monkeypatch.setattr(wizard, "_start_distill", boom)
-
-    out = wizard._advance(db, project, session, "distill", "fast", BackgroundTasks(), "好")
-    assert "没能立即启动" in (out.get("ack") or "")
-    assert session.step_key == "genre"
+    assert "参考书分析会在入库后自动跑" in (out.get("ack") or "")
 
 
 # ── 角色卡步骤 ───────────────────────────────────────────────────────
