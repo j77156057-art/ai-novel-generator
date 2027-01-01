@@ -624,6 +624,13 @@ docker-compose.yml   单容器 + SQLite（可选 postgres profile）
 - 验证：`compileall app`、`import app.main` 通过；AST 对比确认只少迁移的 10 个符号；定向 12 文件 157 条全过；CI 首轮抓到素材后台线程跨测试串扰（`19727a5` 加 autouse fixture 停 worker + 清队列，断言不变）；全量门禁 **tests=7088 failures=0 errors=0 skipped=0，1480.805s（24m41s）**（与 R82 同数；XML SHA-256 `39CC8D03…E160`）；CI `53085785544` **success**；代码 `706ee25` + `19727a5`。
 - 仍待 step 7d：删旧执行体/旧渲染（`jobs` distill 体、`rework`、`prompts`、`draft_assist`、`chapter_outline`、`wizard`）与旧文风档案库/应用链；仍 **10 个 app 文件** import narrative（4 保留模块旧能力 + 6 纯旧执行体）。
 
+### Round 84：删除旧维度重蒸/回放/范围原型（代码收口 step 7d，2026-12-31，未发版）
+
+- **删除三条无生产调用方的死代码**：`style/rework.py`（154，旧维度级重蒸原型）、`style/replay.py`（257，旧回放合成原型）、`style/scope.py`（273，旧蒸馏范围轴）；连同 `test_narrative_rework.py` / `test_style_replay.py`（12 条 + legacy 清单 1 条）。合计 **9 文件、+7/-931（净 -924 行）**。
+- 保留 `narrative_scope` / `scope_json` 列（历史数据壳），模型注释标注旧模块已删。
+- 验证：`compileall app`、`import app.main` 通过；定向 skill/authority/legacy 套件全过；门禁首轮 (`f7ac21f`) 唯一失败是素材并发抓页用例跨线程串扰（`2a351d4` 加强 fixture 等线程退出，断言不变）；全量门禁 **tests=7075 failures=0 errors=0 skipped=0，1483.389s（24m43s）**（R83 7088，-13；XML SHA-256 `B78BDFAD…2BA0`）；CI `53094721711` **success**；代码 `f7ac21f` + `2a351d4`。
+- 仍待 step 7e：删旧文风档案库/应用链与旧档案渲染块（动 `projects`/`engine`/`diagnostic` + 前端档案库面板）；仍 **9 个 app 文件** import narrative。
+
 ---
 
 ## 测试与质量

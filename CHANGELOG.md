@@ -3,6 +3,32 @@
 格式：`## 版本（YYYY-MM-DD）` + 分组条目（新增 / 变更 / 修复 / 安全）。
 版本号与根目录 `VERSION` 一致，`/healthz` 的 `version` 字段就是它。
 
+## Round 84：删除旧维度重蒸/回放/范围原型（代码收口 step 7d，2026-12-31，未发版）
+
+### 删除
+
+- `backend/app/style/rework.py`（154 行：旧维度级重蒸原型，无端点/无调用方）；
+- `backend/app/style/replay.py`（257 行：旧回放合成原型，无调用方）；
+- `backend/app/style/scope.py`（273 行：旧蒸馏范围轴，已被 `scope_json` 历史列取代）；
+- `backend/tests/test_narrative_rework.py`、`backend/tests/test_style_replay.py`（12 条用例）与 legacy 脚本清单 1 条。
+
+### 说明
+
+- 合计 **9 文件、+7/-931（净 -924 行）**；代码提交 `f7ac21f`。
+- 保留 `narrative_scope` / `scope_json` 列（历史数据壳）；`models.py` 注释标注旧 `app.style.scope` 已删。
+- 更新 `test_skill_packaging` / `test_authority_body_repair` 里对 `style.scope` 的过期说明。
+
+### 验证
+
+- `compileall app` 通过；`import app.main` 通过；
+- 定向 `test_skill_packaging` / `test_authority_body_repair` / `test_legacy_script_suite` 全过；
+- 门禁首轮（`f7ac21f`）唯一失败是素材并发抓页用例的跨线程串扰（历史任务 URL 被计入）；`2a351d4` 加强 `test_materials.py` 隔离 fixture（禁启动 worker + 等线程退出），断言不变，`test_materials` 63 条全过；
+- 全量门禁 **tests=7075 failures=0 errors=0 skipped=0，1483.389s（24m43s）**（R83 7088，-13；XML SHA-256 `B78BDFAD782ACD5DA45150F990BA16FF6C3EA45576560EE8FAA9CD5D91B42BA0`）；CI `53094721711` **success**。
+
+### 未完成
+
+- step 7e：删旧文风档案库/应用链与旧档案渲染块；仍 9 个 app 文件 import narrative。
+
 ## Round 83：抽离角色名清洗共享层（代码收口 step 7c，2026-12-31，未发版）
 
 ### 变更
