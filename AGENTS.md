@@ -9,7 +9,11 @@ git status --porcelain
 ```
 
 1. 当前分支必须是 `feat/resume-push-2026-10`。
-2. HEAD 应当是 `869ed62`，或它的后代（`git merge-base --is-ancestor 869ed62 HEAD` 返回 0）。
+2. HEAD 应当是 `97989a1`（R89 收口提交，全量门禁在该 HEAD 实测 0 失败），或它的后代
+   （`git merge-base --is-ancestor 97989a1 HEAD` 返回 0）。
+
+   **2027-01-01 锚点更新**：旧锚 `869ed62` 只存在于 `pre-scrub-backup` 标签线，已不是当前
+   HEAD 的祖先（历史重建过）。若以后再重建历史，请同步改这里的锚点与 §2 的门禁口径。
 3. 工作区里的 `M` / `??` 只要不是你要改的，就当作别的会话在途文件（见 §4）。
 
 任何一条不满足：**停下，先向用户确认，不要动手修**。
@@ -40,8 +44,9 @@ python -m pytest -p no:cacheprovider --junitxml="$env:TEMP\gate-<date>.xml"
 ```
 
 - **不要**用终端最后一行、`$LASTEXITCODE`、或管道（`Tee-Object`）后的返回码当证据——管道会让退出码变成管道末端命令的。
-- 结论必须带数字，例如「tests=6374 failures=0 errors=0 skipped=2」。没有 XML 数字就不许说「全过」。
-- **门禁口径是 6374**（2026-12-26 实测：478 文件 / 6374 用例，`testpaths = tests backend/tests`；CI 修复后从 6376 降到 6374，见下）。
+- 结论必须带数字，例如「tests=6844 failures=0 errors=0 skipped=0」。没有 XML 数字就不许说「全过」。
+- **门禁口径是 6844**（2027-01-01 实测：475 文件 / 6844 用例，`testpaths = tests backend/tests`；
+  R89 收口 `97989a1` 隔离 worktree 全绿，XML SHA-256 `6A4D567AF1200483EC7B97380084BA9E7C63E6117D513C7BB15EEDBDBC8E58F0`）。
   - 旧口径 2658（2026-11-17 `c91b794`/`7de0c34`）**已过期 2.4 倍**，用它报数会得出错误结论——差的不是回归，是这些提交新增的用例。
   - 5510 → 5615（+105）：阶段 A 私有化交付新增 `tests/test_auth_gate.py`(42) / `test_secret_box.py`(35) / `test_spa_and_backup_download.py`(28)。
   - 5615 → 5679（+64）：阶段 B 成本看板新增 `tests/test_llm_metering.py`(47) / `tests/test_usage_api.py`(17)。
@@ -49,8 +54,14 @@ python -m pytest -p no:cacheprovider --junitxml="$env:TEMP\gate-<date>.xml"
   - 5701 → 5712（+11）：阶段 C 评测/回归看板新增 `tests/test_eval_board.py`(11)。
   - 5712 → 5766（+54）：阶段 D 成品导出/AI 标识/发布前检查新增 `tests/test_stage_d_export.py`(54)。
   - 5766 → 6376（+610）：三项核心能力（去 AI 味引擎化 / 文游分区 + 世界状态引擎 + 地图 / 大纲两段式提案态）及 P1/P2 收尾，含 QA 独立用例 305 条。分步读数：5862 → 5984 → 6008 → 6045 → 6096 → 6166 → 6197 → 6248 → 6255 → 6256 → 6331 → 6373 → 6376 → 6374（CI 修复：两个语料脚本 `test_evidence_quotes.py` / `test_stat_evidence.py` 进 `_PYTEST_COLLECTED` 白名单，`test_legacy_script_passes[...]` 的两条参数化用例不再生成，故 6376 − 2）。
-  - 报数必须说「6374 口径」并注明覆盖到哪个 HEAD。
-  - **全绿记录**：core3 收口 HEAD `201b325` 实测 **tests=6376 failures=0 errors=0 skipped=2**（当时口径；现口径 6374）（2 条 skipped 是环境缺语料，非缺陷：`test_beat` / `test_era_dimension`；XML `D:/Temp/gate-20261226-core3-p1p2-final.xml`）。上一份全绿是 P1/P2 QA 的 6373（`624da0e`）。要声称「全过」必须自己跑一次 6374 口径全量门禁。
+  - 6374 → 7063（2026-12-31 R87 门禁，期间功能增量）→ 6854（R88：删旧文风蒸馏引擎测试 −209）
+    → 6844（R89：删旧目录/卡表链测试 −10）。各轮 XML 见 `docs/evidence/round*/gate/full-gate.xml`。
+  - 报数必须说「6844 口径」并注明覆盖到哪个 HEAD。
+  - **全绿记录**：R89 收口 HEAD `97989a1` 实测 **tests=6844 failures=0 errors=0 skipped=0**
+    （2027-01-01，隔离 worktree；XML `docs/evidence/round89-legacy-retrieval-purge-20270101/gate/full-gate.xml`）。
+    上一条为 R88 `6caf38d`（6854，旧蒸馏引擎删除前口径）。更早的 core3 `201b325` 6376（当时口径
+    6374，2 条 skipped 是环境缺语料：`test_beat` / `test_era_dimension`）已过期。要声称「全过」
+    必须自己跑一次 6844 口径全量门禁。
   - **本机环境噪声（不是代码缺陷）**：本机会话设了 `PYTEST_DEBUG_TEMPROOT=D://Temp//pytest-docmind`，旧临时目录累积后，子进程 pytest 的垃圾回收会被 safe-delete 钩子拦下（>50 文件）→ `test_legacy_script_passes[backend/tests/test_seed_dir_resolution.py]` 退出码 1。跑门禁前先 `export PYTEST_DEBUG_TEMPROOT=<全新空目录>`（并保留 `--basetemp`）。
 - 定向测试绿了不等于全量绿；批次收口必须跑一次完整门禁（教训见交接文档 §7.3 第 9 条）。
 
