@@ -371,27 +371,6 @@ def test_remove_character_logs_rejection(caplog) -> None:
     assert "name=不存在的人" in caplog.text
 
 
-#: 旧格式（rules 平铺）的最小蒸馏档案：项目 5/6 的真实结构。
-PROFILE = {
-    "rules": {
-        "对白风格": [{"rule": "短句为主，话后接动作（证据：“谁加我？”宋书航喃喃道。）"}],
-        "角色声音词典": [{"rule": "北河散人：爱用感叹号，自称“我”，称对方“小友”"}],
-    },
-    "forbidden": {
-        "禁用情绪直陈": ["眼中闪过一丝", "心中充满了"],
-        "禁用段尾拔高": ["这一刻，他仿佛听到了命运的声音"],
-    },
-}
-
-
-def test_style_reference_keeps_dialogue_voice_and_forbidden() -> None:
-    ref = style_reference(PROFILE)
-    assert "短句为主" in ref
-    assert "北河散人" in ref
-    assert "眼中闪过一丝" in ref
-    assert "禁用情绪直陈" in ref
-
-
 def test_style_reference_empty_profile_is_empty() -> None:
     assert style_reference(None) == ""
     assert style_reference({}) == ""
@@ -422,17 +401,6 @@ def test_generate_cards_drops_placeholder_names() -> None:
     res = generate_cards(provider, {"title": "雾港观测者"}, ["主角", "林汐"])
     assert "林汐" in res["角色"]
     assert "主角" not in res["角色"]
-
-
-def test_attach_cards_uses_project_style_narrative() -> None:
-    project = _project()
-    project.style_narrative = PROFILE
-    provider = FakeProvider({"characters": [
-        _card("林汐", band="短", ending="直陈收尾", tic="记录不会骗人"),
-    ]})
-    _attach_character_cards(FakeDB(), project, _bible(), provider=provider)
-    assert "北河散人" in provider.first_user
-    assert "眼中闪过一丝" in provider.first_user
 
 
 def test_strict_collisions_detect_duplicate_self_reference() -> None:

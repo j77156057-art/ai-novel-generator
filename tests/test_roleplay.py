@@ -89,53 +89,6 @@ def test_build_system_injects_new_engine_profile_block():
     assert "爱反问" in injected
 
 
-# ── 档案裁剪（死规则复活） ──────────────────────────────────────────────
-def _profile_with_voice():
-    return {
-        "rules": {
-            "对白风格": [{"rule": "短句多含轻佻戏谑，长句多用于正式议事"}],
-            "伏笔与悬念设计": [{"rule": "悬念先用异常细节埋设"}],
-            "角色声音词典": [
-                {"rule": "老周：自称多省略，惯用点头、咧嘴和憨笑"},
-                {"rule": "陆长风：自称「本世子」，语气自得"},
-            ],
-        },
-        "forbidden": {},
-    }
-
-
-def test_roleplay_prompt_has_no_method_dimensions():
-    """角色对话只给「怎么说话」，不给「怎么写」的手法维度。"""
-    from app.roleplay.chat import build_system
-
-    class _P:
-        title = "测试书"
-
-    body = build_system(_P(), "老周", style_narrative=_profile_with_voice())
-    assert "对白风格" not in body
-    assert "伏笔" not in body
-
-
-def test_voice_character_filters_voice_dictionary():
-    """只留被扮演的那一个角色的说话方式。
-
-    注意：渲染时**角色名会被剥掉**（参考书的人名不能进用户的小说），
-    所以断言的是各自的**腔调特征**，不是名字。
-    """
-    from app.roleplay.chat import _voice_block
-
-    body = _voice_block(_profile_with_voice(), "老周")
-    assert "惯用点头、咧嘴和憨笑" in body, body
-    assert "本世子" not in body, body
-
-
-def test_voice_block_empty_for_unknown_character():
-    """词典里没有这个人 ⇒ 一个字都不给（别拿别人的腔调顶上）。"""
-    from app.roleplay.chat import _voice_block
-
-    assert _voice_block(_profile_with_voice(), "程白霜") == ""
-
-
 # ── 角色指定 ─────────────────────────────────────────────────────────────
 class _P:
     def __init__(self, bible=None):

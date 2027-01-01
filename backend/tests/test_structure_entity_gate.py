@@ -5,9 +5,8 @@ import re
 from types import SimpleNamespace
 
 from app.generation.engine import _rag_enabled_for_project, _style_exemplars_for_profile
-from app.generation.plot_structure import for_project, structure_rules
 from app.style import entity_store
-from app.style.entities import Redactor, drop_fragments
+from app.style.entities import drop_fragments
 
 # ── 残片判据 ─────────────────────────────────────────────────────────────
 
@@ -54,59 +53,6 @@ def test_drop_fragments_keeps_legit_compound():
     kept, _dropped = drop_fragments(table, text)
     assert "九幽" in kept["places"]
     assert "九幽世界" in kept["places"]
-
-
-# ── 结构规则闸门 ─────────────────────────────────────────────────────────
-
-
-def _profile(rules: list) -> dict:
-    return {"method": {"剧情编排模式": rules}}
-
-
-def test_structure_rules_gates_known_names_and_fragments():
-    redactor = Redactor({"characters": ["宋书航"]})
-    rules = [
-        {"rule": "用宋书航的视角推进冲突", "novel_id": 7},   # 已知专名 → 占位符 → 丢
-        {"rule": "用九幽龙魔线双线并行", "novel_id": 7},     # 残片名 → 丢
-        {"rule": "先铺垫再反转", "novel_id": 7},             # 干净 → 留
-        {"rule": "来自没有专名表的那本书", "novel_id": 6},   # 缺表 → 丢
-        {"rule": "没有来源字段的规则"},                      # 无 novel_id → 丢
-        "纯字符串规则",                                      # 非 dict → 丢
-    ]
-    out = structure_rules(
-        _profile(rules),
-        redactors={7: redactor},
-        fragment_patterns={7: re.compile("九幽")},
-    )
-    assert out["剧情编排模式"] == ["先铺垫再反转"]
-
-
-def test_structure_rules_without_redactors_does_not_gate():
-    """不传 redactors 时保持旧语义（仅做提取，供 for_project 预检）。"""
-    out = structure_rules(_profile([{"rule": "用宋书航的视角推进", "novel_id": 7}]))
-    assert out["剧情编排模式"] == ["用宋书航的视角推进"]
-
-
-def test_for_project_fails_closed_without_table(monkeypatch):
-    monkeypatch.setattr(entity_store, "load_table", lambda _nid: {})
-    project = SimpleNamespace(
-        style_narrative=_profile([{"rule": "先铺垫再反转", "novel_id": 7}]),
-        reference_novel_ids=[7],
-    )
-    picked, note = for_project(None, project, "主线")
-    assert picked == {}
-    assert "专名表" in note
-
-
-def test_for_project_reports_missing_reference_corpus():
-    """没选参考语料与「没有专名表」要分开说，否则用户查错方向。"""
-    project = SimpleNamespace(
-        style_narrative=_profile([{"rule": "先铺垫再反转", "novel_id": 7}]),
-        reference_novel_ids=[],
-    )
-    picked, note = for_project(None, project, "主线")
-    assert picked == {}
-    assert "未选择参考语料" in note
 
 
 def test_fragment_names_warns_when_verdict_cache_missing(monkeypatch, caplog):

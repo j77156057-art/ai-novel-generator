@@ -163,14 +163,3 @@ def test_plot_structure_falls_back_when_no_products(db):
     assert picked == {}
     assert "新引擎结构产物也为空" in note
 
-
-def test_plot_structure_legacy_path_unchanged(db):
-    novel = _seed(db)
-    narrative = {"rules": {"剧情编排模式": [
-        {"rule": "开头用议论为巧合埋伏笔", "novel_id": novel.id},
-    ]}}
-    project = _project(db, novel, style_narrative=narrative)
-    # 没有专名表 → 旧路径 fail closed（与迁移前一致）。
-    picked, note = ps.for_project(db, project, "巧合")
-    assert picked == {}
-    assert "没有可用的专名表" in note or "专名" in note

@@ -92,7 +92,7 @@ def app(tmp_path, monkeypatch):
     for key, value in dict(plot_design_enabled=False, literary_editor_enabled=False, candidate_pool_size=1,
                            candidate_review_enabled=False, scene_rehearsal_enabled=False, chapter_state_enabled=True,
                            ensemble_proposals_enabled=True, world_state_enabled=True, continuity_guard_enabled=True,
-                           continuity_guard_prompt_enabled=True, author_research_enabled=False,
+                           continuity_guard_prompt_enabled=True,
                            narrative_runtime_mode="report", genre_pack_auto_research=False,
                            genre_pack_research_on_quality=False, web_search_enabled=False,
                            web_search_writer_enabled=False).items():
