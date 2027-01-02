@@ -70,6 +70,8 @@ _PYTEST_COLLECTED = {
     "test_eval_lenses.py",
     "test_generation_status.py",
     "test_genre_profile.py",
+    "test_item_identity.py",
+    "test_item_ledger.py",
     "test_kg_entity_book_scope.py",
     "test_metaphor_audit.py",
     "test_opening_variety.py",

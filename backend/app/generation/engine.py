@@ -4725,13 +4725,45 @@ def _active_item_entries(db, project: Project, current_seg: int) -> list[dict]:
 
 
 def _item_holding_text(db, project: Project, current_seg: int) -> str:
-    """本章物品「现在在谁手上」的 prompt 文本；失败/关闭时返回空串。"""
+    """本章物品「现在在谁手上」的 prompt 文本；失败/关闭时返回空串。
+
+    P1（R94 连续性修复）：走 `app.kg.item_ledger`——按 `item_identity` 归并同一
+    物件的多条 KG 实体（信封 / 牛皮纸信封 归一组），**一个物件只输出一行**，
+    持有者与设定卡同源；当前段还没有物品提及时回退到全部有持有记录的物件，
+    避免【物品持有事实】整块消失。读不到/失败仍返回空串，不阻断生成。
+    """
     if not settings.kg_item_holding_inject or current_seg < 1:
         return ""
     items = _active_item_entries(db, project, current_seg)
-    if not items:
-        return ""
     try:
+        if db is None:
+            # 兼容旧的无库调用（测试/离线）：只按当前段提及直查持有记录。
+            from app.kg.item_holding_read import (
+                current_item_holdings,
+                format_holding_facts,
+            )
+
+            facts = current_item_holdings(
+                items, db=db, project_id=project.id,
+                generated_db=settings.kg_generated_db,
+                novel_id=_book_for_project(project),
+            )
+            return format_holding_facts(facts)
+
+        from app.kg.item_ledger import build_item_ledger, format_item_ledger
+
+        rows = build_item_ledger(
+            db, project, items, current_seg=current_seg,
+            generated_db=settings.kg_generated_db,
+            novel_id=_book_for_project(project),
+        )
+        if rows:
+            return format_item_ledger(rows)
+
+        # 归并层没有结果（无 KG 物品实体/测试桩/读失败）→ 回退旧直查，
+        # 保证不丢「当前段提及物品」的持有事实。
+        if not items:
+            return ""
         from app.kg.item_holding_read import (
             current_item_holdings,
             format_holding_facts,

@@ -339,9 +339,60 @@ def _available_cards(db, project_id, withheld):
     return [c for c in cards if c.kind != "character" or c.title.strip() not in withheld]
 
 
+def _drop_duplicate_kg_items(db, project_id: int, cards: list) -> list:
+    """同一物件组里，系统从 KG 导入的别名卡不再渲染（P1：一个物件只留一张卡）。
+
+    主卡优先取标题等于组规范名的一张；没有时取组内最早的一张。只删除
+    `notes` 带「来自知识图谱」的导入卡——作者手写/手改过说明的卡不删；
+    数据本身不动（`resolve_item_cards` 的 `would_disable` 仅供人工确认）。
+    """
+    from app.kg.item_identity import group_items, normalize_item_name
+    from app.models import Project
+
+    project = db.get(Project, project_id)
+    if project is None:
+        return cards
+    try:
+        groups = group_items(db, project)
+    except Exception:  # noqa: BLE001 —— 去重是增强，失败保持原卡
+        return cards
+    if not groups:
+        return cards
+    item_cards = [c for c in cards if getattr(c, "kind", "") == "item"]
+    if not item_cards:
+        return cards
+    by_title: dict[str, list] = {}
+    for card in item_cards:
+        by_title.setdefault(normalize_item_name(getattr(card, "title", "")), []).append(card)
+    drop_ids: set[int] = set()
+    for group in groups:
+        if not group.is_merged:
+            continue
+        members: list = []
+        for name in dict.fromkeys([group.canonical_name, *group.names]):
+            members.extend(by_title.get(normalize_item_name(name), []))
+        if len(members) < 2:
+            continue
+        canonical = normalize_item_name(group.canonical_name)
+        members.sort(key=lambda c: (
+            0 if normalize_item_name(getattr(c, "title", "")) == canonical else 1,
+            int(getattr(c, "id", 0) or 0),
+        ))
+        main = members[0]
+        for card in members[1:]:
+            notes = str((getattr(card, "fields", None) or {}).get("notes", ""))
+            if notes and "来自知识图谱" in notes and card is not main:
+                drop_ids.add(id(card))
+    if not drop_ids:
+        return cards
+    return [c for c in cards if id(c) not in drop_ids]
+
+
 def render_for_project(db, project_id: int, *, withheld=(), characters=None) -> str:
-    """设定卡也要遵守本章未登场和暂用别名的限制。"""
-    return render_block(_available_cards(db, project_id, withheld), characters=characters)
+    """设定卡也要遵守本章未登场和暂用别名的限制；同一物件的 KG 别名卡只留主卡。"""
+    cards = _drop_duplicate_kg_items(
+        db, project_id, _available_cards(db, project_id, withheld))
+    return render_block(cards, characters=characters)
 
 
 _RUNTIME_STATE_KEYS = {
@@ -712,6 +763,63 @@ def _kg_fields(card_kind: str, attrs: dict, mentions: int) -> dict[str, str]:
     }
 
 
+#: KG 导入卡备注里的来源标记（`_kg_fields` 每类都会写这句）。
+#: 回填时用它识别「疑似系统导入、非作者手写」的重复卡；但备注里有这句**不能**
+#: 证明作者没改过其它字段，所以它只当 dry-run 的待禁用建议，不自动停用。
+GRAPH_ORIGIN_MARKER = "来自知识图谱"
+
+
+def _card_notes(card) -> str:
+    """取一张卡的备注文本；字段不是 dict 时返回空串。"""
+    fields = getattr(card, "fields", None)
+    if not isinstance(fields, dict):
+        return ""
+    return str(fields.get("notes") or "")
+
+
+def _fields_nonempty_count(card) -> int:
+    """卡片里非空字段的个数（选「主卡」时的「字段最多」口径）。"""
+    fields = getattr(card, "fields", None)
+    if not isinstance(fields, dict):
+        return 0
+    return sum(1 for value in fields.values() if str(value or "").strip())
+
+
+def _group_note_parts(group) -> list[str]:
+    """KG 归组后要补进卡备注的说明片段；空列表 = 不需要补。"""
+    parts: list[str] = []
+    if getattr(group, "is_merged", False):
+        merged = [name for name in group.merged_names if name]
+        if merged:
+            parts.append("已合并别名：" + "、".join(merged))
+    conflicts = [
+        str(name).strip()
+        for name in (getattr(group, "owner_conflicts", None) or [])
+        if str(name or "").strip()
+    ]
+    if conflicts:
+        parts.append("KG 另记持有者：" + "、".join(dict.fromkeys(conflicts)))
+    return parts
+
+
+def _append_note_parts(notes: Any, parts: Iterable[str]) -> tuple[str, list[str]]:
+    """把归组说明追加到备注；片段已存在时不重复加（幂等）。
+
+    Returns:
+        ``(新备注, 本次真正追加的片段)``。备注按 `_clip` 的 900 字截断，与同步
+        字段同一口径（`normalize_card_input` 的硬上限是 1000 字）。
+    """
+    base = str(notes or "").strip()
+    added: list[str] = []
+    for part in parts:
+        text = str(part or "").strip()
+        if not text or text in base:
+            continue
+        base = f"{base.rstrip('；; \n')}；{text}" if base else text
+        added.append(text)
+    return _clip(base), added
+
+
 def _merge_character_fields(
     current: dict[str, str],
     source: dict[str, str],
@@ -932,6 +1040,24 @@ def sync_from_project(db, project, *, previous_fields: dict[str, dict[str, str]]
 
     scope = scope_sql_values(prompt_scope_book_ids(project))
     for kg_kind, card_kind in KG_KIND_MAP.items():
+        if kg_kind == "item":
+            # 同一个物件在 KG 里可能被抽成多条实体（信封 / 牛皮纸信封）。逐实体
+            # 同步会各建一张卡，提示词里同时出现程野与许南两个 owner，跨段落物件
+            # 归属漂移。改走 item_identity 的保守归组：一组只建一张卡。
+            from app.kg.item_identity import group_items
+
+            for group in group_items(db, project):
+                fields = _kg_fields(
+                    card_kind, group.newest_attrs, group.newest_mentions
+                )
+                # owner 用组口径覆盖（组内「最新实体」的 held_by）；冲突持有者
+                # 不丢，写进备注，让作者能看出另一条 KG 记录怎么写的。
+                fields["owner"] = group.owner
+                fields["notes"] = _append_note_parts(
+                    fields.get("notes") or "", _group_note_parts(group)
+                )[0]
+                add(card_kind, group.canonical_name, fields)
+            continue
         # 粗取比上限更多的行：前面可能有与剧情圣经重名的，需要跳过。
         limit = MAX_IMPORT_PER_KIND[card_kind] * 4
         rows = (
@@ -961,4 +1087,162 @@ def sync_from_project(db, project, *, previous_fields: dict[str, dict[str, str]]
         "filled": updated,
         "updated": updated,
         "kept": kept,
+    }
+
+
+# ---------------------------------------------------------------------------
+# 道具卡回填：把 KG 归组的 owner 落到既有卡上（旧卡不去重、不禁用）
+# ---------------------------------------------------------------------------
+
+
+def resolve_item_cards(db, project, *, dry_run: bool = True) -> dict:
+    """按 KG 归组结果回填既有 ``kind="item"`` 卡片（**默认只预演**）。
+
+    为什么需要这一步：``sync_from_project`` 只“新增 + 跳过已存在的卡”，不更新
+    道具卡。旧库里 ``信封`` / ``牛皮纸信封`` 已经是两张卡，归组之后同步不会动
+    它们，提示词里仍会出现两个 owner。本函数把组的 owner / 合并说明写到**主卡**。
+
+    主卡选择（每组一张）：
+
+    1. 标题等于组规范名且启用的卡；
+    2. 都没有时，取启用卡里「非空字段最多、其次 id 最小」的那张；
+    3. 没有任何启用卡 → 本组跳过（``skipped``），不猜。
+
+    apply 时只做两件事（都要求值真的变了才写）：
+
+    - 主卡 ``fields["owner"] = group.owner``（组 owner 为空时不覆盖，避免抹掉
+      作者手写的持有者）；
+    - 主卡 ``fields["notes"]`` 追加「已合并别名 / KG 另记持有者」说明（幂等：
+      片段已存在就跳过）。
+
+    组内其它重复卡**不删除也不禁用**：备注里有「来自知识图谱」只能说明它像系统
+    导入卡，不能可靠判定作者没手改过，误删作者编辑的代价远大于留一张重复卡。
+    这类卡只进 ``would_disable``，供人工确认。
+
+    Args:
+        db: SQLAlchemy Session（apply 后由调用方 commit）。
+        project: ``Project`` ORM 对象。
+        dry_run: ``True``（默认）只计算计划、不写库。
+
+    Returns:
+        ``{project_id, dry_run, groups, candidates, updated, would_update,
+        would_disable, skipped}``。``groups`` 是组数；``candidates`` 是每组的
+        处置计划（含无卡可回填的组）；``updated`` 是 apply 实际改动的卡数
+        （dry-run 恒为 0）；``would_update`` 是计划改动的卡数。
+    """
+    from app.kg.item_identity import group_items, normalize_item_name
+
+    def _card_id(card) -> int:
+        return int(getattr(card, "id", 0) or 0)
+
+    project_id = int(project.id)
+    groups = group_items(db, project)
+    cards = (
+        db.query(StoryCard)
+        .filter(StoryCard.project_id == project_id, StoryCard.kind == "item")
+        .order_by(StoryCard.id.asc())
+        .all()
+    )
+    keyed_cards = [(normalize_item_name(card.title), card) for card in cards]
+
+    candidates: list[dict] = []
+    would_disable: list[dict] = []
+    updated = 0
+    would_update = 0
+    skipped = 0
+
+    for group in groups:
+        name_keys = {
+            normalize_item_name(name) for name in group.names if normalize_item_name(name)
+        }
+        matched = [card for key, card in keyed_cards if key and key in name_keys]
+        enabled = [card for card in matched if bool(getattr(card, "enabled", True))]
+        canonical_key = normalize_item_name(group.canonical_name)
+        # 主卡 1) 规范名同标题且启用；2) 启用卡里字段最多、其次 id 最小。
+        main = next(
+            (card for card in enabled if normalize_item_name(card.title) == canonical_key),
+            None,
+        )
+        if main is None and enabled:
+            main = min(
+                enabled,
+                key=lambda card: (-_fields_nonempty_count(card), _card_id(card)),
+            )
+
+        entry: dict = {
+            "canonical_name": group.canonical_name,
+            "names": list(group.names),
+            "aliases": list(group.aliases),
+            "entity_ids": list(group.entity_ids),
+            "merge_reason": group.merge_reason,
+            "owner": group.owner,
+            "owner_conflicts": list(group.owner_conflicts),
+            "main_card_id": None,
+            "main_card_title": None,
+            "duplicate_card_ids": [],
+            "owner_before": "",
+            "notes_added": [],
+            "changed": False,
+        }
+        if main is None:
+            skipped += 1
+            entry["reason"] = "no_card" if not matched else "no_enabled_card"
+            entry["duplicate_card_ids"] = [_card_id(card) for card in matched]
+            candidates.append(entry)
+            continue
+
+        current = dict(main.fields) if isinstance(main.fields, dict) else {}
+        entry["main_card_id"] = _card_id(main)
+        entry["main_card_title"] = str(main.title or "").strip()
+        entry["duplicate_card_ids"] = [
+            _card_id(card) for card in matched if card is not main
+        ]
+        owner_before = str(current.get("owner") or "").strip()
+        new_owner = str(group.owner or "").strip()
+        owner_change = bool(new_owner) and owner_before != new_owner
+        merged_notes, added_parts = _append_note_parts(
+            current.get("notes") or "", _group_note_parts(group)
+        )
+
+        entry["owner_before"] = owner_before
+        entry["notes_added"] = list(added_parts)
+        entry["changed"] = bool(owner_change or added_parts)
+        if entry["changed"]:
+            would_update += 1
+            if not dry_run:
+                new_fields = dict(current)
+                if owner_change:
+                    new_fields["owner"] = new_owner
+                if added_parts:
+                    new_fields["notes"] = merged_notes
+                # 整块替换 fields，确保 SQLAlchemy 能识别 JSON 列的变更。
+                main.fields = new_fields
+                updated += 1
+
+        for card in matched:
+            if card is main:
+                continue
+            if GRAPH_ORIGIN_MARKER not in _card_notes(card):
+                continue
+            would_disable.append({
+                "card_id": _card_id(card),
+                "title": str(card.title or "").strip(),
+                "canonical_name": group.canonical_name,
+                "enabled": bool(getattr(card, "enabled", True)),
+                "reason": (
+                    "备注含「来自知识图谱」，疑似系统导入卡；"
+                    "无法判定作者是否手改，apply 默认不禁用，需人工确认"
+                ),
+            })
+        candidates.append(entry)
+
+    return {
+        "project_id": project_id,
+        "dry_run": bool(dry_run),
+        "groups": len(groups),
+        "candidates": candidates,
+        "updated": updated,
+        "would_update": would_update,
+        "would_disable": would_disable,
+        "skipped": skipped,
     }
