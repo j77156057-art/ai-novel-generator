@@ -8848,6 +8848,37 @@ def _attach_colloquial_report(text: str, quality: dict, warnings: list[str]) -> 
         )
 
 
+def _attach_object_continuity_report(
+    db, project: Project, text: str, quality: dict, warnings: list[str],
+    current_seg: int,
+) -> None:
+    """P2 物件连续性检查（只报告、不阻断、不触发重写；零模型调用）。
+
+    见 `app.generation.object_continuity`：账本持有者 vs 正文处置者冲突、
+    与前两段物件动作高度重合（线索重启）。没有物品账本时不写 quality 键。
+    """
+    try:
+        from app.generation.object_continuity import check_object_continuity
+
+        report = check_object_continuity(
+            db, project, text, current_seg=current_seg,
+        )
+    except Exception:  # noqa: BLE001 —— 检查是观测，失败不阻断生成
+        logging.getLogger(__name__).warning(
+            "物件连续性检查失败（project %s seg %s）",
+            getattr(project, "id", None), current_seg, exc_info=True,
+        )
+        return
+    if not report or not report.get("checked_items"):
+        return
+    quality["object_continuity"] = report
+    issues = report.get("issues") or []
+    for issue in issues[:3]:
+        warnings.append(
+            "物件连续性提示（仅报告，不阻断）：" + str(issue.get("message") or "")
+        )
+
+
 def _is_modern_genre(project: Project) -> bool:
     """题材是否是现代背景；判不出时不猜，保持原样（不剔除古风自称）。
 
@@ -10681,6 +10712,9 @@ def _assemble_quality(
         legacy_continuity_high=(quality.get("continuity_check") or {}).get("high"),
         precomputed_report=ctx.get("_contract_acceptance"),
     )
+    # P2：物件连续性检查（只报告，不阻断、不触发重写；无物品账本时不写键）。
+    _attach_object_continuity_report(
+        db, project, text, quality, warnings, written + 1)
     return quality, warnings, repetition
 
 
@@ -13171,6 +13205,9 @@ def regenerate_segment_stream(
             "重写轮失败，终稿退回重生成稿（详见 quality.rewrite_rounds）")
     # 对白口语体检（与续写同口径，只报告不判罚）。
     _attach_colloquial_report(text, quality, warnings)
+    # P2：物件连续性检查（重生成路径同口径，只报告不阻断）。
+    _attach_object_continuity_report(
+        db, project, text, quality, warnings, segment_no)
     # 搞怪基调落地检查（与续写同口径，只判不拦）：重生成路径此前不写这一项，
     # 导致「重写后笑点有没有变好」在 quality 里查不到。
     quality["humor_check"] = _humor_check(text, tone_directive(project.premise))
