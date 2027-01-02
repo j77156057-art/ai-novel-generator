@@ -1049,6 +1049,20 @@ def style_engine_run(
     return {"status": "queued", "novel_ids": ids, "force": bool(body.force)}
 
 
+@router.get("/{project_id}/object-ledger")
+def get_object_ledger(project_id: int, db: Session = Depends(get_db)) -> dict:
+    """物件账本（只读）：同名/别名物件归并后的当前持有者、来源与旧记录冲突。
+
+    给项目页「物件账本」面板与助手只读工具 `get_object_ledger` 共用；零模型调用。
+    """
+    from app.kg.item_ledger import project_object_ledger
+
+    project = db.get(Project, project_id)
+    if project is None:
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
+    return project_object_ledger(db, project)
+
+
 # ====================================================================
 # 文风蒸馏后台任务（进度条的三条端点）
 # ====================================================================

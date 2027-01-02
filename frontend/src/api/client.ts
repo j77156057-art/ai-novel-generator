@@ -12,6 +12,7 @@ import type {
   CharacterMapSaveResponse,
   StyleEngineRunResponse,
   StyleEngineStatus,
+  ObjectLedgerResponse,
   ActionProposalCreateRequest,
   ActionProposalListResponse,
   ActionProposalOut,
@@ -870,6 +871,14 @@ export const api = {
    */
   styleEngineStatus: (projectId: number) =>
     request<StyleEngineStatus>(`/projects/${projectId}/style-engine/status`),
+
+  /**
+   * 物件账本（只读）：同物件归并后的当前持有者、来源与旧记录冲突。
+   *
+   * 与助手只读工具 `get_object_ledger` 同源；零模型调用，不写库。
+   */
+  objectLedger: (projectId: number) =>
+    request<ObjectLedgerResponse>(`/projects/${projectId}/object-ledger`),
 
   /**
    * 触发（或重新触发）参考书分析。不传 novelId = 项目引用的全部参考书。

@@ -122,6 +122,8 @@ ALLOWED_READ_ONLY_TOOLS: tuple[str, ...] = (
     # 不写任何业务数据；盘点只汇总可查证的事实（语料/档案/正文/候选/图谱）。
     "investigate_corpus",
     "capability_inventory",
+    # 物件账本（P3，2027-01-02）：只读查询物件归并后的当前持有者与冲突记录。
+    "get_object_ledger",
     # 诊断 / 运行记录 / 提案 / 版本 / 提示词 / 快照（2026-11-21）：全部只读投影，
     # 写动作（审批、应用、回滚、恢复）仍只在前端显式确认后执行。
     "run_diagnosis",
@@ -1066,6 +1068,21 @@ def _impl_capability_inventory(*, db: Any, project_id: int) -> dict:
         return capability_inventory(db, project_id)
     except DimensionDiscoveryError as exc:
         return {"status": "error", "error": exc.message}
+
+
+def _impl_get_object_ledger(*, db: Any, project_id: int) -> dict:
+    """物件账本（只读、确定性、不调模型）：一组一行，含持有者/来源/旧记录冲突。
+
+    给助手回答「信封/行李箱现在在谁手里」「物件归属有没有矛盾」用；与项目页
+    「物件账本」面板同源（`app.kg.item_ledger.project_object_ledger`）。
+    """
+    from app.kg.item_ledger import project_object_ledger
+    from app.models import Project
+
+    project = db.get(Project, int(project_id))
+    if project is None:
+        return {"status": "error", "error": "项目不存在"}
+    return {"status": "ok", **project_object_ledger(db, project)}
 
 
 def _impl_run_diagnosis(*, db: Any, project_id: int, scope: str = "all",
@@ -3466,6 +3483,7 @@ _MODEL_TOOL_PARAMETERS: dict[str, dict] = {
         }
     ),
     "capability_inventory": _obj(),
+    "get_object_ledger": _obj(),
     "run_diagnosis": _obj(
         {
             "scope": {"type": "string", "description": "诊断范围（默认 all=全部）"},
@@ -4241,6 +4259,18 @@ _DEFAULT_SPECS: tuple[ToolSpec, ...] = (
         read_only=True,
         callable=_impl_capability_inventory,
         parameters=_MODEL_TOOL_PARAMETERS["capability_inventory"],
+    ),
+    ToolSpec(
+        name="get_object_ledger",
+        description=(
+            "查项目的物件账本（只读、确定性、不调模型）：把同一物件的多条 KG 实体"
+            "归并后列出【规范名 / 曾用名 / 当前持有者 / 来源 / 旧记录冲突 / 设定卡 owner】。"
+            "用户问「某件东西现在在谁手里 / 信封归谁 / 物件归属有没有矛盾 / 跨段物件连续性」"
+            "时调用。"
+        ),
+        read_only=True,
+        callable=_impl_get_object_ledger,
+        parameters=_MODEL_TOOL_PARAMETERS["get_object_ledger"],
     ),
     ToolSpec(
         name="run_diagnosis",

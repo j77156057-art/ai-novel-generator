@@ -73,6 +73,7 @@ _PYTEST_COLLECTED = {
     "test_item_identity.py",
     "test_item_ledger.py",
     "test_object_continuity.py",
+    "test_object_ledger.py",
     "test_kg_entity_book_scope.py",
     "test_metaphor_audit.py",
     "test_opening_variety.py",

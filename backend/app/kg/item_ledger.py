@@ -27,6 +27,8 @@ from __future__ import annotations
 
 from typing import Any, Iterable
 
+from sqlalchemy import select
+
 from app.kg import item_holding_read as holding_read
 from app.kg.item_identity import ItemGroup, group_items, normalize_item_name
 
@@ -219,3 +221,88 @@ def format_item_ledger(rows: Iterable[dict[str, Any]]) -> str:
             body = "持有者未记录（不要凭空归属）"
         lines.append(f"{head}：{body}")
     return "\n".join(lines)
+
+
+def _book_for_project(project: Any) -> int | None:
+    """续写/锚定书 id（与 engine._book_for_project 同口径）；没有返回 None。"""
+    for attr in ("continuation_novel_id", "active_novel_id"):
+        try:
+            value = getattr(project, attr, None)
+        except Exception:  # noqa: BLE001
+            value = None
+        if value is not None:
+            try:
+                return int(value)
+            except (TypeError, ValueError):
+                continue
+    return None
+
+
+def project_object_ledger(db: Any, project: Any) -> dict[str, Any]:
+    """项目级物件账本（只读投影，P3）。
+
+    给界面 / 助手只读查询用：一组一行（P0 归并后的规范名 + 曾用名）、主持有者与
+    来源、旧记录冲突，以及设定卡上的 owner（若与账本不一致会显式列出）。
+    零模型调用、不写库。
+    """
+    from app.config import settings
+    from app.models import StoryCard
+
+    project_id = getattr(project, "id", None)
+    rows = build_item_ledger(
+        db, project, [], generated_db=settings.kg_generated_db,
+        novel_id=_book_for_project(project),
+    )
+    cards = list(db.scalars(
+        select(StoryCard).where(
+            StoryCard.project_id == project_id, StoryCard.kind == "item",
+        )
+    ).all()) if db is not None and project_id is not None else []
+    by_title: dict[str, Any] = {}
+    for card in cards:
+        if not getattr(card, "enabled", True):
+            continue
+        key = normalize_item_name(getattr(card, "title", ""))
+        if key and key not in by_title:
+            by_title[key] = card
+
+    items: list[dict[str, Any]] = []
+    conflicts: list[dict[str, Any]] = []
+    for row in rows:
+        name = str(row.get("name") or "")
+        names = list(dict.fromkeys([name, *(row.get("names") or [])]))
+        key = normalize_item_name(name)
+        card = by_title.get(key)
+        if card is None:
+            for alias in names:
+                card = by_title.get(normalize_item_name(alias))
+                if card is not None:
+                    break
+        fields = getattr(card, "fields", None) if card is not None else None
+        card_owner = str((fields or {}).get("owner") or "").strip() if isinstance(fields, dict) else ""
+        items.append({
+            "name": name,
+            "aliases": [n for n in names if n and n != name],
+            "owner": str(row.get("owner") or ""),
+            "owner_source": str(row.get("owner_source") or ""),
+            "holding_owner": str(row.get("holding_owner") or ""),
+            "chapter": row.get("chapter"),
+            "hold_type": str(row.get("hold_type") or ""),
+            "conflicts": list(row.get("conflicts") or []),
+            "card_id": int(getattr(card, "id", 0) or 0) if card is not None else None,
+            "card_title": str(getattr(card, "title", "") or "") if card is not None else None,
+            "card_owner": card_owner,
+        })
+        if row.get("conflicts"):
+            conflicts.append({
+                "item": name,
+                "owner": str(row.get("owner") or ""),
+                "conflicts": list(row.get("conflicts") or []),
+            })
+    return {
+        "project_id": project_id,
+        "version": "object-ledger-v1",
+        "items": items,
+        "ledger_conflicts": conflicts,
+        "note": "只读投影：一组一行（按物品身份归并）；owner 优先 KG 属性、其次最新持有记录；冲突写「另有旧记录」。",
+    }

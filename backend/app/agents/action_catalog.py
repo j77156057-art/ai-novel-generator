@@ -1300,6 +1300,19 @@ ACTIONS: tuple[ActionSpec, ...] = (
         read_tool="capability_inventory",
         triggers=("有什么功能", "已有什么", "做到哪一步", "能力盘点", "完善度", "盘点"),
     ),
+    ActionSpec(
+        key="object_ledger",
+        title="查物件账本",
+        summary=(
+            "同物件的多条 KG 实体归并后，列出当前持有者、来源、旧记录冲突与设定卡 owner；"
+            "只读、确定性、不调模型。"
+        ),
+        category="read",
+        policy="auto_read",
+        read_tool="get_object_ledger",
+        triggers=("物件账本", "物品持有", "在谁手里", "谁的箱子", "物件归属",
+                  "物品归谁", "物件连续性", "信封在谁"),
+    ),
     # ---------- 附件（批 10 附件入口接线）----------
     ActionSpec(
         key="read_attachment",

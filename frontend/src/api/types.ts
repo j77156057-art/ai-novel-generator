@@ -6382,6 +6382,34 @@ export interface StyleEngineStatus {
   novels: StyleEngineBook[];
 }
 
+/**
+ * 物件账本（GET /projects/{id}/object-ledger，只读）。
+ *
+ * 同物件的多条 KG 实体按身份归并成一组；一组一行，owner 优先 KG 属性、
+ * 其次最新持有记录；`conflicts` 列出旧记录/其它来源里出现过的持有者。
+ */
+export interface ObjectLedgerItem {
+  name: string;
+  aliases: string[];
+  owner: string;
+  owner_source: "kg_attributes" | "item_holding" | string;
+  holding_owner: string;
+  chapter: number | null;
+  hold_type: string;
+  conflicts: string[];
+  card_id: number | null;
+  card_title: string | null;
+  card_owner: string;
+}
+
+export interface ObjectLedgerResponse {
+  project_id: number;
+  version: string;
+  items: ObjectLedgerItem[];
+  ledger_conflicts: { item: string; owner: string; conflicts: string[] }[];
+  note: string;
+}
+
 /** 参考书角色候选（GET /projects/{id}/character-map）。 */
 export interface CharacterMapReference {
   novel_id: number;

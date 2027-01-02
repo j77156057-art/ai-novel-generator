@@ -73,6 +73,8 @@ import type {
   LlmConfig,
   StyleEngineBook,
   StyleEngineStatus,
+  ObjectLedgerItem,
+  ObjectLedgerResponse,
   NovelOut,
   PlotBible,
   ProjectOut,
@@ -2593,6 +2595,40 @@ function engineBookTag(book: StyleEngineBook): string {
   return "info";
 }
 
+// ── 物件账本（P3，只读）：同物件归并后的持有者/来源/旧记录冲突 ──
+const objectLedger = ref<ObjectLedgerResponse | null>(null);
+const objectLedgerLoading = ref(false);
+const objectLedgerErr = ref<string | null>(null);
+
+async function loadObjectLedger(): Promise<void> {
+  objectLedgerLoading.value = true;
+  objectLedgerErr.value = null;
+  try {
+    objectLedger.value = await api.objectLedger(projectId);
+  } catch (err) {
+    objectLedger.value = null;
+    objectLedgerErr.value = err instanceof Error ? err.message : String(err);
+  } finally {
+    objectLedgerLoading.value = false;
+  }
+}
+
+/** 账本行的来源说明：KG 属性 / 持有记录（第 N 段）/ 设定卡 owner 不一致提示。 */
+function objectLedgerSourceLabel(item: ObjectLedgerItem): string {
+  const parts: string[] = [];
+  if (item.owner_source === "kg_attributes") parts.push("来源：KG 属性");
+  else if (item.owner_source === "item_holding") parts.push("来源：持有记录");
+  else parts.push("来源：未记录");
+  if (item.chapter !== null && item.chapter !== undefined
+      && item.owner_source !== "kg_attributes") {
+    parts.push(`第 ${item.chapter} 段`);
+  }
+  if (item.card_owner && item.card_owner !== item.owner) {
+    parts.push(`设定卡 owner：${item.card_owner}`);
+  }
+  return parts.join(" · ");
+}
+
 /**
  * 保存参考语料并触发分析。
  *
@@ -4761,7 +4797,7 @@ async function initialize() {
   loadError.value = null;
   try {
     void feedbackStore.load();
-    await Promise.all([loadProject(), loadNovels(), loadEngineStatus()]);
+    await Promise.all([loadProject(), loadNovels(), loadEngineStatus(), loadObjectLedger()]);
     if (!project.value) return;
     kgSourceOptions.value = buildSourceOptions();
     await loadGenerations();
@@ -5311,6 +5347,46 @@ onUnmounted(() => {
           :books="engineStatus.novels"
           @books-changed="refreshEngineStatusQuiet"
         />
+      </template>
+    </div>
+
+    <!-- ============ 物件账本（P3，只读）：同物件归并后的持有关系 ============ -->
+    <div class="tier-block">
+      <div class="card-title" style="font-size: var(--fs-md)">
+        物件账本<span class="hint">同物件的多条 KG 实体归并后的持有关系 · 只读</span>
+      </div>
+      <p class="muted" style="font-size: var(--fs-sm); margin-bottom: var(--gap)">
+        同一物件在 KG 里可能被抽成多条（如「信封」与「牛皮纸信封」）。这里按归并后的
+        物件列当前持有者、来源与旧记录冲突；生成时注入的【物品持有事实】与本账本同源，
+        冲突只在生成后提示，不阻断。
+      </p>
+      <div v-if="objectLedgerLoading" class="faint">正在读取物件账本…</div>
+      <div v-else-if="objectLedgerErr" class="notice err distill-inline">{{ objectLedgerErr }}</div>
+      <div v-else-if="!objectLedger || !objectLedger.items.length" class="empty">
+        还没有物件实体；有 KG 物品或回填后这里会出现。
+      </div>
+      <template v-else>
+        <ul class="lib-list">
+          <li v-for="item in objectLedger.items" :key="item.name" class="lib-item">
+            <div class="lib-meta">
+              <strong>{{ item.name }}</strong>
+              <span v-if="item.aliases.length" class="faint">曾用名：{{ item.aliases.join("、") }}</span>
+              <span class="tag" :class="item.owner ? 'ok' : 'info'">
+                {{ item.owner ? `归 ${item.owner}` : "持有者未记录" }}
+              </span>
+              <span class="faint">{{ objectLedgerSourceLabel(item) }}</span>
+              <span v-if="item.conflicts.length" class="tag warn">
+                旧记录：{{ item.conflicts.join("、") }}
+              </span>
+            </div>
+          </li>
+        </ul>
+        <p v-if="objectLedger.ledger_conflicts.length" class="muted" style="font-size: var(--fs-sm)">
+          冲突会以「另有旧记录」写入生成提示词，并进入质量报告的 object_continuity 检查（只报告）。
+        </p>
+        <div class="row" style="margin-top: var(--gap); gap: 12px; align-items: center">
+          <button class="btn ghost" @click="loadObjectLedger">刷新物件账本</button>
+        </div>
       </template>
     </div>
 
