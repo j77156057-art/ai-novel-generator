@@ -777,3 +777,12 @@ npm run build
 - 修复后 prompt：物品持有账本单行 `牛皮纸信封（曾用名：信封、信）：归 程野 持有（KG 属性）；另有旧记录：许南`；道具卡只剩 4 张（别名卡 `信封` 不再渲染）。
 - 合计 **8 文件、+1685 / −5**；代码提交 `9f049ef`；验证：`compileall`/`import` 通过、`--collect-only` 478 文件 / 6902 用例、定向 13 文件全过；全量门禁 **tests=6902 failures=0 errors=0 skipped=0，1461.713s（24m21s）**（XML SHA-256 `014969A8F433EBD30155C4EEF891E4E9FD9FFEF039CB1EC76FFE47E7B1E3C8DF`）。
 - 证据：`docs/evidence/round95-item-identity-20270102/`（`p0_p1_report.md`、`p0_p1.json`、`dryrun_project51.txt`）。
+
+
+### Round 96：P2 普通项目物件连续性检查（只报告不阻断，2027-01-02，未发版）
+
+- 新增 `app/generation/object_continuity.py`（确定性、零模型调用）：`possible_holder_conflict`（非账本持有者以把/塞/放/递等动作处置物品；紧邻且不跨标点；句含账本持有者不判）、`object_action_restart`（与前两段同一物件动作句子 LCS≥12 或 10-gram Jaccard≥0.45）、`ledger_conflicts`（账本旧记录结构化列出）。
+- 接入 `engine._assemble_quality`（同步/流式）与 `regenerate_segment_stream`：仅当项目有物品账本时写 `quality["object_continuity"]`，最多 3 条 warning「物件连续性提示（仅报告，不阻断）：…」；**不改 `passed`、不触发重写、不阻断**。
+- R93 6 段正文基线复跑：旧侧 3 段 0 命中；新侧段 3 命中 1 条 `object_action_restart`（信封描述与上一段高度重合），其余 0；误报收紧（「趁许南…，把信封…」不再误判）。
+- 合计 **4 文件、+452**；代码提交 `903dbae`；新测试 5 条；定向回归全过；`--collect-only` 479 文件 / 6907 用例；全量门禁 **tests=6907 failures=0 errors=0 skipped=0，1439.828s（23m59s）**（XML SHA-256 `38B995073A7D382150611CC84E74901444F395277B1B2D04DB9440A6F7367CC7`）。
+- 证据：`docs/evidence/round96-object-continuity-report-20270102/`（`p2_report.md`、`r93_baseline_check.json`）。

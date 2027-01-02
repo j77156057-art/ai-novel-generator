@@ -3,6 +3,19 @@
 格式：`## 版本（YYYY-MM-DD）` + 分组条目（新增 / 变更 / 修复 / 安全）。
 版本号与根目录 `VERSION` 一致，`/healthz` 的 `version` 字段就是它。
 
+## Round 96：P2 普通项目物件连续性检查（只报告不阻断，2027-01-02，未发版）
+
+### 新增
+
+- `backend/app/generation/object_continuity.py`：确定性物件连续性检查（`possible_holder_conflict` / `object_action_restart` / `ledger_conflicts`），零模型调用。
+- `engine._assemble_quality` 与 `regenerate_segment_stream` 接入 `_attach_object_continuity_report`：写 `quality["object_continuity"]` 与最多 3 条 warning，**不改 passed / 不重写 / 不阻断**；无物品账本不写键。
+- 新测试 `backend/tests/test_object_continuity.py`（5 条）+ legacy 白名单。
+
+### 验证
+
+- R93 基线复跑：旧侧 3 段 0 命中、新侧段 3 命中 1 条 restart、其余 0；误报已收紧。
+- 合计 4 文件 +452；提交 `903dbae`；定向回归 + collect 479 文件 / 6907 用例通过；全量门禁 **tests=6907 failures=0 errors=0 skipped=0，1439.828s（23m59s）**（XML SHA-256 `38B995073A7D382150611CC84E74901444F395277B1B2D04DB9440A6F7367CC7`）。
+
 ## Round 93–95：质量验证、连续性审计与物品身份/持有账本（2027-01-02，未发版）
 
 ### 验证与决定
