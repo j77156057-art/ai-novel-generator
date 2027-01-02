@@ -794,3 +794,14 @@ npm run build
 - **P3 只读物件账本**：`app/kg/item_ledger.py` 新增 `project_object_ledger`（一组一行 + `ledger_conflicts` + 设定卡 owner；零模型、只读）；`GET /api/projects/{id}/object-ledger`；助手只读工具 `get_object_ledger` + 动作目录 `object_ledger`；项目页「参考书分析」下新增「物件账本」面板（名称/曾用名/归谁/来源/旧记录/设定卡 owner 不一致提示 + 刷新），`initialize()` 时加载。
 - 合计 **9 文件、+362/−1**；代码提交 `217e051`；前端 `vue-tsc` exit 0、vitest 72 文件/621 条、`vite build` exit 0（9.19s）；后端定向 6 文件全过；`--collect-only` 479 文件 / 6910 用例；全量门禁 **tests=6910 failures=0 errors=0 skipped=0，1450.138s（24m10s）**（XML SHA-256 `3602E5562A079C463105E9E0B087F013944D3A9D719DE927AFFF9657857D3711`）。
 - 证据：`docs/evidence/round97-object-ledger-p3-20270102/`（`p3_report.md`、`sample_project51.json`）。
+
+
+### Round 98：P3 物件账本纠正面 + 真实 8000 界面走查（2027-01-02，未发版）
+
+- **纠正面**：`item_ledger.py` 新增 `correct_owner`（组内全部 KG 成员实体 `held_by` + 关联设定卡 `owner`）、`disable_duplicate_card`（仅限同组重复启用的 KG 导入别名卡，置 `enabled=False` 不删行）、`merge_items`（source 写法并入 target 最新实体 `aliases`，由归并规则接管）与 `ledger_duplicate_cards`；均写 `object_ledger_corrections` 审计（新表：`project_id/action/item_name/payload/created_at`，只追加）。`project_object_ledger` 返回新增 `duplicate_cards`。
+- **写接口**：`POST /api/projects/{id}/object-ledger/correct-owner`（`{item, owner}`）、`POST .../disable-duplicate`（`{card_id}`）、`POST .../merge`（`{source, target}`）；项目不存在 404、校验失败 400；零模型调用。
+- **界面**：物件账本面板每行加「改持有者」内联编辑与「合并到…」；底部列出「待处理重复卡」可「禁用」；三类写操作先在**面板内显示确认卡**（`role="alertdialog"`，确认执行/取消），确认后才写，成功用返回账本刷新并提示；不再使用 `window.confirm`（走查中发现原生确认框无法在后台输入下确认，当日改为面板内确认卡，提交 `0203139`）。
+- **真实 8000 浏览器走查**：uvicorn 指向真实库 `VACUUM INTO` 副本（真实库只读、SHA 未变），Edge 新窗口走完 4 步读取 + 三次写操作（牛皮纸信封 程野→许南；禁用重复卡 `信封 #295`；合并 行李箱→二十四寸行李箱），截图 8 张 + 审计/状态 JSON 归档 `docs/evidence/round98-object-ledger-corrections-20270102/ui/`；写入后账本 3 行、`object_ledger_corrections` 3 行、`integrity ok`，API 与助手 `get_object_ledger` 同源一致。
+- 合计 **7 文件、+732/−6**；功能提交 `0e4f053` + 确认卡修正 `0203139`；测试新增 4 条（`test_object_ledger.py` 共 7 条）；定向回归全过；前端 `vue-tsc` exit 0、vitest 72 文件/621 条、`vite build` exit 0；`--collect-only` **480 文件 / 6914 用例**；全量门禁 **tests=6914 failures=0 errors=0 skipped=0，1458.288s（24m18s）**（R97 6910，+4；XML SHA-256 `23739C746B4EF46D300A0BA4C437445A8E99B54A4115C92647CB5E0E492940D2`）；CI CI_TBD。
+- 证据：`docs/evidence/round98-object-ledger-corrections-20270102/`（`p3_corrections_report.md`、`ui/`、`gate/`、`out/`）。
+

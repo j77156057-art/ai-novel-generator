@@ -3,6 +3,25 @@
 格式：`## 版本（YYYY-MM-DD）` + 分组条目（新增 / 变更 / 修复 / 安全）。
 版本号与根目录 `VERSION` 一致，`/healthz` 的 `version` 字段就是它。
 
+## Round 98：P3 物件账本纠正面 + 真实 8000 界面走查（2027-01-02，未发版）
+
+### 新增
+
+- `ObjectLedgerCorrection` 表（`object_ledger_corrections`，只追加审计：project_id/action/item_name/payload/created_at）。
+- `item_ledger.py`：`correct_owner`、`disable_duplicate_card`、`merge_items`、`ledger_duplicate_cards`；`project_object_ledger` 返回 `duplicate_cards`。
+- 写接口：`POST /api/projects/{id}/object-ledger/correct-owner`、`/disable-duplicate`、`/merge`（404/400；零模型调用）。
+- 前端：物件账本面板每行「改持有者」「合并到…」+ 底部「待处理重复卡」禁用；**面板内确认卡**（确认执行/取消）；`api.correctObjectOwner/disableObjectDuplicate/mergeObjectItems` 与 `ObjectLedgerDuplicateCard` 类型。
+- 测试：`test_object_ledger.py` 新增 4 条（共 7 条）。
+
+### 真实 8000 走查
+
+- 真实库只读 + `VACUUM INTO` 副本；uvicorn 8000 + Edge 新窗口走完读取与三次写操作（改持有者 牛皮纸信封 程野→许南；禁用重复卡 信封 #295；合并 行李箱→二十四寸行李箱），8 张截图与 `write_ops_state.json` 归档；副本审计 3 行、账本 3 行、`integrity ok`；真实库 SHA 未变 `DE42CAAE…DD3E`。
+- 走查发现原生 `window.confirm` 在后台窗口输入下无法确认，改为面板内确认卡（`0203139`）后重跑全部通过。
+
+### 验证
+
+- 合计 7 文件 +732/-6；提交 `0e4f053` + `0203139`；前端 typecheck/vitest 72 文件 621 条/build 全过；后端定向全过；collect 480 文件 / 6914 用例；全量门禁 **tests=6914 failures=0 errors=0 skipped=0，1458.288s（24m18s）**（XML SHA-256 `23739C746B4EF46D300A0BA4C437445A8E99B54A4115C92647CB5E0E492940D2`）；CI CI_TBD。
+
 ## Round 97：P3 物件账本只读查询 + 修复后引擎实跑验证（2027-01-02，未发版）
 
 ### 新增
