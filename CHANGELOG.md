@@ -3,6 +3,21 @@
 格式：`## 版本（YYYY-MM-DD）` + 分组条目（新增 / 变更 / 修复 / 安全）。
 版本号与根目录 `VERSION` 一致，`/healthz` 的 `version` 字段就是它。
 
+## Round 93–95：质量验证、连续性审计与物品身份/持有账本（2027-01-02，未发版）
+
+### 验证与决定
+
+- **R93 质量验证**：同书连续 3 段旧 vs 新 A/B（同 `deepseek-v4.1-flash`）——旧 2/3 过闸、新 3/3 过闸（段 4 长度 136.8%）；两位盲评新略优（新 66:旧 64 / 新 64:旧 55），段 3/4 一致判新胜、段 5 分歧。多书健全性：书 12 precision 0.044 被正确拦截（0 调用），书 11 段 1 超长 328%+退化复读、段 2 恢复。成本同口径旧 ≈6.1× 新。
+- **用户决定**：长度不做限制（仅记录/提示）；退化复读只提示 + 手动重生成（不自动重试）。
+- **R94 审计**：跨段物件漂移根因是共享物件事实层矛盾（KG `信封`/`牛皮纸信封` 双实体 + story_cards 不去重 + prompt 双 owner），非引擎 A/B 差异。
+
+### 新增 / 修复（R95 P0+P1）
+
+- 新增 `app/kg/item_identity.py`：保守归并同一物件多实体（exact / alias / containment_alias），owner 取最新实体、冲突单列；`story_cards.sync_from_project` 一组一卡；回填脚本 `backend/scripts/backfill_item_identity.py`（dry-run 默认、`--apply --allow-real`）。
+- 新增 `app/kg/item_ledger.py`：一组一行的物品持有账本（owner 与设定卡同源、无提及回退全部组、冲突写旧记录）；`engine._item_holding_text` 接入；`render_for_project` 去重 KG 导入的别名卡（作者卡保留）。
+- 真实库项目 51 回填：仅更新 `story_cards` #297（owner 程野、备注合并别名/另记许南），不禁用卡；SHA `71EDE3C9…8A3A` → `DE42CAAE…DD3E`；备份 `D:/Temp/novel_dev-pre-item-identity-20270102.db`。
+- 合计 8 文件、+1685/-5；提交 `9f049ef`；定向 13 文件 + collect 478 文件/6902 用例通过；全量门禁 **tests=6902 failures=0 errors=0 skipped=0，1461.713s（24m21s）**（XML SHA-256 `014969A8F433EBD30155C4EEF891E4E9FD9FFEF039CB1EC76FFE47E7B1E3C8DF`）。
+
 ## Round 92：真实库执行 R90 legacy schema 迁移（2027-01-02，运维记录）
 
 - 8000 无监听、外部 `VACUUM INTO` 备份（`7C8C2456…2851`）+ dry-run 后，对 `backend/novel_dev.db` 执行 `drop_legacy_schema.py --apply --allow-real`：删除 `style_distills` / `retrieval_logs` / `rule_quality_stats` 与 `projects.style_narrative`（72→69 表、35→34 列），行数全保留、`integrity_check=ok`；随后 `ensure_schema()` 建出 `style_warnings`（70 表）。

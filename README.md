@@ -753,3 +753,27 @@ npm run build
 - 真实库 SHA：`358804018DBC81433B9556697530FC5A3A730104CD2D543B34514456B54C47E4` → **`71EDE3C99E23C1B18ABEBB335344949CFA3AF21D6EF674B3298B0FF36A618A3A`**；备份 `D:/Temp/novel_dev-pre-r90-20270102.db` 与 `D:/Temp/r92-real-backup/…` 保留（各 465MB），回退只需停服后复制回。
 - 旧历史审计行（`retrieval_logs` 604、`style_distills` 0、`rule_quality_stats` 汇总）随迁移删除；`style_warnings` 从下一次生成开始写入。
 - 证据：`docs/evidence/round92-real-db-migration-20270102/`（`migration_report.md`、`migration.json`、dry-run/apply 原始输出）。
+
+
+### Round 93：质量验证——多段 A/B 与多书健全性（2027-01-02，验证记录）
+
+- 同书连续 3 段旧 vs 新 A/B（项目 51 / 书 10 / 段 3–5，同 `deepseek-v4.1-flash`）：两侧各 3/3 段落库；旧侧闸门 2/3（段 5 自然段数不足）、新侧 3/3（段 4 长度 136.8% 仍 passed）。两位独立盲评：评审员 1 新 66:旧 64（新胜 2 组）、评审员 2 新 64:旧 55（新胜 3 组）；段 3/4 两位一致判新胜，段 5 分歧。共同问题：跨段箱子/侧袋/信封线索重启、时间线漂移。
+- 多书健全性：书 10/11 `ready=True`，书 12 `precision=0.044` → `ready=False`，预检 0 调用抛 `ValueError`；书 11 正向段 1 `passed=false`（5,910 字=预算 328.3%、`repetition=degenerate`、6 条 AI 腔超阈），段 2 恢复（1,862 字、passed）。
+- 成本：同口径整链旧 ≈3.41M tokens vs 新 ≈0.56M（旧 ≈6.1×）；生成一步旧 ≈1.23×。
+- 用户决定：**长度不做限制**（只记录/提示，不硬拦截、不自动压缩）；**退化复读只提示 + 手动重生成**（不自动重试）。
+- 证据：`docs/evidence/round93-quality-validation-20270102/`（`validation_report.md`、`validation.json`、盲评原文、客观指标）。
+
+### Round 94：跨段连续性审计（2027-01-02，只读审计）
+
+- 定位 R93 物件漂移根因：**不是旧/新引擎差异**（两侧 prompt 前 76 行 74–76 行一致），而是共享物件事实层矛盾——KG 同时有 `信封`（程野）与 `牛皮纸信封`（许南）、`story_cards` 逐实体同步不去重、prompt 同时渲染两个 owner；【物品持有事实】块只在当前段有提及才出现；普通项目没有物件连续性守卫。
+- 修复方案 P0（KG 物件归并 + story_cards 去重/owner 裁决 + 回填）、P1（物品持有单一账本注入）、P2（普通项目检查，默认只报告）、P3（界面/助手查询纠正）。
+- 证据：`docs/evidence/round94-continuity-audit-20270102/`（`continuity_audit.md`/`.json`）。
+
+### Round 95：P0+P1 物品身份归并与物品持有账本（2027-01-02，未发版）
+
+- **P0**：新增 `app/kg/item_identity.py`（保守归并：exact / alias / containment_alias；`信封`+`牛皮纸信封` 合并、两只行李箱不合并；owner 取最新实体、冲突单列）；`story_cards.sync_from_project` 改「一组一卡」；回填脚本 `backend/scripts/backfill_item_identity.py`（dry-run 默认、`--apply --allow-real` 才写）。
+- **P1**：新增 `app/kg/item_ledger.py`（一组一行；owner 与设定卡同源；无当前段提及回退全部组；冲突写「另有旧记录」）；`engine._item_holding_text` 接入；`render_for_project` 对 KG 导入的别名卡去重（作者手写卡保留）。
+- **真实库**：项目 51 回填只更新 `story_cards` #297（owner 许南→程野、备注追加合并别名/另记持有者），不禁用卡；行数不变、`integrity ok`；WAL checkpoint 后 SHA `71EDE3C9…8A3A` → `DE42CAAE…DD3E`；执行前备份 `D:/Temp/novel_dev-pre-item-identity-20270102.db`（`59C58B72…75CF`）。
+- 修复后 prompt：物品持有账本单行 `牛皮纸信封（曾用名：信封、信）：归 程野 持有（KG 属性）；另有旧记录：许南`；道具卡只剩 4 张（别名卡 `信封` 不再渲染）。
+- 合计 **8 文件、+1685 / −5**；代码提交 `9f049ef`；验证：`compileall`/`import` 通过、`--collect-only` 478 文件 / 6902 用例、定向 13 文件全过；全量门禁 **tests=6902 failures=0 errors=0 skipped=0，1461.713s（24m21s）**（XML SHA-256 `014969A8F433EBD30155C4EEF891E4E9FD9FFEF039CB1EC76FFE47E7B1E3C8DF`）。
+- 证据：`docs/evidence/round95-item-identity-20270102/`（`p0_p1_report.md`、`p0_p1.json`、`dryrun_project51.txt`）。
