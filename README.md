@@ -786,3 +786,11 @@ npm run build
 - R93 6 段正文基线复跑：旧侧 3 段 0 命中；新侧段 3 命中 1 条 `object_action_restart`（信封描述与上一段高度重合），其余 0；误报收紧（「趁许南…，把信封…」不再误判）。
 - 合计 **4 文件、+452**；代码提交 `903dbae`；新测试 5 条；定向回归全过；`--collect-only` 479 文件 / 6907 用例；全量门禁 **tests=6907 failures=0 errors=0 skipped=0，1439.828s（23m59s）**（XML SHA-256 `38B995073A7D382150611CC84E74901444F395277B1B2D04DB9440A6F7367CC7`）。
 - 证据：`docs/evidence/round96-object-continuity-report-20270102/`（`p2_report.md`、`r93_baseline_check.json`）。
+
+
+### Round 97：P3 物件账本只读查询 + 修复后引擎实跑验证（2027-01-02，未发版）
+
+- **R97-1 实跑验证（PASS 8/8）**：真实库副本 + `opencode-go/deepseek-v4.1-flash` 生成项目 51 段 4（63.661s / 17 次 / 42,840 tokens / 1711 字，`passed=True`、`length=ok`、`repetition=ok`）——prompt 物品持有事实只剩单行 `牛皮纸信封（曾用名：信封、信）：归 程野 持有（KG 属性）；另有旧记录：许南`（旧 `权属（own）` 两条 0 次出现）；道具卡 4 张无单独「信封」；`quality.object_continuity={checked_items:4, issues:[], passed:true, ledger_conflicts:[牛皮纸信封/程野/许南]}`。证据 `docs/evidence/round97-p012-verify-20270102/`。
+- **P3 只读物件账本**：`app/kg/item_ledger.py` 新增 `project_object_ledger`（一组一行 + `ledger_conflicts` + 设定卡 owner；零模型、只读）；`GET /api/projects/{id}/object-ledger`；助手只读工具 `get_object_ledger` + 动作目录 `object_ledger`；项目页「参考书分析」下新增「物件账本」面板（名称/曾用名/归谁/来源/旧记录/设定卡 owner 不一致提示 + 刷新），`initialize()` 时加载。
+- 合计 **9 文件、+362/−1**；代码提交 `217e051`；前端 `vue-tsc` exit 0、vitest 72 文件/621 条、`vite build` exit 0（9.19s）；后端定向 6 文件全过；`--collect-only` 479 文件 / 6910 用例；全量门禁 **tests=6910 failures=0 errors=0 skipped=0，1450.138s（24m10s）**（XML SHA-256 `3602E5562A079C463105E9E0B087F013944D3A9D719DE927AFFF9657857D3711`）。
+- 证据：`docs/evidence/round97-object-ledger-p3-20270102/`（`p3_report.md`、`sample_project51.json`）。

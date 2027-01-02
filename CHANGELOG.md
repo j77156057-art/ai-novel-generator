@@ -3,6 +3,23 @@
 格式：`## 版本（YYYY-MM-DD）` + 分组条目（新增 / 变更 / 修复 / 安全）。
 版本号与根目录 `VERSION` 一致，`/healthz` 的 `version` 字段就是它。
 
+## Round 97：P3 物件账本只读查询 + 修复后引擎实跑验证（2027-01-02，未发版）
+
+### 新增
+
+- `app/kg/item_ledger.py::project_object_ledger`：一组一行的只读物件账本投影（owner/来源/冲突/设定卡 owner）。
+- `GET /api/projects/{project_id}/object-ledger`（只读）；助手只读工具 `get_object_ledger`（registry 白名单 + ToolSpec + action_catalog `object_ledger`）。
+- 前端：`ObjectLedgerItem/ObjectLedgerResponse` 类型、`api.objectLedger`、项目页「物件账本」面板（`ProjectWorkspace.vue`）。
+- 新测试 `backend/tests/test_object_ledger.py`（3 条）+ legacy 白名单。
+
+### 实跑验证（R97-1）
+
+- 修复后引擎（P0+P1+P2）在真实库副本生成项目 51 段 4：1711 字 / 63.661s / 17 次 / 42,840 tokens / `passed=True`；prompt 单行信封账本、道具卡无别名重复、`quality.object_continuity` issues=0；**PASS 8/8**，真实库未写。
+
+### 验证
+
+- 合计 9 文件 +362/-1；提交 `217e051`；前端 typecheck/vitest/build 全过；后端定向 6 文件全过；collect 479 文件 / 6910 用例；全量门禁 **tests=6910 failures=0 errors=0 skipped=0，1450.138s（24m10s）**（XML SHA-256 `3602E5562A079C463105E9E0B087F013944D3A9D719DE927AFFF9657857D3711`）。
+
 ## Round 96：P2 普通项目物件连续性检查（只报告不阻断，2027-01-02，未发版）
 
 ### 新增
