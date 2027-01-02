@@ -20,7 +20,7 @@
 
 ### 验证
 
-- 合计 7 文件 +732/-6；提交 `0e4f053` + `0203139`；前端 typecheck/vitest 72 文件 621 条/build 全过；后端定向全过；collect 480 文件 / 6914 用例；全量门禁 **tests=6914 failures=0 errors=0 skipped=0，1458.288s（24m18s）**（XML SHA-256 `23739C746B4EF46D300A0BA4C437445A8E99B54A4115C92647CB5E0E492940D2`）；CI CI_TBD。
+- 合计 7 文件 +732/-6；提交 `0e4f053` + `0203139`；前端 typecheck/vitest 72 文件 621 条/build 全过；后端定向全过；collect 480 文件 / 6914 用例；全量门禁 **tests=6914 failures=0 errors=0 skipped=0，1458.288s（24m18s）**（XML SHA-256 `23739C746B4EF46D300A0BA4C437445A8E99B54A4115C92647CB5E0E492940D2`）；CI `53309075222` **success**（backend/frontend 均 success；HEAD `d6dd035`）。
 
 ## Round 97：P3 物件账本只读查询 + 修复后引擎实跑验证（2027-01-02，未发版）
 
