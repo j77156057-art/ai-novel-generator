@@ -6402,11 +6402,22 @@ export interface ObjectLedgerItem {
   card_owner: string;
 }
 
+/** 同物件组里重复启用的 KG 导入别名卡（可一键禁用，不删行）。 */
+export interface ObjectLedgerDuplicateCard {
+  card_id: number;
+  title: string;
+  owner?: string;
+  canonical?: string;
+  main_card_id?: number;
+}
+
 export interface ObjectLedgerResponse {
   project_id: number;
   version: string;
   items: ObjectLedgerItem[];
   ledger_conflicts: { item: string; owner: string; conflicts: string[] }[];
+  /** 待处理重复卡：同组中除主卡外、备注含「来自知识图谱」的启用别名卡。 */
+  duplicate_cards: ObjectLedgerDuplicateCard[];
   note: string;
 }
 

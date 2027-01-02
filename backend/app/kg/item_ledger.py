@@ -304,5 +304,187 @@ def project_object_ledger(db: Any, project: Any) -> dict[str, Any]:
         "version": "object-ledger-v1",
         "items": items,
         "ledger_conflicts": conflicts,
+        "duplicate_cards": ledger_duplicate_cards(db, project) if db is not None else [],
         "note": "只读投影：一组一行（按物品身份归并）；owner 优先 KG 属性、其次最新持有记录；冲突写「另有旧记录」。",
     }
+
+
+def _resolve_group(db: Any, project: Any, name: str):
+    """按规范名/组员名/别名（规范化后）找到物品组；找不到返回 None。"""
+    key = normalize_item_name(name)
+    if not key:
+        return None
+    for group in group_items(db, project):
+        for candidate in [group.canonical_name, *group.names, *group.aliases]:
+            if normalize_item_name(candidate) == key:
+                return group
+    return None
+
+
+def ledger_duplicate_cards(db: Any, project: Any, *, groups=None) -> list[dict[str, Any]]:
+    """同物件组内重复启用、且属于 KG 导入的别名卡（可供作者一键禁用）。"""
+    from app.models import StoryCard
+
+    project_id = getattr(project, "id", None)
+    if db is None or project_id is None:
+        return []
+    try:
+        if groups is None:
+            groups = group_items(db, project)
+    except Exception:  # noqa: BLE001
+        return []
+    cards = list(db.scalars(
+        select(StoryCard).where(
+            StoryCard.project_id == project_id,
+            StoryCard.kind == "item",
+            StoryCard.enabled.is_(True),
+        )
+    ).all())
+    if not cards:
+        return []
+    by_title: dict[str, list] = {}
+    for card in cards:
+        by_title.setdefault(normalize_item_name(getattr(card, "title", "")), []).append(card)
+    out: list[dict[str, Any]] = []
+    for group in groups:
+        if not group.is_merged:
+            continue
+        members: list = []
+        for name in dict.fromkeys([group.canonical_name, *group.names]):
+            members.extend(by_title.get(normalize_item_name(name), []))
+        members = list({id(c): c for c in members}.values())
+        if len(members) < 2:
+            continue
+        canonical = normalize_item_name(group.canonical_name)
+        members.sort(key=lambda c: (
+            0 if normalize_item_name(getattr(c, "title", "")) == canonical else 1,
+            int(getattr(c, "id", 0) or 0),
+        ))
+        main = members[0]
+        for card in members[1:]:
+            notes = str((getattr(card, "fields", None) or {}).get("notes", ""))
+            if notes and "来自知识图谱" in notes:
+                out.append({
+                    "card_id": int(card.id),
+                    "title": str(card.title or ""),
+                    "owner": str((getattr(card, "fields", None) or {}).get("owner", "") or ""),
+                    "canonical": group.canonical_name,
+                    "main_card_id": int(main.id),
+                })
+    return out
+
+
+def _record_correction(db: Any, project: Any, action: str, item_name: str,
+                       payload: dict[str, Any]) -> None:
+    from app.models import ObjectLedgerCorrection
+
+    db.add(ObjectLedgerCorrection(
+        project_id=int(getattr(project, "id", 0) or 0),
+        action=action, item_name=item_name[:128], payload=payload,
+    ))
+
+
+def correct_owner(db: Any, project: Any, item: str, owner: str) -> dict[str, Any]:
+    """人工纠正某物件组的持有者：写 KG 成员实体 attrs.held_by + 关联设定卡 owner。
+
+    返回最新账本；参数非法抛 ValueError（路由转 400）。
+    """
+    from app.models import KgEntity, StoryCard
+
+    new_owner = str(owner or "").strip()
+    if not new_owner:
+        raise ValueError("持有者不能为空")
+    if len(new_owner) > 64:
+        raise ValueError("持有者名称过长（最多 64 字）")
+    group = _resolve_group(db, project, item)
+    if group is None:
+        raise ValueError(f"没有这个物件：{item}")
+    before_owner = group.owner
+    names = {normalize_item_name(n) for n in [group.canonical_name, *group.names, *group.aliases] if n}
+    entity_ids = list(group.entity_ids)
+    for entity in db.scalars(select(KgEntity).where(KgEntity.id.in_(entity_ids))).all():
+        attrs = dict(entity.attrs or {})
+        attrs["held_by"] = new_owner
+        entity.attrs = attrs
+    card_ids: list[int] = []
+    for card in db.scalars(select(StoryCard).where(
+        StoryCard.project_id == getattr(project, "id", None),
+        StoryCard.kind == "item",
+    )).all():
+        if normalize_item_name(getattr(card, "title", "")) not in names:
+            continue
+        fields = dict(card.fields or {})
+        fields["owner"] = new_owner
+        card.fields = fields
+        card_ids.append(int(card.id))
+    _record_correction(db, project, "correct_owner", group.canonical_name, {
+        "item": group.canonical_name, "aliases": list(group.names),
+        "before_owner": before_owner, "after_owner": new_owner,
+        "entity_ids": entity_ids, "card_ids": sorted(set(card_ids)),
+    })
+    db.commit()
+    return project_object_ledger(db, project)
+
+
+def disable_duplicate_card(db: Any, project: Any, card_id: int) -> dict[str, Any]:
+    """禁用同物件组里重复启用的 KG 导入别名卡（只关 enabled，不删行）。"""
+    from app.models import StoryCard
+
+    card = db.get(StoryCard, int(card_id))
+    if card is None or card.project_id != getattr(project, "id", None):
+        raise ValueError("这张设定卡不存在或不属于当前项目")
+    if card.kind != "item":
+        raise ValueError("只能在这里禁用道具卡")
+    duplicates = ledger_duplicate_cards(db, project)
+    target = next((d for d in duplicates if d["card_id"] == int(card_id)), None)
+    if target is None:
+        raise ValueError("这张卡不是重复导入的 KG 别名卡，不能在这里禁用")
+    card.enabled = False
+    _record_correction(db, project, "disable_duplicate", str(card.title or ""), {
+        "card_id": int(card.id), "title": str(card.title or ""),
+        "owner": target.get("owner"), "canonical": target.get("canonical"),
+        "main_card_id": target.get("main_card_id"),
+    })
+    db.commit()
+    return project_object_ledger(db, project)
+
+
+def merge_items(db: Any, project: Any, source: str, target: str) -> dict[str, Any]:
+    """手动把 source 物件组并入 target 组：把 source 的写法写进 target 最新实体的 aliases。
+
+    之后 `item_identity` 的 alias 规则会把两组归并；返回最新账本。
+    """
+    from app.models import KgEntity
+
+    if normalize_item_name(source) == normalize_item_name(target):
+        raise ValueError("两个名字是同一个物件，不需要合并")
+    src = _resolve_group(db, project, source)
+    tgt = _resolve_group(db, project, target)
+    if src is None:
+        raise ValueError(f"没有这个物件：{source}")
+    if tgt is None:
+        raise ValueError(f"没有这个物件：{target}")
+    if src.canonical_name == tgt.canonical_name:
+        raise ValueError("两个名字已经属于同一物件组，不需要合并")
+    entity = db.get(KgEntity, int(tgt.newest_entity_id)) if tgt.newest_entity_id else None
+    if entity is None:
+        raise ValueError("目标物件缺少 KG 实体，无法合并")
+    existing = entity.aliases if isinstance(entity.aliases, list) else []
+    merged_alias: list[str] = []
+    for value in [*existing, *src.names, *src.aliases, src.canonical_name]:
+        text = str(value or "").strip()
+        if not text or text == tgt.canonical_name:
+            continue
+        if normalize_item_name(text) == normalize_item_name(tgt.canonical_name):
+            continue
+        if text not in merged_alias:
+            merged_alias.append(text)
+    entity.aliases = merged_alias
+    _record_correction(db, project, "merge", tgt.canonical_name, {
+        "source": src.canonical_name, "source_aliases": list(src.names),
+        "target": tgt.canonical_name, "added_aliases": merged_alias,
+        "source_entity_ids": list(src.entity_ids),
+        "target_entity_id": int(entity.id),
+    })
+    db.commit()
+    return project_object_ledger(db, project)

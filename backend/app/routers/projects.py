@@ -98,6 +98,23 @@ class StyleEngineRunRequest(StrictRequest):
     force: bool = False
 
 
+class ObjectLedgerCorrectOwnerRequest(StrictRequest):
+    """`POST /api/projects/{id}/object-ledger/correct-owner` 的请求体。"""
+    item: str
+    owner: str
+
+
+class ObjectLedgerDisableDuplicateRequest(StrictRequest):
+    """`POST /api/projects/{id}/object-ledger/disable-duplicate` 的请求体。"""
+    card_id: int
+
+
+class ObjectLedgerMergeRequest(StrictRequest):
+    """`POST /api/projects/{id}/object-ledger/merge` 的请求体。"""
+    source: str
+    target: str
+
+
 class CharacterDeepRequest(StrictRequest):
     """`POST /api/projects/{id}/character-profiles/deep` 的请求体。
 
@@ -1061,6 +1078,60 @@ def get_object_ledger(project_id: int, db: Session = Depends(get_db)) -> dict:
     if project is None:
         raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
     return project_object_ledger(db, project)
+
+
+@router.post("/{project_id}/object-ledger/correct-owner")
+def correct_object_owner(
+    project_id: int, body: ObjectLedgerCorrectOwnerRequest,
+    db: Session = Depends(get_db),
+) -> dict:
+    """人工纠正物件持有者：写 KG 成员实体 attrs.held_by + 关联设定卡 owner，记审计留痕。
+
+    写操作必须由作者在项目页「物件账本」面板确认后触发（P3 纠正面）；返回最新账本。
+    """
+    from app.kg.item_ledger import correct_owner
+
+    project = db.get(Project, project_id)
+    if project is None:
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
+    try:
+        return correct_owner(db, project, body.item, body.owner)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/{project_id}/object-ledger/disable-duplicate")
+def disable_object_duplicate(
+    project_id: int, body: ObjectLedgerDisableDuplicateRequest,
+    db: Session = Depends(get_db),
+) -> dict:
+    """禁用同物件组里重复启用的 KG 导入别名卡（只置 enabled=False，不删行），记审计。"""
+    from app.kg.item_ledger import disable_duplicate_card
+
+    project = db.get(Project, project_id)
+    if project is None:
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
+    try:
+        return disable_duplicate_card(db, project, body.card_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/{project_id}/object-ledger/merge")
+def merge_object_items(
+    project_id: int, body: ObjectLedgerMergeRequest,
+    db: Session = Depends(get_db),
+) -> dict:
+    """手动合并两个物件组：把 source 的写法写入 target 最新实体的 aliases，记审计。"""
+    from app.kg.item_ledger import merge_items
+
+    project = db.get(Project, project_id)
+    if project is None:
+        raise HTTPException(status_code=404, detail="这个项目不存在（可能已被删除）")
+    try:
+        return merge_items(db, project, body.source, body.target)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
 
 # ====================================================================

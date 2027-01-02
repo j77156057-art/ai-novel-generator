@@ -881,6 +881,30 @@ export const api = {
     request<ObjectLedgerResponse>(`/projects/${projectId}/object-ledger`),
 
   /**
+   * 纠正物件持有者（写 KG 属性 + 关联设定卡 owner，记审计）。
+   * 返回最新账本；由项目页「物件账本」面板在作者确认后调用。
+   */
+  correctObjectOwner: (projectId: number, item: string, owner: string) =>
+    request<ObjectLedgerResponse>(
+      `/projects/${projectId}/object-ledger/correct-owner`,
+      jsonInit("POST", { item, owner }),
+    ),
+
+  /** 禁用重复导入的 KG 别名卡（enabled=false，不删行；记审计）。 */
+  disableObjectDuplicate: (projectId: number, cardId: number) =>
+    request<ObjectLedgerResponse>(
+      `/projects/${projectId}/object-ledger/disable-duplicate`,
+      jsonInit("POST", { card_id: cardId }),
+    ),
+
+  /** 手动合并两个物件组（source 写法并入 target 别名；记审计）。 */
+  mergeObjectItems: (projectId: number, source: string, target: string) =>
+    request<ObjectLedgerResponse>(
+      `/projects/${projectId}/object-ledger/merge`,
+      jsonInit("POST", { source, target }),
+    ),
+
+  /**
    * 触发（或重新触发）参考书分析。不传 novelId = 项目引用的全部参考书。
    *
    * `force=false` 时已分析完成的书会在后台按指纹跳过，不重复烧模型。

@@ -73,6 +73,7 @@ import type {
   LlmConfig,
   StyleEngineBook,
   StyleEngineStatus,
+  ObjectLedgerDuplicateCard,
   ObjectLedgerItem,
   ObjectLedgerResponse,
   NovelOut,
@@ -2627,6 +2628,104 @@ function objectLedgerSourceLabel(item: ObjectLedgerItem): string {
     parts.push(`设定卡 owner：${item.card_owner}`);
   }
   return parts.join(" · ");
+}
+
+// ── 物件账本纠正面（P3 写操作：改持有者 / 禁用重复卡 / 合并；均带确认与审计） ──
+const objectLedgerBusy = ref(false);
+const objectLedgerMsg = ref<{ kind: "ok" | "err"; text: string } | null>(null);
+const editingOwnerName = ref<string | null>(null);
+const ownerDraft = ref("");
+const mergeTargets = ref<Record<string, string>>({});
+
+function startEditOwner(item: ObjectLedgerItem): void {
+  editingOwnerName.value = item.name;
+  ownerDraft.value = item.owner || "";
+  objectLedgerMsg.value = null;
+}
+
+function cancelEditOwner(): void {
+  editingOwnerName.value = null;
+  ownerDraft.value = "";
+}
+
+function mergeTargetFor(name: string): string {
+  return mergeTargets.value[name] || "";
+}
+
+function mergeOptions(item: ObjectLedgerItem): string[] {
+  return (objectLedger.value?.items || [])
+    .map((other) => other.name)
+    .filter((name) => name !== item.name);
+}
+
+function onMergeTargetChange(item: ObjectLedgerItem, event: Event): void {
+  const value = (event.target as HTMLSelectElement).value;
+  mergeTargets.value = { ...mergeTargets.value, [item.name]: value };
+}
+
+async function applyLedgerWrite(
+  run: () => Promise<ObjectLedgerResponse>,
+  okText: string,
+): Promise<void> {
+  if (objectLedgerBusy.value) return;
+  objectLedgerBusy.value = true;
+  objectLedgerErr.value = null;
+  objectLedgerMsg.value = null;
+  try {
+    objectLedger.value = await run();
+    objectLedgerMsg.value = { kind: "ok", text: okText };
+  } catch (err) {
+    objectLedgerMsg.value = {
+      kind: "err",
+      text: err instanceof Error ? err.message : String(err),
+    };
+  } finally {
+    objectLedgerBusy.value = false;
+  }
+}
+
+async function saveOwner(item: ObjectLedgerItem): Promise<void> {
+  const owner = ownerDraft.value.trim();
+  if (!owner) {
+    objectLedgerMsg.value = { kind: "err", text: "持有者不能为空" };
+    return;
+  }
+  if (!window.confirm(
+    `把「${item.name}」的持有者改为「${owner}」？\n会同时更新 KG 属性与关联设定卡 owner，并记入审计。`,
+  )) return;
+  await applyLedgerWrite(
+    () => api.correctObjectOwner(projectId, item.name, owner),
+    `已把「${item.name}」的持有者改为「${owner}」，并记入审计。`,
+  );
+  if (objectLedgerMsg.value?.kind === "ok") {
+    editingOwnerName.value = null;
+    ownerDraft.value = "";
+  }
+}
+
+async function disableDuplicate(card: ObjectLedgerDuplicateCard): Promise<void> {
+  if (!window.confirm(`禁用重复导入的别名卡「${card.title}」？（只关闭，不删除；主卡保持启用）`)) return;
+  await applyLedgerWrite(
+    () => api.disableObjectDuplicate(projectId, card.card_id),
+    `已禁用重复卡「${card.title}」，主卡保持启用。`,
+  );
+}
+
+async function mergeItem(item: ObjectLedgerItem): Promise<void> {
+  const target = mergeTargetFor(item.name);
+  if (!target) return;
+  if (!window.confirm(
+    `把「${item.name}」合并到「${target}」？\n「${item.name}」会成为「${target}」的别名，之后归并为一组。`,
+  )) return;
+  await applyLedgerWrite(
+    () => api.mergeObjectItems(projectId, item.name, target),
+    `已把「${item.name}」合并到「${target}」。`,
+  );
+  if (objectLedgerMsg.value?.kind === "ok") {
+    const next = { ...mergeTargets.value };
+    delete next[item.name];
+    mergeTargets.value = next;
+  }
 }
 
 /**
@@ -5350,15 +5449,16 @@ onUnmounted(() => {
       </template>
     </div>
 
-    <!-- ============ 物件账本（P3，只读）：同物件归并后的持有关系 ============ -->
+    <!-- ============ 物件账本（P3）：同物件归并后的持有关系 + 人工纠正 ============ -->
     <div class="tier-block">
       <div class="card-title" style="font-size: var(--fs-md)">
-        物件账本<span class="hint">同物件的多条 KG 实体归并后的持有关系 · 只读</span>
+        物件账本<span class="hint">同物件的多条 KG 实体归并后的持有关系 · 可纠正（带确认与审计）</span>
       </div>
       <p class="muted" style="font-size: var(--fs-sm); margin-bottom: var(--gap)">
         同一物件在 KG 里可能被抽成多条（如「信封」与「牛皮纸信封」）。这里按归并后的
         物件列当前持有者、来源与旧记录冲突；生成时注入的【物品持有事实】与本账本同源，
-        冲突只在生成后提示，不阻断。
+        冲突只在生成后提示，不阻断。写操作（改持有者 / 禁用重复卡 / 合并）需二次确认，
+        并记入审计，不影响已生成正文。
       </p>
       <div v-if="objectLedgerLoading" class="faint">正在读取物件账本…</div>
       <div v-else-if="objectLedgerErr" class="notice err distill-inline">{{ objectLedgerErr }}</div>
@@ -5366,9 +5466,16 @@ onUnmounted(() => {
         还没有物件实体；有 KG 物品或回填后这里会出现。
       </div>
       <template v-else>
+        <div
+          v-if="objectLedgerMsg"
+          class="notice distill-inline"
+          :class="objectLedgerMsg.kind === 'ok' ? 'ok' : 'err'"
+        >
+          {{ objectLedgerMsg.text }}
+        </div>
         <ul class="lib-list">
           <li v-for="item in objectLedger.items" :key="item.name" class="lib-item">
-            <div class="lib-meta">
+            <div class="lib-meta" style="flex-wrap: wrap; align-items: center; gap: 8px">
               <strong>{{ item.name }}</strong>
               <span v-if="item.aliases.length" class="faint">曾用名：{{ item.aliases.join("、") }}</span>
               <span class="tag" :class="item.owner ? 'ok' : 'info'">
@@ -5378,14 +5485,82 @@ onUnmounted(() => {
               <span v-if="item.conflicts.length" class="tag warn">
                 旧记录：{{ item.conflicts.join("、") }}
               </span>
+              <template v-if="editingOwnerName === item.name">
+                <input
+                  v-model="ownerDraft"
+                  type="text"
+                  maxlength="64"
+                  placeholder="新持有者"
+                  style="width: 110px"
+                  @keyup.enter="saveOwner(item)"
+                  @keyup.esc="cancelEditOwner"
+                />
+                <button class="btn sm" :disabled="objectLedgerBusy" @click="saveOwner(item)">保存</button>
+                <button class="btn ghost sm" :disabled="objectLedgerBusy" @click="cancelEditOwner">取消</button>
+              </template>
+              <template v-else>
+                <button
+                  class="btn ghost sm"
+                  :disabled="objectLedgerBusy"
+                  @click="startEditOwner(item)"
+                >改持有者</button>
+                <template v-if="objectLedger.items.length > 1">
+                  <select
+                    :value="mergeTargetFor(item.name)"
+                    :disabled="objectLedgerBusy"
+                    style="max-width: 150px"
+                    @change="onMergeTargetChange(item, $event)"
+                  >
+                    <option value="">合并到…</option>
+                    <option v-for="other in mergeOptions(item)" :key="other" :value="other">
+                      {{ other }}
+                    </option>
+                  </select>
+                  <button
+                    v-if="mergeTargetFor(item.name)"
+                    class="btn sm"
+                    :disabled="objectLedgerBusy"
+                    @click="mergeItem(item)"
+                  >确认合并</button>
+                </template>
+              </template>
             </div>
           </li>
         </ul>
+        <div v-if="objectLedger.duplicate_cards.length" style="margin-top: var(--gap)">
+          <div class="card-title" style="font-size: var(--fs-sm)">
+            待处理重复卡<span class="hint">同组内重复启用的 KG 导入别名卡 · 可禁用（不删行）</span>
+          </div>
+          <ul class="lib-list">
+            <li
+              v-for="card in objectLedger.duplicate_cards"
+              :key="card.card_id"
+              class="lib-item"
+            >
+              <div class="lib-meta" style="flex-wrap: wrap; align-items: center; gap: 8px">
+                <strong>{{ card.title }}</strong>
+                <span class="faint">#{{ card.card_id }}</span>
+                <span v-if="card.canonical" class="faint">归并到「{{ card.canonical }}」</span>
+                <span v-if="card.owner" class="tag info">owner：{{ card.owner }}</span>
+                <button
+                  class="btn sm"
+                  :disabled="objectLedgerBusy"
+                  @click="disableDuplicate(card)"
+                >禁用</button>
+              </div>
+            </li>
+          </ul>
+        </div>
         <p v-if="objectLedger.ledger_conflicts.length" class="muted" style="font-size: var(--fs-sm)">
           冲突会以「另有旧记录」写入生成提示词，并进入质量报告的 object_continuity 检查（只报告）。
         </p>
         <div class="row" style="margin-top: var(--gap); gap: 12px; align-items: center">
-          <button class="btn ghost" @click="loadObjectLedger">刷新物件账本</button>
+          <button class="btn ghost" :disabled="objectLedgerBusy" @click="loadObjectLedger">
+            刷新物件账本
+          </button>
+          <span class="faint" style="font-size: var(--fs-sm)">
+            写操作记入 object_ledger_corrections 审计；生成提示词下次生成时按最新账本注入。
+          </span>
         </div>
       </template>
     </div>

@@ -466,6 +466,24 @@ class StyleWarning(Base):
     created_at = Column(DateTime, default=_utcnow)
 
 
+class ObjectLedgerCorrection(Base):
+    """物件账本人工纠正留痕（P3 纠正面；只追加）。
+
+    记录作者在「物件账本」面板做的写操作：改持有者（correct_owner）、禁用重复
+    导入卡（disable_duplicate）、手动合并两个物件组（merge）。payload 保存动作
+    参数与改动前/后快照，便于追溯；不覆盖、不删除旧行。
+    """
+
+    __tablename__ = "object_ledger_corrections"
+
+    id = Column(Integer, primary_key=True)
+    project_id = Column(Integer, nullable=False, index=True)
+    action = Column(String(32), nullable=False)
+    item_name = Column(String(128), nullable=False, default="")
+    payload = Column(JSON, nullable=False, default=dict)
+    created_at = Column(DateTime, default=_utcnow)
+
+
 class KgNode(Base):
     """知识图谱节点：角色/坑/关系/章节/世界观物/事件。"""
 
