@@ -2631,8 +2631,14 @@ function objectLedgerSourceLabel(item: ObjectLedgerItem): string {
 }
 
 // ── 物件账本纠正面（P3 写操作：改持有者 / 禁用重复卡 / 合并；均带确认与审计） ──
+type LedgerConfirm =
+  | { kind: "owner"; item: ObjectLedgerItem; owner: string; text: string }
+  | { kind: "disable"; card: ObjectLedgerDuplicateCard; text: string }
+  | { kind: "merge"; item: ObjectLedgerItem; target: string; text: string };
+
 const objectLedgerBusy = ref(false);
 const objectLedgerMsg = ref<{ kind: "ok" | "err"; text: string } | null>(null);
+const pendingLedgerConfirm = ref<LedgerConfirm | null>(null);
 const editingOwnerName = ref<string | null>(null);
 const ownerDraft = ref("");
 const mergeTargets = ref<Record<string, string>>({});
@@ -2640,6 +2646,7 @@ const mergeTargets = ref<Record<string, string>>({});
 function startEditOwner(item: ObjectLedgerItem): void {
   editingOwnerName.value = item.name;
   ownerDraft.value = item.owner || "";
+  pendingLedgerConfirm.value = null;
   objectLedgerMsg.value = null;
 }
 
@@ -2684,48 +2691,72 @@ async function applyLedgerWrite(
   }
 }
 
-async function saveOwner(item: ObjectLedgerItem): Promise<void> {
+/** 第一步：只登记待确认操作，在面板内显示确认卡（不弹浏览器原生 confirm，便于键盘/读屏操作）。 */
+function saveOwner(item: ObjectLedgerItem): void {
   const owner = ownerDraft.value.trim();
   if (!owner) {
     objectLedgerMsg.value = { kind: "err", text: "持有者不能为空" };
     return;
   }
-  if (!window.confirm(
-    `把「${item.name}」的持有者改为「${owner}」？\n会同时更新 KG 属性与关联设定卡 owner，并记入审计。`,
-  )) return;
-  await applyLedgerWrite(
-    () => api.correctObjectOwner(projectId, item.name, owner),
-    `已把「${item.name}」的持有者改为「${owner}」，并记入审计。`,
-  );
-  if (objectLedgerMsg.value?.kind === "ok") {
-    editingOwnerName.value = null;
-    ownerDraft.value = "";
-  }
+  objectLedgerMsg.value = null;
+  pendingLedgerConfirm.value = {
+    kind: "owner", item, owner,
+    text: `把「${item.name}」的持有者改为「${owner}」？会同时更新 KG 属性与关联设定卡 owner，并记入审计。`,
+  };
 }
 
-async function disableDuplicate(card: ObjectLedgerDuplicateCard): Promise<void> {
-  if (!window.confirm(`禁用重复导入的别名卡「${card.title}」？（只关闭，不删除；主卡保持启用）`)) return;
-  await applyLedgerWrite(
-    () => api.disableObjectDuplicate(projectId, card.card_id),
-    `已禁用重复卡「${card.title}」，主卡保持启用。`,
-  );
+function disableDuplicate(card: ObjectLedgerDuplicateCard): void {
+  objectLedgerMsg.value = null;
+  pendingLedgerConfirm.value = {
+    kind: "disable", card,
+    text: `禁用重复导入的别名卡「${card.title}」？只关闭，不删除；主卡保持启用。`,
+  };
 }
 
-async function mergeItem(item: ObjectLedgerItem): Promise<void> {
+function mergeItem(item: ObjectLedgerItem): void {
   const target = mergeTargetFor(item.name);
   if (!target) return;
-  if (!window.confirm(
-    `把「${item.name}」合并到「${target}」？\n「${item.name}」会成为「${target}」的别名，之后归并为一组。`,
-  )) return;
-  await applyLedgerWrite(
-    () => api.mergeObjectItems(projectId, item.name, target),
-    `已把「${item.name}」合并到「${target}」。`,
-  );
-  if (objectLedgerMsg.value?.kind === "ok") {
-    const next = { ...mergeTargets.value };
-    delete next[item.name];
-    mergeTargets.value = next;
+  objectLedgerMsg.value = null;
+  pendingLedgerConfirm.value = {
+    kind: "merge", item, target,
+    text: `把「${item.name}」合并到「${target}」？「${item.name}」会成为「${target}」的别名，之后归并为一组。`,
+  };
+}
+
+function cancelLedgerConfirm(): void {
+  pendingLedgerConfirm.value = null;
+}
+
+/** 第二步：作者点「确认执行」后才真正发请求；成功后用返回的最新账本刷新面板。 */
+async function confirmLedgerConfirm(): Promise<void> {
+  const pending = pendingLedgerConfirm.value;
+  if (!pending) return;
+  if (pending.kind === "owner") {
+    await applyLedgerWrite(
+      () => api.correctObjectOwner(projectId, pending.item.name, pending.owner),
+      `已把「${pending.item.name}」的持有者改为「${pending.owner}」，并记入审计。`,
+    );
+    if (objectLedgerMsg.value?.kind === "ok") {
+      editingOwnerName.value = null;
+      ownerDraft.value = "";
+    }
+  } else if (pending.kind === "disable") {
+    await applyLedgerWrite(
+      () => api.disableObjectDuplicate(projectId, pending.card.card_id),
+      `已禁用重复卡「${pending.card.title}」，主卡保持启用。`,
+    );
+  } else {
+    await applyLedgerWrite(
+      () => api.mergeObjectItems(projectId, pending.item.name, pending.target),
+      `已把「${pending.item.name}」合并到「${pending.target}」。`,
+    );
+    if (objectLedgerMsg.value?.kind === "ok") {
+      const next = { ...mergeTargets.value };
+      delete next[pending.item.name];
+      mergeTargets.value = next;
+    }
   }
+  pendingLedgerConfirm.value = null;
 }
 
 /**
@@ -5457,8 +5488,8 @@ onUnmounted(() => {
       <p class="muted" style="font-size: var(--fs-sm); margin-bottom: var(--gap)">
         同一物件在 KG 里可能被抽成多条（如「信封」与「牛皮纸信封」）。这里按归并后的
         物件列当前持有者、来源与旧记录冲突；生成时注入的【物品持有事实】与本账本同源，
-        冲突只在生成后提示，不阻断。写操作（改持有者 / 禁用重复卡 / 合并）需二次确认，
-        并记入审计，不影响已生成正文。
+        冲突只在生成后提示，不阻断。写操作（改持有者 / 禁用重复卡 / 合并）先在面板内出
+        确认卡、点「确认执行」才生效，并记入审计，不影响已生成正文。
       </p>
       <div v-if="objectLedgerLoading" class="faint">正在读取物件账本…</div>
       <div v-else-if="objectLedgerErr" class="notice err distill-inline">{{ objectLedgerErr }}</div>
@@ -5472,6 +5503,26 @@ onUnmounted(() => {
           :class="objectLedgerMsg.kind === 'ok' ? 'ok' : 'err'"
         >
           {{ objectLedgerMsg.text }}
+        </div>
+        <div
+          v-if="pendingLedgerConfirm"
+          class="notice warn distill-inline"
+          role="alertdialog"
+          aria-label="物件账本写操作确认"
+          style="display: flex; flex-wrap: wrap; align-items: center; gap: 10px"
+        >
+          <strong style="flex: 0 0 auto">请确认</strong>
+          <span style="flex: 1 1 260px">{{ pendingLedgerConfirm.text }}</span>
+          <button
+            class="btn sm primary"
+            :disabled="objectLedgerBusy"
+            @click="confirmLedgerConfirm"
+          >{{ objectLedgerBusy ? "执行中…" : "确认执行" }}</button>
+          <button
+            class="btn ghost sm"
+            :disabled="objectLedgerBusy"
+            @click="cancelLedgerConfirm"
+          >取消</button>
         </div>
         <ul class="lib-list">
           <li v-for="item in objectLedger.items" :key="item.name" class="lib-item">
