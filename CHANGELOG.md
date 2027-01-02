@@ -3,6 +3,12 @@
 格式：`## 版本（YYYY-MM-DD）` + 分组条目（新增 / 变更 / 修复 / 安全）。
 版本号与根目录 `VERSION` 一致，`/healthz` 的 `version` 字段就是它。
 
+## Round 92：真实库执行 R90 legacy schema 迁移（2027-01-02，运维记录）
+
+- 8000 无监听、外部 `VACUUM INTO` 备份（`7C8C2456…2851`）+ dry-run 后，对 `backend/novel_dev.db` 执行 `drop_legacy_schema.py --apply --allow-real`：删除 `style_distills` / `retrieval_logs` / `rule_quality_stats` 与 `projects.style_narrative`（72→69 表、35→34 列），行数全保留、`integrity_check=ok`；随后 `ensure_schema()` 建出 `style_warnings`（70 表）。
+- 迁移后副本冒烟：`/api/projects`、`/api/projects/51`（无 `style_narrative`）、`style-engine/status`（`engine_ready=true`）、`kg-v3/style-warnings`（空历史形状）、`workflow` 均 200。
+- 真实库 SHA：`35880401…47E4` → **`71EDE3C99E23C1B18ABEBB335344949CFA3AF21D6EF674B3298B0FF36A618A3A`**；备份保留（各 465MB）；证据 `docs/evidence/round92-real-db-migration-20270102/`。
+
 ## Round 91：剩余产品缺口优先级修复（2027-01-02，未发版）
 
 ### 新增 / 变更
@@ -28,7 +34,7 @@
 - 删 `StyleDistill` / `RetrievalLog` / `RuleQualityStat` 模型与 `Project.style_narrative` 列（models.py -194 行）；`db.py` 旧迁移项与 `retrieval_logs` 索引兜底（-43/+7）；schemas 的 `ProjectOut.style_narrative`；
 - 27 个 app 文件清掉旧档案读取：`engine`（authority snapshot / forbidden / character profile / prose contract / humor 判据）、`agents/{diagnostic,text_quality,workflow,workflow_stages}`、`style/{rule_cards,rule_scoring,warning_store,guardrails,dimension_discovery,digest}`、`routers/{assistant,assistant_wizard,auto_repair,kg_v3,projects,style_repair}`、`wizard_facts`、`kg/corpus_ingest`；
 - `agents/workflow._distill` 改为只认 `corpus_engine_ready`；`capability_inventory` 改盘点 `style_rule_cards`；`_KEEP_ON_PROJECT_DELETE` 去掉 `style_distills`/`retrieval_logs`；
-- 新增迁移脚本 `backend/scripts/drop_legacy_schema.py`（dry-run/备份/DROP 3 表 + DROP 1 列/rebuild 兜底/integrity/幂等/默认拒绝真实库）；**真实库未执行**；
+- 新增迁移脚本 `backend/scripts/drop_legacy_schema.py`（dry-run/备份/DROP 3 表 + DROP 1 列/rebuild 兜底/integrity/幂等/默认拒绝真实库）；**2027-01-02 已对真实库执行**（备份+apply+ensure_schema，见 Round 92）；
 - 清旧检索轨迹形参：`ToolRegistry.invoke` / `invoke_tool` 的 `trace`、`assistant` 5 个函数的 `trace_ctx` 与构造；`tool_trace` 保留；
 - 修复 `rule_induction._json` 只认 JSON 对象的既存 bug（模型顶层数组/包裹数组），并新增 215 行解析回归测试；
 - 删除 `backend/data/catalog/` 30 个陈旧 JSON（本地、gitignored）。

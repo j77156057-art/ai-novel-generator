@@ -730,7 +730,7 @@ npm run build
 ### Round 90：数据库/本地数据收尾 + 新引擎端到端验收 + 旧轨迹清理（2027-01-02，未发版）
 
 - **删旧模型/列/表并清掉全部读取**：`StyleDistill` / `RetrievalLog` / `RuleQualityStat` 三个模型（models.py −194 行）与 `Project.style_narrative` 列；`db.py` 旧迁移项与 `retrieval_logs` 索引兜底（−43/+7）；27 个 app 文件的读取路径（engine 的档案/合同/笑点判据、workflow 判据改为 `corpus_engine_ready`、capability_inventory 改盘点规则卡等）。
-- **交付独立迁移脚本** `backend/scripts/drop_legacy_schema.py`（435 行）：dry-run 默认、`VACUUM INTO` 备份 + SHA、DROP 3 表 + DROP 1 列、SQLite<3.35 rebuild 兜底、`integrity_check`、幂等、默认拒绝真实库。**在真实库副本上演练通过**（72→69 表、`projects` 35→34 列、关键表行数一致、`integrity ok`、迁移后 `ensure_schema` 不重建旧表）；真实库**未执行**，命令序列见报告。
+- **交付独立迁移脚本** `backend/scripts/drop_legacy_schema.py`（435 行）：dry-run 默认、`VACUUM INTO` 备份 + SHA、DROP 3 表 + DROP 1 列、SQLite<3.35 rebuild 兜底、`integrity_check`、幂等、默认拒绝真实库。**在真实库副本上演练通过**（72→69 表、`projects` 35→34 列、关键表行数一致、`integrity ok`、迁移后 `ensure_schema` 不重建旧表）。**2027-01-02 已在用户确认后对真实库执行**：旧 3 表 + `style_narrative` 列已删、`style_warnings` 已建（72→70 表）、行数一致、`integrity ok`，执行前备份 `7C8C…2851`，执行后 SHA `71ED…8A3A`（详见 Round 92）。
 - **新引擎端到端验收（真实负结论）**：副本库 + `zhipu/glm-4-flash` 跑「分析参考书 → 生成一章」，分析可跑完、规则可写入，但验证通过率 `precision 0.067 < 0.3` → `corpus_engine_ready=False` → 生成被预检拒绝、无正文。期间发现并修复一个**既存 bug**：`rule_induction._json` 只认 JSON 对象，模型返回顶层数组时静默 0 规则（基线同样存在）；修复后解析正确，卡点归因为模型口径（历史成功用 `opencodego/deepseek-v4.1-flash`，需确认 key/额度复跑）。
 - **清旧轨迹形参**：`trace` / `trace_ctx` 全删（registry 2 处签名、assistant 5 个函数签名 + 2 处构造），`tool_trace` 前端事件保留；`retrieval_logs` 不再写入（表已删）。
 - 另外删除 `backend/data/catalog/` 30 个陈旧 JSON（gitignored、代码零引用）。
@@ -744,3 +744,12 @@ npm run build
 - **P2 搞怪基调笑点基线**：新增 `style/humor_baseline.py`（`from_chapters` / `for_novel` / `for_project`，零模型）；`corpus_pipeline` 步骤 1b 落 `pipeline_json.humor_baseline`；`engine._humor_rewrite_reason(db, ...)` 恢复旧两条判据（笑点密度 < 基准 50% / 纯对白段 > 基准+0.15），旧书现算 ≤200 章并进程内缓存。
 - 合计 **12 文件、+1483/−225**；代码提交 `8699a01`（前置 agent 视图修复 `92fb52d`）。
 - 验证：`compileall`/`import app.main` 通过；`--collect-only` 476 文件 / 6893 用例（+35）；定向 18 文件 + 两个脚本型测试（51/51、41/41）全过；前端未改；**本地未跑全量门禁（用户明确许可省时）**，以 CI 远程全量验证：CI `53198235866` **success**（backend/frontend 均 success；HEAD `8699a01`）。
+
+
+### Round 92：真实库执行 R90 legacy schema 迁移（2027-01-02，运维记录）
+
+- 在 8000 无监听、外部 `VACUUM INTO` 备份（SHA `7C8C2456…2851`）+ dry-run 后，对 `backend/novel_dev.db` 执行 `backend/scripts/drop_legacy_schema.py --apply --allow-real`：删除 `style_distills` / `retrieval_logs` / `rule_quality_stats` 三表与 `projects.style_narrative` 列（72→69 表、35→34 列），行数全保留、`integrity_check=ok`。
+- 随后 `ensure_schema()` 建出 R91 的 `style_warnings` 表（70 表）；迁移后副本冒烟：`/api/projects`、`/api/projects/51`（无 `style_narrative`）、`style-engine/status`（`engine_ready=true`）、`kg-v3/style-warnings`（空历史形状）、`workflow` 全部 200。
+- 真实库 SHA：`358804018DBC81433B9556697530FC5A3A730104CD2D543B34514456B54C47E4` → **`71EDE3C99E23C1B18ABEBB335344949CFA3AF21D6EF674B3298B0FF36A618A3A`**；备份 `D:/Temp/novel_dev-pre-r90-20270102.db` 与 `D:/Temp/r92-real-backup/…` 保留（各 465MB），回退只需停服后复制回。
+- 旧历史审计行（`retrieval_logs` 604、`style_distills` 0、`rule_quality_stats` 汇总）随迁移删除；`style_warnings` 从下一次生成开始写入。
+- 证据：`docs/evidence/round92-real-db-migration-20270102/`（`migration_report.md`、`migration.json`、dry-run/apply 原始输出）。
